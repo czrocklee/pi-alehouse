@@ -1,3 +1,9 @@
+import {
+  COMPACTION_FRAME_MS,
+  compactionFrame,
+  nextCompactionFrameDelay,
+} from "./compaction-animation.ts";
+
 export interface CompactionProgressStart {
   modelKey?: string;
   /** Output tokens of the summary this compaction updates; absent on a first compaction. */
@@ -6,6 +12,8 @@ export interface CompactionProgressStart {
 
 export interface CompactionProgressSnapshot {
   text: string;
+  frame: string;
+  duration: string;
   elapsedMs: number;
   percent: number | undefined;
 }
@@ -159,9 +167,7 @@ export function summaryOutputTokens(
   return typeof reported === "number" && positive(reported) ? reported : undefined;
 }
 
-const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
-function duration(ms: number): string {
+function formatDuration(ms: number): string {
   const seconds = Math.floor(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m${seconds % 60}s`;
@@ -216,23 +222,41 @@ export class CompactionProgress {
     this.history.recordCompaction(active.modelKey, outputTokens, active.elapsedMs);
   }
 
+  /** Use the paint's elapsed clock without computing or formatting a snapshot. */
+  frameTiming(
+    previousElapsed?: number,
+  ): { elapsedMs: number; delay: number; stalled: boolean } | undefined {
+    const active = this.active;
+    if (!active) return undefined;
+    const stalled = !this.measure(active) || active.elapsedMs === previousElapsed;
+    return {
+      elapsedMs: active.elapsedMs,
+      delay: stalled ? COMPACTION_FRAME_MS : nextCompactionFrameDelay(active.elapsedMs),
+      stalled,
+    };
+  }
+
   snapshot(): CompactionProgressSnapshot | undefined {
     const active = this.active;
     if (!active) return undefined;
-    const elapsedMs = this.measure(active);
+    this.measure(active);
+    const elapsedMs = active.elapsedMs;
     let percent: number | undefined;
     if (active.estimateMs !== undefined) {
       const estimatedPercent = Math.floor((elapsedMs / active.estimateMs) * 100);
-      // Never park at 95%, and never resurrect an expired estimate.
-      if (estimatedPercent >= 95 || !active.clockReliable) {
+      // The estimate can overrun; only an invalid measurement retires it.
+      if (!Number.isFinite(estimatedPercent) || !active.clockReliable) {
         active.estimateMs = undefined;
       } else {
         percent = Math.max(0, estimatedPercent);
       }
     }
-    const frame = FRAMES[Math.floor(elapsedMs / 100) % FRAMES.length] ?? FRAMES[0];
+    const frame = compactionFrame(elapsedMs);
+    const duration = formatDuration(elapsedMs);
     return {
-      text: `${frame} ${percent === undefined ? "" : `≈${percent}% `}${duration(elapsedMs)}`,
+      text: `${frame} ${percent === undefined ? "" : `≈${percent}% `}${duration}`,
+      frame,
+      duration,
       elapsedMs,
       percent,
     };
@@ -253,15 +277,15 @@ export class CompactionProgress {
     }
   }
 
-  private measure(active: Active): number {
+  private measure(active: Active): boolean {
     const current = this.readClock();
     const elapsed =
       current !== undefined && active.startedAt !== undefined ? current - active.startedAt : NaN;
     if (!Number.isFinite(elapsed) || elapsed < active.elapsedMs) {
       active.clockReliable = false;
-    } else {
-      active.elapsedMs = elapsed;
+      return false;
     }
-    return active.elapsedMs;
+    active.elapsedMs = elapsed;
+    return true;
   }
 }

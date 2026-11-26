@@ -22,6 +22,7 @@ import {
   popoverTitleRows,
 } from "../../shared/popover-chrome.mjs";
 import type { UsageTotals } from "../../shared/usage-attribution.mjs";
+import type { CompactionProgressSnapshot } from "./compaction-progress.ts";
 import type { ContextSnapshot } from "./context-stats.ts";
 import {
   promptTokens,
@@ -424,11 +425,31 @@ function contextControl(
   usage: ContextUsage,
   theme: Theme,
   width: number,
-  progress?: string,
+  progress?: CompactionProgressSnapshot,
 ): string {
   const fraction = `${formatTokens(usage.tokens)}/${formatTokens(usage.contextWindow > 0 ? usage.contextWindow : null)}`;
-  const percent = usage.percent == null ? "?" : `${usage.percent.toFixed(1)}%`;
   const bar = formatContextBar(usage.percent);
+  const fits = (text: string) => visibleWidth(text) <= width;
+  if (progress) {
+    const accent = (text: string) => theme.fg("accent", text);
+    const full = accent(progress.text);
+    const { frame, duration, percent } = progress;
+    const estimate = percent === undefined ? undefined : `≈${percent}%`;
+    // Keep the complete wider control first. Drop elapsed time, then the
+    // frame, before giving up the estimated percentage. If the estimate will
+    // not fit, keep the clock or frame alone when possible.
+    const candidates = [
+      `${theme.fg("muted", `${fraction} ${bar}`)} ${full}`,
+      `${theme.fg("muted", fraction)} ${full}`,
+      full,
+      ...(estimate === undefined
+        ? []
+        : [accent(`${frame} ${estimate}`), accent(estimate), accent(`${frame} ${duration}`)]),
+      accent(frame),
+    ];
+    return candidates.find(fits) ?? "";
+  }
+  const percent = usage.percent == null ? "?" : `${usage.percent.toFixed(1)}%`;
   const tone =
     usage.percent == null
       ? "dim"
@@ -437,18 +458,12 @@ function contextControl(
         : usage.percent > 70
           ? "warning"
           : "success";
-  const candidates = progress
-    ? [
-        `${theme.fg("muted", `${fraction} ${bar}`)} ${theme.fg("accent", progress)}`,
-        `${theme.fg("muted", fraction)} ${theme.fg("accent", progress)}`,
-        theme.fg("accent", progress),
-      ]
-    : [
-        theme.fg(tone, `${fraction} ${bar} ${percent}`),
-        theme.fg(tone, `${fraction} ${percent}`),
-        theme.fg(tone, fraction),
-      ];
-  return candidates.find((text) => visibleWidth(text) <= width) ?? "";
+  const candidates = [
+    theme.fg(tone, `${fraction} ${bar} ${percent}`),
+    theme.fg(tone, `${fraction} ${percent}`),
+    theme.fg(tone, fraction),
+  ];
+  return candidates.find(fits) ?? "";
 }
 
 export type FooterPaintInput = {
@@ -466,7 +481,7 @@ export type FooterPaintInput = {
   statuses: Iterable<readonly [string, string]>;
   codex: CodexQuota | undefined;
   credits: CodexCredits | undefined;
-  progress: string | undefined;
+  progress: CompactionProgressSnapshot | undefined;
   nowSeconds: number;
 };
 

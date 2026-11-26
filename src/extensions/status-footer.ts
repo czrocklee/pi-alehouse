@@ -11,6 +11,8 @@ import {
   type ContextModelIdentity,
   type ContextSnapshot,
 } from "./lib/context-stats.ts";
+import { COMPACTION_FRAME_MS } from "./lib/compaction-animation.ts";
+import { hostReportsIdle } from "./lib/compaction-host-idle.ts";
 import {
   CompactionProgress,
   compactionModelKey,
@@ -163,7 +165,7 @@ export default function (pi: ExtensionAPI) {
   const codexCreditsByProvider = new Map<string, CodexCredits>();
   let requestFooterRender: (() => void) | undefined;
   const compaction = new CompactionProgress(undefined, sharedCompactionHistory());
-  let compactionTimer: ReturnType<typeof setInterval> | undefined;
+  let compactionTimer: ReturnType<typeof setTimeout> | undefined;
   let compactionUsage: ContextUsage | undefined;
   let frozenContext: ContextSnapshot | undefined;
   let effectivePrompt: string | undefined;
@@ -211,8 +213,37 @@ export default function (pi: ExtensionAPI) {
     snapshotMemo.clear();
   };
   const stopCompactionTimer = () => {
-    if (compactionTimer) clearInterval(compactionTimer);
+    if (compactionTimer !== undefined) clearTimeout(compactionTimer);
     compactionTimer = undefined;
+  };
+  const startCompactionTimer = (ctx: ExtensionContext) => {
+    const render = requestFooterRender;
+    if (ctx.mode !== "tui" || !render) return;
+    const timing = compaction.frameTiming();
+    if (!timing) return;
+
+    const schedule = (elapsedMs: number, delay: number) => {
+      const timer = setTimeout(() => {
+        if (compactionTimer !== timer) return; // Canceled, replaced, or already consumed.
+        compactionTimer = undefined;
+        if (ctx.mode !== "tui" || requestFooterRender !== render || reconcileIdleCompaction(ctx))
+          return;
+        const next = compaction.frameTiming(elapsedMs);
+        if (!next) return;
+        schedule(next.elapsedMs, next.delay);
+        // Refresh on a stalled/invalid sample too: an unreliable clock can
+        // retire the estimate without advancing the elapsed frame.
+        if (
+          next.stalled ||
+          Math.floor(next.elapsedMs / COMPACTION_FRAME_MS) >
+            Math.floor(elapsedMs / COMPACTION_FRAME_MS)
+        )
+          render();
+      }, delay);
+      compactionTimer = timer;
+      timer.unref?.();
+    };
+    schedule(timing.elapsedMs, timing.delay);
   };
   const resetContext = () => {
     stopCompactionTimer();
@@ -302,7 +333,8 @@ export default function (pi: ExtensionAPI) {
     invalidateContext();
   });
   pi.on("tool_execution_end", invalidateContext);
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", (_event, ctx) => {
+    if (reconcileIdleCompaction(ctx)) return;
     if (replaySource === "active-request") observedReplayModel = undefined;
     invalidateContext();
   });
@@ -328,10 +360,7 @@ export default function (pi: ExtensionAPI) {
       ),
     });
     stopCompactionTimer();
-    if (ctx.mode === "tui" && requestFooterRender) {
-      compactionTimer = setInterval(() => requestFooterRender?.(), 100);
-      compactionTimer.unref?.();
-    }
+    startCompactionTimer(ctx);
     requestFooterRender?.();
   });
   const finishCompaction = (success: boolean, outputTokens?: number) => {
@@ -343,6 +372,17 @@ export default function (pi: ExtensionAPI) {
     clearContext();
     requestFooterRender?.();
   };
+  function reconcileIdleCompaction(ctx: ExtensionContext): boolean {
+    if (!compactionUsage || !hostReportsIdle(ctx)) return false;
+    // Overlapping manual compacts in Pi 1.6.1 can lose a terminal hook.
+    // Idle thaws the display; it cannot supply a successful timing sample.
+    finishCompaction(false);
+    return true;
+  }
+  pi.on("input", (_event, ctx) => {
+    // Before the next run becomes busy, check even if no frame has ticked yet.
+    reconcileIdleCompaction(ctx);
+  });
   pi.on("session_compact", (event) =>
     finishCompaction(!event.fromExtension, summaryOutputTokens(event.compactionEntry)),
   );
@@ -352,6 +392,8 @@ export default function (pi: ExtensionAPI) {
     description:
       "Inspect current context composition (estimated); fullscreen panels can stay pinned",
     handler: async (_args, ctx) => {
+      // RPC has no footer refresh timer; its context report must thaw too.
+      reconcileIdleCompaction(ctx);
       if (ctx.mode === "tui" && inspectContext) {
         inspectContext(true);
         return;
@@ -483,7 +525,7 @@ export default function (pi: ExtensionAPI) {
             statuses: footerData.getExtensionStatuses(),
             codex: provider && codexSource ? codexQuotas.get(provider) : undefined,
             credits: provider && codexSource ? codexCreditsByProvider.get(provider) : undefined,
-            progress: compaction.snapshot()?.text,
+            progress: compaction.snapshot(),
             nowSeconds: Date.now() / 1_000,
           });
           // Commit geometry and row from the same fitted synchronous paint.

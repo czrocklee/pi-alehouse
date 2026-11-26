@@ -10,8 +10,11 @@ export function createUiFixture(createEventBus, ExtensionRunner) {
     const originalSetTitle = terminal.setTitle;
     let name;
     let sessionNameReads = 0;
+    let activeRun = false,
+      compacting = false;
     const ctx = {
       mode,
+      isIdle: () => !activeRun && !compacting,
       cwd: "/fixture/project",
       ui: {
         setTitle: (title) => terminal.setTitle(title),
@@ -63,16 +66,31 @@ export function createUiFixture(createEventBus, ExtensionRunner) {
         name = value;
       },
       async emit(event, value = {}) {
-        if (sdkDispatch)
-          return ExtensionRunner.prototype.emit.call(
-            {
-              extensions: [{ path: "ui-fixture", handlers }],
-              createContext: () => ctx,
-              isSessionBeforeEvent: ExtensionRunner.prototype.isSessionBeforeEvent,
-              emitError: (error) => errors.push(error),
-            },
-            { ...value, type: event },
-          );
+        // Bind a live host-state query even when using SDK event dispatch;
+        // ExtensionRunner without AgentSession bindings defaults to idle.
+        if (event === "session_start" || event === "session_shutdown")
+          activeRun = compacting = false;
+        if (event === "agent_start") activeRun = true;
+        if (event === "agent_settled") activeRun = false;
+        if (event === "session_before_compact") compacting = true;
+        if (event === "session_compact" || event === "session_compact_failed") compacting = false;
+        if (sdkDispatch) {
+          const runner = {
+            extensions: [{ path: "ui-fixture", handlers }],
+            createContext: () => ctx,
+            isSessionBeforeEvent: ExtensionRunner.prototype.isSessionBeforeEvent,
+            emitError: (error) => errors.push(error),
+          };
+          if (event === "input")
+            return ExtensionRunner.prototype.emitInput.call(
+              runner,
+              value.text,
+              value.images,
+              value.source,
+              value.streamingBehavior,
+            );
+          return ExtensionRunner.prototype.emit.call(runner, { ...value, type: event });
+        }
         for (const handler of [...(handlers.get(event) ?? [])]) await handler(value, ctx);
       },
     };

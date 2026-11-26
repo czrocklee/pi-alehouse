@@ -162,6 +162,11 @@ permission, delivery or accounting proof. Transcript display is not secret
 redaction, and rendered links are not trusted destinations. Scripted TUI
 coverage is not human-terminal or multiplexer acceptance.
 
+After rapid consecutive manual `/compact` calls, Pi 1.6.1 can omit an end
+notification. The compaction display clears on the next observed confirmed
+idle, not while the session is busy for another reason. A prompt entering a
+new run can therefore delay cleanup until idle.
+
 ## Matched migration scope
 
 [Reconcile the package, generated resources and managed user definitions](development.md#matched-resource-migration)

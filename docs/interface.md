@@ -320,6 +320,16 @@ click again or use `✕` to close. Context, Delegation, Approval and the health
 dot have their own actions. In regular mode the totals still show, but the
 usage popover doesn't open.
 
+During compaction, the footer shows elapsed time and, when reliable, elapsed
+time as a percentage of estimated duration. The percentage can exceed 100%
+until compaction ends; it is not literal completion. Without a reliable
+estimate, the elapsed clock remains. On tight widths, the footer favors the
+animated estimated percentage over elapsed time, hiding other decorations or
+the animation glyph if needed. The one-cell animation repeats
+`⣿ → ⣶ → ⣤ → ⣀ → ⣿` without reverse frames, at 250 ms per frame. The
+terminal title can show `<frame> - <session name or working directory basename>`;
+permission requests take precedence.
+
 Usage groups responses by answering provider/model and separates summaries
 and unattributed tool usage. `↑` / `↓` are input/output tokens; the percentage
 next to input is cache share. A virtual main selection may show
@@ -357,8 +367,9 @@ Context shows main-session occupancy, not lifetime usage or child context.
 System, Summary, Messages and Tools values are approximate attributions of Pi's
 observed total, not provider measurements. A raw estimate or an unattributed
 amount isn't a measured source share; `?` is unknown, not zero. During
-compaction the view keeps its previous snapshot until compaction ends. Any
-progress percentage is an estimate, not a deadline.
+compaction the view keeps its previous snapshot until compaction ends. The
+compaction percentage, when shown, is elapsed time relative to estimated
+duration, not completion or a deadline, and can exceed 100%.
 
 ### Bottom-right popover column
 

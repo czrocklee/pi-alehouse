@@ -3,6 +3,10 @@
 import assert from "node:assert/strict";
 import { createJiti } from "jiti";
 
+const jiti = createJiti(import.meta.url);
+const { COMPACTION_FRAME_MS, compactionFrame, nextCompactionFrameDelay } = await jiti.import(
+  "../../src/extensions/lib/compaction-animation.ts",
+);
 const {
   CompactionHistory,
   CompactionProgress,
@@ -10,7 +14,7 @@ const {
   previousSummaryTokens,
   sharedCompactionHistory,
   summaryOutputTokens,
-} = await createJiti(import.meta.url).import("../../src/extensions/lib/compaction-progress.ts");
+} = await jiti.import("../../src/extensions/lib/compaction-progress.ts");
 let clock = 0;
 const progress = new CompactionProgress(() => clock);
 // 9000 reported output tokens over 240 s = 37.5 end-to-end effective TPS.
@@ -33,8 +37,44 @@ function inspect(input = options, elapsed = NEXT_MS / 2) {
 }
 
 assert.equal(progress.snapshot(), undefined);
+assert.equal(COMPACTION_FRAME_MS, 250);
+for (const [elapsedMs, delay] of [
+  [0, 250],
+  [249.5, 1],
+  [250, 250],
+  [517, 233],
+  [750, 250],
+  [-1, 250],
+  [NaN, 250],
+]) {
+  assert.equal(nextCompactionFrameDelay(elapsedMs), delay);
+}
+progress.start({});
+for (const [elapsedMs, frame] of [
+  [0, "⣿"],
+  [249, "⣿"],
+  [250, "⣶"],
+  [499, "⣶"],
+  [500, "⣤"],
+  [749, "⣤"],
+  [750, "⣀"],
+  [999, "⣀"],
+  [1000, "⣿"],
+  [1250, "⣶"],
+]) {
+  clock = elapsedMs;
+  assert.equal(compactionFrame(elapsedMs), frame, `downward squeeze at ${elapsedMs}ms`);
+  assert.deepEqual(progress.snapshot(), {
+    text: `${frame} ${Math.floor(elapsedMs / 1000)}s`,
+    frame,
+    duration: `${Math.floor(elapsedMs / 1000)}s`,
+    elapsedMs,
+    percent: undefined,
+  });
+}
+progress.finish(false);
 assert.equal(inspect().percent, undefined, "a previous summary alone cannot invent model TPS");
-assert.match(progress.snapshot().text, /^⠋ 2m18s$/);
+assert.equal(progress.snapshot().text, "⣿ 2m18s");
 progress.finish(false);
 train(1, SUMMARY_MS, { modelKey: options.modelKey });
 assert.equal(
@@ -44,16 +84,17 @@ assert.equal(
 );
 progress.finish(false);
 assert.equal(inspect().percent, 50, "reported output and actual elapsed time calibrate TPS");
-assert.match(progress.snapshot().text, /^⠋ ≈50% 2m18s$/);
-const first = progress.snapshot().text;
-clock += 100;
-assert.notEqual(progress.snapshot().text, first, "animation derives from time");
-clock += NEXT_MS * 0.45;
-assert.equal(progress.snapshot().percent, undefined, "95% waiting zone drops ETA");
-clock += 30_000;
-assert.equal(progress.snapshot().percent, undefined, "overrun remains elapsed-only");
+assert.equal(progress.snapshot().text, "⣿ ≈50% 2m18s");
+const estimateStartedAt = clock - NEXT_MS / 2;
+for (const percent of [95, 99, 100, 101, 125]) {
+  clock = estimateStartedAt + (NEXT_MS * percent) / 100;
+  const snapshot = progress.snapshot();
+  assert.equal(snapshot.percent, percent);
+  assert.match(snapshot.text, new RegExp(` ≈${percent}% `));
+}
+assert.equal(progress.snapshot().text, "⣿ ≈125% 5m45s");
 progress.finish(false);
-assert.equal(progress.snapshot(), undefined);
+assert.equal(progress.snapshot(), undefined, "finishing clears the overrun display");
 assert.equal(
   inspect({ previousOutputTokens: SUMMARY }).percent,
   undefined,
@@ -248,6 +289,21 @@ assert.ok(Number.isFinite(extremes.estimateMs(options.modelKey, Number.MAX_SAFE_
 const extremeProgress = new CompactionProgress(() => clock, extremes);
 extremeProgress.start({ ...options, previousOutputTokens: Number.MAX_VALUE });
 assert.equal(extremeProgress.snapshot().percent, undefined);
+
+const tinyEstimate = new CompactionHistory();
+tinyEstimate.recordCompaction(options.modelKey, 1, 1);
+const overflow = new CompactionProgress(() => clock, tinyEstimate);
+overflow.start({ ...options, previousOutputTokens: 1e-308 });
+assert.equal(overflow.snapshot().percent, 0, "the estimate itself is finite");
+clock += 1;
+assert.deepEqual(overflow.snapshot(), {
+  text: "⣿ 0s",
+  frame: "⣿",
+  duration: "0s",
+  elapsedMs: 1,
+  percent: undefined,
+});
+overflow.finish(false);
 
 // Main Stats timings are a cold-start fallback; native compactions take over.
 const modelHistory = new CompactionHistory();

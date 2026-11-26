@@ -5,6 +5,303 @@ export function registerTitleTests(titleExtension, fixture, visibleWidth) {
   const TITLE_MARKS = /[\u0305\u0332\u0333\u033f]/;
   const plainTitle = (title) => title.replace(/[\u0305\u0332\u0333\u033f]/g, "");
 
+  function compactionClock(t) {
+    let now = 0;
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+    t.mock.method(performance, "now", () => now);
+    const starts = t.mock.method(globalThis, "setInterval");
+    const stops = t.mock.method(globalThis, "clearInterval");
+    const timeouts = new Set();
+    const schedule = globalThis.setTimeout;
+    const cancel = globalThis.clearTimeout;
+    t.mock.method(globalThis, "setTimeout", (callback, delay) => {
+      const timer = schedule(() => {
+        timeouts.delete(timer);
+        callback();
+      }, delay);
+      timeouts.add(timer);
+      return timer;
+    });
+    t.mock.method(globalThis, "clearTimeout", (timer) => {
+      timeouts.delete(timer);
+      cancel(timer);
+    });
+    return {
+      tick(ms, elapsed = ms) {
+        // Advance the monotonic frame clock separately to model early or stalled wakeups.
+        now += elapsed;
+        t.mock.timers.tick(ms);
+      },
+      timers: () => starts.mock.callCount() - stops.mock.callCount() + timeouts.size,
+    };
+  }
+
+  test("title animates manual compaction downward and preserves its frame through rename", async (t) => {
+    const { tick, timers } = compactionClock(t);
+    const f = fixture("tui", true);
+    titleExtension(f.pi);
+    t.after(() => f.emit("session_shutdown"));
+    await f.emit("session_start");
+    const initialReads = f.sessionNameReads();
+    assert.equal(await f.emit("session_before_compact", { reason: "manual" }), undefined);
+    assert.equal(f.titles.at(-1), "⣿ - project");
+    tick(249);
+    assert.equal(f.titles.at(-1), "⣿ - project");
+    const writes = f.titles.length;
+    tick(1, 0.5);
+    assert.equal(f.titles.length, writes, "an early wakeup does not repaint");
+    assert.equal(timers(), 1, "an early wakeup re-arms one timer");
+    tick(1, 0.5);
+    assert.equal(f.titles.at(-1), "⣶ - project");
+    for (const frame of ["⣤", "⣀", "⣿"]) {
+      tick(250);
+      assert.equal(f.titles.at(-1), `${frame} - project`);
+    }
+    assert.equal(f.sessionNameReads(), initialReads, "frames reuse the cached label");
+
+    tick(250);
+    f.rename("new name");
+    f.terminal.setTitle("native rename title");
+    assert.equal(f.titles.at(-1), "⣶ - project", "native writes preserve the managed title");
+    await f.emit("session_info_changed");
+    assert.equal(f.titles.at(-1), "⣶ - new name");
+    tick(250);
+    assert.equal(f.titles.at(-1), "⣤ - new name");
+    await f.emit("session_compact", { reason: "manual" });
+    assert.equal(f.titles.at(-1), "π - new name");
+    assert.equal(timers(), 0, "manual completion stops animation");
+    assert.deepEqual(f.errors, []);
+  });
+
+  test("compaction title backs off on a stalled clock and realigns after recovery", async (t) => {
+    const { tick, timers } = compactionClock(t);
+    const f = fixture("tui", true);
+    const idle = t.mock.method(f.ctx, "isIdle");
+    titleExtension(f.pi);
+    t.after(() => f.emit("session_shutdown"));
+    await f.emit("session_start");
+    await f.emit("session_before_compact", { reason: "manual" });
+    const paints = f.titles.length;
+
+    tick(250, 249.5);
+    assert.equal(idle.mock.callCount(), 1, "the first wakeup was just before the boundary");
+    tick(1, 0);
+    assert.equal(idle.mock.callCount(), 2, "an advancing clock gets one near-boundary retry");
+    tick(249, 0);
+    assert.equal(idle.mock.callCount(), 2, "a stalled clock does not poll again for a full frame");
+    tick(1, 0);
+    assert.equal(idle.mock.callCount(), 3);
+    assert.equal(f.titles.length, paints, "stalled wakeups do not repaint");
+    assert.equal(timers(), 1);
+
+    tick(249, 150.5);
+    assert.equal(idle.mock.callCount(), 3, "recovery is sampled at the next bounded wakeup");
+    tick(1, 0);
+    assert.equal(idle.mock.callCount(), 4);
+    assert.equal(f.titles.at(-1), "⣶ - project", "recovery paints the elapsed frame at 400ms");
+    tick(99);
+    assert.equal(idle.mock.callCount(), 4);
+    tick(1);
+    assert.equal(f.titles.at(-1), "⣤ - project", "the next wakeup realigns to 500ms");
+
+    await f.emit("session_before_compact", { reason: "manual" });
+    assert.equal(timers(), 1, "replacement cancels the previous wakeup");
+    tick(250, 249.5);
+    tick(1, 0);
+    f.pi.events.emit("permissions:ui_prompt", { requestId: "worker" });
+    assert.equal(timers(), 0, "approval cancels the backed-off wakeup");
+    const beforeMasked = idle.mock.callCount();
+    tick(250, 0);
+    assert.equal(idle.mock.callCount(), beforeMasked, "masked compaction does not poll idle");
+    f.pi.events.emit("permissions:decision", { requestId: "worker" });
+    assert.equal(timers(), 1);
+    tick(1, 0.5);
+    assert.equal(f.titles.at(-1), "⣶ - project", "unmasking starts a fresh near-boundary retry");
+    await f.emit("session_compact_failed", { aborted: true });
+    assert.equal(timers(), 0);
+    assert.deepEqual(f.errors, []);
+  });
+
+  test("title shows approval over compaction and restores work using one timer", async (t) => {
+    const { tick, timers } = compactionClock(t);
+    const f = fixture("tui", true);
+    titleExtension(f.pi);
+    t.after(() => f.emit("session_shutdown"));
+    await f.emit("session_start");
+    await f.emit("agent_start");
+    const workTitle = f.titles.at(-1);
+    assert.match(workTitle, TITLE_MARKS);
+    assert.equal(timers(), 1);
+
+    await f.emit("session_before_compact", { reason: "threshold" });
+    tick(250);
+    assert.equal(f.titles.at(-1), "⣶ - project");
+    assert.equal(timers(), 1);
+    f.pi.events.emit("permissions:ui_prompt", { requestId: "parent" });
+    f.pi.events.emit("permissions:ui_prompt", { requestId: "worker" });
+    await f.emit("agent_start");
+    assert.equal(f.titles.at(-1), "! - project");
+    assert.equal(timers(), 0);
+    const maskedWrites = f.titles.length;
+    tick(499);
+    f.pi.events.emit("permissions:decision", { requestId: "parent" });
+    assert.equal(f.titles.length, maskedWrites, "the remaining approval still masks compaction");
+    assert.equal(timers(), 0);
+    f.pi.events.emit("managed-permissions:ui_prompt_end:v1", { requestId: "worker" });
+    assert.equal(f.titles.at(-1), "⣤ - project", "resumes at the elapsed frame at 749ms");
+    assert.equal(timers(), 1);
+    tick(1);
+    assert.equal(f.titles.at(-1), "⣀ - project", "advances at 750ms, not 250ms after dismissal");
+    for (const frame of ["⣿", "⣶", "⣤", "⣀", "⣿"]) {
+      const writes = f.titles.length;
+      tick(249);
+      assert.equal(f.titles.length, writes, "does not repaint before the next boundary");
+      tick(1);
+      assert.equal(f.titles.at(-1), `${frame} - project`);
+      assert.equal(timers(), 1);
+    }
+    tick(251);
+    assert.equal(f.titles.at(-1), "⣶ - project", "a late wakeup paints the elapsed frame");
+    tick(248);
+    assert.equal(f.titles.at(-1), "⣶ - project");
+    tick(1);
+    assert.equal(f.titles.at(-1), "⣤ - project", "the next wakeup does not carry the delay");
+
+    await f.emit("session_compact", { reason: "threshold" });
+    assert.equal(f.titles.at(-1), workTitle);
+    assert.equal(timers(), 1);
+    await f.emit("agent_settled", { aborted: false });
+    assert.equal(f.titles.at(-1), "✓ - project");
+    assert.equal(timers(), 0);
+
+    f.pi.events.emit("permissions:ui_prompt", { requestId: "worker" });
+    await f.emit("session_before_compact", { reason: "manual" });
+    assert.equal(f.titles.at(-1), "! - project");
+    assert.equal(timers(), 0);
+    await f.emit("session_compact_failed", { reason: "manual", aborted: true });
+    f.pi.events.emit("permissions:decision", { requestId: "worker" });
+    assert.equal(f.titles.at(-1), "✓ - project", "masked cancellation does not reappear");
+    assert.deepEqual(f.errors, []);
+  });
+
+  test("title resets compaction on each start and clears it on failure or session teardown", async (t) => {
+    const { tick, timers } = compactionClock(t);
+    const f = fixture();
+    titleExtension(f.pi);
+    await f.emit("session_start");
+    await f.emit("session_before_compact", { reason: "manual" });
+    tick(501);
+    assert.equal(f.titles.at(-1), "⣤ - project");
+    await f.emit("session_before_compact", { reason: "threshold" });
+    assert.equal(f.titles.at(-1), "⣿ - project", "a new compaction starts a fresh cycle");
+    assert.equal(timers(), 1);
+    tick(249);
+    assert.equal(f.titles.at(-1), "⣿ - project");
+    tick(1);
+    assert.equal(f.titles.at(-1), "⣶ - project");
+    await f.emit("agent_start");
+    await f.emit("agent_settled", { aborted: false });
+    assert.equal(f.titles.at(-1), "⣶ - project");
+    await f.emit("session_compact_failed", { reason: "threshold", aborted: false });
+    assert.equal(f.titles.at(-1), "✓ - project");
+    assert.equal(timers(), 0, "failure stops animation");
+
+    await f.emit("session_before_compact", { reason: "manual" });
+    await f.emit("session_start", { reason: "new" });
+    assert.equal(f.titles.at(-1), "π - project");
+    assert.equal(timers(), 0, "session start stops animation");
+    await f.emit("session_before_compact", { reason: "manual" });
+    tick(250);
+    await f.emit("session_shutdown");
+    assert.equal(f.titles.at(-1), "π - project");
+    assert.equal(timers(), 0, "shutdown stops animation");
+    assert.equal(f.terminal.setTitle, f.originalSetTitle);
+  });
+
+  for (const masked of [false, true]) {
+    test(`lost manual compaction end clears on host idle (approval masked: ${masked})`, async (t) => {
+      const { tick, timers } = compactionClock(t);
+      const f = fixture("tui", true);
+      titleExtension(f.pi);
+      t.after(() => f.emit("session_shutdown"));
+      await f.emit("session_start");
+      await f.emit("agent_start");
+      await f.emit("agent_settled", { aborted: false });
+      await f.emit("session_before_compact", { reason: "manual" });
+      await f.emit("session_compact_failed", { reason: "manual", aborted: true });
+      await f.emit("session_before_compact", { reason: "manual" });
+      tick(250);
+      assert.equal(f.titles.at(-1), "⣶ - project", "normal busy compaction stays visible");
+      f.ctx.isIdle = () => {
+        throw new Error("host state unavailable");
+      };
+      tick(250);
+      assert.equal(f.titles.at(-1), "⣤ - project", "unavailable evidence preserves the display");
+      if (masked) {
+        f.pi.events.emit("permissions:ui_prompt", { requestId: "worker" });
+        assert.equal(timers(), 0, "no polling while approval covers the title");
+      }
+      // Pi drops the second controller without dispatching either terminal hook.
+      f.ctx.isIdle = () => true;
+      tick(250);
+      if (masked) {
+        assert.equal(f.titles.at(-1), "! - project");
+        f.pi.events.emit("managed-permissions:ui_prompt_end:v1", { requestId: "worker" });
+      }
+      assert.equal(f.titles.at(-1), "✓ - project", "restore the original underlying state");
+      assert.equal(timers(), 0);
+      f.terminal.setTitle("core write");
+      assert.equal(f.titles.at(-1), "✓ - project");
+      assert.deepEqual(f.errors, []);
+    });
+  }
+
+  test("confirmed-idle agent_settled clears an orphan title after a new busy run", async (t) => {
+    const { tick, timers } = compactionClock(t);
+    const f = fixture("tui", true);
+    titleExtension(f.pi);
+    t.after(() => f.emit("session_shutdown"));
+    await f.emit("session_start");
+    await f.emit("session_before_compact", { reason: "manual" }); // no terminal hook
+    f.ctx.isIdle = () => undefined;
+    await f.emit("agent_settled", { aborted: true });
+    assert.equal(f.titles.at(-1), "⣿ - project", "unknown host state cannot retire compaction");
+
+    // The next run becomes busy before a tick can witness idle, without input preflight.
+    f.ctx.isIdle = () => false;
+    await f.emit("agent_start");
+    await f.emit("agent_end");
+    assert.equal(f.titles.at(-1), "⣿ - project", "a busy run is not proof of completion");
+    assert.equal(timers(), 1);
+    f.ctx.isIdle = () => true;
+    await f.emit("agent_settled", { aborted: false });
+    assert.equal(f.titles.at(-1), "✓ - project");
+    assert.equal(timers(), 0, "settlement retired the timer before its first tick");
+    const writes = f.titles.length;
+    tick(1000);
+    assert.equal(f.titles.length, writes);
+    assert.deepEqual(f.errors, []);
+  });
+
+  test("input before the first tick does not carry an orphan title into another run", async (t) => {
+    const { timers } = compactionClock(t);
+    const f = fixture("tui", true);
+    titleExtension(f.pi);
+    t.after(() => f.emit("session_shutdown"));
+    await f.emit("session_start");
+    await f.emit("session_before_compact", { reason: "manual" });
+    const input = { text: "synthetic", source: "interactive" };
+    await f.emit("input", input);
+    assert.equal(f.titles.at(-1), "⣿ - project", "busy input is not a terminal hook");
+    f.ctx.isIdle = () => true;
+    assert.deepEqual(await f.emit("input", input), { action: "continue" });
+    assert.equal(f.titles.at(-1), "π - project");
+    assert.equal(timers(), 0);
+    await f.emit("agent_start");
+    assert.match(f.titles.at(-1), TITLE_MARKS, "new run owns the working title");
+    assert.deepEqual(f.errors, []);
+  });
+
   test("title animation reuses its session label until rename or cwd change", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const f = fixture();
@@ -386,15 +683,19 @@ export function registerTitleTests(titleExtension, fixture, visibleWidth) {
   });
 
   test("non-TUI sessions do not set terminal titles", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { tick, timers } = compactionClock(t);
     for (const mode of ["rpc", "json", "print"]) {
       const f = fixture(mode);
       titleExtension(f.pi);
       await f.emit("session_start");
       await f.emit("agent_start");
-      t.mock.timers.tick(330);
+      tick(330);
       await f.emit("session_info_changed");
       await f.emit("agent_settled");
+      await f.emit("session_before_compact", { reason: "manual" });
+      assert.equal(timers(), 0);
+      tick(1_000);
+      await f.emit("session_compact", { reason: "manual" });
       await f.emit("session_shutdown");
       assert.deepEqual(f.titles, []);
     }

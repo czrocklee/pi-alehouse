@@ -639,18 +639,24 @@ try {
     const h = await fixture();
     h.openContext();
     h.paint();
-    const realInterval = globalThis.setInterval,
-      realClear = globalThis.clearInterval;
-    let callback;
-    globalThis.setInterval = (fn, interval) => {
-      assert.equal(interval, 100);
-      callback = fn;
-      return { unref() {} };
+    const realPerformance = globalThis.performance,
+      realTimeout = globalThis.setTimeout,
+      realClear = globalThis.clearTimeout;
+    let clock = 0;
+    globalThis.performance = { now: () => clock };
+    let timer;
+    globalThis.setTimeout = (callback, delay) => {
+      assert.equal(delay, 250);
+      assert.equal(timer, undefined, "only one compaction timeout is armed");
+      timer = { callback, unref() {} };
+      return timer;
     };
-    globalThis.clearInterval = () => {
-      callback = undefined;
+    globalThis.clearTimeout = (handle) => {
+      assert.equal(handle, timer);
+      timer = undefined;
     };
     try {
+      h.ctx.isIdle = () => false; // The synthetic host still owns this controller on every tick.
       await h.emit("session_before_compact", {
         preparation: { tokensBefore: 357421 },
         reason: "manual",
@@ -661,13 +667,16 @@ try {
         usageReads = h.state.usageReads;
       assert.match(plain(h.footer.render(120)[0]), /\$0\.300/);
       for (let i = 0; i < 10; i++) {
+        clock += 250;
+        const { callback } = timer;
+        timer = undefined;
         callback();
         h.paint();
       }
       assert.equal(
         h.state.entriesReads,
         baseline,
-        "unchanged leaf does not rescan spend on 10Hz paints",
+        "unchanged leaf does not rescan spend on repeated animation paints",
       );
       assert.equal(
         h.state.entryReads,
@@ -711,10 +720,11 @@ try {
         "later paints reuse the refreshed independent usage",
       );
       await h.emit("session_compact_failed", { aborted: true });
-      assert.equal(callback, undefined);
+      assert.equal(timer, undefined);
     } finally {
-      globalThis.setInterval = realInterval;
-      globalThis.clearInterval = realClear;
+      globalThis.performance = realPerformance;
+      globalThis.setTimeout = realTimeout;
+      globalThis.clearTimeout = realClear;
     }
     const getLeafId = h.ctx.sessionManager.getLeafId;
     delete h.ctx.sessionManager.getLeafId;
