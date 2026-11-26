@@ -25,6 +25,7 @@ import { applyPermissionPerformancePatch } from "./performance-patch.mjs";
 import { applyStaticAllowExclusionPatch } from "./static-allow-exclusion-patch.mjs";
 import { applyRedirectTargetPatch } from "./redirect-target-patch.mjs";
 import { applyPrivilegeCommandPatch } from "./privilege-command-patch.mjs";
+import { applyRebaseEditorPatch } from "./rebase-editor-patch.mjs";
 
 const root = process.argv[2];
 assert(root, "Usage: node apply-patch.mjs PACKAGE_ROOT");
@@ -63,6 +64,7 @@ applyStaticAllowExclusionPatch(root);
 applyRedirectTargetPatch(root);
 // Existing global privilege denies survive wrappers, profile rules and grants.
 applyPrivilegeCommandPatch(root);
+applyRebaseEditorPatch(root, patch);
 // Dynamic cd (including ~) stays upstream unknown-base handling; no speculative
 // HOME-stability fold. Scratch provenance remains an active independent lane.
 console.log(

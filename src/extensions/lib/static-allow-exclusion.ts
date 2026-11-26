@@ -15,7 +15,7 @@
  * grants), so project/agent-scope allows and session grants are covered too.
  */
 import { basename } from "node:path";
-import { parseGitInvocation } from "./git-invocation.ts";
+import { isKeepRebaseMessageRequest, parseGitInvocation } from "./git-invocation.ts";
 import {
   analyzeLiteralCommands,
   canonicalWords,
@@ -100,7 +100,7 @@ export function describeStaticAllowExclusion(fact: StaticAllowExclusion): string
     "output-utility": "printf/sha256sum form outside the literal static form",
     ripgrep: "rg form outside the literal, non-recursive static form",
     "expanding-heredoc": "an expanding heredoc feeds an allowed command",
-    "inline-environment": "inline environment assignment before an allowed command",
+    "inline-environment": "the inline environment assignment is not covered by Bash allows",
     "unverified-original": "the original command could not be verified",
   };
   const where = fact.unitText ? ` in \`${fact.unitText}\`` : "";
@@ -351,6 +351,11 @@ export function staticAllowExclusion(
   isAllowed: AllowMatcher,
 ): StaticAllowExclusion | undefined {
   try {
+    // The authority strips assignments for Git rules and session suggestions.
+    // A bare rebase allow/grant is not approval for this special editor call;
+    // neither may a one-time approval produce a grant for bare rebase forms.
+    if (isKeepRebaseMessageRequest(source))
+      return hit("inline-environment", source, source.split(" ", 1)[0]);
     const command = analyzeLiteralCommands(source);
     return (
       unsafeOutputUtility(command) ??

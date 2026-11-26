@@ -652,13 +652,15 @@ test("generator copies helper, binds actual getter, exports subscription and wra
     /export \{ initializeManagedResourceProtection, getManagedResourceProtection \}/,
   );
   const ordered = [
+    'import { originalBashDeny, rebaseStaticDeny } from "../extensions/static-safety-guard.ts"',
     "const managedPi = wrapManagedBlocks(pi)",
     "guardSingleAuthority(managedPi)",
     'managedPi.on("tool_call"',
     "originalBashDeny(event.input.command, ctx)",
+    "prepareKeepRebaseMessage(event)",
     "await hardenNonGitInput(event.input, ctx.cwd)",
     "installManagedScratch(managedPi, hardenStaticFileInput)",
-    "permissions(managedPi)",
+    "permissions(managedPi, bindRebaseEditorGate, rebaseStaticDeny)",
   ];
   let previous = -1;
   for (const snippet of ordered) {
@@ -668,6 +670,6 @@ test("generator copies helper, binds actual getter, exports subscription and wra
   }
   assert.doesNotMatch(
     generator,
-    /guardSingleAuthority\(pi\)|installManagedScratch\(pi,|permissions\(pi\)|\n  pi\.on\(/,
+    /guardSingleAuthority\(pi\)|installManagedScratch\(pi,|permissions\(\s*pi\s*[,)]|\n  pi\.on\(/,
   );
 });

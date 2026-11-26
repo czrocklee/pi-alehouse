@@ -28,6 +28,7 @@ export {
   managedInspectionEffect,
   managedStaticFileScope,
   originalGitCommands,
+  recordManagedInput,
   requestedBashCommand,
   type ManagedStaticFileScope,
 } from "./managed-inspection";

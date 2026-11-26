@@ -89,9 +89,13 @@ forwarded request it cannot inspect as required.
 - **Hard guard:** denies invalid principals, `file:` URLs on path tools,
   unbound permission-aware grep, `cd -` and `cd` option forms, selected
   requested Git execution-environment prefixes, and detectable declarative
-  Bash denies.
-  An unavailable or indeterminate deny policy fails closed. The guard does not
-  issue allows.
+  Bash denies. The [exact rebase message-editor form](git-read-proof.md#continue-a-rebase-without-editing-its-message)
+  can clear only its prefix refusal, after the real gate admits the bound
+  command with a verified fixed editor. For this exception, current Bash
+  policy is checked before any prompt, after an affirmative answer, and at
+  the final guard. Approval is not a terminal verdict until that guard
+  finishes. An unavailable or indeterminate policy fails closed. The guard
+  does not issue independent allows.
 - **Static-allow exclusion:** dynamic file operands or redirects, indirect
   file lists, expanding heredocs and inline environment assignments can make
   an otherwise applicable Bash allow unusable. The authority evaluates with

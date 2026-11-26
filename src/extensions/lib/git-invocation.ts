@@ -38,6 +38,56 @@ const CHECKPOINT_SUBCOMMANDS = new Set([
 // operator's inherited process environment. Git config keeps its human checkpoint.
 const DANGEROUS_ENVIRONMENT_ASSIGNMENT =
   /^(?:PATH|LD_[A-Za-z0-9_]*|DYLD_[A-Za-z0-9_]*|GIT_EXTERNAL_DIFF|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_PAGER|PAGER|GIT_EXEC_PATH|GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GIT_PROXY_COMMAND)=/;
+// Compare only the complete original source, never trimmed text or parsed argv.
+export const REBASE_CONTINUE = "git rebase --continue";
+export const KEEP_REBASE_MESSAGE_COMMAND = `GIT_EDITOR=true ${REBASE_CONTINUE}`;
+export const REBASE_EDITOR_GUIDELINE = `Only when authorized to continue an in-progress rebase and keep its message, use exactly \`${KEEP_REBASE_MESSAGE_COMMAND}\` or \`GIT_EDITOR=true git -C /absolute/worktree rebase --continue\` as a standalone call. Quote the absolute worktree path if needed. Alehouse substitutes a trusted absolute editor; normal Bash and path approvals and denies still apply. If no trusted editor is available, stop and report it.`;
+
+export function parseKeepRebaseMessage(
+  source: string | undefined,
+): { git: string; worktree?: string } | undefined {
+  if (
+    source === KEEP_REBASE_MESSAGE_COMMAND ||
+    source === `GIT_EDITOR=/bin/true ${REBASE_CONTINUE}`
+  )
+    return { git: REBASE_CONTINUE };
+  if (!source || source.length > 8192) return;
+  // Match a single shell word without expansion or concatenation. Preserve
+  // its original spelling for execution; decode only for filesystem policy.
+  const match =
+    /^GIT_EDITOR=true (git -C (?:([a-zA-Z0-9_./+@%=:,-]+)|'([^']+)'|"([^"$`\\!]+)") rebase --continue)$/.exec(
+      source,
+    );
+  if (!match || match[0] !== source) return;
+  const worktree = (match[2] ?? match[3] ?? match[4])!;
+  if (
+    !worktree.startsWith("/") ||
+    /[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(worktree) ||
+    !worktree
+      .slice(1)
+      .split("/")
+      .every((part) => part && part !== "." && part !== "..")
+  )
+    return;
+  return { git: match[1]!, worktree };
+}
+
+export function isKeepRebaseMessageRequest(source: string | undefined): boolean {
+  return parseKeepRebaseMessage(source) !== undefined;
+}
+
+// These are deny-only projections, never an alternative command to execute.
+export function rebaseBashSpellings(source: string, executions: readonly string[]): string[] {
+  const request = parseKeepRebaseMessage(source);
+  return [
+    ...new Set([
+      source,
+      ...executions,
+      REBASE_CONTINUE,
+      ...(request?.worktree ? [request.git, `git -C ${request.worktree} rebase --continue`] : []),
+    ]),
+  ];
+}
 const QUERY_SUBCOMMANDS = new Set(["status", "log", "show"]);
 
 const GIT_GLOBALS_NONE = new Set([

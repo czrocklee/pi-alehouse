@@ -63,8 +63,9 @@ import permissions from "./vendor/src/index.ts";
 import { guardSingleAuthority } from "./authority-guard.ts";
 import { createManagedBlockObserver } from "./managed-block-observer.ts";
 import { installManagedScratch } from "./managed-scratch.ts";
-import { captureRequestedBashCommand, hardenNonGitInput, hardenStaticFileInput } from "./vendor/src/access-intent/bash/managed-read-policy.ts";
-import { originalBashDeny } from "../extensions/static-safety-guard.ts";
+import { captureRequestedBashCommand, hardenNonGitInput, hardenStaticFileInput, recordManagedInput } from "./vendor/src/access-intent/bash/managed-read-policy.ts";
+import { bindRebaseEditorGate, prepareKeepRebaseMessage } from "../extensions/lib/git-rebase-editor.ts";
+import { originalBashDeny, rebaseStaticDeny } from "../extensions/static-safety-guard.ts";
 import { getPermissionsService } from "./vendor/src/service.ts";
 export { getPermissionsService };
 const { subscribeManagedBlocks, wrapManagedBlocks } = createManagedBlockObserver(getPermissionsService);
@@ -85,11 +86,19 @@ export default function (pi: ExtensionAPI) {
       const reason = originalBashDeny(event.input.command, ctx);
       if (reason) return { block: true, reason };
     }
+    const rebaseEditor = prepareKeepRebaseMessage(event);
+    if (rebaseEditor === false) return { block: true, reason: "No trusted fixed Git rebase editor is available on this host. Stop and report this; do not try alternate spellings." };
+    if (rebaseEditor) {
+      const { source, command } = rebaseEditor;
+      const audit = recordManagedInput(event.input, source, command, [{ text: source }]);
+      if (source !== command) managedPi.appendEntry("managed-git-rebase-editor", audit);
+      return;
+    }
     const audit = await hardenNonGitInput(event.input, ctx.cwd);
     if (audit) managedPi.appendEntry("managed-git-read", audit);
   });
   installManagedScratch(managedPi, hardenStaticFileInput);
-  permissions(managedPi);
+  permissions(managedPi, bindRebaseEditorGate, rebaseStaticDeny);
 }
 `,
   );

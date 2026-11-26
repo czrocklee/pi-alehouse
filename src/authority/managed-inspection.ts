@@ -1,5 +1,5 @@
-// Non-Git literal inspection hardening and its private mutable-input provenance.
-// This is execution normalization, not a permission authority or Git rewrite.
+// Literal inspection hardening and private mutable-input provenance shared
+// with other managed normalizers. Recording provenance never grants permission.
 import { createHash } from "node:crypto";
 import type { TokenEffect } from "#src/access-intent/effect";
 import { getParser, parseUnresolvedWithin, type TSNode } from "./parser";
@@ -240,7 +240,7 @@ export function recordManagedInput(
   input: Record<string, unknown>,
   source: string,
   command: string,
-  units: LiteralUnit[],
+  units: readonly Pick<LiteralUnit, "text">[],
   fileScope?: ManagedStaticFileScope,
 ): { version: 1; originalDigest: string; executionDigest: string } {
   input.command = command;

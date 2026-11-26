@@ -16,7 +16,18 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { PermissionsService } from "@gotgenes/pi-permission-system";
-import { hasDangerousGitEnvironmentPrefix } from "./lib/git-invocation.ts";
+import {
+  hasDangerousGitEnvironmentPrefix,
+  isKeepRebaseMessageRequest,
+  rebaseBashSpellings,
+} from "./lib/git-invocation.ts";
+import {
+  bindRebaseEditorGuard,
+  consumeRebaseEditorPlan,
+  hasRebaseEditorPlan,
+  refuseRebaseEditorPlan,
+} from "./lib/git-rebase-editor.ts";
+import { readRebasePolicyFile } from "./lib/rebase-policy-files.ts";
 import {
   analyzeLiteralCommands,
   canonicalCommands,
@@ -139,10 +150,11 @@ export function activeAgent(ctx: ExtensionContext): string | undefined {
 }
 
 let parsedDenies: { raw: string; denies: Denies } | undefined;
-function loadDenies(root: string): Denies {
+function loadDenies(root: string, bounded = false): Denies {
   // Always read: a new deny (or an unreadable/malformed file) must be observed
   // on both sides of asynchronous hardening. Cache successful parsing only.
-  const raw = readFileSync(join(root, "extensions/pi-permission-system/config.json"), "utf8");
+  const path = join(root, "extensions/pi-permission-system/config.json");
+  const raw = bounded ? readRebasePolicyFile(path) : readFileSync(path, "utf8");
   if (parsedDenies?.raw === raw) return parsedDenies.denies;
   const config = JSON.parse(raw);
   const global = Object.entries(config.permission.bash as Record<string, unknown>)
@@ -158,12 +170,17 @@ function loadDenies(root: string): Denies {
   return denies;
 }
 
-function bashDenied(command: LiteralInput, agent: string | undefined, denies: Denies): boolean {
+function bashDenied(
+  command: LiteralInput,
+  agent: string | undefined,
+  denies: Denies,
+  exactSpellings: string[] = [],
+): boolean {
   if (agent && !denies.agents.has(agent)) return true;
   // Only declared denies apply. Worker identity is not a Git mutation ban;
   // ordinary editor Git writes still need the normal Bash/path gates.
   const patterns = [...denies.global, ...(agent ? denies.agents.get(agent)! : [])];
-  return canonicalCommands(command).some((value) =>
+  return [...exactSpellings, ...canonicalCommands(command)].some((value) =>
     patterns.some((pattern) => matchesDeny(value, pattern)),
   );
 }
@@ -177,12 +194,43 @@ export function originalBashDeny(
   root = resolve(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent")),
 ): string | undefined {
   try {
-    if (bashDenied(command, activeAgent(ctx), loadDenies(root)))
+    const rebase = isKeepRebaseMessageRequest(command);
+    if (
+      bashDenied(
+        command,
+        activeAgent(ctx),
+        loadDenies(root, rebase),
+        rebase ? rebaseBashSpellings(command, []) : undefined,
+      )
+    )
       return hardDeny(
         "The original command matches a declarative Bash deny (checked before managed hardening).",
       );
   } catch {
     return hardDeny("The original command cannot be verified against the static Bash deny policy.");
+  }
+}
+
+// The exact exception still uses the static deny floor on the actual
+// replacement, including patterns that ordinary scoped precedence can hide.
+export function rebaseStaticDeny(
+  source: string,
+  execution: string,
+  ctx: ExtensionContext,
+  root = resolve(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent")),
+): string | undefined {
+  try {
+    if (
+      bashDenied(
+        execution,
+        activeAgent(ctx),
+        loadDenies(root, true),
+        rebaseBashSpellings(source, [execution]),
+      )
+    )
+      return "The rebase command matches a declarative Bash deny after literal normalization.";
+  } catch {
+    return "The rebase command cannot be verified against the static Bash deny policy.";
   }
 }
 
@@ -202,9 +250,9 @@ function registerGuard(
   root = resolve(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent")),
 ): void {
   let denies: Denies | undefined;
-  const reload = () => {
+  const reload = (bounded = false) => {
     try {
-      denies = loadDenies(root);
+      denies = loadDenies(root, bounded);
     } catch {
       denies = undefined;
     }
@@ -214,6 +262,7 @@ function registerGuard(
   // reused after shutdown. Unrendered source has no trusted profile metadata.
   let ready: { sessionId: string; instanceId: string } | undefined;
   let readyContext: ExtensionContext | undefined;
+  let disposeRebaseGuard: (() => void) | undefined;
   let disposeScopeCheck: (() => void) | undefined;
   let binding: { service: PrincipalService; instanceId: string; profile: string } | undefined;
   const releaseBinding = () => {
@@ -309,9 +358,13 @@ function registerGuard(
       ? { sessionId: ctx.sessionManager.getSessionId(), instanceId: randomUUID() }
       : undefined;
     readyContext = ready ? ctx : undefined;
+    disposeRebaseGuard?.();
+    disposeRebaseGuard = ready && bindRebaseEditorGuard(ready.sessionId);
   });
   pi.on("session_shutdown", () => {
     releaseBinding();
+    disposeRebaseGuard?.();
+    disposeRebaseGuard = undefined;
     disposeScopeCheck?.();
     disposeScopeCheck = undefined;
     ready = undefined;
@@ -319,6 +372,10 @@ function registerGuard(
     unsubscribeProbe();
   });
   pi.on("tool_call", (event, ctx) => {
+    const block = (reason: string) => {
+      if (event.toolName === "bash") refuseRebaseEditorPlan(event, reason);
+      return { block: true as const, reason };
+    };
     // SDK extension exceptions must not become identity admission. Return an
     // explicit block for every tool before any non-identity deny/projection.
     let agent: string | undefined;
@@ -328,7 +385,7 @@ function registerGuard(
       agent = activeAgent(ctx);
       if (binding && agent !== binding.profile) throw new Error("UNTRUSTED_ACTIVE_AGENT");
     } catch {
-      return { block: true, reason: "Cannot verify the actual tool-call permission principal." };
+      return block("Cannot verify the actual tool-call permission principal.");
     }
     // The tool-input union has no common `path`, so read it as an optional
     // unknown rather than asserting a shape this handler never established.
@@ -357,46 +414,40 @@ function registerGuard(
       };
     }
     if (event.toolName !== "bash") return;
-    reload();
-    if (!denies || typeof event.input.command !== "string") {
-      return {
-        block: true,
-        reason: hardDeny("The static Bash deny policy is unavailable."),
-      };
-    }
+    const source = event.input.command;
+    if (typeof source !== "string")
+      return block(hardDeny("The static Bash deny policy is unavailable."));
+    reload(hasRebaseEditorPlan(event) || isKeepRebaseMessageRequest(source));
+    const currentDenies = denies;
+    if (!currentDenies) return block(hardDeny("The static Bash deny policy is unavailable."));
     try {
-      const command = analyzeLiteralCommands(event.input.command);
-      if (canonicalCommands(command).some((value) => /^cd -/.test(value))) {
-        return {
-          block: true,
-          reason: hardDeny(
+      const command = analyzeLiteralCommands(source);
+      if (canonicalCommands(command).some((value) => /^cd -/.test(value)))
+        return block(
+          hardDeny(
             "`cd -` and cd option forms have no provable working directory.",
             "An explicit directory operand for cd is checked normally.",
           ),
-        };
-      }
+        );
+      const staticDenyReason =
+        "The command matches a declarative Bash deny after literal normalization.";
+      const rebaseEditor = consumeRebaseEditorPlan(event, (original, execution) =>
+        bashDenied(command, agent, currentDenies, rebaseBashSpellings(original, [execution]))
+          ? staticDenyReason
+          : true,
+      );
+      if (typeof rebaseEditor === "string") return block(hardDeny(rebaseEditor));
+      if (rebaseEditor === true) return;
       const dangerous = (literalCommands(command) ?? []).find(hasDangerousGitEnvironmentPrefix);
-      if (dangerous) {
-        return {
-          block: true,
-          reason: hardDeny(
+      if (dangerous)
+        return block(
+          hardDeny(
             `Git with a PATH, loader or helper-execution environment override (\`${segment(dangerous)}\`) is refused.`,
           ),
-        };
-      }
-      if (bashDenied(command, agent, denies)) {
-        return {
-          block: true,
-          reason: hardDeny(
-            "The command matches a declarative Bash deny after literal normalization.",
-          ),
-        };
-      }
+        );
+      if (bashDenied(command, agent, currentDenies)) return block(hardDeny(staticDenyReason));
     } catch {
-      return {
-        block: true,
-        reason: hardDeny("The active Bash deny policy cannot be determined."),
-      };
+      return block(hardDeny("The active Bash deny policy cannot be determined."));
     }
   });
 }
