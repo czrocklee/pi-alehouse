@@ -1,3 +1,4 @@
+import { discardNativePromise } from "../core/discard-async-result.ts";
 import { OrchestrationError } from "../core/ports.ts";
 
 type ToolCallPermissionQuery = { checkToolCallPermission(toolName: string, ctx: unknown): unknown };
@@ -16,15 +17,7 @@ function refused(reason: Refusal): OrchestrationError {
 }
 
 function rejectAsync(value: object): void {
-  if (!("then" in value)) return;
-  // Reject immediately, never await or invoke an arbitrary thenable. The
-  // intrinsic brand-checks native Promises and sinks their late rejection.
-  try {
-    Promise.prototype.then.call(value, undefined, () => undefined).catch(() => undefined);
-  } catch {
-    /* Non-native thenables are still invalid synchronous values. */
-  }
-  throw new Error("ASYNC_PERMISSION_QUERY");
+  if (discardNativePromise(value) || "then" in value) throw new Error("ASYNC_PERMISSION_QUERY");
 }
 
 /** Ask the current parent's managed authority for the decision its own

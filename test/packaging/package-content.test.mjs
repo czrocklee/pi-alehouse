@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const root = new URL("../../", import.meta.url);
 const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
@@ -17,7 +28,8 @@ const buildFiles = (directory = "scripts/build/") =>
 // output, docs, resources, the CLI and its necessary build inputs. Regression
 // suites, checker topics, self-tests and private state never ship.
 const allowedFiles = [
-  /^(bin|src|docs|generated|resources)\//,
+  /^(bin|src|generated|resources)\//,
+  /^docs\/(?:[^/]+\.md$|assets\/)/,
   /^scripts\/(?:build\/|init\.mjs$)/,
   /^(tsconfig\.json|eslint\.config\.mjs|release-policy\.json)$/,
   /^(README\.md|THIRD_PARTY_NOTICES\.md|LICENSE)$/,
@@ -51,16 +63,66 @@ test("CLI init and source build helpers remain in the slim tarball", () => {
 // generated runtime copy or its integrity manifest, and not loaded by the guard.
 const testPayload = /(^|\/)test-support\/|static-safety-selftest|^test\/|^scripts\/checks\//;
 
-test("actual tarball members exclude test payloads and maintainer-only scripts", () => {
+function scratchDirectory(t) {
+  const scratch = mkdtempSync(join(tmpdir(), "alehouse-packlist-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  return scratch;
+}
+
+function packPaths(packagePath, scratch) {
   const npm = process.env.npm_execpath;
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
+  );
+  const userconfig = join(scratch, "user.npmrc");
+  const globalconfig = join(scratch, "global.npmrc");
+  // Keep npm's project prefix here even when TMPDIR is inside another checkout.
+  writeFileSync(join(scratch, "package.json"), '{"private":true}\n');
+  writeFileSync(userconfig, "");
+  writeFileSync(globalconfig, "");
+  // Pass the package path explicitly: npm must use its real packlist without
+  // treating the target's directory as the source of project npm settings.
   const result = spawnSync(
     npm ? process.execPath : "npm",
-    [...(npm ? [npm] : []), "pack", "--dry-run", "--json", "--ignore-scripts"],
-    { cwd: root, encoding: "utf8" },
+    [
+      ...(npm ? [npm] : []),
+      "pack",
+      "--dry-run",
+      "--json",
+      "--ignore-scripts",
+      "--offline",
+      "--workspaces=false",
+      "--userconfig",
+      userconfig,
+      "--globalconfig",
+      globalconfig,
+      "--cache",
+      join(scratch, "npm-cache"),
+      packagePath,
+    ],
+    {
+      cwd: scratch,
+      encoding: "utf8",
+      env: { ...env, HOME: scratch, XDG_CONFIG_HOME: scratch },
+    },
   );
+  assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   const [{ files }] = JSON.parse(result.stdout);
-  const paths = files.map((file) => file.path);
+  return files.map((file) => file.path);
+}
+
+test("real packlist keeps docs and omits test payloads and maintainer-only scripts", (t) => {
+  const paths = packPaths(fileURLToPath(root), scratchDirectory(t));
+  for (const path of [
+    "docs/README.md",
+    "docs/getting-started.md",
+    "docs/development.md",
+    "docs/assets/README.md",
+    "docs/assets/effort-panel.svg",
+    "docs/assets/stats-panel.svg",
+  ])
+    assert(paths.includes(path), `${path} must remain in the tarball`);
   assert(paths.includes("src/extensions/static-safety-guard.ts"));
   assert.deepEqual(
     paths.filter((path) => testPayload.test(path)),
@@ -78,6 +140,31 @@ test("actual tarball members exclude test payloads and maintainer-only scripts",
     "scripts/build/patches/apply-patch.mjs",
   ])
     assert(paths.includes(path), `${path} is required to reproduce the matched runtime`);
+});
+
+test("npm ships manuals and assets without admitting private docs in a clean tree", (t) => {
+  const enclosing = scratchDirectory(t);
+  const scratch = mkdtempSync(join(enclosing, "npm-prefix-"));
+  const fixture = join(enclosing, "package");
+  const inheritedLogs = join(enclosing, "parent-npm-logs");
+  // A TMPDIR under another checkout must not select that checkout's .npmrc.
+  writeFileSync(join(enclosing, "package.json"), '{"private":true}\n');
+  writeFileSync(join(enclosing, ".npmrc"), `logs-dir=${JSON.stringify(inheritedLogs)}\n`);
+  const shippedDocs = ["docs/assets/panel.svg", "docs/manual.md"];
+  // With no local ignore files, only the real package manifest can exclude these.
+  for (const path of [...shippedDocs, "docs/plan/notes.md", "docs/internal/drafts/notes.md"]) {
+    const file = join(fixture, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `Fixture for ${path}\n`);
+  }
+  writeFileSync(join(fixture, "package.json"), JSON.stringify(pkg));
+  assert.deepEqual(
+    packPaths(fixture, scratch)
+      .filter((path) => path.startsWith("docs/"))
+      .sort(),
+    shippedDocs,
+  );
+  assert(!existsSync(inheritedLogs), "pack must not load the parent project's .npmrc");
 });
 
 test("generated policy copy and its manifest carry no test support", () => {

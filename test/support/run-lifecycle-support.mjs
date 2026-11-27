@@ -1,5 +1,24 @@
-// Pure helpers for the isolated P1 fixture; no SDK or production lifecycle changes.
+// Test-only helpers for the isolated P1 fixture.
 import { renameSync, rmdirSync } from "node:fs";
+
+// Sample the real gate's result in-place, not via another SDK hook or await.
+export function observeGateInput(observations, handler, ...args) {
+  const result = handler(...args);
+  try {
+    const action = result?.action;
+    if (action === "transform" || action === "handled") {
+      const admitted = action === "transform";
+      observations.push({
+        admitted,
+        reason: admitted ? "fixture_guard_passed" : "input_closed_or_unowned",
+      });
+      if (observations.length > 128) observations.shift();
+    }
+  } catch {
+    // A broken trace must not change the result Pi receives, especially a denial.
+  }
+  return result;
+}
 
 // Return the original setImmediate promise: no extra async hop in polling loops.
 export function pollStep(phase, snapshot, timeoutMs = 10000) {

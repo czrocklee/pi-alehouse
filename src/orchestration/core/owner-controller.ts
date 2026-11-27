@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
+import { discardNativePromise } from "./discard-async-result.ts";
 import {
   normalizeFacts,
   normalizeRuntime,
@@ -338,6 +339,20 @@ export const DELIVERY_LOG_LIMIT = 512;
 export const softBudgetMessage =
   "Turn limit reached. Finish with supported results and unfinished work. Do not start new work.";
 
+// TypeScript's `void` permits callbacks that return a value, including async
+// functions. A lease verdict must be synchronous and result-free.
+function requireLeaseResult(result: unknown, method: keyof DispatchLease): void {
+  if (result === undefined) return;
+  discardNativePromise(result);
+  throw new OrchestrationError(
+    method === "close" ? "INVALID_LEASE_CLOSE_RESULT" : "INVALID_LEASE_ASSERT_HELD_RESULT",
+  );
+}
+
+export function closeLease(lease: Pick<DispatchLease, "close">): void {
+  requireLeaseResult(lease.close(), "close");
+}
+
 /** Owner-local live state, NOT a Pi extension or production service handle.
  * Submission/idempotence are memory-only. SDK journals retain optional history;
  * no manifests, result copies, save retries or reconstruction of live Runs.
@@ -419,12 +434,21 @@ export class OwnerController {
     this.clock = options.clock ?? { wall: Date.now, mono: () => performance.now() };
   }
 
+  /** Takes ownership of the lease, including cleanup on failed open. */
   static async open(options: OwnerControllerOptions): Promise<OwnerController> {
     try {
-      options.owner.assertHeld();
+      requireLeaseResult(options.owner.assertHeld(), "assertHeld");
       return new OwnerController(options); // Deliberately never hydrates/replays history.
     } catch (error) {
-      options.owner.close();
+      try {
+        closeLease(options.owner);
+      } catch (cleanup) {
+        throw new AggregateError(
+          [error, cleanup],
+          `Owner open failed: ${errorText(error)}; lease cleanup unconfirmed: ${errorText(cleanup)}`,
+          { cause: cleanup },
+        );
+      }
       throw error;
     }
   }
@@ -497,7 +521,7 @@ export class OwnerController {
       if (result !== undefined) {
         // Reject async consumers without leaking their rejected promises. This
         // cannot undo side effects or cancel work they started before returning.
-        void Promise.resolve(result).catch(() => {});
+        discardNativePromise(result);
         throw new Error("onContextChange must synchronously return undefined");
       }
     } catch (error) {
@@ -680,9 +704,7 @@ export class OwnerController {
    * and fails the probe, so no decision is committed on changed state. Inside
    * an existing read-only frame the probe shares that frame. */
   private assertLeaseHeld(lease: { assertHeld(): void } = this.options.owner): void {
-    this.observations.guardRead(() => {
-      lease.assertHeld();
-    });
+    this.observations.guardRead(() => requireLeaseResult(lease.assertHeld(), "assertHeld"));
   }
 
   private admissionState(): { enabled: boolean; revision: number } | undefined {
@@ -783,13 +805,12 @@ export class OwnerController {
         this.assertNewWorkAdmission(admission);
         const prepared = prepare(structuredClone(captured.request));
         if (
-          prepared &&
-          (typeof prepared === "object" || typeof prepared === "function") &&
-          "then" in prepared
-        ) {
-          void Promise.resolve(prepared).catch(() => {});
+          discardNativePromise(prepared) ||
+          (prepared &&
+            (typeof prepared === "object" || typeof prepared === "function") &&
+            "then" in prepared)
+        )
           throw new OrchestrationError("ASYNC_PREPARE");
-        }
         if (!prepared || typeof prepared !== "object" || Array.isArray(prepared))
           throw new OrchestrationError("INVALID_SUBMIT");
         const request = structuredClone(prepared);
@@ -1485,7 +1506,16 @@ export class OwnerController {
       // until late observations/handles have been classified and released.
       if (result?.lease) {
         if (claim && !claim.lease) claim.lease = result.lease;
-        else result.lease.close();
+        else if (result.lease !== claim?.lease) {
+          try {
+            closeLease(result.lease);
+          } catch (error) {
+            // This handle has no claim to mark. Its unconfirmed release still
+            // blocks the Owner; optional source capture must not hide it.
+            this.cleanupUncertain = true;
+            run.record.cleanup_errors.push(`TREE_RELEASE_FAILED: ${errorText(error)}`);
+          }
+        }
       }
       if (capture)
         run.record.source_state = validSourceState(result?.source_state)
@@ -1516,7 +1546,7 @@ export class OwnerController {
     for (const claim of this.claims) {
       if (claim.agent_id !== agent.id || claim.releaseFailed) continue;
       try {
-        claim.lease?.close();
+        if (claim.lease) closeLease(claim.lease);
         claim.lease = undefined;
         this.claims.delete(claim);
       } catch (error) {
@@ -3468,6 +3498,7 @@ export class OwnerController {
     clearTimeout(timer);
     if (
       done &&
+      !this.closed &&
       !this.tasks.size &&
       !this.cleaning &&
       !this.cleanupUncertain &&
@@ -3476,7 +3507,15 @@ export class OwnerController {
     ) {
       // Unsaved history may be lost. It does not require keeping a fully drained
       // owner alive; uncertain execution/cleanup still absolutely does.
-      this.options.owner.close();
+      try {
+        closeLease(this.options.owner);
+      } catch (error) {
+        // A later close must not turn an uncertain release into proof.
+        this.cleanupUncertain = true;
+        this.internalError ??= errorText(error);
+        this.wake();
+        throw error;
+      }
       this.closed = true;
       this.presentationVersion++;
     }

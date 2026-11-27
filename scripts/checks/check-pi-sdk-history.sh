@@ -2,14 +2,11 @@
 # Isolated SDK-log feasibility experiment. No real model, credentials or backend switch.
 set -euo pipefail
 umask 077
-# This isolated SDK process must not inherit live subagent routing or approval.
-unset PI_AGENT_ROUTER_PARENT_SESSION_ID PI_SUBAGENT_PARENT_SESSION \
-    PI_IS_SUBAGENT PI_SUBAGENT_SESSION_ID PI_AGENT_ROUTER_SUBAGENT \
-    PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_CHILD_AGENT PI_SUBAGENT_DEPTH \
-    PI_SUBAGENT_NAME PI_SUBAGENT_ID PI_SUBAGENT_SESSION PI_SUBAGENT_ACTIVITY_FILE
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/checks/fixture-environment.sh"
+alehouse_clear_subagent_env
 export PI_JEV_APPROVAL_MODE=shadow
 unset PI_JEV_API_KEY_FILE PI_ALEHOUSE_PERMISSION_ROOT PI_ALEHOUSE_POLICY_ROOT
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ $# -ne 2 || "${1:-}" != --output ]]; then
     echo "Usage: $0 --output NEW_EVIDENCE_DIRECTORY" >&2
     exit 2
@@ -23,8 +20,8 @@ OUTPUT="$(cd -- "$2" && pwd)"
 echo "SDK history evidence (including failures): $OUTPUT"
 mkdir -m 700 -- "$OUTPUT/home" "$OUTPUT/agent"
 install -m 600 "$ROOT_DIR/resources/alehouse-presets.json" "$OUTPUT/agent/alehouse-presets.json"
+export HOME="$OUTPUT/home" XDG_CONFIG_HOME="$OUTPUT/home/.config" \
+    PI_CODING_AGENT_DIR="$OUTPUT/agent" PI_CODING_AGENT_SESSION_DIR="$OUTPUT/sessions" \
+    PI_OFFLINE=1 PI_TELEMETRY=0
 node "$ROOT_DIR/test/support/managed-authority.mjs" "$ROOT_DIR" "$OUTPUT/agent" "$OUTPUT"
-HOME="$OUTPUT/home" PI_CODING_AGENT_DIR="$OUTPUT/agent" PI_CODING_AGENT_SESSION_DIR="$OUTPUT/sessions" \
-    PI_OFFLINE=1 PI_TELEMETRY=0 timeout -k 5s 120s \
-    node "$ROOT_DIR/test/host/sdk-history.mjs" \
-    "$PI_EXECUTABLE" "$OUTPUT"
+timeout -k 5s 120s node "$ROOT_DIR/test/host/sdk-history.mjs" "$PI_EXECUTABLE" "$OUTPUT"

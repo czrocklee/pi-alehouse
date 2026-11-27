@@ -883,8 +883,11 @@ test("without a captured TUI even a fullscreen roster projection keeps routing d
   assert.equal(h.mounts[0].options.overlay, false);
   assert.equal(h.mounts[0].handle, undefined);
   assert.equal(h.host.editorContainer.children[0], h.mounts[0].component);
+  h.promptHandlers.get("ui_prompt_start")({ kind: "custom" });
+  assert.equal(h.mounts[0].component.isOpen(), true, "the docked picker owns its SDK prompt");
   h.mounts[0].component.handleInput("\u001b");
   await opening;
+  h.promptHandlers.get("ui_prompt_end")({ kind: "custom" });
   assert.equal(h.host.editorContainer.children[0], h.host.editor);
 });
 
@@ -925,32 +928,28 @@ test("real UI prompts close raw routing and block reopening until every prompt e
   assert.equal(h.promptHandlers.size, 0, "retired hosts no longer observe real UI prompts");
 });
 
-test("a prompt already active before the first routing open prevents a raw mount", async (t) => {
+test("a prompt already active before routing attaches prevents a raw mount", async (t) => {
   const h = emptyOwnerPanels(t),
     notices = [];
   h.ctx.ui.notify = (message) => notices.push(message);
+  const start = h.promptHandlers.get("ui_prompt_start");
+  const end = h.promptHandlers.get("ui_prompt_end");
+  start({ type: "ui_prompt_start", reason: "ui_prompt", kind: "custom" });
   h.panels.attachHost(h.ctx, h.bus);
-  h.promptHandlers.get("ui_prompt_start")({
-    type: "ui_prompt_start",
-    reason: "ui_prompt",
-    kind: "custom",
-  });
   await h.shortcuts.get("alt+s").handler();
   assert.equal(h.mounts.length, 0);
   assert(notices.some((message) => message.includes("unavailable")));
-  h.promptHandlers.get("ui_prompt_end")({
-    type: "ui_prompt_end",
-    reason: "ui_prompt",
-    kind: "custom",
-  });
+  end({ type: "ui_prompt_end", reason: "ui_prompt", kind: "custom" });
   const opening = h.shortcuts.get("alt+s").handler();
   await tick();
   assert.equal(h.mounts.length, 1);
-  h.panels.dispose();
+  start({ type: "ui_prompt_start", reason: "ui_prompt", kind: "confirm" });
+  assert.equal(h.mounts[0].component.isOpen(), false, "the next prompt still closes Routing");
+  end({ type: "ui_prompt_end", reason: "ui_prompt", kind: "confirm" });
   await opening;
 });
 
-test("a prompt end delivered before its start still leaves routing available", async (t) => {
+test("a late prompt start does not close a routing picker opened after the end", async (t) => {
   const h = emptyOwnerPanels(t),
     notices = [];
   h.ctx.ui.notify = (message) => notices.push(message);
@@ -963,12 +962,14 @@ test("a prompt end delivered before its start still leaves routing available", a
     });
   // An earlier async handler can hold the start back past its own end.
   prompt("end");
-  prompt("start");
   const opening = h.shortcuts.get("alt+s").handler();
   await tick();
-  assert.equal(h.mounts.length, 1, "the reordered pair is balanced");
+  assert.equal(h.mounts.length, 1, "the already-ended prompt is not a hold");
+  const picker = h.mounts[0];
+  prompt("start");
+  assert.equal(picker.component.isOpen(), true, "late delivery leaves the same picker open");
   assert.deepEqual(notices, []);
-  h.mounts[0].component.handleInput("\u001b");
+  picker.component.handleInput("\u001b");
   await opening;
 });
 

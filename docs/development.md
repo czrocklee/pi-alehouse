@@ -281,13 +281,31 @@ mandatory. An empty cache can make an offline install fail (`ENOTCACHED`);
 report it as such, not an offline pass. `--help` only checks the CLI entry.
 For a separately authorized installed RPC smoke, use a scratch cwd, HOME,
 XDG and `PI_CODING_AGENT_DIR`, the inspected CLI and an explicitly selected
-host (`PI_ALEHOUSE_PI` with an absolute path). Keep the fixture offline with
-no auth data, Jev key or optional network integrations. Run `"$cli" init` in
-that environment, then start the CLI with `--mode rpc --no-session`. Verify
-extension startup and command registration before sending `/alehouse-status`.
-Then use `/alehouse-close` and confirm closure before exit. Use an RPC client
-that waits for each response and sends only verified extension commands, no
-model prompt. Record the tarball hash and exact host used.
+host (`PI_ALEHOUSE_PI` with an absolute path). Set `PI_OFFLINE=1` and do not
+inherit provider credentials, a Jev key or optional network integrations. Run
+`"$cli" init` in that environment. Pi needs a selected model even for an idle
+RPC session. Write this synthetic descriptor to `PI_CODING_AGENT_DIR/models.json`
+(the key is a dummy value, not a credential):
+
+```json
+{
+  "providers": {
+    "alehouse-fixture": {
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:0/v1",
+      "apiKey": "fixture-not-a-credential",
+      "models": [{ "id": "controlled" }]
+    }
+  }
+}
+```
+
+Start the inspected CLI with `--mode rpc --no-session --model alehouse-fixture/controlled`.
+Use an RPC client that waits for each response. Check that `get_state` reports
+that model and `get_commands` lists `alehouse-status` and `alehouse-close` as
+Alehouse extension commands. Only then send `/alehouse-status` and
+`/alehouse-close`, not a model prompt, and confirm closure before exit. Stop if
+startup or registration fails. Record the tarball hash and exact host used.
 
 ### Reconcile resources and restart
 
@@ -345,8 +363,10 @@ For a Pi upgrade, review and retest the fullscreen integration seams:
   host and results; automated SDK tests do not establish this manual result.
 
 Review upstream API, policy, license and lockfile changes. Run upgrades serially
-on a stable tree. `node scripts/upgrade-deps.mjs --verify` builds, runs the
-portable gate and checks production and full dependency audits. It needs the
+on a stable tree. `node scripts/upgrade-deps.mjs --verify` runs the portable gate
+once, including its build, and checks production and full dependency audits.
+The maintainer JSON reports the aggregate gate under `verification.check`, not a
+separate build result; it is not a public schema. Verification needs the
 validation owner's coordination and approved registry access; offline, failed
 or unknown audits aren't clean. None of these modes implements installation
 migration, publication or deployment.

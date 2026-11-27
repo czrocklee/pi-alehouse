@@ -5,8 +5,9 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveManagedAuthority } from "./managed-authority.mjs";
 
-// Reviewed process-subagent hints. SDK fixtures compare this list with the
-// selected permission closure; shell regressions inject it into all wrappers.
+// Independent of the shell scrub: wrapper regressions inject these hints and
+// loadHost compares them with the selected pinned authority. Reading this list
+// from the scrub would let a missing unset go undetected by the wrapper tests.
 export const subagentEnvHintKeys = Object.freeze([
   "PI_AGENT_ROUTER_PARENT_SESSION_ID",
   "PI_SUBAGENT_PARENT_SESSION",
@@ -27,7 +28,7 @@ export function assertPermissionEnvHints(actual) {
   assert.deepEqual(
     [...actual].sort(),
     [...subagentEnvHintKeys].sort(),
-    "PERMISSION_ENV_HINTS_CHANGED: review the selected hints and all wrapper unset lists",
+    "PERMISSION_ENV_HINTS_CHANGED: review the selected hints and scripts/checks/fixture-environment.sh",
   );
 }
 

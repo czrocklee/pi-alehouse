@@ -54,7 +54,21 @@ const dependencies = (text, name = "boundary.ts") => {
         // Namespace/default imports and star/namespace exports hide which SDK
         // members are being made available. Require explicit named SDK edges.
         broad: !!defaultImport || !named,
+        directNamedImport:
+          importing && !!named && elements.every((binding) => !binding.propertyName),
         names: elements.map((binding) => (binding.propertyName ?? binding.name).text),
+      });
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      edges.push({
+        specifier: node.moduleReference.expression.text,
+        typeOnly: node.isTypeOnly,
+        broad: true,
+        names: [],
       });
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       // Inventory literal edges, not computed paths (e.g. the native import adapter).
@@ -103,12 +117,22 @@ const assertUiDependencies = (edges, name) => {
 };
 
 const assertCoreDependencies = (edges, name) => {
-  for (const { specifier } of edges)
+  for (const { specifier, directNamedImport, broad, typeOnly, names } of edges) {
+    const promiseBrand =
+      name === "discard-async-result.ts" &&
+      specifier === "node:util/types" &&
+      directNamedImport &&
+      !broad &&
+      !typeOnly &&
+      names.length === 1 &&
+      names[0] === "isPromise";
     assert(
       localTarget("core", name, specifier)?.startsWith("core/") ||
-        ["node:crypto", "node:path"].includes(specifier),
+        ["node:crypto", "node:path"].includes(specifier) ||
+        promiseBrand,
       `${name} must use core ports rather than import ${specifier}`,
     );
+  }
 };
 const assertRuntimeDependencies = (edges, name) => {
   for (const { specifier } of edges)
@@ -156,6 +180,31 @@ test("core stays independent of SDK, adapters and UI", () => {
   const names = files(core, ".ts");
   assert(names.includes("owner-controller.ts"));
   for (const name of names) assertCoreDependencies(imports(new URL(name, core)), name);
+});
+
+test("core permits only the explicit native Promise brand import at its cleanup leaf", () => {
+  const leaf = "discard-async-result.ts";
+  const brand = 'import { isPromise } from "node:util/types";';
+  assertCoreDependencies(dependencies(brand), leaf);
+  for (const [text, name] of [
+    [brand, "observation-scheduler.ts"],
+    [brand, `nested/${leaf}`],
+    ['import { types } from "node:util";', leaf],
+    ['import { readFileSync } from "node:fs";', leaf],
+    ['import { isProxy } from "node:util/types";', leaf],
+    ['import { isPromise, isProxy } from "node:util/types";', leaf],
+    ['import { isPromise as native } from "node:util/types";', leaf],
+    ['import type { isPromise } from "node:util/types";', leaf],
+    ['import util, { isPromise } from "node:util/types";', leaf],
+    ['import * as util from "node:util/types";', leaf],
+    ['import "node:util/types";', leaf],
+    ['import util = require("node:util/types");', leaf],
+    ['const load = () => import("node:util/types");', leaf],
+    ['export { isPromise } from "node:util/types";', leaf],
+  ])
+    assert.throws(() => assertCoreDependencies(dependencies(text), name), {
+      message: /must use core ports/,
+    });
 });
 
 test("runtime does not depend on UI modules, even for types", () => {

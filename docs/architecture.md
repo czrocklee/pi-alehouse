@@ -19,6 +19,10 @@ Agent, Run and Owner concepts, see [orchestration](orchestration.md).
 | `src/orchestration/ui/`, `presentation/`           | Host panels and input; shared width-independent text projections.                |
 | `src/authority/`, `src/extensions/`, `src/shared/` | Authority patch inputs, policy and UI integrations, and neutral shared helpers.  |
 
+The core's Promise cleanup leaf imports only Node's `isPromise` brand check
+from `node:util/types`. It lets synchronous ports reject native Promises
+without consulting an object's `then`, and adds no SDK or adapter dependency.
+
 `AgentSessionPort` is the SDK-free execution seam; `PiAgentSessionAdapter` is
 its concrete Pi implementation. Runtime reports execution and drain facts to
 the Owner. It does not admit or release Runs independently. Orchestration UI

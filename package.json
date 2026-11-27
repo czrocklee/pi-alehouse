@@ -20,7 +20,8 @@
   "files": [
     "bin/",
     "src/",
-    "docs/",
+    "docs/*.md",
+    "docs/assets/",
     "tsconfig.json",
     "eslint.config.mjs",
     "release-policy.json",
@@ -48,9 +49,7 @@
     "test:sdk": "npm run build && node --test test/sdk/*.test.mjs",
     "test:packaging": "npm run build && node --test test/packaging/*.test.mjs test/integration/*.test.mjs",
     "test:policy": "bash scripts/checks/check-pi-agents.sh",
-    "test:integration": "bash scripts/collect-alehouse-evidence.sh --all",
-    "test:host": "node test/host/session-integration.mjs",
-    "test:host:run-lifecycle": "node test/host/run-lifecycle.mjs"
+    "test:integration": "bash scripts/collect-alehouse-evidence.sh --all"
   },
   "dependencies": {
     "@gotgenes/pi-permission-system": "32.0.3",

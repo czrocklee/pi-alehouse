@@ -24,6 +24,7 @@ import {
   FOOTER_INDICATOR_CLICK_EVENT,
   type FooterIndicatorClick,
 } from "../shared/overlay-protocol.mjs";
+import { observeSdkPrompts } from "../shared/ui-prompt-observer.mjs";
 import type { UsageTotals } from "../shared/usage-attribution.mjs";
 import {
   codexCreditsEqual,
@@ -159,6 +160,8 @@ function contextUsage(ctx: ExtensionContext): ContextUsage {
 }
 
 export default function (pi: ExtensionAPI) {
+  // Another extension can open a prompt before this footer component mounts.
+  const sdkPrompts = observeSdkPrompts(pi);
   /** Keyed by provider: each Codex provider is its own account. */
   const codexQuotas = new Map<string, CodexQuota>();
   const codexQuotaSnapshots = new Map<string, CodexQuotaSnapshot>();
@@ -387,7 +390,10 @@ export default function (pi: ExtensionAPI) {
     finishCompaction(!event.fromExtension, summaryOutputTokens(event.compactionEntry)),
   );
   pi.on("session_compact_failed", () => finishCompaction(false));
-  pi.on("session_shutdown", resetContext);
+  pi.on("session_shutdown", () => {
+    sdkPrompts.dispose();
+    resetContext();
+  });
   pi.registerCommand?.("context", {
     description:
       "Inspect current context composition (estimated); fullscreen panels can stay pinned",
@@ -471,6 +477,7 @@ export default function (pi: ExtensionAPI) {
         contextSnapshot: () => contextSnapshot(ctx),
         compaction: () => compaction.snapshot()?.text,
         currentFooter: () => requestFooterRender === renderFooter,
+        sdkPrompts,
       });
       inspectContext = panels.inspectContext;
       retireContextUI = panels.hideContext;

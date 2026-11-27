@@ -328,7 +328,7 @@ test("the adapter installs the capture only when an observer is supplied", () =>
   const originalPrompt = agent.prompt;
   const originalSteer = agent.steer;
   const session = { sessionId: "synthetic", agent };
-  const gate = { accepting: false, stopped: false, tickets: new Set(), observations: [] };
+  const gate = { accepting: false, stopped: false, tickets: new Set() };
 
   new PiAgentSessionAdapter({ session, parentBus: { emit() {} }, gate, readiness() {} });
   assert.equal(agent.prompt, originalPrompt, "no observer leaves the public method untouched");

@@ -59,6 +59,8 @@ test("prepare failures are pre-accept, observe async rejection, and do not poiso
   process.on("unhandledRejection", listener);
   t.after(() => process.off("unhandledRejection", listener));
   const late = deferred();
+  let thenCalls = 0,
+    thenReads = 0;
   for (const [id, prepare, code] of [
     [
       "throw",
@@ -74,9 +76,19 @@ test("prepare failures are pre-accept, observe async rejection, and do not poiso
       },
       "ASYNC_PREPARE",
     ],
+    ["late-reject", () => late.promise, "ASYNC_PREPARE"],
+    [
+      "promise-without-then",
+      () => Object.setPrototypeOf(Promise.reject(new Error("rejected parse")), null),
+      "ASYNC_PREPARE",
+    ],
     [
       "thenable",
-      () => ({ then: (resolve, reject) => late.promise.then(resolve, reject) }),
+      () => ({
+        then() {
+          thenCalls++;
+        },
+      }),
       "ASYNC_PREPARE",
     ],
     [
@@ -84,6 +96,7 @@ test("prepare failures are pre-accept, observe async rejection, and do not poiso
       () =>
         Object.defineProperty({}, "then", {
           get() {
+            thenReads++;
             throw new Error("then getter");
           },
         }),
@@ -100,6 +113,8 @@ test("prepare failures are pre-accept, observe async rejection, and do not poiso
   late.reject(new Error("late rejection"));
   await tick();
   assert.deepEqual(unhandled, []);
+  assert.equal(thenReads, 0, "refusing a prepare result must not read its then accessor");
+  assert.equal(thenCalls, 0, "refusing a prepare result must not adopt a thenable");
   assert.deepEqual(controller.list(), []);
   assert.equal(controller.stats().resident, 0);
   assert.equal(controller.stats().queued, 0);

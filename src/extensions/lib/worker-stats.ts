@@ -6,10 +6,14 @@ import {
   SessionStats,
   type SessionErrorStats,
   type SessionHealth,
-  type SessionModelStats,
   type SessionStatsSnapshot,
   type SessionToolStats,
 } from "./session-stats.ts";
+import {
+  projectModelRows,
+  type ModelAggregate,
+  type SessionModelStats,
+} from "./stats-model-projection.ts";
 
 export interface WorkerStatsSnapshot {
   /** Worker lifetimes; Owner release is permanent and Agent IDs are never reused. */
@@ -35,21 +39,6 @@ export interface WorkerStatsSnapshot {
 
 export interface WorkerErrorStats extends SessionErrorStats {
   workerId: string;
-}
-
-interface ModelAggregate {
-  provider?: string;
-  model: string;
-  requests: number;
-  errors: number;
-  outputTokens?: number;
-  cost?: number;
-  llmMs: number;
-  ttftTotalMs: number;
-  ttftSamples: number;
-  tpsTokens: number;
-  tpsMs: number;
-  partial: boolean;
 }
 
 interface ToolAggregate {
@@ -205,24 +194,6 @@ function mergeTool(values: Map<string, ToolAggregate>, source: SessionToolStats)
   return overflow;
 }
 
-function publicModels(values: Map<string, ModelAggregate>): SessionModelStats[] {
-  return [...values.values()].map((value) => ({
-    ...(value.provider ? { provider: value.provider } : {}),
-    model: value.model,
-    requests: value.requests,
-    errors: value.errors,
-    ...(value.outputTokens !== undefined ? { outputTokens: value.outputTokens } : {}),
-    ...(value.cost !== undefined ? { cost: value.cost } : {}),
-    llmMs: value.llmMs,
-    ...(value.ttftSamples > 0 ? { ttftMs: value.ttftTotalMs / value.ttftSamples } : {}),
-    ttftSamples: value.ttftSamples,
-    timedOutputTokens: value.tpsTokens,
-    timedOutputMs: value.tpsMs,
-    ...(value.tpsMs > 0 ? { tps: value.tpsTokens / (value.tpsMs / 1_000) } : {}),
-    partial: value.partial,
-  }));
-}
-
 /**
  * Bounded worker telemetry store. Each resident worker delegates event
  * collection to SessionStats; retirement folds only its numeric aggregates into
@@ -332,7 +303,7 @@ export class WorkerStats {
         activeTools: 0,
         health: this.health,
         partial: true,
-        models: publicModels(this.#models),
+        models: projectModelRows(this.#models),
         tools: [...this.#tools.values()].map((value) => ({ ...value })),
         recentErrors: this.#publicErrors(),
       };
@@ -541,7 +512,7 @@ export class WorkerStats {
       ...(longestActiveToolMs === undefined ? {} : { longestActiveToolMs }),
       health: this.health,
       partial,
-      models: publicModels(models),
+      models: projectModelRows(models),
       tools: [...tools.values()].map((value) => ({ ...value })),
       recentErrors: this.#publicErrors(),
     };

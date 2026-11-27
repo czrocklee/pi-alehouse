@@ -48,16 +48,15 @@ const printableFailure = (cause: unknown): unknown => {
 export const STOP_ABORT_TIMEOUT_MS = 30_000;
 
 /** Child Run gate, loaded LAST by the trusted child assembly.
- * Not an atomic run-token admission API: Pi 0.87.1 still awaits after this
- * handler before queue mutation. We drain every dispatch, close early, and
- * quarantine crossings; the accepted cooperative contract does not fix this race.
+ * The input hook is not atomic with queue mutation: the SDK awaits its result
+ * before enqueueing. We drain every dispatch, close early, and quarantine
+ * crossings; the cooperative contract does not eliminate this race.
  */
 export class ChildRunGate {
   readonly tickets = new Set<Ticket>();
   accepting = false;
   stopped = false;
   uncertain = false;
-  readonly observations: Array<{ admitted: boolean; reason: string }> = [];
   readonly extension: ExtensionFactory = (pi) => {
     // Child-only: warming can issue billed model calls outside the Run's turns
     // and assistant-message ledger, including while a resident Agent is idle.
@@ -68,11 +67,6 @@ export class ChildRunGate {
     pi.on("input", (event) => {
       const ticket = [...this.tickets].find((t) => event.text.startsWith(t.prefix));
       const admitted = !!ticket && this.accepting && !this.stopped && ticket.valid();
-      this.observations.push({
-        admitted,
-        reason: admitted ? "fixture_guard_passed" : "input_closed_or_unowned",
-      });
-      if (this.observations.length > 128) this.observations.shift();
       if (!admitted || !ticket) return { action: "handled" };
       ticket.passed = true;
       return { action: "transform", text: event.text.slice(ticket.prefix.length) };

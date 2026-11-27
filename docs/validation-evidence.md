@@ -43,10 +43,14 @@ bash scripts/checks/check-pi-sdk-history.sh --output "$reports/history"
 ```
 
 `npm run test:integration` is the `--all` collector with a default temporary
-output path. The host/Jev collectors run `check:package` first; the SDK-history
-probe expects a fresh matched build and takes `pi` from PATH. Keep the fixtures
-offline and isolated. Use the [tarball](development.md#build-and-verify-a-tarball)
-and [Nix](development.md#nix-packaging) instructions for those separate lanes.
+output path. Use this collector for host session and Run lifecycle evidence;
+there are no `test:host*` npm aliases. The scripts in `test/host` are fixture
+entrypoints, not standalone commands: the collector prepares isolated state,
+matched resources and evidence paths for these offline probes. The host/Jev
+collectors run `check:package` first; the SDK-history probe expects a fresh
+matched build and takes `pi` from PATH. Use the
+[tarball](development.md#build-and-verify-a-tarball)
+and [Nix](nix.md#verify-a-generation) instructions for those separate lanes.
 
 The separately authorized `scripts/run-alehouse-live-trial.sh` uses real auth.
 Its Codex parent and all children use their catalogue output limits. Other

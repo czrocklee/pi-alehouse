@@ -462,6 +462,40 @@ test("policy unknown is allowed, but missing/broken/throwing/async public API is
   );
 });
 
+test("rejected permission Promises fail preflight without classifying inputs or leaking a rejection", async (t) => {
+  const f = fixture(t);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  let thenReads = 0;
+  const rejected = () => {
+    const promise = Promise.reject(new Error("ASYNC_PREFLIGHT_FIXTURE"));
+    return Object.defineProperty(promise, "then", {
+      get() {
+        thenReads++;
+        throw new Error("Do not read a refused permission value's then");
+      },
+    });
+  };
+  withStat(
+    () => assert.fail("invalid permission API must precede classification"),
+    () => {
+      for (const [getPermissionsService, key] of [
+        [rejected, undefined],
+        [() => ({ checkPermission: rejected }), "inputs"],
+      ])
+        assert.throws(
+          () => f.runtime({ getPermissionsService }).prepare({ inputs: ["missing"] }, f.context),
+          error("DISPATCH_PREFLIGHT_UNAVAILABLE", key),
+        );
+    },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(thenReads, 0);
+  assert.deepEqual(unhandled, []);
+});
+
 test("input/tree missing, type and inspection errors are distinct; ownership may not exist", (t) => {
   const f = fixture(t),
     runtime = f.runtime();

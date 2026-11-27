@@ -32,12 +32,31 @@ Without a selector, the bootstrap requires the installed public `@gotgenes/pi-pe
 
 ## Verify a generation
 
-From the source checkout, inspect an **already built** generation with a compatible host:
+The full deployment check needs an **already built** Home Manager generation
+with `programs.alehouse.enable = true`, `programs.alehouse.ordinaryPi.enable = true`,
+and both `programs.alehouse.permissions` and `programs.alehouse.presets` set to
+source paths. It requires the generation's managed selector, ordinary Pi shims,
+bootstrap source and both declarative config files. A launcher-only generation
+or one with user-owned config is valid but does not qualify for this check.
+Missing generation inputs fail before Pi loads; the checker does not fill gaps
+from your home directory.
+
+From the source checkout, with separate authorization, name a compatible host
+executable that resolves inside its `@earendil-works/pi-coding-agent` npm
+package. If omitted, the checker looks for `pi` on `PATH`.
 
 ```sh
 bash scripts/checks/check-nix-deployment.sh /nix/store/HM_GENERATION /absolute/path/to/pi
 ```
 
-This checks installed resources, the launcher, host-loaded entries and bootstrap transitions in isolated fixtures; it does not activate the generation or call a model. See [validation scope](validation-evidence.md).
+The checker validates the installed resources, including the permission and
+preset schemas, and records the launcher's arguments using a stand-in host.
+It checks that the generation's activation command references its migration
+script and bootstrap together. The bootstrap transitions use a fixed policy
+in a separate fixture, not your declarative policy.
+The offline RPC probe explicitly loads the generation's shims and checks that
+`get_state` reports the synthetic model. It uses no real credentials or prompts
+and does not test automatic extension discovery. A pass does not activate the
+generation or call a model. See [validation scope](validation-evidence.md).
 
 When maintaining `nix/package.nix`, update `npmDepsHash` with the lockfile. New source inputs to a Git-backed flake must be known to Git or Nix will omit them, even when the same checkout builds with npm.

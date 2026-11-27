@@ -14,6 +14,7 @@ import {
 } from "../../shared/popover-chrome.mjs";
 import { createPopoverCloseControl } from "../../shared/popover-close-control.mjs";
 import { createPopoverTextSelection } from "../../shared/popover-text-selection.mjs";
+import type { SdkPromptObserver } from "../../shared/ui-prompt-observer.mjs";
 import {
   POPOVER_DOCK_ROWS,
   focusOrigin,
@@ -22,7 +23,7 @@ import {
   stackedOverlayOptions,
   type StackMember,
 } from "../../shared/popover-stack.mjs";
-import { ContextView } from "./context-view.ts";
+import { ContextView, contextMinRows } from "./context-view.ts";
 import type { ContextSnapshot } from "./context-stats.ts";
 import type { ModelSpend } from "./session-spend.ts";
 import {
@@ -44,6 +45,8 @@ export function createFooterPanels(options: {
   contextSnapshot: () => ContextSnapshot;
   compaction: () => string | undefined;
   currentFooter: () => boolean;
+  /** The factory observes before the first UI span; a standalone view has no runner observer. */
+  sdkPrompts?: Pick<SdkPromptObserver, "held" | "subscribe">;
 }) {
   const { pi, ctx, tui, theme, spend, contextSnapshot, currentFooter } = options;
   // The per-model breakdown is a fullscreen-only affordance, and for two
@@ -56,9 +59,8 @@ export function createFooterPanels(options: {
   let member: StackMember | undefined;
   let overlay: OverlayHandle | undefined;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
-  let promptDepth = 0;
   const pinnedHolds = new Set<object>();
-  const panelsHeld = () => promptDepth > 0 || pinnedHolds.size > 0;
+  const panelsHeld = () => options.sdkPrompts?.held === true || pinnedHolds.size > 0;
   /** Close-control geometry follows the latest paint, not event bounds. */
   let paintedWidth = 0;
   // Pi may dispatch using cached bounds before consulting visibility getters.
@@ -164,10 +166,6 @@ export function createFooterPanels(options: {
       return { handled: true };
     },
   };
-  /** Context has a labeled top and bottom band; the shared layout adds four
-   * rows when both move inside. The base six rows keep its existing floor, so
-   * the stack hides rather than paints a readonly compact when it cannot fit. */
-  const contextMinRows = (): number => 6 + popoverChromeLayout({ framed: true }).rows - 2;
   const unwatchBorderLabels = onBorderLabelsChange(() => {
     breakdown.invalidate();
     if (member) tui.requestRender();
@@ -343,7 +341,7 @@ export function createFooterPanels(options: {
           ctx.ui.notify(
             contextSummary(
               contextSnapshot(),
-              "Context is pinned but needs at least 6 free rows. Close another popover or enlarge the terminal; later input cancels delayed keyboard focus.",
+              `Context is pinned but needs at least ${contextMinRows()} free rows. Close another popover or enlarge the terminal; later input cancels delayed keyboard focus.`,
             ),
             "info",
           );
@@ -383,6 +381,13 @@ export function createFooterPanels(options: {
     if (member && !overlay && tui.mode === "fullscreen") mountBreakdown(member);
     mountContext(); // Always passive; old keyboard intent was retired on yield.
   };
+  const unwatchPrompts = options.sdkPrompts?.subscribe((held) => {
+    if (!currentFooter()) return;
+    if (held) {
+      pauseBreakdown();
+      pauseContext();
+    } else resumePinned();
+  });
   const unsubscribePinnedYield = pi.events.on(PINNED_POPOVER_YIELD_EVENT, (value) => {
     if (!currentFooter()) return;
     const data =
@@ -397,17 +402,6 @@ export function createFooterPanels(options: {
       pauseBreakdown();
       pauseContext();
     } else if (pinnedHolds.delete(token)) resumePinned();
-  });
-  const unsubscribePromptStart = pi.on("ui_prompt_start", () => {
-    if (!currentFooter()) return;
-    promptDepth++;
-    pauseBreakdown();
-    pauseContext();
-  });
-  const unsubscribePromptEnd = pi.on("ui_prompt_end", () => {
-    if (!currentFooter()) return;
-    promptDepth = Math.max(0, promptDepth - 1);
-    resumePinned();
   });
   const unsubscribeTransientOverlayHide = pi.events.on(HIDE_TRANSIENT_OVERLAYS_EVENT, () => {
     stepAside();
@@ -427,9 +421,8 @@ export function createFooterPanels(options: {
       else showBreakdown();
     },
     dispose(retireContext: () => void) {
+      unwatchPrompts?.();
       hideContext();
-      unsubscribePromptStart?.();
-      unsubscribePromptEnd?.();
       unsubscribePinnedYield();
       pinnedHolds.clear();
       // Preserve host callback/timer retirement before unmounting usage chrome.

@@ -1,26 +1,8 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { bridgedUrl, type HostModules } from "./host-module-bridge.ts";
+import { requireWebFactory, type WebFactory, type WebModuleLoader } from "./web-entry.ts";
 import { webToolNames } from "../tools/tool-names.ts";
-
-/** pi-web-access's default export: registers tools and lifecycle handlers. */
-export type WebFactory = (pi: ExtensionAPI) => void | Promise<void>;
-export type WebModuleLoader = (specifier: string) => Promise<unknown>;
-
-// pi-web-access keeps per-factory session ownership and pending fetches, plus
-// module-scoped result/clone caches and curator state. Keep each open researcher
-// session separate from the parent and its lifecycle with a query-keyed native
-// ESM import of the verified entry.
-// Native import bypasses the host's Jiti resolution, so the entry's Pi SDK and
-// TypeBox imports are bridged to the host's own modules (see host-modules.ts).
-/** Native loader whose loaded entry imports exactly `modules` from the host. */
-export function nativeWebLoader(modules: HostModules): WebModuleLoader {
-  return async (specifier) => {
-    const { nativeImport } = await import("../../shared/native-import.mjs");
-    return nativeImport(bridgedUrl(specifier, modules));
-  };
-}
 
 export interface WebLease {
   factory: WebFactory;
@@ -28,8 +10,9 @@ export interface WebLease {
   release(): void;
 }
 
-/** Instances are reused after release (a new factory invocation owns fresh
- * session state), so the count is bounded by concurrently open researcher sessions. */
+/** Query-keyed instances isolate module-scoped caches and curator state from
+ * the parent and other open scouts. After release, reuse the instance: each
+ * factory invocation owns fresh session state. */
 export class ChildWebModules {
   private readonly idle: WebFactory[] = [];
   private readonly instances = new Set<WebFactory>();
@@ -46,9 +29,9 @@ export class ChildWebModules {
   async acquire(): Promise<WebLease> {
     let factory = this.idle.pop();
     if (!factory) {
-      const shared = defaultExport(await this.load(this.href));
+      const shared = requireWebFactory(await this.load(this.href));
       const key = ++this.loaded;
-      const fresh = defaultExport(await this.load(`${this.href}?alehouse-worker-web=${key}`));
+      const fresh = requireWebFactory(await this.load(`${this.href}?alehouse-worker-web=${key}`));
       // Fail closed if a loader ever collapses the query (Jiti's import() does):
       // shared module state is exactly what this class exists to prevent.
       assert(
@@ -69,12 +52,6 @@ export class ChildWebModules {
       },
     };
   }
-}
-
-function defaultExport(module: unknown): WebFactory {
-  const factory = (module as { default?: unknown } | undefined)?.default;
-  assert(typeof factory === "function", "pi-web-access has no extension factory");
-  return factory as WebFactory;
 }
 
 const ACTIVATION_TOOL = "web_enable";

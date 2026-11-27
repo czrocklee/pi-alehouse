@@ -22,7 +22,11 @@ import {
   disposeChildSession as disposeChild,
 } from "../../dist/orchestration/runtime/child-session.js";
 import { abortAndWaitForIdle, controlledProvider, loadHost } from "../support/host.mjs";
-import { pollStep, restoreFaultedLogs } from "../support/run-lifecycle-support.mjs";
+import {
+  observeGateInput,
+  pollStep,
+  restoreFaultedLogs,
+} from "../support/run-lifecycle-support.mjs";
 import { releaseDecision } from "../support/release-policy.mjs";
 import { createModelFixtureSubmit } from "../support/model-fixture-names.mjs";
 
@@ -277,7 +281,8 @@ const controller = await Controller.open({
       "queued definition drift",
     );
     const bus = sdk.createEventBus(),
-      gate = new RunInputGate();
+      gate = new RunInputGate(),
+      guardObservations = [];
     const naturalCase = natural?.byAgent.get(agent.agent_id);
     const probed = boundary && !boundary.done;
     if (probed) boundary.gate = gate;
@@ -352,7 +357,7 @@ const controller = await Controller.open({
                       // Call the actual last guard and return its synchronous result unchanged.
                       // Cancellation runs at the SDK's existing await of that result, not an
                       // invented await/latch between guard and enqueue.
-                      const result = handler(...args);
+                      const result = observeGateInput(guardObservations, handler, ...args);
                       if (
                         probed &&
                         !boundary.fired &&
@@ -667,7 +672,7 @@ const controller = await Controller.open({
           return result;
         };
       }
-      ports.push({ port, gate, bus, session: assembled.session });
+      ports.push({ port, gate, bus, session: assembled.session, guardObservations });
       return port;
     } catch (original) {
       // Fixture instrumentation still owns the child until the complete port is
@@ -1331,11 +1336,17 @@ try {
     await ports[0].session.waitForIdle();
     assert.throws(() => controller.steer(race.run_id, "late input"), { code: "RUN_INPUT_CLOSED" });
     await assert.rejects(submit("premature-reuse", "NOT_YET", a.agent_id), { code: "AGENT_BUSY" });
+    const { guardObservations } = ports[0];
+    const beforeHeld = guardObservations.at(-1);
     inputHold.resolve();
     const raced = await finish(race);
     assert.equal(raced.snapshots[0].status, "completed");
     assert(raced.snapshots[0].discarded_inputs.includes("HELD_OLD_INPUT"));
-    assert(ports[0].gate.observations.some((o) => !o.admitted));
+    assert.deepEqual(
+      guardObservations.slice(guardObservations.indexOf(beforeHeld) + 1),
+      [{ admitted: false, reason: "input_closed_or_unowned" }],
+      "the held dispatch must reach the final guard and be refused",
+    );
     provider.respond(async () => ({ text: "AFTER_RACE" }));
     const afterRace = await submit("after-race", "AFTER_RACE_TASK", a.agent_id);
     await finish(afterRace);
@@ -1345,7 +1356,7 @@ try {
     );
     record(
       "awaited input transform loses its Run window, final guard rejects, next real prompt has no old input",
-      { race: race.run_id, next: afterRace.run_id, guard: ports[0].gate.observations },
+      { race: race.run_id, next: afterRace.run_id, guard: guardObservations },
     );
 
     provider.respond(blocked);
@@ -1358,15 +1369,15 @@ try {
       ports[0].session.getSteeringMessages(),
     );
     while (!ports[0].session.getSteeringMessages().includes("OLD_QUEUED_STEER")) await steerTick();
-    // Pi 0.87.1 routes followUp through input handlers too. First prove a direct
-    // unowned dispatch is rejected, then seed the real SDK queue via a valid
-    // Run ticket so cancellation still exercises clearing an actual follow-up.
-    const beforeUnowned = ports[0].gate.observations.length;
+    // AgentSession.followUp routes through input handlers too. First prove a
+    // direct unowned dispatch is rejected, then seed the real SDK queue via a
+    // valid Run ticket so cancellation exercises clearing an actual follow-up.
+    const beforeUnowned = guardObservations.at(-1);
     await ports[0].session.followUp("UNOWNED_FOLLOWUP");
     assert(!ports[0].session.getFollowUpMessages().includes("UNOWNED_FOLLOWUP"));
-    // Exactly this dispatch, not whatever happens to sit last in the ring buffer.
+    // Mark by entry identity rather than length: the bounded trace may already be full.
     assert.deepEqual(
-      ports[0].gate.observations.slice(beforeUnowned),
+      guardObservations.slice(guardObservations.indexOf(beforeUnowned) + 1),
       [{ admitted: false, reason: "input_closed_or_unowned" }],
       "unowned follow-up must be the only input observed here",
     );
@@ -1654,9 +1665,9 @@ try {
     [faultFile, parentFaultFile],
     report.shutdown.closed,
   );
-  report.guardObservations = ports.map(({ gate, session }) => ({
+  report.guardObservations = ports.map(({ gate, session, guardObservations }) => ({
     session_id: session.sessionId,
-    observations: gate.observations,
+    observations: guardObservations,
     uncertain: gate.uncertain,
   }));
   save();

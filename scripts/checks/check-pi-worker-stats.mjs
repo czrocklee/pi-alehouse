@@ -196,6 +196,71 @@ test("same model merges by provider with sample-weighted TTFT and raw timed TPS"
   assert.equal(snapshot.models.length, 2);
 });
 
+test("worker model rows preserve explicit zero, omit unknowns, and detach snapshots", () => {
+  const c = clock();
+  const workers = new WorkerStats(c.now);
+  const sink = workers.attach("worker");
+  assert(sink);
+
+  sink.beginRun();
+  sink.startActivity();
+  sink.requestStart("zero", "p");
+  sink.delta("text_delta"); // An observed zero TTFT is still a sample.
+  c.advance(10);
+  finishRun(sink, assistant({ model: "zero", output: 0, cost: 0 }));
+
+  sink.beginRun();
+  sink.startActivity();
+  sink.requestStart("missing", "p");
+  c.advance(10);
+  finishRun(sink, assistant({ model: "missing", withUsage: false }));
+
+  const expected = [
+    {
+      provider: "p",
+      model: "zero",
+      requests: 1,
+      errors: 0,
+      outputTokens: 0,
+      cost: 0,
+      llmMs: 10,
+      ttftMs: 0,
+      ttftSamples: 1,
+      timedOutputTokens: 0,
+      timedOutputMs: 10,
+      tps: 0,
+      partial: false,
+    },
+    {
+      provider: "p",
+      model: "missing",
+      requests: 1,
+      errors: 0,
+      llmMs: 10,
+      ttftSamples: 0,
+      timedOutputTokens: 0,
+      timedOutputMs: 0,
+      partial: true,
+    },
+  ];
+  const assertRows = () => {
+    const { models } = workers.snapshot();
+    assert.deepEqual(models, expected);
+    assert.deepEqual(models.map(Object.keys), expected.map(Object.keys));
+    return models;
+  };
+
+  const resident = assertRows();
+  resident[0].outputTokens = 999;
+  resident.pop();
+  assertRows();
+  sink.dispose();
+  const archived = assertRows();
+  archived[0].requests = 999;
+  archived.length = 0;
+  assertRows();
+});
+
 test("resume is cumulative, duplicate active attach is stable, and new workers are distinct", () => {
   const c = clock();
   const workers = new WorkerStats(c.now);

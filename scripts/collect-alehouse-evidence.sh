@@ -2,17 +2,13 @@
 # Isolated Alehouse experiments, not a production admission check. Never installs Pi.
 set -euo pipefail
 
-# Isolated parents must not inherit process-based subagent identity/routing.
-# SDK fixtures audit these against the selected permission SUBAGENT_ENV_HINT_KEYS.
-unset PI_AGENT_ROUTER_PARENT_SESSION_ID PI_SUBAGENT_PARENT_SESSION \
-    PI_IS_SUBAGENT PI_SUBAGENT_SESSION_ID PI_AGENT_ROUTER_SUBAGENT \
-    PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_CHILD_AGENT PI_SUBAGENT_DEPTH \
-    PI_SUBAGENT_NAME PI_SUBAGENT_ID PI_SUBAGENT_SESSION PI_SUBAGENT_ACTIVITY_FILE
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/checks/fixture-environment.sh"
+alehouse_clear_subagent_env
 # Defense in depth: only --jev-only enables Jev enforcement for its probe.
 export PI_JEV_APPROVAL_MODE=shadow
 unset PI_JEV_API_KEY_FILE PI_ALEHOUSE_PERMISSION_ROOT PI_ALEHOUSE_POLICY_ROOT
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TESTS="$ROOT_DIR/test"
 write_validation_summary() {
     # The summary records this completed evidence lane; it is not a deployment gate.
@@ -79,7 +75,9 @@ if [[ ! -x "$ROOT_DIR/node_modules/.bin/tsc" || ! -x "$ROOT_DIR/node_modules/.bi
     exit 1
 fi
 # Isolate before ALL npm / Node entrypoints, not only SDK probes.
-export HOME="$scratch/home" PI_CODING_AGENT_DIR="$RESOURCE_DIR" PI_OFFLINE=1 PI_TELEMETRY=0
+export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" \
+    PI_CODING_AGENT_DIR="$RESOURCE_DIR" PI_CODING_AGENT_SESSION_DIR="$scratch/sessions" \
+    PI_OFFLINE=1 PI_TELEMETRY=0
 # Use the same matched generation and package checks as CI, before any host probe.
 npm run check:package --prefix "$ROOT_DIR"
 render_resources() {
@@ -140,7 +138,7 @@ check_tool_layer() {
     # Test the current portable launcher and its explicit composition.
     # Capture argv without starting a real Pi.
     PI_CODING_AGENT_DIR="$RESOURCE_DIR" node "$TESTS/packaging/entry-package.mjs" "$ROOT_DIR" "$INSTALLED_AGENT_DIR" "$OUTPUT"
-    HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" PI_CODING_AGENT_DIR="$RESOURCE_DIR" PI_OFFLINE=1 PI_TELEMETRY=0 \
+    HOME="$scratch/home" PI_CODING_AGENT_DIR="$RESOURCE_DIR" PI_OFFLINE=1 PI_TELEMETRY=0 \
         timeout -k 5s 120s node "$TESTS/host/entry.mjs" \
         "$PI_EXECUTABLE" "$RESOURCE_DIR" "$OUTPUT"
     HOME="$scratch/home" PI_CODING_AGENT_DIR="$RESOURCE_DIR" PI_OFFLINE=1 PI_TELEMETRY=0 \

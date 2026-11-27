@@ -1,4 +1,5 @@
 import type { CommunicationReason } from "./communication-envelope.ts";
+import { discardNativePromise } from "./discard-async-result.ts";
 import { OrchestrationError } from "./ports.ts";
 
 /** SDK-free communication scheduler. Each Owner owns one instance shared by
@@ -79,21 +80,14 @@ const nativeClock: ObservationClock = {
 /** Internal trusted-port check, also used when a context reader is wrapped by
  * the Owner's admission reader. It must run inside the active readonly phase. */
 export const synchronousObservationPort = <T>(value: T): T => {
+  // A genuine Promise is async even if its `then` is missing or unreadable.
   if (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  ) {
-    // Reject now, never await. The intrinsic brand-checks native Promises
-    // (including another realm) without invoking an arbitrary thenable's then.
-    // Sink a mistaken async port's rejection rather than faulting the process.
-    try {
-      Promise.prototype.then.call(value, undefined, () => undefined).catch(() => undefined);
-    } catch {
-      /* A non-native thenable is still an interface error. */
-    }
+    discardNativePromise(value) ||
+    (value !== null &&
+      (typeof value === "object" || typeof value === "function") &&
+      typeof (value as { then?: unknown }).then === "function")
+  )
     throw new OrchestrationError("ASYNC_OBSERVATION_PORT");
-  }
   return value;
 };
 /** Native timer range. Core lifecycle waits retain fractional durations and

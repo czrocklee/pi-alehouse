@@ -14,6 +14,7 @@ import {
   type PreparedDispatch,
   type SourceState,
 } from "../core/dispatch.ts";
+import { discardNativePromise } from "../core/discard-async-result.ts";
 import { OrchestrationError } from "../core/ports.ts";
 import { profileLabel } from "../tools/tool-names.ts";
 import { FileLeaseLock } from "./owner-lease.ts";
@@ -89,13 +90,10 @@ function canonicalPath(path: string): string {
 function permissionQuery(getService: () => unknown): PermissionQuery {
   try {
     const service = getService();
-    if (
-      !service ||
-      typeof service !== "object" ||
-      Array.isArray(service) ||
-      "then" in service ||
-      typeof (service as PermissionQuery).checkPermission !== "function"
-    )
+    if (!service || typeof service !== "object" || Array.isArray(service))
+      throw new Error("MISSING_QUERY");
+    if (discardNativePromise(service) || "then" in service) throw new Error("MISSING_QUERY");
+    if (typeof (service as PermissionQuery).checkPermission !== "function")
       throw new Error("MISSING_QUERY");
     return service as PermissionQuery;
   } catch {
@@ -112,8 +110,9 @@ function permissionState(
 ): PermissionState {
   try {
     const result = service.checkPermission(surface, path, profile);
-    if (!result || typeof result !== "object" || Array.isArray(result) || "then" in result)
+    if (!result || typeof result !== "object" || Array.isArray(result))
       throw new Error("INVALID_QUERY_RESULT");
+    if (discardNativePromise(result) || "then" in result) throw new Error("INVALID_QUERY_RESULT");
     const state: unknown = (result as { state?: unknown }).state;
     if (state !== "allow" && state !== "ask" && state !== "deny" && state !== "unknown")
       throw new Error("INVALID_QUERY_STATE");

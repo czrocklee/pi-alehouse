@@ -3,14 +3,18 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { stripVTControlCharacters as plain } from "node:util";
 import { createJiti } from "jiti";
-import { TuiAltScreen } from "@earendil-works/pi-tui";
+import { createEventBus, initTheme } from "@earendil-works/pi-coding-agent";
+import { Container, TuiAltScreen } from "@earendil-works/pi-tui";
 import { PINNED_POPOVER_YIELD_EVENT } from "../../src/shared/overlay-protocol.mjs";
+import { borderLabelsEnabled, setBorderLabelsEnabled } from "../../src/shared/popover-chrome.mjs";
 import { joinPopoverStack } from "../../src/shared/popover-stack.mjs";
+import { observeSdkPrompts } from "../../src/shared/ui-prompt-observer.mjs";
 
 // Source owners and real SDK layout/input; no generated output or provider/session IO.
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { PanelCoordinator } = await jiti.import("../../src/orchestration/ui/panel-coordinator.ts");
 const { createFooterPanels } = await jiti.import("../../src/extensions/lib/footer-panels.ts");
+const { default: statusFooter } = await jiti.import("../../src/extensions/status-footer.ts");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const theme = {
   fg: (_tone, text) => text,
@@ -43,7 +47,7 @@ const snapshot = {
   note: "Controlled context estimate",
 };
 
-function fixture(t, rows = 60) {
+function fixture(t, rows = 60, { startupPrompt = false } = {}) {
   const terminal = { columns: 100, rows, write() {}, hideCursor() {} };
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
   tui.requestRender = tui.requestImmediateRender = () => {};
@@ -65,12 +69,15 @@ function fixture(t, rows = 60) {
   let yieldCount = 0;
   events.on(PINNED_POPOVER_YIELD_EVENT, () => yieldCount++);
   const widgets = new Map();
+  const notices = [];
   const ctx = {
     mode: "tui",
     hasUI: true,
     ui: {
       theme,
-      notify() {},
+      notify(message) {
+        notices.push(message);
+      },
       onTerminalInput: (listener) => tui.addInputListener(listener),
       custom() {
         assert.fail("fullscreen Routing must not acquire the SDK prompt queue");
@@ -99,6 +106,8 @@ function fixture(t, rows = 60) {
       assert.fail(String(error));
     },
   });
+  const sdkPrompts = observeSdkPrompts(pi);
+  if (startupPrompt) prompts.emit("ui_prompt_start");
   coordinator.attachHost(ctx, pi.events);
   const footer = createFooterPanels({
     pi,
@@ -106,6 +115,7 @@ function fixture(t, rows = 60) {
     tui,
     theme,
     currentFooter: () => true,
+    sdkPrompts,
     contextSnapshot: () => snapshot,
     compaction: () => undefined,
     spend: () => [
@@ -130,6 +140,7 @@ function fixture(t, rows = 60) {
   tui.beforeTerminalStart();
   t.after(async () => {
     coordinator.dispose();
+    sdkPrompts.dispose();
     footer.dispose(() => {});
     await Promise.all(pending);
     tui.stopped = true;
@@ -143,8 +154,10 @@ function fixture(t, rows = 60) {
     events,
     prompts,
     coordinator,
+    sdkPrompts,
     footer,
     widgets,
+    notices,
     pending,
     routing,
     context,
@@ -263,12 +276,57 @@ for (const first of ["Context", "Routing"]) {
   });
 }
 
+for (const [labels, minRows] of [
+  [false, 10],
+  [true, 6],
+]) {
+  test(`Context reports and opens at ${minRows} free rows with border labels ${labels ? "on" : "off"}`, async (t) => {
+    const previousLabels = borderLabelsEnabled();
+    setBorderLabelsEnabled(labels);
+    t.after(() => setBorderLabelsEnabled(previousLabels));
+    // The footer uses one row, leaving the stack one row short of its minimum.
+    const h = fixture(t, minRows);
+    const origin = h.tui.getFocusedComponent();
+    const context = h.context();
+    assert.doesNotMatch(h.paint(), /Context/);
+    assert.equal(h.tui.getFocusedComponent(), origin);
+    assert.equal(h.notices.length, 1);
+    assert.match(h.notices[0], new RegExp(`needs at least ${minRows} free rows`));
+
+    h.terminal.rows++;
+    const screen = h.paint();
+    await Promise.resolve(); // The reveal callback runs outside the layout pass.
+    assert.match(screen, /Context/);
+    assert.match(screen, /Source +Kind/);
+    assert.equal(context.bounds?.height, minRows);
+    assert.equal(h.tui.getFocusedComponent(), context.component);
+    assert.equal(h.notices.length, 1, "the pin reveals without another notice");
+  });
+}
+
 test("SDK prompt notifications close raw Routing and hold Context/Usage until final end", async (t) => {
-  const h = fixture(t);
+  const h = fixture(t, 60, { startupPrompt: true });
+  h.routing();
+  h.context();
+  assert.equal(
+    h.tui.overlayStack.length,
+    0,
+    "a span already open at attachment still holds the UI",
+  );
+  h.prompts.emit("ui_prompt_end"); // A start and end that straddle view attachment.
+  h.prompts.emit("ui_prompt_end"); // A different prompt whose start is late.
   const context = h.context();
   h.footer.toggleBreakdown();
+  const usage = h.tui.overlayStack.at(-1);
   const routing = h.routing();
   h.paint();
+  h.prompts.emit("ui_prompt_start"); // Delivered after its own end.
+  assert.deepEqual(
+    h.tui.overlayStack,
+    [context, usage, routing],
+    "late start does not yield any panel",
+  );
+
   h.prompts.emit("ui_prompt_start");
   assert(
     !h.tui.overlayStack.includes(routing),
@@ -280,11 +338,140 @@ test("SDK prompt notifications close raw Routing and hold Context/Usage until fi
   h.prompts.emit("ui_prompt_end");
   await tick();
   assert.equal(h.tui.overlayStack.length, 0, "nested prompt still owns UI");
+  const token = {};
+  h.events.emit(PINNED_POPOVER_YIELD_EVENT, { token, active: true });
   h.prompts.emit("ui_prompt_end");
+  assert.equal(h.tui.overlayStack.length, 0, "SDK end cannot release an independent hold");
+  h.events.emit(PINNED_POPOVER_YIELD_EVENT, { token, active: false });
   const screen = h.paint();
   assert(screen.includes("Context") && screen.includes("usage by model"));
   assert(h.tui.overlayStack.some((entry) => entry.component === context.component));
+  assert.notEqual(
+    h.tui.getFocusedComponent(),
+    context.component,
+    "pins return without taking focus",
+  );
   assert(!screen.includes("Delegation"), "Routing never automatically reopens");
+});
+
+test("the footer observes Pi prompts before mount and restores Context after overlapping confirms", async (t) => {
+  const { tui } = fixture(t);
+  const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+  const { createExtensionRuntime, loadExtensionFromFactory } = await import(
+    new URL("core/extensions/loader.js", sdk).href
+  );
+  const { ExtensionRunner } = await import(new URL("core/extensions/runner.js", sdk).href);
+  const { InteractiveMode } = await import(
+    new URL("modes/interactive/interactive-mode.js", sdk).href
+  );
+  initTheme("dark", false);
+  const editor = tui.getFocusedComponent();
+  const editorContainer = new Container();
+  editorContainer.addChild(editor);
+  tui.setLayoutRoot(editorContainer);
+  // Use Pi's native dialog stack and focus handoff without starting a host session.
+  const native = InteractiveMode.prototype;
+  const host = {
+    ui: tui,
+    editor,
+    editorContainer,
+    extensionDialogs: [],
+    programStatus: { setBlocked() {} },
+    disposeActiveSelector() {},
+    showExtensionSelector: native.showExtensionSelector,
+    pushExtensionDialog: native.pushExtensionDialog,
+    removeExtensionDialog: native.removeExtensionDialog,
+    showTopExtensionDialog: native.showTopExtensionDialog,
+  };
+  const runtime = createExtensionRuntime();
+  const bus = createEventBus();
+  const cwd = "/synthetic/project";
+  const cleanup = new AbortController();
+  const firstAbort = new AbortController();
+  let startup, first, second;
+  const earlier = await loadExtensionFromFactory(
+    (pi) => {
+      pi.on("session_start", (_event, ctx) => {
+        startup = ctx.ui.confirm("Earlier extension", "Wait", { signal: cleanup.signal });
+      });
+    },
+    cwd,
+    bus,
+    runtime,
+  );
+  const extension = await loadExtensionFromFactory(statusFooter, cwd, bus, runtime);
+  const manager = { getBranch: () => [], getEntries: () => [] };
+  const runner = new ExtensionRunner([earlier, extension], runtime, cwd, manager, {});
+  const errors = [];
+  runner.onError((error) => errors.push(error));
+  let footer, remount;
+  runner.setUIContext(
+    {
+      confirm: (...args) => native.showExtensionConfirm.call(host, ...args),
+      notify() {},
+      setFooter(factory) {
+        remount = () => {
+          footer?.dispose();
+          footer = factory(tui, theme, { onBranchChange: () => () => {} });
+        };
+        remount();
+      },
+    },
+    "tui",
+  );
+  try {
+    await runner.emit({ type: "session_start", reason: "startup" });
+    const context = () => runner.getCommand("context").handler("", runner.createCommandContext());
+    await context();
+    assert.equal(tui.hasOverlay(), false, "open is blocked by the prompt that predates mount");
+    remount();
+    await context();
+    assert.equal(tui.hasOverlay(), false, "replacing a component does not reset the hold");
+    assert.equal(host.extensionDialogs.length, 1, "the startup dialog is still pending");
+    tui.handleTerminalInput("\r");
+    assert.equal(await startup, true);
+    await tick();
+    await context();
+    assert.equal(tui.hasOverlay(), true, "the startup prompt's end releases the hold");
+    const pin = tui.overlayStack.at(-1).component;
+    assert.equal(tui.getFocusedComponent(), pin, "explicit Context starts with keyboard focus");
+
+    const ui = runner.getUIContext();
+    first = ui.confirm("First prompt", "Wait", { signal: firstAbort.signal });
+    await tick(); // Deliver the first start before changing the native dialog stack again.
+    assert.equal(tui.hasOverlay(), false, "the prompt span hides the pinned panel");
+    second = ui.confirm("Second prompt", "Wait", { signal: cleanup.signal });
+    assert.equal(host.extensionDialogs.length, 2, "both native dialogs are open at once");
+    const remaining = host.extensionDialogs[1].component;
+    assert.equal(tui.getFocusedComponent(), remaining, "the top dialog takes the keyboard");
+
+    // Cancel the covered dialog first; Pi coalesces both calls into one outer span.
+    firstAbort.abort();
+    assert.equal(await first, false);
+    await tick();
+    assert.equal(host.extensionDialogs.length, 1, "the second dialog is still pending");
+    assert.equal(tui.hasOverlay(), false, "partial settlement does not restore Context");
+    assert.equal(tui.getFocusedComponent(), remaining, "the remaining dialog keeps focus");
+
+    tui.handleTerminalInput("\r");
+    assert.equal(await second, true);
+    await tick();
+    assert.equal(host.extensionDialogs.length, 0);
+    assert.equal(tui.hasOverlay(), true, "the final settlement automatically restores Context");
+    assert.equal(tui.overlayStack.at(-1).component, pin, "the same pinned view is restored");
+    assert.equal(
+      tui.getFocusedComponent(),
+      editor,
+      "the restored pin leaves focus with the editor",
+    );
+    assert.deepEqual(errors, []);
+  } finally {
+    firstAbort.abort();
+    cleanup.abort();
+    await Promise.allSettled([startup, first, second]);
+    await runner.emit({ type: "session_shutdown", reason: "quit" });
+    footer?.dispose();
+  }
 });
 
 test("permission broadcast closes raw Routing synchronously; disposal releases stack and listeners", async (t) => {
@@ -301,8 +488,11 @@ test("permission broadcast closes raw Routing synchronously; disposal releases s
   h.events.emit("permissions:decision", { requestId: "controlled-ask" });
   h.routing();
   h.paint();
+  h.prompts.emit("ui_prompt_start");
+  const snapshottedEnds = h.prompts.listeners("ui_prompt_end");
   h.coordinator.dispose();
   h.footer.dispose(() => {});
+  h.sdkPrompts.dispose();
   await Promise.all(h.pending);
   await tick();
   assert.equal(h.tui.overlayStack.length, 0);
@@ -313,7 +503,8 @@ test("permission broadcast closes raw Routing synchronously; disposal releases s
   assert.equal(probe.bottom, 1, "no leaked stack heights");
   assert.equal(probe.width, 1, "no leaked width preference");
   probe.leave();
-  h.prompts.emit("ui_prompt_end");
+  // Pi may still dispatch the registrations it snapshotted before unbind.
+  for (const end of snapshottedEnds) end();
   h.events.emit("permissions:decision", { requestId: "controlled-ask" });
   assert.equal(h.tui.overlayStack.length, 0, "retired callbacks cannot reopen panels");
 });

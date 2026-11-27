@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { nativeWebLoader, type WebFactory } from "./child-web.ts";
+import { nativeWebLoader, requireWebFactory, type WebFactory } from "./web-entry.ts";
 import type { HostModules } from "./host-module-bridge.ts";
 import { researcherHostModules } from "./host-modules.ts";
 
@@ -12,9 +11,6 @@ export async function loadParentWeb(
   modules: HostModules = researcherHostModules,
 ): Promise<{ default: WebFactory }> {
   const loaded = await nativeWebLoader(modules)(pathToFileURL(entry).href);
-  assert(
-    loaded && typeof (loaded as { default?: unknown }).default === "function",
-    "pi-web-access has no extension factory",
-  );
+  requireWebFactory(loaded);
   return loaded as { default: WebFactory };
 }

@@ -24,7 +24,7 @@ const KEY = {
   pageDown: "\x1b[6~",
 };
 
-function fixture(t, { labels = true, rows = 72 } = {}) {
+function fixture(t, { labels = true, rows = 72, startupPrompt = false } = {}) {
   const previousLabels = borderLabelsEnabled();
   setBorderLabelsEnabled(labels);
   const terminal = { columns: 140, rows, write() {}, hideCursor() {} };
@@ -67,6 +67,7 @@ function fixture(t, { labels = true, rows = 72 } = {}) {
       command = spec;
     },
   });
+  if (startupPrompt) session.emit("ui_prompt_start");
   session.emit("session_start", {}, ctx);
   t.after(() => {
     session.emit("session_shutdown", {});
@@ -91,6 +92,8 @@ function fixture(t, { labels = true, rows = 72 } = {}) {
   };
   return {
     terminal,
+    session,
+    events,
     async open() {
       await command.handler("", ctx);
       assert.deepEqual(notices, [], "opening Stats emits no errors");
@@ -125,6 +128,72 @@ function fixture(t, { labels = true, rows = 72 } = {}) {
     },
   };
 }
+
+test("Stats inherits a startup prompt, ignores a late start, and yields to the next live span", async (t) => {
+  const f = fixture(t, { startupPrompt: true });
+  await f.open();
+  assert.equal(f.visible(), false, "an already-active prompt blocks opening at attachment");
+  f.session.emit("ui_prompt_end");
+  f.session.emit("ui_prompt_end"); // A different prompt whose start is late.
+  await f.open();
+  assert.equal(f.visible(), true, "an already-ended prompt does not block Stats");
+  f.session.emit("ui_prompt_start");
+  assert.equal(f.visible(), true, "late start does not close Stats");
+
+  f.session.emit("ui_prompt_start");
+  f.session.emit("ui_prompt_start");
+  assert.equal(f.visible(), false, "a live SDK prompt closes Stats");
+  f.session.emit("ui_prompt_end");
+  await f.open();
+  assert.equal(f.visible(), false, "another observed span still holds Stats closed");
+  f.session.emit("ui_prompt_end");
+  assert.equal(f.visible(), false, "Stats does not reopen automatically");
+  await f.open();
+  assert.equal(f.visible(), true);
+});
+
+test("Stats keeps request-ID settlement separate from SDK prompt holds after replacement", async (t) => {
+  const old = fixture(t, { startupPrompt: true });
+  const [staleStart] = old.session.listeners("ui_prompt_start");
+  const [staleEnd] = old.session.listeners("ui_prompt_end");
+  old.session.emit("session_shutdown");
+  assert.equal(old.session.listenerCount("ui_prompt_start"), 0);
+  assert.equal(old.session.listenerCount("ui_prompt_end"), 0);
+  const f = fixture(t); // Pi creates a fresh factory and event source on replacement.
+  await f.open();
+  staleStart(); // Simulate delivery through a retired Pi dispatch snapshot.
+  assert.equal(f.visible(), true, "old prompt state cannot close the replacement's Stats");
+
+  f.events.emit("permissions:decision", { requestId: "without-ui" });
+  assert.equal(f.visible(), true, "a decision without a dialog does not hold or close Stats");
+  f.events.emit("permissions:ui_prompt", {
+    requestId: "served-child",
+    forwarding: { requesterSessionId: "worker" },
+  });
+  assert.equal(
+    f.visible(),
+    false,
+    "the parent's forwarded-human-ask broadcast closes Stats immediately",
+  );
+  await f.open();
+  assert.equal(
+    f.visible(),
+    false,
+    "a pending permission request holds Stats before SDK prompt delivery",
+  );
+  f.session.emit("ui_prompt_start");
+  f.events.emit("managed-permissions:ui_prompt_end:v1", { requestId: "served-child" });
+  staleEnd();
+  await f.open();
+  assert.equal(
+    f.visible(),
+    false,
+    "neither permission settlement nor an old end releases the new SDK hold",
+  );
+  f.session.emit("ui_prompt_end");
+  await f.open();
+  assert.equal(f.visible(), true, "both independent holds are now settled");
+});
 
 function assertCentered(box, terminal) {
   assert.equal(box.row, Math.floor((terminal.rows - box.height) / 2));

@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -128,60 +136,113 @@ const collectorCases = [
     ],
   ],
 ];
+const portableScript = "checks/check-pi-agents.sh";
+const repository = dirname(fileURLToPath(new URL("../../package.json", import.meta.url)));
 const scriptCases = [
   ...collectorScripts.flatMap((script) =>
     collectorCases.map(([options, entries]) => [script, options, entries]),
   ),
   ...liveTrialScripts.map((script) => [script, [], ["host/model-trial.mjs"]]),
   ["checks/check-pi-sdk-history.sh", [], ["host/sdk-history.mjs"]],
+  [portableScript, ["--built"], []],
   ...collectorScripts.map((script) => [script, ["--all"], [], true]),
 ];
 for (const [script, options, entries, packageGateFails = false] of scriptCases)
-  test(`${script} ${options.join(" ")} ${packageGateFails ? "stops on a failed package gate before SDK/PTY probes" : "strips hints and enforces shadow before Node/PTY entrypoints"}`, (t) => {
+  test(`${script} ${options.join(" ")} ${packageGateFails ? "stops on a failed package gate before SDK/PTY probes" : "strips inherited fixture hints before entrypoints"}`, (t) => {
     const collector = collectorScripts.includes(script);
+    const live = liveTrialScripts.includes(script);
+    const portable = script === portableScript;
+    const all = collector && options.includes("--all");
+    const homePattern = portable
+      ? '"$TMPDIR"/pi-policy-fixture-*/home'
+      : collector
+        ? '"$TMPDIR"/alehouse-fixture-*/home'
+        : '"$ALEHOUSE_TEST_FIXTURE_ROOT/output/home"';
     const root = mkdtempSync(join(tmpdir(), "pi-alehouse-env-")),
       bin = join(root, "bin"),
-      log = join(root, "calls.txt");
+      scratch = join(root, "tmp"),
+      log = join(root, "calls.txt"),
+      routing = join(root, "routing.txt");
     t.after(() => rmSync(root, { recursive: true, force: true }));
     mkdirSync(bin);
-    for (const name of ["pi", "nix"])
-      writeFileSync(join(bin, name), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o700 });
-    writeFileSync(
-      join(bin, "npm"),
-      `#!/usr/bin/env bash
-set -euo pipefail
-printf 'npm %s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
-if [[ "$1" == run && "$2" == check:package ]]; then exit "\${ALEHOUSE_TEST_PACKAGE_EXIT:-0}"; fi
-`,
-      { mode: 0o700 },
-    );
-    for (const name of ["node", "python3"])
+    mkdirSync(scratch);
+    const fakePi = join(bin, "pi");
+    writeFileSync(fakePi, "#!/usr/bin/env bash\nexit 99\n", { mode: 0o700 });
+    for (const name of ["npm", "node", "python3"])
       writeFileSync(
         join(bin, name),
         `#!/usr/bin/env bash
 set -euo pipefail
 expected_jev=shadow
+${collector ? '[[ "$1" != */test/host/jev-approval.mjs ]] || expected_jev=enforce-subagents' : ""}
+[[ "$PI_JEV_APPROVAL_MODE" == "$expected_jev" ]] || { echo 'Wrong Jev isolation mode' >&2; exit 75; }
+for key in PI_JEV_API_KEY_FILE PI_ALEHOUSE_PERMISSION_ROOT PI_ALEHOUSE_POLICY_ROOT ${subagentEnvHintKeys.join(" ")}; do
+  if [[ -v "$key" ]]; then printf 'Inherited hint or override: %s\\n' "$key" >&2; exit 74; fi
+done
+${
+  live
+    ? ""
+    : `[[ "$HOME" == ${homePattern} && "$XDG_CONFIG_HOME" == "$HOME/.config" && "$PI_OFFLINE" == 1 ]] || { echo 'Wrong offline HOME, XDG or mode' >&2; exit 77; }
+[[ "$PI_CODING_AGENT_DIR" == "$ALEHOUSE_TEST_FIXTURE_ROOT/"* && "$PI_CODING_AGENT_DIR" != "$ALEHOUSE_TEST_FIXTURE_ROOT/missing-installed-agent" && "$PI_CODING_AGENT_SESSION_DIR" == "$ALEHOUSE_TEST_FIXTURE_ROOT/"* ]] || { echo 'Wrong offline agent or session path' >&2; exit 78; }`
+}
 ${
   collector
-    ? `[[ "$1" != */test/host/jev-approval.mjs ]] || expected_jev=enforce-subagents
-`
-    : ""
-}[[ "$PI_JEV_APPROVAL_MODE" == "$expected_jev" ]] || { echo 'Wrong Jev isolation mode' >&2; exit 75; }
-${
-  collector
-    ? `[[ ! -v PI_JEV_API_KEY_FILE ]] || { echo 'Inherited Jev credential path' >&2; exit 76; }
-if [[ "$1" == */test/packaging/entry-package.mjs ]]; then
+    ? `if [[ "$1" == */test/packaging/entry-package.mjs ]]; then
   [[ "$PI_CODING_AGENT_DIR" == */${options.includes("--all") ? "agent-full" : "agent"} ]] || { echo 'Wrong packaging resource lane' >&2; exit 78; }
 fi
 if [[ "$expected_jev" == enforce-subagents ]]; then
-  [[ "$HOME" == */alehouse-fixture-*/home && "$PI_CODING_AGENT_DIR" == */alehouse-fixture-*/agent && "$PI_OFFLINE" == 1 ]] || exit 77
+  [[ "$PI_CODING_AGENT_DIR" == "$TMPDIR"/alehouse-fixture-*/agent ]] || exit 77
 fi`
     : ""
 }
-for key in ${subagentEnvHintKeys.join(" ")}; do
-  if [[ -v "$key" ]]; then printf 'Inherited hint: %s\\n' "$key" >&2; exit 73; fi
-done
-printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
+${
+  portable
+    ? `fixture="\${HOME%/home}"
+[[ "$PI_CODING_AGENT_DIR" == "$fixture/agent" ]] || exit 78
+case "$1" in
+  "$ALEHOUSE_TEST_REPO/scripts/checks/check-render-fixture.mjs"|"$ALEHOUSE_TEST_REPO/test/support/managed-authority.mjs")
+    [[ "$2" == "$ALEHOUSE_TEST_REPO" && "$3" == "$fixture/agent" && "$4" == "$fixture/evidence" ]] || { echo 'Wrong portable fixture route' >&2; exit 80; }
+    if [[ "$1" == */check-render-fixture.mjs ]]; then
+      [[ "$#" -eq 5 && "$5" == jev ]] || { echo 'Wrong portable renderer lane' >&2; exit 81; }
+      printf '%s\\n' 'render jev' >> "$ALEHOUSE_TEST_ROUTING_LOG"
+    else
+      [[ "$#" -eq 4 ]] || exit 80
+      printf '%s\\n' 'prepare jev' >> "$ALEHOUSE_TEST_ROUTING_LOG"
+    fi
+    ;;
+  "$ALEHOUSE_TEST_REPO/scripts/checks/check-pi-policy.mjs")
+    [[ "$#" -eq 4 && "$2" == "$ALEHOUSE_TEST_REPO" && "$3" == "$ALEHOUSE_TEST_CANONICAL_PI" && "$4" == "$PI_CODING_AGENT_DIR" && "$PI_MANAGED_PERMISSIONS_ROOT" == "$ALEHOUSE_TEST_REPO/generated/authority/vendor" ]] || { echo 'Wrong managed portable policy inputs' >&2; exit 79; }
+    printf '%s\\n' 'check policy' >> "$ALEHOUSE_TEST_ROUTING_LOG"
+    ;;
+esac`
+    : ""
+}
+${
+  all
+    ? `operation=
+case "$1" in
+  "$ALEHOUSE_TEST_REPO/scripts/checks/check-render-fixture.mjs")
+    [[ "$#" -eq 5 ]] || exit 80
+    operation=render; lane="$5"
+    ;;
+  "$ALEHOUSE_TEST_REPO/test/support/managed-authority.mjs")
+    [[ "$#" -eq 4 ]] || exit 80
+    operation=prepare; lane="\${4##*/}"
+    ;;
+esac
+if [[ -n "$operation" ]]; then
+  [[ "$lane" == full || "$lane" == readonly ]] || exit 81
+  [[ "$2" == "$ALEHOUSE_TEST_REPO" && "$3" == "\${HOME%/home}/agent-$lane" && "$4" == "$ALEHOUSE_TEST_FIXTURE_ROOT/output/$lane" ]] || { echo 'Wrong matched fixture route' >&2; exit 82; }
+  printf '%s %s\\n' "$operation" "$lane" >> "$ALEHOUSE_TEST_ROUTING_LOG"
+fi`
+    : ""
+}
+if [[ "\${0##*/}" == npm ]]; then
+  printf 'npm %s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
+  if [[ "$1" == run && "$2" == check:package ]]; then exit "\${ALEHOUSE_TEST_PACKAGE_EXIT:-0}"; fi
+else
+  printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
+fi
 `,
         { mode: 0o700 },
       );
@@ -190,11 +251,11 @@ printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
       [
         fileURLToPath(new URL(script, scriptsRoot)),
         ...options,
-        "--output",
-        join(root, "output"),
-        ...(liveTrialScripts.includes(script) ? ["--model", "fixture/controlled"] : []),
+        ...(portable ? [] : ["--output", join(root, "output")]),
+        ...(live ? ["--model", "fixture/controlled"] : []),
       ],
       {
+        cwd: root,
         encoding: "utf8",
         timeout: 10000,
         env: {
@@ -203,11 +264,23 @@ printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
             subagentEnvHintKeys.map((key) => [key, "synthetic-inherited-hint"]),
           ),
           PATH: `${bin}:${process.env.PATH}`,
+          TMPDIR: scratch,
           HOME: root,
+          XDG_CONFIG_HOME: "/synthetic/inherited-xdg",
           PI_CODING_AGENT_DIR: join(root, "missing-installed-agent"),
+          PI_CODING_AGENT_SESSION_DIR: "/synthetic/inherited-sessions",
+          PI_OFFLINE: "0",
+          PI_TEST_EXECUTABLE: fakePi,
+          ...(portable ? { ALEHOUSE_TEST_CANONICAL_PI: realpathSync(fakePi) } : {}),
           PI_JEV_APPROVAL_MODE: "enforce-subagents",
-          ...(collector ? { PI_JEV_API_KEY_FILE: "/synthetic/do-not-read-real-key" } : {}),
+          PI_JEV_API_KEY_FILE: "/synthetic/do-not-read-real-key",
+          PI_ALEHOUSE_PERMISSION_ROOT: "/synthetic/inherited-authority",
+          PI_ALEHOUSE_POLICY_ROOT: "/synthetic/inherited-policy",
+          ...(portable ? { PI_MANAGED_PERMISSIONS_ROOT: "/synthetic/inherited-managed" } : {}),
+          ALEHOUSE_TEST_REPO: repository,
+          ALEHOUSE_TEST_FIXTURE_ROOT: root,
           ALEHOUSE_TEST_ENV_PROBE_LOG: log,
+          ALEHOUSE_TEST_ROUTING_LOG: routing,
           ALEHOUSE_TEST_PACKAGE_EXIT: packageGateFails ? "73" : "0",
           ALEHOUSE_TEST_FLOCK: flock,
         },
@@ -219,11 +292,33 @@ printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
       `${output.error ?? ""}\n${output.stderr}`,
     );
     const calls = readFileSync(log, "utf8").trimEnd().split("\n");
+    const prepared = calls.findIndex((call) =>
+      call.includes("/test/support/managed-authority.mjs "),
+    );
+    if (portable) {
+      assert.deepEqual(
+        readFileSync(routing, "utf8").trimEnd().split("\n"),
+        ["render jev", "prepare jev", "check policy"],
+        "the portable policy check must follow rendering and authority preparation",
+      );
+      assert(
+        !calls.some((call) => call.includes("/scripts/build/index.mjs")),
+        "--built must not build again",
+      );
+      return;
+    }
     if (collector) assert.match(calls[0], /^npm run check:package --prefix /);
     if (packageGateFails) {
       assert.equal(calls.length, 1, "a failed package gate must prevent host probes");
       return;
     }
+    if (all)
+      assert.deepEqual(readFileSync(routing, "utf8").trimEnd().split("\n"), [
+        "render full",
+        "render readonly",
+        "prepare full",
+        "prepare readonly",
+      ]);
     if (collector) {
       const policyHelper = fileURLToPath(new URL("../support/release-policy.mjs", import.meta.url));
       const reporting = calls.filter((call) => call.startsWith(`${policyHelper} `));
@@ -260,9 +355,6 @@ printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
         `only explicitly opt-in live model trials may receive the original agent dir: ${call}`,
       );
     }
-    const prepared = calls.findIndex((call) =>
-      call.includes("/test/support/managed-authority.mjs "),
-    );
     assert(prepared >= 0, "missing matched runtime managed authority preparation");
     for (const entry of entries)
       assert(
@@ -358,6 +450,288 @@ printf '%s\\n' "$*" >> "$ALEHOUSE_TEST_ENV_PROBE_LOG"
       "must not load the installed npm authority",
     );
   });
+
+test("npm exposes the isolated host collector, not raw host fixtures", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url)));
+  assert.equal(scripts["test:integration"], "bash scripts/collect-alehouse-evidence.sh --all");
+  for (const alias of ["test:host", "test:host:run-lifecycle"])
+    assert(!Object.hasOwn(scripts, alias), `${alias} must not be exposed`);
+});
+
+test("Nix deployment help names the full generation prerequisites without invoking Node or Pi", () => {
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      'export PATH=""; exec "$BASH" "$1" --help',
+      "nix-help",
+      fileURLToPath(new URL("checks/check-nix-deployment.sh", scriptsRoot)),
+    ],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  for (const requirement of ["enable", "ordinaryPi.enable", "permissions", "presets"])
+    assert(result.stdout.includes(`programs.alehouse.${requirement}`));
+});
+
+test("Nix deployment preflights declarative store resources before host loading", () => {
+  const script = readFileSync(new URL("checks/check-nix-deployment.sh", scriptsRoot), "utf8");
+  const start = script.indexOf("const generation =");
+  const end = script.indexOf("const launcher =");
+  assert(
+    start >= 0 && end > start,
+    "generation prerequisites must precede launcher and host checks",
+  );
+  const generationArg = "/nix/store/generation";
+  const agent = join(generationArg, "home-files/.pi/agent");
+  const selector = join(agent, "managed-permissions.json");
+  const presets = join(agent, "alehouse-presets.json");
+  const permissions = join(agent, "extensions/pi-permission-system/config.json");
+  const activate = join(generationArg, "activate");
+  const bootstrapRoot = `/nix/store/${"a".repeat(32)}-alehouse-permission-bootstrap`;
+  const bootstrap = join(bootstrapRoot, "bootstrap.ts");
+  const migration = join(bootstrapRoot, "migrate-settings.mjs");
+  const node = `/nix/store/${"b".repeat(32)}-nodejs/bin/node`;
+  const command = `run ${node} ${migration} "$settings" ${bootstrap}`;
+  const otherBootstrap = `/nix/store/${"c".repeat(32)}-other-extension/bootstrap.ts`;
+  const installedActivation = `settings="$HOME/.pi/agent/settings.json"\n${command}\nrun install ${otherBootstrap} "$HOME/other.ts"\n`;
+  const presetTarget = "/nix/store/presets.json";
+  const permissionTarget = "/nix/store/permissions.json";
+  const preflight = (override, activation = installedActivation) => {
+    const paths = new Map([
+      [generationArg, generationArg],
+      [selector, selector],
+      [presets, presetTarget],
+      [permissions, permissionTarget],
+      [activate, activate],
+      [migration, migration],
+      [bootstrap, bootstrap],
+    ]);
+    if (override) paths.set(...override);
+    return runInNewContext(
+      `${script.slice(start, end)}\n[ presets, permissions ].join("\\n");`,
+      {
+        assert,
+        generationArg,
+        dirname,
+        join,
+        realpathSync(path) {
+          assert(paths.has(path), `unexpected fixture lookup: ${path}`);
+          const target = paths.get(path);
+          if (target) return target;
+          throw Object.assign(new Error(`missing: ${path}`), { code: "ENOENT" });
+        },
+        statSync(path) {
+          assert(path.startsWith("/nix/store/"), `must not read ambient input: ${path}`);
+          return { isFile: () => true };
+        },
+        readFileSync(path) {
+          assert.equal(path, activate);
+          return activation;
+        },
+      },
+      { timeout: 1000 },
+    );
+  };
+  assert.throws(() => preflight([selector, undefined]), /ordinaryPi\.enable = true/);
+  assert.throws(
+    () => preflight(undefined, `run install ${bootstrap}`),
+    /one Alehouse settings migration/,
+  );
+  assert.throws(
+    () => preflight(undefined, `${command}\n${command}\n`),
+    /one Alehouse settings migration/,
+  );
+  assert.throws(
+    () => preflight(undefined, command.replace(bootstrap, otherBootstrap)),
+    /sibling bootstrap source/,
+  );
+  assert.throws(() => preflight([migration, undefined]), /expected a store file/);
+  assert.throws(
+    () => preflight([migration, join(dirname(otherBootstrap), "migrate-settings.mjs")]),
+    /must use the same migration script/,
+  );
+  assert.throws(() => preflight([presets, undefined]), /declarative programs\.alehouse\.presets/);
+  assert.throws(
+    () => preflight([permissions, undefined]),
+    /declarative programs\.alehouse\.permissions/,
+  );
+  assert.throws(
+    () => preflight([permissions, "/synthetic/home/config.json"]),
+    /declarative programs\.alehouse\.permissions/,
+  );
+  assert.equal(preflight(), `${presetTarget}\n${permissionTarget}`);
+});
+
+test("Nix deployment bootstrap transitions use a deterministic policy instead of the installed one", (t) => {
+  const script = readFileSync(
+    new URL("checks/check-pi-permission-bootstrap.mjs", scriptsRoot),
+    "utf8",
+  );
+  const start = script.indexOf("function fixture(name)");
+  const end = script.indexOf("function setManagedShims");
+  assert(start >= 0 && end > start, "expected the bootstrap transition fixture");
+  const scratch = mkdtempSync(join(tmpdir(), "alehouse-bootstrap-policy-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const config = "extensions/pi-permission-system/config.json";
+  const agent = runInNewContext(`${script.slice(start, end)}\nfixture("transition");`, {
+    scratch,
+    join,
+    installed: "/synthetic/permission-package",
+    packagePath: (path) => join(path, "npm/node_modules/@gotgenes/pi-permission-system"),
+    fs: { mkdirSync, writeFileSync, symlinkSync() {} },
+  });
+  const { permission } = JSON.parse(readFileSync(join(agent, config), "utf8"));
+  assert.deepEqual(permission, {
+    "*": "deny",
+    path_read: { "*": "deny", "ordinary.txt": "allow" },
+    path_write: "deny",
+    read: "allow",
+    bash: { "*": "deny", "sudo *": "deny" },
+  });
+});
+
+test("Nix deployment RPC loads the HM shims and requires a clean get_state for the isolated model", (t) => {
+  const script = readFileSync(new URL("checks/check-nix-deployment.sh", scriptsRoot), "utf8");
+  const hmModule = readFileSync(new URL("../../nix/hm-module.nix", import.meta.url), "utf8");
+  const shims = /\bautoloadExtensions\s*=\s*\[([^\]]*)\];/.exec(hmModule);
+  assert(shims, "expected the Home Manager extension inventory");
+  const names = shims[1]
+    .trim()
+    .split(/\s+/)
+    .map((literal) => JSON.parse(literal));
+  assert(names.length > 0);
+  const start = script.indexOf("const policyExtensions =");
+  const shimEnd = script.indexOf("// Use the product's parser");
+  const probeStart = script.indexOf("\n{\n  // Load the installed entries");
+  const end = script.indexOf(
+    '\nconst scratch = mkdtempSync(join(tmpdir(), "pi-deployment-check-"));',
+  );
+  assert(start >= 0 && shimEnd > start && probeStart > shimEnd && end > probeStart);
+  const root = mkdtempSync(join(tmpdir(), "alehouse-fake-rpc-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const piExecutable = "/synthetic/host-pi";
+  const resources = "/nix/store/generation/home-files/.pi/agent";
+  const generated = "/nix/store/alehouse/lib/node_modules/pi-alehouse/generated";
+  const installedShims = new Map(
+    names.map((name) => [
+      join(resources, "extensions", `${name}.ts`),
+      `export { default } from "${join(generated, "extensions", `${name}.ts`)}";\n`,
+    ]),
+  );
+  const runProbe = (result) =>
+    runInNewContext(
+      script.slice(start, shimEnd) + script.slice(probeStart, end),
+      {
+        assert,
+        join,
+        mkdtempSync,
+        mkdirSync,
+        writeFileSync,
+        rmSync,
+        piExecutable,
+        resources,
+        generated,
+        ordinaryPi: "programs.alehouse.ordinaryPi.enable = true",
+        requireStoreFile(path) {
+          assert(installedShims.has(path), `not a Home Manager shim: ${path}`);
+          return path;
+        },
+        readFileSync: (path) => installedShims.get(path),
+        existsSync: (path) => installedShims.has(path),
+        tmpdir: () => root,
+        process: { env: { HOME: "/synthetic/home", OPENAI_API_KEY: "synthetic-inherited-auth" } },
+        spawnSync(executable, args, { cwd, env, input, timeout, killSignal }) {
+          assert.equal(executable, piExecutable);
+          assert.deepEqual(
+            [...args],
+            [
+              "--no-extensions",
+              ...[...installedShims.keys()].flatMap((path) => ["-e", path]),
+              "--mode",
+              "rpc",
+              "--no-session",
+              "--model",
+              "alehouse-fixture/controlled",
+            ],
+          );
+          assert.equal(timeout, 60_000);
+          assert.equal(killSignal, "SIGKILL");
+          assert.equal(env.HOME, cwd);
+          assert.equal(env.XDG_CONFIG_HOME, join(cwd, ".config"));
+          assert.equal(env.PI_CODING_AGENT_DIR, join(cwd, "agent"));
+          assert.equal(env.PI_OFFLINE, "1");
+          assert(!Object.hasOwn(env, "OPENAI_API_KEY"));
+          assert(!existsSync(join(env.PI_CODING_AGENT_DIR, "auth.json")));
+          assert.deepEqual(
+            JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, "models.json"), "utf8")),
+            {
+              providers: {
+                "alehouse-fixture": {
+                  api: "openai-completions",
+                  baseUrl: "http://127.0.0.1:0/v1",
+                  apiKey: "fixture-not-a-credential",
+                  models: [{ id: "controlled" }],
+                },
+              },
+            },
+          );
+          assert(input.endsWith("\n"));
+          assert.deepEqual(JSON.parse(input), { type: "get_state", id: "load-check" });
+          return { stderr: "", status: 0, signal: null, ...result };
+        },
+      },
+      { timeout: 1000 },
+    );
+  const response = {
+    id: "load-check",
+    type: "response",
+    command: "get_state",
+    success: true,
+    data: { model: { provider: "alehouse-fixture", id: "controlled" } },
+  };
+  const jsonl = (record) => `${JSON.stringify(record)}\n`;
+  const good = jsonl(response);
+  runProbe({
+    stdout: `{"type":"agent_end"}\n${JSON.stringify(response).replaceAll(":", ": ")}\r\n`,
+  });
+  assert.throws(
+    () => runProbe({ stdout: jsonl({ ...response, success: false, error: "fixture failure" }) }),
+    /get_state failed: fixture failure/,
+  );
+  assert.throws(
+    () => runProbe({ stdout: jsonl({ ...response, success: "true" }) }),
+    /get_state failed/,
+  );
+  for (const data of [
+    undefined,
+    { model: { provider: "other-provider", id: "controlled" } },
+    { model: { provider: "alehouse-fixture", id: "other-model" } },
+  ])
+    assert.throws(() => runProbe({ stdout: jsonl({ ...response, data }) }), /synthetic model/);
+  for (const fields of [{ type: "agent_end" }, { id: "other-id" }, { command: "get_commands" }])
+    assert.throws(() => runProbe({ stdout: jsonl({ ...response, ...fields }) }), /did not answer/);
+  assert.throws(() => runProbe({ stdout: `${good}{broken` }), /invalid RPC JSONL at stdout line 2/);
+  assert.throws(
+    () =>
+      runProbe({ stdout: good + jsonl({ type: "extension_error", error: "fixture hook failed" }) }),
+    /could not load policy extensions:[\s\S]*fixture hook failed/,
+  );
+  assert.throws(
+    () => runProbe({ stdout: good, stderr: "Failed to load extension: fixture module", status: 1 }),
+    /could not load policy extensions:[\s\S]*Failed to load extension: fixture module/,
+  );
+  assert.throws(() => runProbe({ stdout: good, status: 7 }), /did not exit cleanly: exit 7/);
+  assert.throws(
+    () => runProbe({ stdout: good, status: null, signal: "SIGTERM" }),
+    /did not exit cleanly: SIGTERM/,
+  );
+  assert.throws(
+    // A response and zero exit do not erase a spawnSync timeout error.
+    () => runProbe({ stdout: good, error: new Error("spawnSync ETIMEDOUT") }),
+    /did not exit cleanly:[^\n]*ETIMEDOUT/,
+  );
+});
 
 test("controlled failure aggregator budget covers all three child ceilings", () => {
   const collector = readFileSync(new URL("collect-alehouse-evidence.sh", scriptsRoot), "utf8");

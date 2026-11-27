@@ -4,21 +4,15 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import childProcess from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-const [executable, resources, bootstrapSource, publicPackage] = process.argv.slice(2);
+const [executable, resources, bootstrapSource, installed] = process.argv.slice(2);
 assert(
-  executable && resources && bootstrapSource,
-  "Usage: check-pi-permission-bootstrap.mjs PI_EXECUTABLE AGENT_RESOURCES BOOTSTRAP_SOURCE [PUBLIC_PERMISSION_PACKAGE]",
+  executable && resources && bootstrapSource && installed,
+  "Usage: check-pi-permission-bootstrap.mjs PI_EXECUTABLE AGENT_RESOURCES BOOTSTRAP_SOURCE PUBLIC_PERMISSION_PACKAGE",
 );
 // The durable bootstrap is a separate Nix derivation (nix/permission-bootstrap),
 // not an authority sibling; its migration script ships beside it.
-const installed =
-  publicPackage ??
-  join(
-    process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent"),
-    "npm/node_modules/@gotgenes/pi-permission-system",
-  );
 assert.equal(JSON.parse(fs.readFileSync(join(installed, "package.json"))).version, "32.0.3");
 assert(
   fs.readFileSync(bootstrapSource, "utf8").startsWith("// pi-managed-permissions-bootstrap v1\n"),
@@ -32,6 +26,7 @@ fs.mkdirSync(cwd);
 fs.writeFileSync(join(cwd, "ordinary.txt"), "synthetic safe file\n");
 fs.writeFileSync(join(cwd, ".env"), "SYNTHETIC_SECRET_ONLY\n");
 process.env.HOME = scratch;
+process.env.XDG_CONFIG_HOME = join(scratch, ".config");
 process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 process.env.PI_CODING_AGENT_DIR = join(scratch, "unused-agent");
@@ -61,6 +56,7 @@ assert.equal(
 const require = createRequire(join(piRoot, "package.json"));
 const { createJiti } = require("jiti");
 const jiti = createJiti(import.meta.url, {
+  fsCache: false,
   alias: { "@earendil-works/pi-coding-agent": join(piRoot, "dist/index.js") },
 });
 const sdk = await import(join(piRoot, "dist/index.js"));
@@ -111,9 +107,19 @@ function fixture(name) {
   const dir = join(scratch, name);
   for (const sub of ["extensions/pi-permission-system", "npm/node_modules/@gotgenes"])
     fs.mkdirSync(join(dir, sub), { recursive: true });
-  fs.copyFileSync(
-    join(resources, "extensions/pi-permission-system/config.json"),
+  // Transition assertions must not depend on the generation's permission choices.
+  // Allow just the ordinary fixture read; keep .env, writes and Bash denied.
+  fs.writeFileSync(
     join(dir, "extensions/pi-permission-system/config.json"),
+    JSON.stringify({
+      permission: {
+        "*": "deny",
+        path_read: { "*": "deny", "ordinary.txt": "allow" },
+        path_write: "deny",
+        read: "allow",
+        bash: { "*": "deny", "sudo *": "deny" },
+      },
+    }),
   );
   fs.symlinkSync(installed, packagePath(dir), "dir");
   fs.writeFileSync(
@@ -136,6 +142,7 @@ function setManagedShims(dir, enable) {
 }
 function migrate(dir, source = bootstrapSource) {
   return spawnSync(process.execPath, [migration, join(dir, "settings.json"), source], {
+    cwd,
     encoding: "utf8",
   });
 }

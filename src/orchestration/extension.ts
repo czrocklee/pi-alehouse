@@ -12,7 +12,7 @@ import {
   type ModelRuntime,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_OWNER_LIMITS, OwnerController } from "./core/owner-controller.ts";
+import { closeLease, DEFAULT_OWNER_LIMITS, OwnerController } from "./core/owner-controller.ts";
 import {
   defaultDelegation,
   delegationCommandNotice,
@@ -49,7 +49,7 @@ import {
   presetEntry,
   selectionRecord,
 } from "./runtime/routing-records.ts";
-import { ChildWebModules, nativeWebLoader } from "./runtime/child-web.ts";
+import { ChildWebModules } from "./runtime/child-web.ts";
 import type { ManagedBlockSubscription } from "./runtime/permission-blocks.ts";
 import { createDispatchRuntime } from "./runtime/dispatch-runtime.ts";
 import { registerFastMode } from "./runtime/fast-mode.ts";
@@ -70,6 +70,7 @@ import { providerRequestExtension } from "./runtime/provider-requests.ts";
 import { orderFreeToolSchemaRule } from "./runtime/provider-schema.ts";
 import { createPresetModelSelector } from "./runtime/preset-model-selector.ts";
 import { hostUsage } from "./runtime/tool-usage.ts";
+import { nativeWebLoader } from "./runtime/web-entry.ts";
 import { createOwnerTools } from "./tools/parent-tools.ts";
 import {
   agentProfileNames,
@@ -280,6 +281,22 @@ function openResearcherWeb(): ChildWebModules | undefined {
   return webEntry && isAbsolute(webEntry)
     ? new ChildWebModules(webEntry, nativeWebLoader(researcherHostModules))
     : undefined;
+}
+
+function reportTeardownFailure(ctx: ExtensionContext, message: string): void {
+  try {
+    if (ctx.hasUI) {
+      ctx.ui.notify(message, "error");
+      return;
+    }
+  } catch {
+    /* fall back to stderr if the host UI is already unavailable */
+  }
+  try {
+    console.error(message);
+  } catch {
+    /* diagnostics cannot interrupt teardown */
+  }
 }
 
 function stageSettings(action: () => void, ctx: Pick<ExtensionContext, "ui">): void {
@@ -821,51 +838,63 @@ export default function orchestrationExtension(pi: ExtensionAPI, startup?: Orche
       ? controller
       : undefined,
   );
-  pi.on("session_shutdown", async (_event, ctx) => {
+  const teardownSession = (ctx: ExtensionContext, { saveSettings }: { saveSettings: boolean }) => {
     ready = false;
     routingContext = undefined;
-    settingsUi?.dispose();
-    settingsStore?.seal();
-    // Save preferences independently of child drain, which may never confirm
-    // closure. No process-exit hook, background write or timeout-as-cancellation.
-    try {
-      for (const result of settingsStore?.flush() ?? [])
-        if (result.error) {
-          const message = `Settings not saved: ${result.path}: ${result.error}`;
-          try {
-            if (ctx.hasUI) ctx.ui.notify(message, "error");
-            else console.error(message);
-          } catch {
-            console.error(message);
-          }
-        }
-    } catch (error) {
-      console.error(`Settings flush failed: ${String(error).slice(0, 512)}`);
-    } finally {
-      unregisterSettings?.();
-      unregisterSettings = undefined;
-    }
-    // Presentation failures cannot replace Owner drain. Attempt every cleanup
-    // independently before awaiting shutdown, while parent authority still exists.
+    const ui = settingsUi;
+    const unregister = unregisterSettings;
+    settingsUi = undefined;
+    unregisterSettings = undefined;
+    // Attempt every cleanup before awaiting shutdown, while parent authority
+    // still exists. In particular, a host dialog close can throw from dispose.
     for (const cleanup of [
+      () => ui?.dispose(),
+      () => settingsStore?.seal(),
+      () => {
+        if (!saveSettings) return;
+        // Save independently of child drain, which may never confirm closure.
+        try {
+          for (const result of settingsStore?.flush() ?? [])
+            if (result.error)
+              reportTeardownFailure(ctx, `Settings not saved: ${result.path}: ${result.error}`);
+        } catch (error) {
+          console.error(`Settings flush failed: ${String(error).slice(0, 512)}`);
+        }
+      },
+      unregister,
       () => ctx.ui.setStatus("alehouse-preset", undefined),
       () => panels.dispose(),
       () => widget.dispose(),
       () => activities.clear(),
     ]) {
       try {
-        cleanup();
+        cleanup?.();
       } catch {
-        /* best-effort presentation teardown */
+        /* best-effort teardown cannot replace Owner drain */
       }
     }
-    if (controller && !(await controller.shutdown(5000)).closed) {
-      ctx.ui.notify(
-        "Alehouse cleanup is incomplete. Do not reuse this parent; inspect outstanding work before restarting Pi.",
-        "error",
-      );
+  };
+  const incompleteOwnerCleanup =
+    "Alehouse cleanup is incomplete. Do not reuse this parent; inspect outstanding work before restarting Pi.";
+  const drainOwner = async (ctx: ExtensionContext): Promise<void> => {
+    if (controller && !(await controller.shutdown(5000)).closed)
+      reportTeardownFailure(ctx, incompleteOwnerCleanup);
+  };
+  pi.on("session_shutdown", async (_event, ctx) => {
+    teardownSession(ctx, { saveSettings: true });
+    try {
+      await drainOwner(ctx);
+    } catch (error) {
+      reportTeardownFailure(ctx, incompleteOwnerCleanup);
+      throw error; // Preserve the SDK's shutdown diagnostic.
+    } finally {
+      // An unconfirmed drain can still leave observed usage worth recording.
+      try {
+        if (controller) reportUnreportedUsage(pi, ctx, controller);
+      } catch {
+        reportTeardownFailure(ctx, "Child usage reporting failed during Alehouse shutdown.");
+      }
     }
-    if (controller) reportUnreportedUsage(pi, ctx, controller);
   });
   pi.registerCommand("alehouse-status", {
     description: "Show this parent's Alehouse capacity and shutdown state",
@@ -955,40 +984,43 @@ export default function orchestrationExtension(pi: ExtensionAPI, startup?: Orche
       owner_id: parentId,
       flock,
     });
-    const approvalBindings = new ApprovalBindings(pi.events, owner);
-    const createSession = createChildSessionFactory({
-      ctx,
-      parentBus: pi.events,
-      agentDir,
-      permissionRoot,
-      policyRoot,
-      parentId,
-      runtime,
-      profiles,
-      settings,
-      parentRetry: () => pi.getSettings().retry,
-      skillsEnabled: currentChildSkills,
-      requestExtension,
-      parentHistory,
-      approvalBindings,
-      activities,
-      parentPermission,
-      getPermissionsService: permission.getPermissionsService,
-      subscribeManagedBlocks: permission.subscribeManagedBlocks,
-      web,
-    });
+    let ownsLease = true;
     try {
+      const approvalBindings = new ApprovalBindings(pi.events, owner);
+      const createSession = createChildSessionFactory({
+        ctx,
+        parentBus: pi.events,
+        agentDir,
+        permissionRoot,
+        policyRoot,
+        parentId,
+        runtime,
+        profiles,
+        settings,
+        parentRetry: () => pi.getSettings().retry,
+        skillsEnabled: currentChildSkills,
+        requestExtension,
+        parentHistory,
+        approvalBindings,
+        activities,
+        parentPermission,
+        getPermissionsService: permission.getPermissionsService,
+        subscribeManagedBlocks: permission.subscribeManagedBlocks,
+        web,
+      });
+      const dispatch = createDispatchRuntime({
+        agentDir,
+        flock,
+        git: process.env.PI_ALEHOUSE_GIT,
+        getPermissionsService: parentPermission,
+      });
+      ownsLease = false; // OwnerController.open owns rollback from here.
       controller = await OwnerController.open({
         owner,
         managedBlockTools: managedBlockToolNames,
         admission: () => router!.admissionState(),
         onContextChange: approvalBindings.contextChanged,
-        dispatch: createDispatchRuntime({
-          agentDir,
-          flock,
-          git: process.env.PI_ALEHOUSE_GIT,
-          getPermissionsService: parentPermission,
-        }),
+        dispatch,
         createSession,
       });
       ownerSessionReplacementGuard(controller)(pi);
@@ -1121,27 +1153,18 @@ export default function orchestrationExtension(pi: ExtensionAPI, startup?: Orche
         }
       }
     } catch (error) {
-      ready = false;
       router = undefined;
-      routingContext = undefined;
-      settingsUi?.dispose();
-      settingsStore?.seal();
-      unregisterSettings?.();
-      unregisterSettings = undefined;
-      // Startup can fail after UI binding too; presentation must not skip drain.
-      for (const cleanup of [
-        () => panels.dispose(),
-        () => widget.dispose(),
-        () => activities.clear(),
-      ]) {
-        try {
-          cleanup();
-        } catch {
-          /* continue Owner teardown */
-        }
+      teardownSession(ctx, { saveSettings: false });
+      settingsStore = undefined; // No preference writes on a later shutdown of this failed startup.
+      try {
+        if (controller) await drainOwner(ctx);
+        else if (ownsLease) closeLease(owner);
+      } catch {
+        reportTeardownFailure(
+          ctx,
+          "Alehouse could not confirm Owner cleanup after failed startup. Do not reuse this parent.",
+        );
       }
-      if (controller) await controller.shutdown(5000);
-      else owner.close();
       throw error;
     }
   });

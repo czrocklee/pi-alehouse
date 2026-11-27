@@ -12,6 +12,7 @@ import { bindStatsEvents, SessionStats, type SessionHealth } from "./lib/session
 import { WorkerStats } from "./lib/worker-stats.ts";
 import { sharedCompactionHistory, compactionModelKey } from "./lib/compaction-progress.ts";
 import { STATS_WORKER_ATTACH, type WorkerStatsAttachment } from "../shared/stats-protocol.mjs";
+import { observeSdkPrompts } from "../shared/ui-prompt-observer.mjs";
 import { StatsView, statsSummary, type StatsDashboardSnapshot } from "./lib/stats-view.ts";
 
 const WIDGET_KEY = "stats-host";
@@ -49,7 +50,7 @@ export default function statsExtension(pi: ExtensionAPI): void {
   let timer: ReturnType<typeof setInterval> | undefined;
   let unbind: (() => void) | undefined;
   let off: (() => void)[] = [];
-  let prompts = 0;
+  const promptWatch = observeSdkPrompts(pi);
   let lastStatus: string | undefined;
 
   const close = (): void => {
@@ -66,6 +67,9 @@ export default function statsExtension(pi: ExtensionAPI): void {
       }
     }
   };
+  promptWatch.subscribe((held) => {
+    if (held) close();
+  });
   const snapshot = (main: SessionStats, group: WorkerStats | undefined): StatsDashboardSnapshot => {
     const s = main.snapshot();
     const w = group?.snapshot();
@@ -102,7 +106,6 @@ export default function statsExtension(pi: ExtensionAPI): void {
     ctx = undefined;
     stats = undefined;
     tui = undefined;
-    prompts = 0;
     lastStatus = undefined;
     const cleanups = [
       close,
@@ -127,7 +130,7 @@ export default function statsExtension(pi: ExtensionAPI): void {
   const toggle = (): void => {
     if (open) return close();
     if (!ctx || !stats || !ctx.hasUI) return;
-    if (prompts || stats.health === "waiting") return;
+    if (promptWatch.held || stats.health === "waiting") return;
     if (ctx.mode !== "tui" || !tui || tui.mode !== "fullscreen") {
       // Regular-mode overlays get baked into terminal scrollback. A non-modal
       // summary is safer than occupying the shared approval prompt queue.
@@ -234,21 +237,12 @@ export default function statsExtension(pi: ExtensionAPI): void {
       // coordination; current Pi's ui.custom completion removes its own entry.
       pi.events.on(HIDE_TRANSIENT_OVERLAYS_EVENT, closeCurrent),
       pi.events.on("permissions:ui_prompt", closeCurrent),
-      pi.on("ui_prompt_start", () => {
-        if (current()) {
-          prompts++;
-          close();
-        }
-      }),
       // Registered after bindStatsEvents, so the main collector has settled.
       // A parent run that ends on an answer has seen its workers' failures; an
       // idle worker that is never resumed must not hold the indicator red. An
       // aborted run has seen nothing, even after a successful toolUse response.
       pi.on("agent_settled", () => {
         if (current() && observed.lastRunSucceeded) group.clearSettledFailures();
-      }),
-      pi.on("ui_prompt_end", () => {
-        if (current()) prompts = Math.max(0, prompts - 1);
       }),
     ];
     if (context.mode === "tui" && context.hasUI) {
@@ -273,5 +267,8 @@ export default function statsExtension(pi: ExtensionAPI): void {
     }
     paint();
   });
-  pi.on("session_shutdown", cleanup);
+  pi.on("session_shutdown", () => {
+    promptWatch.dispose();
+    cleanup();
+  });
 }

@@ -1082,7 +1082,12 @@ test("repeated latched and detached native callbacks do not request another drai
   assert.equal(await tail, "aborted");
 });
 
-for (const kind of ["promise-publication", "thenable-publication", "thenable-result"])
+for (const kind of [
+  "promise-publication",
+  "thenable-publication",
+  "thenable-result",
+  "masked-promise-result",
+])
   test(`${kind} is an invalid synchronous publisher, isolated before ref validation/commit`, async (t) => {
     const f = fixture(t),
       bad = f.model(),
@@ -1104,7 +1109,11 @@ for (const kind of ["promise-publication", "thenable-publication", "thenable-res
       const publication = bad.defaults.publish(snapshot);
       if (kind === "promise-publication") return Promise.resolve(publication);
       if (kind === "thenable-publication") return thenable;
-      return { ...publication, result: thenable };
+      const result =
+        kind === "masked-promise-result"
+          ? Object.defineProperty(Promise.resolve(publication.result), "then", { value: 0 })
+          : thenable;
+      return { ...publication, result };
     };
     assert.doesNotThrow(() => f.enqueue(alert("deliverable")));
     await rejection;
@@ -1119,6 +1128,39 @@ for (const kind of ["promise-publication", "thenable-publication", "thenable-res
     assert.doesNotThrow(() => f.finish());
     assert.equal(await lifecycle, "ready");
   });
+
+test("synchronous validation distinguishes native Promises from ordinary noncallable then data", async () => {
+  const scheduler = new ObservationScheduler();
+  const plain = { then: 0 };
+  assert.equal(
+    scheduler.validateEntry(() => plain),
+    plain,
+  );
+
+  let thenReads = 0;
+  assert.throws(
+    () =>
+      scheduler.validateEntry(() =>
+        Object.defineProperty(Promise.reject(new Error("fixture rejection")), "then", {
+          get() {
+            thenReads++;
+            throw new Error("Do not read a native Promise's then");
+          },
+        }),
+      ),
+    hasCode("ASYNC_OBSERVATION_PORT"),
+  );
+  assert.equal(thenReads, 0);
+  assert.throws(
+    () =>
+      scheduler.validateEntry(() =>
+        Object.setPrototypeOf(Promise.reject(new Error("fixture rejection")), null),
+      ),
+    hasCode("ASYNC_OBSERVATION_PORT"),
+  );
+  // The test runner treats unsunk rejections as failures on the next turn.
+  await new Promise((resolve) => setImmediate(resolve));
+});
 
 test("a rejecting native async publisher is rejected without an unhandled process rejection", async (t) => {
   const f = fixture(t),

@@ -4,14 +4,11 @@
 # SDK OAuth refresh may update the existing auth file IN PLACE.
 set -euo pipefail
 umask 077
-# Process-subagent hints must not reach this trial; SDK fixtures audit this list.
-unset PI_AGENT_ROUTER_PARENT_SESSION_ID PI_SUBAGENT_PARENT_SESSION \
-    PI_IS_SUBAGENT PI_SUBAGENT_SESSION_ID PI_AGENT_ROUTER_SUBAGENT \
-    PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_CHILD_AGENT PI_SUBAGENT_DEPTH \
-    PI_SUBAGENT_NAME PI_SUBAGENT_ID PI_SUBAGENT_SESSION PI_SUBAGENT_ACTIVITY_FILE
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/scripts/checks/fixture-environment.sh"
+alehouse_clear_subagent_env
 export PI_JEV_APPROVAL_MODE=shadow
 unset PI_JEV_API_KEY_FILE PI_ALEHOUSE_PERMISSION_ROOT PI_ALEHOUSE_POLICY_ROOT
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TESTS="$ROOT_DIR/test"
 if [[ $# -ne 4 && $# -ne 6 ]] || [[ "${1:-}" != --output ]] ||
     [[ "${3:-}" != --model ]] || [[ ! "${4:-}" =~ ^[^/[:space:]]+/[^[:space:]]+$ ]] || [[ $# -eq 6 && "$5" != --thinking ]]; then

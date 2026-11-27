@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { ChildWebModules } from "../../dist/orchestration/runtime/child-web.js";
 import { loadParentWeb } from "../../dist/orchestration/runtime/parent-web.js";
-import { ChildWebModules, nativeWebLoader } from "../../dist/orchestration/runtime/child-web.js";
+import { nativeWebLoader } from "../../dist/orchestration/runtime/web-entry.js";
 
 test("parent native web imports the supplied host values without sharing child module state", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "alehouse-parent-web-"));
@@ -35,19 +37,17 @@ export default function () { return { marker, Text, Type, calls: ++calls,
     typebox: { Type: type },
     "@earendil-works/pi-ai/compat": { complete },
   };
+  const load = nativeWebLoader(modules);
   const parent = await loadParentWeb(entry, modules);
+  assert.equal(parent, await load(pathToFileURL(entry).href), "parent returns the raw namespace");
   const first = parent.default();
   assert.equal(first.marker, marker);
   assert.equal(first.Text, text);
   assert.equal(first.Type, type);
   assert.equal((await first.compat()).complete, complete);
   await assert.rejects(first.unsupplied(), /pi-agent-core, which Alehouse does not supply/);
-  assert.equal(
-    (await loadParentWeb(entry, { ...modules })).default,
-    parent.default,
-    "one stable parent instance",
-  );
-  const children = new ChildWebModules(entry, nativeWebLoader(modules));
+  assert.equal(await loadParentWeb(entry, { ...modules }), parent, "one stable parent namespace");
+  const children = new ChildWebModules(entry, load);
   const a = await children.acquire(),
     b = await children.acquire();
   assert.notEqual(a.factory, parent.default);
@@ -64,10 +64,18 @@ export default function () { return { marker, Text, Type, calls: ++calls,
   b.release();
 });
 
-test("parent web fails closed when the native entry has no factory", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "alehouse-invalid-parent-web-"));
+test("the raw loader accepts a namespace without a factory; parent and scout entry reject it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "alehouse-invalid-web-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const entry = join(root, "invalid.mjs");
   writeFileSync(entry, "export const notAFactory = true;");
-  await assert.rejects(loadParentWeb(entry, {}), /no extension factory/);
+  const load = nativeWebLoader({});
+  assert.equal((await load(pathToFileURL(entry).href)).notAFactory, true);
+  const missing = {
+    name: "AssertionError",
+    code: "ERR_ASSERTION",
+    message: "pi-web-access has no extension factory",
+  };
+  await assert.rejects(loadParentWeb(entry, {}), missing);
+  await assert.rejects(new ChildWebModules(entry, load).acquire(), missing);
 });

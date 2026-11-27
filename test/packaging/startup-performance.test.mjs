@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -164,7 +164,7 @@ test("runtime manifest omits non-executable vendor docs but retains license, imp
   );
 });
 
-test("orchestration keeps host-loader source entry and emits native-compatible .js relative specifiers", () => {
+test("orchestration keeps host-loader source entry and emits native-compatible .js relative specifiers", async (t) => {
   const config = JSON.parse(readFileSync(join(packageRoot, "tsconfig.json"), "utf8"));
   assert.equal(config.compilerOptions.allowImportingTsExtensions, true);
   assert.equal(config.compilerOptions.rewriteRelativeImportExtensions, true);
@@ -173,12 +173,27 @@ test("orchestration keeps host-loader source entry and emits native-compatible .
   assert(!composition.includes("dist/orchestration/extension.js"));
   const extension = readFileSync(join(packageRoot, "src/orchestration/extension.ts"), "utf8");
   assert.doesNotMatch(extension, /createJiti|hostRequire|dist\/index\.js/);
-  const emitted = readFileSync(
-    join(packageRoot, "dist/orchestration/runtime/parent-web.js"),
-    "utf8",
+  const emitted = join(packageRoot, "dist/orchestration/runtime/parent-web.js");
+  assert.doesNotMatch(
+    readFileSync(emitted, "utf8"),
+    /(?:\bfrom\s*|\bimport\s*\(?\s*)["']\.\.?\/[^"']+\.ts["']/,
   );
-  assert(emitted.includes('"./child-web.js"'));
-  assert.doesNotMatch(emitted, /from "\.\/.+\.ts"/);
+  const scout = pathToFileURL(join(dirname(emitted), "child-web.js")).href;
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const result = nextResolve(specifier, context);
+      assert.notEqual(result.url, scout, "parent-only web loading must not load the scout adapter");
+      return result;
+    },
+  });
+  try {
+    const { loadParentWeb } = await import(pathToFileURL(emitted).href);
+    const web = join(temporary(t), "web.mjs");
+    put(web, 'export default () => "synthetic web entry";');
+    assert.equal((await loadParentWeb(web, {})).default(), "synthetic web entry");
+  } finally {
+    hook.deregister();
+  }
   for (const entry of ["bin/pi-alehouse.mjs", "src/composition.ts"]) {
     assert.match(
       readFileSync(join(packageRoot, entry), "utf8"),

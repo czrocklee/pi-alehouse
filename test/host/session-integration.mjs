@@ -6,11 +6,8 @@ import {
   assembleChildSession as assembleChild,
   disposeChildSession as disposeChild,
 } from "../../dist/orchestration/runtime/child-session.js";
-import {
-  ChildWebModules,
-  childWebExtension,
-  nativeWebLoader,
-} from "../../dist/orchestration/runtime/child-web.js";
+import { ChildWebModules, childWebExtension } from "../../dist/orchestration/runtime/child-web.js";
+import { nativeWebLoader } from "../../dist/orchestration/runtime/web-entry.js";
 import { packageRoot, webEntry } from "../../bin/runtime-support.mjs";
 import { managementToolNames as delegationTools } from "../../dist/orchestration/tools/tool-names.js";
 import { requireReadiness } from "../../dist/orchestration/permissions/readiness.js";

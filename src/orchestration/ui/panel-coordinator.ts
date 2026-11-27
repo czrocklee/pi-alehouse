@@ -9,6 +9,7 @@ import {
 import { getKeybindings, type OverlayHandle, type TUI } from "@earendil-works/pi-tui";
 import { centeredPanelOptions } from "../../extensions/lib/centered-panel.ts";
 import { popoverStackRoom } from "../../shared/popover-stack.mjs";
+import { observeSdkPrompts, type SdkPromptObserver } from "../../shared/ui-prompt-observer.mjs";
 import {
   FOOTER_INDICATOR_CLICK_EVENT,
   WORKER_PRESET_INDICATOR,
@@ -147,11 +148,8 @@ export class PanelCoordinator {
   private host: Pick<ExtensionContext, "ui" | "mode"> | undefined;
   private hostAttached = false;
   private tui: TUI | undefined;
-  /** Started minus ended SDK prompt spans, as delivered to this handler. */
-  private promptBalance = 0;
+  private readonly promptWatch: SdkPromptObserver;
   private floatingPresetOpen = false;
-  private unwatchPromptStart: (() => void) | undefined;
-  private unwatchPromptEnd: (() => void) | undefined;
   private clearHostWidget: (() => void) | undefined;
   private paneAgent: string | undefined;
   /** Unsent message text, carried across a permission yield that closes the pane. */
@@ -239,6 +237,12 @@ export class PanelCoordinator {
       // including failures of our error-notification UI itself.
       handler: () => this.togglePreset(),
     });
+    // Constructed by the extension factory, before a startup prompt can open.
+    this.promptWatch = observeSdkPrompts(options.pi);
+    this.promptWatch.subscribe((held) => {
+      // Yield only the raw picker. The docked picker owns an SDK prompt itself.
+      if (held && this.floatingPresetOpen) this.closePreset?.();
+    });
   }
 
   /** Alt+S and the footer's worker indicator are the same toggle. */
@@ -288,19 +292,6 @@ export class PanelCoordinator {
         };
       },
     });
-    // A raw floating picker is not an SDK prompt. Ordinary dialogs still own
-    // the interaction, including a span that began before the picker request.
-    // Pi emits alternating outer start/end events, but delivers each through
-    // earlier handlers in turn, so an end can arrive before its start. A signed
-    // balance absorbs that order; a clamped counter would stay raised, and the
-    // picker refused, for the rest of the session.
-    this.unwatchPromptStart = this.options.pi.on?.("ui_prompt_start", () => {
-      this.promptBalance++;
-      if (this.floatingPresetOpen) this.closePreset?.();
-    });
-    this.unwatchPromptEnd = this.options.pi.on?.("ui_prompt_end", () => {
-      this.promptBalance--;
-    });
     // The Agent roster mounts only when there is activity. It cannot tell us
     // which renderer a fresh/Off session uses before its first Agent exists.
     // Capture the host independently, without a visible row, timer or roster.
@@ -329,10 +320,9 @@ export class PanelCoordinator {
   dispose(): void {
     const ctx = this.host;
     const cleanups = [
+      this.promptWatch.dispose,
       this.unwatchIndicator,
       this.unwatchApprovals,
-      this.unwatchPromptStart,
-      this.unwatchPromptEnd,
       this.closePreset,
       this.closePane,
       () => this.options.widget.onOpen(undefined),
@@ -346,9 +336,6 @@ export class PanelCoordinator {
     this.clearHostWidget = undefined;
     this.unwatchApprovals = undefined;
     this.unwatchIndicator = undefined;
-    this.unwatchPromptStart = undefined;
-    this.unwatchPromptEnd = undefined;
-    this.promptBalance = 0;
     this.floatingPresetOpen = false;
     this.closePreset = undefined;
     this.closePane = undefined;
@@ -901,7 +888,7 @@ export class PanelCoordinator {
       !this.host ||
       !this.options.ready() ||
       this.paneOpen ||
-      this.promptBalance > 0 ||
+      this.promptWatch.held ||
       !mountable(this.yielding, this.approvals.pending)
     ) {
       ctx.ui.notify(

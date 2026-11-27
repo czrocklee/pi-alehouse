@@ -13,10 +13,10 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   ChildWebModules,
   childWebExtension,
-  nativeWebLoader,
   researcherWebProblem,
 } from "../../dist/orchestration/runtime/child-web.js";
 import { researcherHostModules } from "../../dist/orchestration/runtime/host-modules.js";
+import { nativeWebLoader } from "../../dist/orchestration/runtime/web-entry.js";
 import { webToolNames } from "../../dist/orchestration/tools/tool-names.js";
 import { productionWebLayout } from "../support/production-web.mjs";
 

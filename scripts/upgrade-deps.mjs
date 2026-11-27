@@ -38,7 +38,7 @@ export const usage = `Usage: node scripts/upgrade-deps.mjs [--plan | --apply | -
   --apply    Require explicit --package selections. Pin direct deps to latest;
              refresh transitive deps within upstream ranges, never force an override.
              Sync known pi-web-access version references, then npm ci --include=dev --ignore-scripts.
-  --verify   Build, portable check, runtime audit and full audit. No upgrade queries.
+  --verify   Portable check (including its build), runtime audit and full audit. No upgrade queries.
   --help     Show this help without npm IO.
 
 Examples:
@@ -394,8 +394,7 @@ export function runUpgrade(
     }
   }
   if (options.mode === "verify") {
-    const build = execute(["run", "build"], root, false);
-    const check = build.status === 0 ? execute(["run", "check"], root, false) : undefined;
+    const check = execute(["run", "check"], root, false);
     const configuration = execute(["config", "get", "offline", "--json"]);
     let blocked;
     try {
@@ -419,8 +418,7 @@ export function runUpgrade(
       };
     }
     report.verification = {
-      build: { ok: build.status === 0, status: build.status },
-      check: check ? { ok: check.status === 0, status: check.status } : { unrun: "build_failed" },
+      check: { ok: check.status === 0, status: check.status },
       runtimeAudit: blocked
         ? { ...blocked }
         : audit([

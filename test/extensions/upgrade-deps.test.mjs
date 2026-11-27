@@ -562,14 +562,14 @@ test("inconsistent clean audit counts remain unknown, not a successful zero", (t
   }
 });
 
-test("verify runs ordered gates and explicit audit scopes even under NODE_ENV=production", (t) => {
+test("verify runs one portable gate and both explicit audit scopes even under NODE_ENV=production", (t) => {
   const previousNodeEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = "production";
   t.after(() => {
     if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = previousNodeEnv;
   });
-  for (const failedGate of ["build", "check", undefined]) {
+  for (const checkStatus of [0, 1]) {
     const root = fixture(t);
     const before = snapshot(root);
     const calls = [];
@@ -578,7 +578,7 @@ test("verify runs ordered gates and explicit audit scopes even under NODE_ENV=pr
       runNpm: (args, { cwd }) => {
         assert.equal(cwd, root);
         calls.push(args);
-        if (args[0] === "run") return { ...success, status: args[1] === failedGate ? 1 : 0 };
+        if (args[0] === "run") return { ...success, status: checkStatus };
         if (args[0] === "config") return { ...success, stdout: "false" };
         return {
           status: 1,
@@ -594,8 +594,7 @@ test("verify runs ordered gates and explicit audit scopes even under NODE_ENV=pr
     });
     assert.equal(report.ok, false);
     assert.deepEqual(calls, [
-      ["run", "build"],
-      ...(failedGate === "build" ? [] : [["run", "check"]]),
+      ["run", "check"],
       offlineConfig,
       ["audit", "--omit=dev", "--omit=peer", "--include=optional", "--json", "--offline=false"],
       [
@@ -607,7 +606,7 @@ test("verify runs ordered gates and explicit audit scopes even under NODE_ENV=pr
         "--offline=false",
       ],
     ]);
-    if (failedGate === "build") assert.ok(report.verification.check.unrun);
+    assert.deepEqual(report.verification.check, { ok: checkStatus === 0, status: checkStatus });
     for (const audit of [report.verification.runtimeAudit, report.verification.fullAudit]) {
       assert.equal(audit.ok, false);
       assert.equal(audit.counts.high, 2);
@@ -1017,7 +1016,7 @@ test("verify refuses offline or unknown effective npm config without either audi
       },
     });
     assert.equal(report.ok, false);
-    assert.deepEqual(calls, [["run", "build"], ["run", "check"], offlineConfig]);
+    assert.deepEqual(calls, [["run", "check"], offlineConfig]);
     assert.deepEqual(
       report.commands.map(({ args }) => args),
       calls,
@@ -1032,6 +1031,32 @@ test("verify refuses offline or unknown effective npm config without either audi
     assert.deepEqual(snapshot(root), before);
   }
 });
+
+for (const checkStatus of [0, 1])
+  test(`verify with two clean audits ${checkStatus === 0 ? "passes" : "fails"} when the portable gate exits ${checkStatus}`, (t) => {
+    const report = runUpgrade(options("verify"), {
+      root: fixture(t),
+      runNpm: (args) => {
+        if (args[0] === "run") {
+          assert.deepEqual(args, ["run", "check"]);
+          return { ...success, status: checkStatus };
+        }
+        if (args[0] === "config") {
+          assert.deepEqual(args, offlineConfig);
+          return { ...success, stdout: "false" };
+        }
+        assert.equal(args[0], "audit");
+        return { ...success, stdout: JSON.stringify(auditReport()) };
+      },
+    });
+    const clean = { ok: true, status: 0, counts: counts(), packages: [] };
+    assert.deepEqual(report.verification, {
+      check: { ok: checkStatus === 0, status: checkStatus },
+      runtimeAudit: clean,
+      fullAudit: clean,
+    });
+    assert.equal(report.ok, checkStatus === 0);
+  });
 
 test("valid audit v2 zero and nonzero reports retain complete independent counts", (t) => {
   const root = fixture(t);

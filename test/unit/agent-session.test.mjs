@@ -8,6 +8,7 @@ import {
 import { PiRunJournal as SdkRunHistory } from "../../dist/orchestration/history/run-journal.js";
 import { SessionUnavailableError } from "../../dist/orchestration/core/ports.js";
 import { deferred, ended, fixture, task, until } from "../support/controller-fixture.mjs";
+import { observeGateInput } from "../support/run-lifecycle-support.mjs";
 
 /**
  * The narrowest AgentSession the port needs to complete one Run. `prompt()`
@@ -91,9 +92,37 @@ test("the child warming veto is unconditional in every Run state, and touches no
         assert.equal(event.action, action, "only a child-local result, not shared event mutation");
       }
     }
-  // Nothing about the veto may depend on Run bookkeeping.
-  assert.deepEqual(gate.observations, []);
   assert.equal(gate.tickets.size, 0);
+});
+
+test("fixture input observation leaves the actual gate result synchronous and unchanged", () => {
+  const gate = new RunInputGate(),
+    observations = [];
+  let input;
+  gate.extension({
+    on(name, handler) {
+      if (name === "input") input = handler;
+    },
+  });
+  const dispatch = (text) => observeGateInput(observations, input, { text });
+  const ticket = { prefix: "[unit-ticket]\n", valid: () => true, passed: false };
+  gate.tickets.add(ticket);
+  gate.accepting = true;
+  assert.deepEqual(dispatch("unowned"), { action: "handled" });
+  assert.equal(ticket.passed, false);
+  assert.deepEqual(dispatch(ticket.prefix + "owned"), { action: "transform", text: "owned" });
+  assert.equal(ticket.passed, true);
+  assert.deepEqual(observations, [
+    { admitted: false, reason: "input_closed_or_unowned" },
+    { admitted: true, reason: "fixture_guard_passed" },
+  ]);
+
+  Object.freeze(observations); // A failed trace append must not erase either result.
+  assert.deepEqual(dispatch(ticket.prefix + "next"), { action: "transform", text: "next" });
+  gate.stopped = true;
+  ticket.passed = false;
+  assert.deepEqual(dispatch(ticket.prefix + "late"), { action: "handled" });
+  assert.equal(ticket.passed, false);
 });
 
 test("the child tool_call gate blocks with task-facing end-turn wording", () => {

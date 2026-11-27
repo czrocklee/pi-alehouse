@@ -63,9 +63,15 @@ const ALPHA: Record<ContextCategory, number> = {
   tools: 0.58,
   other: 0.44,
 };
-const HEIGHT = 9;
-const MIN_ROWS = 6;
+const FIXED_BODY_ROWS = 2; // Usage bar and table header or detail title.
+const BODY_HEIGHT = FIXED_BODY_ROWS + 5;
 const MIN_WIDTH = 28;
+
+/** Keep a two-row viewport below the fixed body rows and live chrome. */
+export function contextMinRows(chromeRows = popoverChromeLayout({ framed: true }).rows): number {
+  return chromeRows + FIXED_BODY_ROWS + 2;
+}
+
 type Metrics = { primary: number; secondary: number; kind: number };
 const number = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -152,14 +158,14 @@ export class ContextView {
     // Budgets and label rows come from the shared chrome layout: with border
     // labels off, each edge's label moves into a three-row inset band.
     const layout = popoverChromeLayout({ framed: true });
-    const height = Math.min(HEIGHT + layout.rows - 2, size(this.options.availableRows()));
+    const height = Math.min(BODY_HEIGHT + layout.rows, size(this.options.availableRows()));
     const snapshot = this.read();
     if (!columns || !height) {
       this.closeHover.paint(columns, false, 0);
       this.selection.paint(undefined);
       return this.finishPaint([], columns);
     }
-    if (!snapshot || columns < MIN_WIDTH || height < MIN_ROWS + layout.rows - 2) {
+    if (!snapshot || columns < MIN_WIDTH || height < contextMinRows(layout.rows)) {
       const text = snapshot
         ? `Context ${this.estimates(snapshot, true)} · readonly · ${this.usage(snapshot)}`
         : "Context unavailable · readonly";
@@ -187,7 +193,7 @@ export class ContextView {
       this.metrics = undefined;
       if (this.detail) this.detail = this.rows.find((row) => row.id === this.detail!.id);
     }
-    this.viewport = height - layout.rows - 2;
+    this.viewport = height - layout.rows - FIXED_BODY_ROWS;
     this.cursor = Math.max(0, Math.min(this.cursor, this.rows.length - 1));
     this.offset = Math.max(0, Math.min(this.offset, Math.max(0, this.rows.length - this.viewport)));
     // Keep the retained scroll anchor whenever the cursor still fits. A

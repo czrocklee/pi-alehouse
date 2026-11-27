@@ -203,9 +203,8 @@ test(
           runNpm(args, { cwd }) {
             calls.push([...args]);
             if (args[0] === "run") {
-              assert.ok(args[1] === "build" || args[1] === "check");
-              assert.equal(args.length, 2);
-              return success; // Portable gates are intentionally not executed in this fixture.
+              assert.deepEqual(args, ["run", "check"]);
+              return success; // The portable gate is intentionally not executed here.
             }
             const result = npm(args, cwd);
             nativeCalls.push({ args: [...args], result });
@@ -213,17 +212,12 @@ test(
           },
         },
       );
-      assert.deepEqual(calls, [["run", "build"], ["run", "check"], offlineConfig]);
-      assert.equal(
-        nativeCalls.length,
-        1,
-        "query effective npm config exactly once after the gates",
-      );
+      assert.deepEqual(calls, [["run", "check"], offlineConfig]);
+      assert.equal(nativeCalls.length, 1, "query effective npm config exactly once after the gate");
       assert.deepEqual(nativeCalls[0].args, offlineConfig);
       assert.equal(nativeCalls[0].result.status, 0, nativeCalls[0].result.stderr);
       assert.equal(JSON.parse(nativeCalls[0].result.stdout), true);
-      assert.equal(report.verification.build.ok, true);
-      assert.equal(report.verification.check.ok, true);
+      assert.deepEqual(report.verification.check, { ok: true, status: 0 });
       assert.equal(report.ok, false, "offline audits cannot establish a clean dependency tree");
       for (const audit of [report.verification.runtimeAudit, report.verification.fullAudit]) {
         assert.notEqual(audit.ok, true);

@@ -7,10 +7,110 @@ import orchestrationExtension from "../../dist/orchestration/extension.js";
 import { OwnerController } from "../../dist/orchestration/core/owner-controller.js";
 import { FileOwnerLease } from "../../dist/orchestration/runtime/owner-lease.js";
 import { ChildActivityRegistry } from "../../dist/orchestration/runtime/activity-observer.js";
-import { fixture, task, until } from "../support/controller-fixture.mjs";
+import { PreferencesControls } from "../../dist/orchestration/ui/preferences-controls.js";
+import { settingsStoreForSession } from "../../src/shared/settings-store.mjs";
+import { ended, fixture, task, tick, until } from "../support/controller-fixture.mjs";
 import { writePresetConfig } from "../support/preset-config.mjs";
 
 initTheme(undefined, false);
+
+for (const kind of ["rejected Promise", "custom thenable"]) {
+  test(`Owner lease probes and release reject a ${kind} without adopting it`, async () => {
+    let thenCalls = 0;
+    const invalid = () =>
+      kind === "rejected Promise"
+        ? Promise.reject(new Error("ASYNC_LEASE_FIXTURE"))
+        : { then: () => thenCalls++ };
+    const open = (lease) =>
+      OwnerController.open({
+        owner: { owner_id: "aaaaaaaa", generation: "bbbbbbbb", ...lease },
+        createSession: () => assert.fail("invalid authority must not create a child"),
+      });
+
+    let rollbackCalls = 0;
+    await assert.rejects(
+      open({
+        assertHeld: invalid,
+        close() {
+          rollbackCalls++;
+          return invalid();
+        },
+      }),
+      (error) => {
+        assert(error instanceof AggregateError);
+        assert.equal(error.errors[0]?.code, "INVALID_LEASE_ASSERT_HELD_RESULT");
+        assert.equal(error.cause?.code, "INVALID_LEASE_CLOSE_RESULT");
+        return true;
+      },
+    );
+    assert.equal(rollbackCalls, 1);
+
+    let miswired = false,
+      successfulCloses = 0;
+    const admission = await open({
+      assertHeld: () => (miswired ? invalid() : undefined),
+      close() {
+        successfulCloses++;
+      },
+    });
+    miswired = true;
+    await assert.rejects(admission.submit("blocked", task("No lease proof")), {
+      code: "INVALID_LEASE_ASSERT_HELD_RESULT",
+    });
+    assert.equal(admission.stats().runs, 0);
+    miswired = false;
+    await assert.rejects(admission.submit("still-blocked", task("Sticky lease fault")), {
+      code: "OWNER_INTERNAL_ERROR",
+    });
+    const closed = await Promise.all([admission.shutdown(), admission.shutdown()]);
+    assert(
+      closed.every((report) => report.closed),
+      "ordinary void close still works",
+    );
+    assert.equal(successfulCloses, 1, "overlapping shutdowns close a confirmed lease only once");
+
+    let closeCalls = 0;
+    const closure = await open({
+      assertHeld() {},
+      close: () => (++closeCalls === 1 ? invalid() : undefined),
+    });
+    await assert.rejects(closure.shutdown(), { code: "INVALID_LEASE_CLOSE_RESULT" });
+    const report = await closure.shutdown();
+    assert.equal(report.closed, false);
+    assert.equal(report.cleanup_uncertain, true);
+    assert.match(report.internal_error, /INVALID_LEASE_CLOSE_RESULT/);
+    assert.equal(closeCalls, 1, "later shutdown cannot retry its way into confirmed closure");
+    await tick(); // node:test also fails an unsunk rejection on this turn.
+    assert.equal(thenCalls, 0);
+  });
+}
+
+test("async context-change results are discarded without dispatching the accepted Runs", async () => {
+  let thenCalls = 0,
+    sessionStarts = 0,
+    usePromise = false;
+  const controller = await OwnerController.open({
+    owner: { owner_id: "aaaaaaaa", generation: "bbbbbbbb", assertHeld() {}, close() {} },
+    createSession() {
+      sessionStarts++;
+      throw new Error("unexpected child session");
+    },
+    onContextChange: () =>
+      usePromise ? Promise.reject(new Error("ASYNC_CONTEXT_FIXTURE")) : { then: () => thenCalls++ },
+  });
+  for (const kind of ["thenable", "promise"]) {
+    usePromise = kind === "promise";
+    const run = await controller.submit(kind, task(`Refused context notification: ${kind}`));
+    await ended(controller, run);
+    const settled = controller.view(run.run_id);
+    assert.equal(settled.status, "failed");
+    assert.equal(settled.outcome.reason, "context_change_failed");
+  }
+  assert.equal((await controller.shutdown()).closed, true);
+  await tick();
+  assert.equal(sessionStarts, 0);
+  assert.equal(thenCalls, 0);
+});
 
 // Real extension, Owner state machine/lease and SDK event dispatch. Child IO is
 // FakePort; the authority locator below is deliberately NOT a permission test.
@@ -19,11 +119,27 @@ for (const [fault, beerMugs] of [
   ["widget", undefined],
   ["panel", true],
   ["all", false],
-])
-  test(`quit drains before later SDK teardown despite ${fault} UI faults (beerMugs: ${beerMugs ?? "missing"})`, async (t) => {
-    const h = await fixture(t),
+  ["quit-close", undefined],
+  ["open-probe", undefined],
+  ["startup", undefined],
+  ["startup-drain", undefined],
+]) {
+  const openProbeFails = fault === "open-probe";
+  const failedStartup = fault.startsWith("startup");
+  const startupDrainFails = fault === "startup-drain";
+  const quitCloseFails = fault === "quit-close";
+  const description = openProbeFails
+    ? "a real Owner.open probe failure releases the acquired lease once across startup and quit"
+    : failedStartup
+      ? `late startup preserves its original error despite settings close${startupDrainFails ? " and drain" : ""} failure`
+      : quitCloseFails
+        ? "quit reports lease-close uncertainty and checkpoints usage without masking the SDK error"
+        : `quit drains before later SDK teardown despite ${fault} UI faults (beerMugs: ${beerMugs ?? "missing"})`;
+  test(description, async (t) => {
+    const h = await fixture(t, { cleanupUncertainExpected: quitCloseFails }),
       log = [],
       errors = [],
+      checkpoints = [],
       handlers = new Map(),
       shortcuts = new Map(),
       commands = new Map();
@@ -85,12 +201,50 @@ for (const [fault, beerMugs] of [
     t.mock.method(globalThis, "fetch", () => {
       assert.fail("shutdown fixture attempted network IO");
     });
-    t.mock.method(OwnerController, "open", async () => h.controller);
-    t.mock.method(FileOwnerLease, "open", async () => h.owner);
+    const probeError = new Error("OWNER_OPEN_PROBE_FAILED");
+    const leaseSteps = [];
+    if (!openProbeFails) t.mock.method(OwnerController, "open", async () => h.controller);
+    t.mock.method(FileOwnerLease, "open", async ({ owner_id }) => {
+      if (!openProbeFails) return h.owner;
+      // Inject only at filesystem acquisition: real Owner.open owns this lease's
+      // rollback. Keep it separate from the shared fixture's own cleanup handle.
+      leaseSteps.push("acquire");
+      return {
+        owner_id,
+        generation: h.owner.generation,
+        assertHeld() {
+          leaseSteps.push("probe");
+          throw probeError;
+        },
+        close() {
+          leaseSteps.push("release");
+        },
+      };
+    });
+    let closeAttempts = 0;
+    if (quitCloseFails) {
+      const close = h.owner.close.bind(h.owner);
+      t.mock.method(h.owner, "close", () => {
+        if (++closeAttempts === 1) throw new Error("LOCK_CLEANUP_UNCERTAIN");
+        close(); // Only the fixture owns final release in this simulated fault.
+      });
+    }
+    let drainFault = startupDrainFails;
     const shutdown = h.controller.shutdown.bind(h.controller);
     t.mock.method(h.controller, "shutdown", async (timeout) => {
       log.push("owner-shutdown");
+      if (drainFault) {
+        drainFault = false;
+        throw new Error("OWNER_DRAIN_FAILED");
+      }
       return shutdown(timeout);
+    });
+    // A host model-picker close callback can throw out of settings disposal.
+    const cancelPicker = PreferencesControls.prototype.cancelModelSelection;
+    t.mock.method(PreferencesControls.prototype, "cancelModelSelection", function () {
+      log.push("settings-close");
+      cancelPicker.call(this);
+      if (failing && (failedStartup || fault === "all")) throw new Error("SETTINGS_CLOSE_FAILED");
     });
     const clear = ChildActivityRegistry.prototype.clear;
     t.mock.method(ChildActivityRegistry.prototype, "clear", function () {
@@ -119,7 +273,14 @@ for (const [fault, beerMugs] of [
     let failing = false,
       component,
       pane,
+      registeredSettings,
       authorityPresent = true;
+    const startupError = new Error("STARTUP_STATUS_FAILED");
+    const assertSettingsRetired = () => {
+      assert(registeredSettings, "settings were published during startup");
+      assert.equal(settingsStoreForSession(h.owner_id), undefined, "settings were unregistered");
+      assert.throws(() => registeredSettings.setScope("global"), /sealed after shutdown/);
+    };
     const listeners = new Map();
     const bus = {
       on(channel, handler) {
@@ -158,7 +319,16 @@ for (const [fault, beerMugs] of [
         },
         setStatus(key, value) {
           statusKeys.push(key);
-          if (value !== undefined) return;
+          if (value !== undefined) {
+            if (failedStartup) {
+              registeredSettings = settingsStoreForSession(h.owner_id);
+              assert(registeredSettings);
+              registeredSettings.stage("global", ["childSkills"], false);
+              failing = true;
+              throw startupError;
+            }
+            return;
+          }
           log.push("status-clear");
           if (failing && fault === "all") throw new Error("STATUS_CLEAR_FAILED");
         },
@@ -180,8 +350,11 @@ for (const [fault, beerMugs] of [
             });
           });
         },
-        notify() {
+        notify(message) {
           if (failing && fault === "all") throw new Error("NOTIFY_FAILED");
+          if ((failedStartup || quitCloseFails) && failing) log.push(message);
+          if (quitCloseFails && message.startsWith("Child usage not merged"))
+            throw new Error("USAGE_NOTICE_FAILED");
         },
       },
     };
@@ -202,7 +375,13 @@ for (const [fault, beerMugs] of [
         setActiveTools: (names) => {
           activeTools = [...names];
         },
-        appendEntry() {},
+        appendEntry(type, data) {
+          if (type === "alehouse:unreported-usage:v1") {
+            assert.equal(authorityPresent, true);
+            log.push("usage-checkpoint");
+            checkpoints.push(data);
+          }
+        },
       },
       { permission, parentWebTools: () => [] },
     );
@@ -210,7 +389,40 @@ for (const [fault, beerMugs] of [
       failing = false;
       for (const stop of handlers.get("session_shutdown")) await stop({ reason: "quit" }, ctx);
     });
-    for (const start of handlers.get("session_start")) await start({}, ctx);
+    const start = async () => {
+      for (const handler of handlers.get("session_start"))
+        await handler({ reason: "startup" }, ctx);
+    };
+    if (openProbeFails) {
+      await assert.rejects(start, (error) => error === probeError);
+      assert.deepEqual(leaseSteps, ["acquire", "probe", "release"]);
+      for (const stop of handlers.get("session_shutdown")) await stop({ reason: "quit" }, ctx);
+      assert.deepEqual(leaseSteps, ["acquire", "probe", "release"], "quit must not release again");
+      return;
+    }
+    if (failedStartup) {
+      await assert.rejects(start, (error) => error === startupError);
+      assertSettingsRetired();
+      for (const step of ["settings-close", "status-clear", "widget-clear", "activities-clear"]) {
+        assert(log.includes(step), `startup rollback skipped ${step}`);
+        assert(log.indexOf(step) < log.indexOf("owner-shutdown"));
+      }
+      assert([...listeners.values()].every((set) => set.size === 0));
+      assert.equal(h.controller.stats().closed, !startupDrainFails);
+      if (startupDrainFails) {
+        assert(log.some((entry) => entry.includes("could not confirm Owner cleanup")));
+        h.owner.assertHeld();
+      } else {
+        assert.throws(() => h.owner.assertHeld(), /OWNER_LOCK_CLOSED/);
+      }
+      assert.equal(await readFile(preferencesPath, "utf8"), preferencesBytes);
+      failing = false;
+      for (const stop of handlers.get("session_shutdown")) await stop({ reason: "quit" }, ctx);
+      assert.equal(await readFile(preferencesPath, "utf8"), preferencesBytes);
+      return;
+    }
+    await start();
+    registeredSettings = settingsStoreForSession(h.owner_id);
     // Exactly the seven public alehouse commands exist, and the footer status
     // key carries the Alehouse name.
     assert.deepEqual(
@@ -299,6 +511,7 @@ for (const [fault, beerMugs] of [
       );
     }
     assert.equal(beerMugSelections.length, 2, "each command opens exactly one settings selection");
+    if (fault === "all") registeredSettings.stage("global", ["childSkills"], false);
     const opening = shortcuts.get("alt+a").handler();
     assert(pane);
     assert.equal(timers.size, 2, "widget and pane redraw timers really started");
@@ -336,13 +549,27 @@ for (const [fault, beerMugs] of [
     assert.equal(child.stopped, 1, "UI failure must not skip the core stop request");
     assert.equal(authorityPresent, true, "SDK teardown still awaits actual child exit");
     assert.equal(timers.size, 0, "redraw timers stop even while core is draining");
+    assertSettingsRetired();
+    if (fault === "all") {
+      assert.deepEqual(
+        JSON.parse(await readFile(preferencesPath, "utf8")),
+        { version: 2, childSkills: false, ui: { beerMugs } },
+        "pending edits flush before child exit even when settings close fails",
+      );
+    }
+    if (quitCloseFails)
+      child.callbacks.runtime({
+        activity: "generating",
+        usage: { byModel: { "p/m": { cost: 0.5 } } },
+      });
     child.finish("stopped", "aborted");
     await quitting;
     await opening;
     assert.equal(h.controller.view(run.run_id).status, "cancelled");
-    assert.equal(h.controller.stats().closed, true);
+    assert.equal(h.controller.stats().closed, !quitCloseFails);
     assert.equal(child.disposed, 1);
     for (const step of [
+      "settings-close",
       "status-clear",
       "off:permissions:ui_prompt",
       "off:permissions:decision",
@@ -359,10 +586,28 @@ for (const [fault, beerMugs] of [
     assert(log.indexOf("child-dispose") < log.indexOf("authority-teardown"));
     assert.equal(authorityPresent, false);
     assert([...listeners.values()].every((set) => set.size === 0));
-    assert.deepEqual(errors, [], "best-effort UI failure does not escape SDK shutdown");
-    assert.equal(
-      await readFile(preferencesPath, "utf8"),
-      preferencesBytes,
-      "shutdown after session-only toggles must not rewrite preferences",
-    );
+    if (quitCloseFails) {
+      assert.deepEqual(
+        errors,
+        ["LOCK_CLEANUP_UNCERTAIN"],
+        "Pi still sees the original drain error",
+      );
+      assert(log.some((entry) => entry.startsWith("Alehouse cleanup is incomplete")));
+      assert(log.includes("Child usage reporting failed during Alehouse shutdown."));
+      assert.equal(checkpoints.length, 1);
+      assert.equal(checkpoints[0].closed, false);
+      assert.equal(checkpoints[0].usage.total.cost, 0.5);
+      assert(log.indexOf("usage-checkpoint") < log.indexOf("authority-teardown"));
+      assert.equal(h.controller.stats().cleanup_uncertain, true);
+      assert.equal((await h.controller.shutdown()).closed, false);
+      assert.equal(closeAttempts, 1);
+      h.owner.assertHeld();
+    } else assert.deepEqual(errors, [], "best-effort UI failure does not escape SDK shutdown");
+    if (fault !== "all")
+      assert.equal(
+        await readFile(preferencesPath, "utf8"),
+        preferencesBytes,
+        "shutdown after session-only toggles must not rewrite preferences",
+      );
   });
+}
