@@ -257,7 +257,7 @@ export class PanelCoordinator {
     // Docked: the conversation stays in view while the mode and its guideline change.
     const handle: PanelHandle = openDockedPanel(tui, host.ui.theme, {
       title: "Delegation",
-      width: 76,
+      width: 84,
       footer: "Esc close · changes apply now, for this session",
       renderBody: (width, rows) => panel.render(width, rows),
       handleInput: (data, paintedBodyRows) => {

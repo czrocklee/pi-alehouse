@@ -178,26 +178,23 @@ choices do not write YAML; [saving startup defaults](#save-startup-defaults)
 is a separate action.
 
 ```text
-╭─ Delegation ───────────────────────────────────────────────────────── ✕ ─╮
-│ Mode    ○ Off ╌╌╌╌╌╌╌╌╌ ○ Manual ───────── ● Lead ───────── ○ Supervisor │
-│         Lead the work: own key decisions and core hands-on work;         │
-│         delegate separable diagnosis, implementation, verification and   │
-│         review. Hand off independent pieces that would take you longer   │
-│         to do than to explain.                                           │
-│                                                                          │
-├──────────────────────────────────────────────────────────────────────────┤
-│ Preset  › ● team                                        settings default │
-│           ○ wide                                                         │
-├──────────────────────────────────────────────────────────────────────────┤
-│ Slots   team                                                             │
-│         d5  anthropic/d5                                         high    │
-│         d4  anthropic/d4  unavailable                            high    │
-│         d3  anthropic/d3                                         high    │
-│         d2  anthropic/d2                                         high    │
-│         d1  anthropic/d1                                         high    │
-├──────────────────────────────────────────────────────────────────────────┤
-│ ←→ mode   ↑↓ preset   Enter use   E slots   O off   G/W save             │
-╰─ Esc close · changes apply now, for this session ────────────────────────╯
+╭─ Delegation ───────────────────────────────────────────────────────────────── ✕ ─╮
+│ ○ Off ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ ○ Manual ────────────── ● Lead ────────────── ○ Supervisor │
+│                                                                                  │
+│ ▎ Lead the work: own key decisions and core hands-on work; delegate separable    │
+│ ▎ diagnosis, implementation, verification and review. Hand off independent       │
+│ ▎ pieces that would take you longer to do than to explain.                       │
+│                                                                                  │
+├──────────────────────────────────────────────────────────────────────────────────┤
+│ PRESETS           │ SLOTS · team                                settings default │
+│ ▸ team          ● │ d5  anthropic/d5                                        high │
+│   wide            │ d4  anthropic/d4  unavailable                           high │
+│                   │ d3  anthropic/d3                                        high │
+│                   │ d2  anthropic/d2                                        high │
+│                   │ d1  anthropic/d1                                        high │
+├──────────────────────────────────────────────────────────────────────────────────┤
+│ ←→ mode · ↑↓ preset · Enter use · E slots · O off · G/W save                     │
+╰─ Esc close · changes apply now, for this session ────────────────────────────────╯
 ```
 
 | Key                     | Mouse                               | Action                                                                                                                                                                                                   |
@@ -213,32 +210,33 @@ is a separate action.
 | `G` / `W`               | Click `G` / `W` in `G/W save`       | Review a save to user settings / trusted workspace settings.                                                                                                                                             |
 | `Esc` or `Alt+S`        | Click `✕`                           | Close the panel.                                                                                                                                                                                         |
 
-The first row is a slider: Off, then every mode, with the current stop filled
-(`●`). The dashed track from Off switches the `agent_*` tools; the steps between
-modes change only guidance. Under the slider is what the shown stop means: the
-mode's guideline as the parent model gets it with `agent_spawn`, or what Off
-does. Pressing on the slider previews the stop under the pointer (`◉`) and its
-text; dragging moves the preview to the nearest stop, and releasing chooses it.
-A key during the drag chooses nothing. `←` and `→` stop at the ends, so Off is
-never one step past the last mode. While any task is unfinished, Off is dimmed
-and its preview says why it would be refused. The text keeps the rows of the
-longest one, up to six, so the panel keeps its height as the stop changes; a
-longer one ends in `…`. When the stops do not fit on one row, the slider shows
-as `‹ Lead ›` or `‹ Off ›`, whose arrows step it. The hints in the last row act
-as their keys when clicked.
+The top row is a full-width slider: Off, then every mode, with the current stop
+filled (`●`). The dashed track from Off switches the `agent_*` tools; the steps
+between modes change only guidance. Under the slider is a callout of what the
+shown stop means: the mode's guideline as the parent model gets it with
+`agent_spawn`, or what Off does. Pressing on the slider previews the stop under
+the pointer (`◉`) and its text; dragging moves the preview to the nearest stop,
+and releasing chooses it. A key during the drag chooses nothing. `←` and `→`
+stop at the ends, so Off is never one step past the last mode. While any task is
+unfinished, Off is dimmed and its preview says why it would be refused. The text
+keeps the rows of the longest one, up to six, so the panel keeps its height as
+the stop changes; a longer one ends in `…`. When the stops do not fit on one
+row, the slider shows as `Mode ‹ Lead ›` or `Mode ‹ Off ›`, whose arrows step
+it. The hints in the last row act as their keys when clicked.
 
-The preset list marks the current default `●` and tags the settings default
-`settings default` and presets with slot changes `changed`; changed cells carry
-`*`. A slot whose model Pi does not list with credentials is tagged
-`unavailable` (`!` when the panel is narrow): work routed to it is refused if
-Pi does not know the model, and fails at the provider without credentials.
-Pi's model scope (`enabledModels`, `--models`) does not limit slots. Roles with
-their own [role preset](routing.md#role-presets) keep it whatever default you
-choose. On a short terminal the panel keeps the highlighted row, the key hints
-and the last note, and shows as much of the rest as fits. A key or click
-changes only a row that was on screen; otherwise the note asks you to enlarge
-the panel. The model filter accepts typed or pasted text. A press anywhere else
-in the panel selects text as usual.
+Below the divider, **PRESETS** and **SLOTS** sit side by side (stacking on
+narrow or very short terminals). The preset list marks the current default `●`
+and presets with slot changes `*`; the slots header tags `settings default`,
+`changed` and `editing`, and changed slot cells carry `*`. A slot whose model Pi
+does not list with credentials is tagged `unavailable` (`!` when the panel is
+narrow): work routed to it is refused if Pi does not know the model, and fails
+at the provider without credentials. Pi's model scope (`enabledModels`,
+`--models`) does not limit slots. Roles with their own [role preset](routing.md#role-presets)
+keep it whatever default you choose. On a short terminal the panel keeps the
+highlighted row, the key hints and the last note, and shows as much of the rest
+as fits. A key or click changes only a row that was on screen; otherwise the
+note asks you to enlarge the panel. The model filter accepts typed or pasted
+text. A press anywhere else in the panel selects text as usual.
 
 **Off** hides the whole `agent_*` tool group from the parent model and admits
 no new work. It is refused while any task is running, queued, finishing or

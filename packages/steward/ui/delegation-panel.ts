@@ -36,9 +36,9 @@ type Style = Omit<PanelSpan, "text">;
 
 /** What a press on a painted cell does. */
 type Target =
-  /** Anywhere on the mode row: a press starts a drag along the slider. */
+  /** Anywhere on the mode bar: a press starts a drag across its stops. */
   | { readonly kind: "slider" }
-  /** A stop on the slider: Off or a mode. */
+  /** A stop on the mode bar: Off or a mode. */
   | { readonly kind: "mode"; readonly mode: string }
   | { readonly kind: "mode-step"; readonly delta: -1 | 1 }
   | { readonly kind: "preset"; readonly name: string }
@@ -53,29 +53,36 @@ const MUTED: Style = { color: "muted" };
 const DIM: Style = { color: "dim" };
 const ACCENT: Style = { color: "accent" };
 const KEY: Style = { color: "accent", bold: true };
+const WARNING: Style = { color: "warning" };
+const BOLD: Style = { bold: true };
 const DIVIDER: PanelRow = { divider: true };
 const isDivider = (row: PanelRow): boolean => typeof row === "object" && !Array.isArray(row);
 
 /** Fixed thinking levels, lowest first. */
 const LEVELS = DELEGATION_EFFORTS.filter((effort) => effort !== "inherit");
-/** The widest effort name. */
-const EFFORT = Math.max(...DELEGATION_EFFORTS.map((effort) => effort.length));
 const UNAVAILABLE = "unavailable";
 /** Slots top-down, strongest first, as the parent rates difficulty 5 to 1. */
 const SLOTS: readonly DelegationSlot[] = [...DELEGATION_SLOTS].reverse();
-/** The slider's first stop, delegation Off. `off` is a reserved mode name, so
+/** The mode bar's first stop, delegation Off. `off` is a reserved mode name, so
  * no mode takes its place. */
 const OFF = "off";
 const OFF_TEXT =
   "The parent model gets no agent_* tools and no new work is admitted. Results not yet read wait until delegation is on again.";
 /** A stop name as the panel shows it: `review-first` is Review-first. */
 const modeLabel = (mode: string): string => mode.charAt(0).toUpperCase() + mode.slice(1);
-/** The column of section labels (Mode, Preset, Slots, Model), when it fits. */
-const LABEL = 8;
-const LABEL_MIN_WIDTH = 36;
-/** Rows under the slider the panel keeps, whichever stop it shows, so the dock does not jump. */
+/** Minimum body width and height for the side-by-side Presets | Slots view. */
+const SPLIT_MIN_WIDTH = 58;
+const SPLIT_MIN_ROWS = 11;
+const SPLIT_LEFT_MIN = 16;
+const SPLIT_LEFT_MAX = 24;
+const SPLIT_SEP = " │ ";
+/** Maximum preset rows shown at once in the side-by-side split pane. */
+const SPLIT_MAX_ROWS = 8;
+/** Maximum model rows shown at once in the model picker when space permits. */
+const MODEL_MAX_ROWS = 8;
+/** Rows under the mode bar the panel keeps, whichever stop it shows, so the dock does not jump. */
 const GUIDELINE_ROWS = 6;
-/** Guideline rows that outrank the other presets while the presets have focus. */
+/** Guideline rows that outrank secondary rows while presets have focus. */
 const GUIDELINE_FIRST = 2;
 
 /** A key, an optional second key (`G/W`) and what they do. */
@@ -108,13 +115,13 @@ const HINTS: Record<Focus, readonly Hint[]> = {
   ],
 };
 
-/** One candidate row. Lower ranks are kept first when rows run short; `key`
+/** One candidate row. Lower ranks are kept first when rows run short; `keys`
  * names what a key would change on this row, `whole` what a press anywhere
  * else on it does, and `cut` how it reads when the rows after it are dropped. */
 type Line = {
   readonly row: PanelRow;
   readonly rank: number;
-  readonly key?: string;
+  readonly keys?: readonly string[];
   readonly hits?: readonly Hit[];
   readonly whole?: Target;
   readonly cut?: PanelRow;
@@ -135,7 +142,8 @@ const cantTurnOff = (unfinished: number): Note => ({
   tone: "warning",
 });
 
-/** Spans with the cells each target covers. */
+/** Spans with the cells each target covers. Specific hits take precedence over
+ * fallback cell hits added after them. */
 class Row {
   readonly spans: (string | PanelSpan)[] = [];
   readonly hits: Hit[] = [];
@@ -154,6 +162,12 @@ class Row {
     return this.add(" ".repeat(Math.max(0, to - this.width)));
   }
 
+  /** Add a fallback hit covering `[start, end)` after any more specific hits. */
+  cover(start: number, end: number, target: Target): this {
+    if (end > start) this.hits.push({ start, end, target });
+    return this;
+  }
+
   append(other: Row): this {
     for (const hit of other.hits)
       this.hits.push({ ...hit, start: hit.start + this.width, end: hit.end + this.width });
@@ -164,12 +178,44 @@ class Row {
 }
 
 /** `left`, then `right` flush with the edge, or `left` alone if both do not fit. */
-function spread(left: Row, right: Row, width: number): Row {
-  if (!right.width || left.width + 2 + right.width > width) return left;
+function spread(left: Row, right: Row, width: number, gap = 2): Row {
+  if (!right.width || left.width + gap + right.width > width) return left;
   return new Row()
     .append(left)
     .pad(width - right.width)
     .append(right);
+}
+
+/** Truncate `text` to `room` display columns with a single-cell ellipsis. */
+function clip(text: string, room: number): string {
+  if (room < 1) return "";
+  if (visibleWidth(text) <= room) return text;
+  if (room === 1) return "…";
+  return `${sliceByColumn(text, 0, room - 1, true)}…`;
+}
+
+/** Render `provider/model` with `provider/` softened so the model ID scans cleanly. */
+function addModelRef(row: Row, text: string, emphasis?: Style, target?: Target): void {
+  const slash = text.indexOf("/");
+  if (slash <= 0 || slash === text.length - 1) {
+    row.add(text, emphasis, target);
+    return;
+  }
+  const providerStyle = emphasis?.color === "accent" ? MUTED : DIM;
+  row.add(text.slice(0, slash + 1), providerStyle, target);
+  row.add(text.slice(slash + 1), emphasis, target);
+}
+
+/** Window `[start, end)` of size `count` keeping `selected` in view. */
+function windowSlice(
+  total: number,
+  selected: number,
+  count: number,
+): { start: number; end: number } {
+  if (total <= count) return { start: 0, end: total };
+  const half = Math.floor(count / 2);
+  const start = Math.max(0, Math.min(total - count, selected - half));
+  return { start, end: start + count };
 }
 
 /** Filter text from a key or a paste: printable text only, never a control. */
@@ -224,9 +270,9 @@ export class DelegationPanel {
   private painted: Map<string, number> | undefined;
   /** What each body row of the latest paint does under the pointer. */
   private targets = new Map<number, { readonly hits: readonly Hit[]; readonly whole?: Target }>();
-  /** The slider's stop cells in the latest paint. */
+  /** The mode bar's stop cells in the latest paint. */
   private nodes: readonly { mode: string; start: number; end: number }[] = [];
-  /** A drag along the slider: the stop a release would choose. */
+  /** A drag along the mode bar: the stop a release would choose. */
   private drag: { preview: string } | undefined;
   /** The target a press landed on; its click acts. */
   private pressed: Target | undefined;
@@ -248,12 +294,12 @@ export class DelegationPanel {
     return this.routing.presets;
   }
 
-  /** The slider's stops: Off, then every mode in settings order. */
+  /** The mode bar's stops: Off, then every mode in settings order. */
   private stops(): readonly string[] {
     return [OFF, ...this.routing.modes];
   }
 
-  /** The filled stop: Off, or the mode while delegation is on. */
+  /** The active stop: Off, or the mode while delegation is on. */
   private current(): string {
     return this.routing.enabled ? this.routing.mode : OFF;
   }
@@ -299,80 +345,78 @@ export class DelegationPanel {
       else lines.push({ row, rank, ...more });
     };
     const near = (distance: number): number => (distance === 0 ? FIRST : 10 + distance);
-    const label = width >= LABEL_MIN_WIDTH ? LABEL : 0;
-    const indent = label || 2;
-    const section = (name: string) => new Row().add(label ? name.padEnd(label) : "", MUTED);
+    const presets = this.rows();
+    const preset = this.shown();
+    const noteLines = this.note ? wrap(this.note.text, width) : [];
+    const useSplit =
+      focus !== "models" &&
+      preset !== undefined &&
+      width >= SPLIT_MIN_WIDTH &&
+      maxRows >= SPLIT_MIN_ROWS;
 
-    this.modeRows(add, width, label);
+    this.modeRows(add, width);
     add(DIVIDER, DIVIDER_RANK);
 
-    this.rows().forEach((name, index) => {
-      const here = focus === "presets" && index === this.row;
-      const current = routing.preset === name;
-      const tags = [
-        name === routing.savedPreset ? "settings default" : "",
-        routing.edited(name) ? "changed" : "",
-      ].filter(Boolean);
-      const left = section(index === 0 ? "Preset" : "")
-        .add(here ? "›" : " ", ACCENT)
-        .add(" ")
-        .add(current ? "●" : "○", current ? ACCENT : DIM)
-        .add(" ")
-        .add(name, { ...(current && ACCENT), ...(here && { bold: true }) });
-      const distance = Math.abs(index - this.row);
+    if (useSplit) {
+      this.splitRows(add, presets, preset, width, maxRows, noteLines.length);
+    } else if (focus === "models" && preset !== undefined) {
+      this.modelRows(add, near, preset, width, maxRows);
+    } else {
+      this.stackedPresetRows(add, near, presets, width);
+      if (preset !== undefined) {
+        add(DIVIDER, DIVIDER_RANK);
+        this.stackedSlotRows(add, near, preset, width);
+      }
+    }
+
+    if (!routing.followsDefault && focus !== "models") {
       add(
-        spread(left, new Row().add(tags.join(" · "), MUTED), width),
-        focus === "presets" ? near(distance) : 50 + distance,
-        { key: `preset:${name}`, whole: { kind: "preset", name } },
-      );
-    });
-    if (!routing.followsDefault)
-      add(
-        new Row()
-          .pad(indent)
-          .add("Each role uses its own role preset; the default changes no route.", MUTED),
+        new Row().add("Each role uses its own role preset; the default changes no route.", MUTED),
         30,
       );
-
-    const preset = this.shown();
-    if (preset !== undefined) {
-      add(DIVIDER, DIVIDER_RANK);
-      if (focus === "models") this.modelRows(add, near, section, indent, preset, maxRows);
-      else this.slotRows(add, near, section, indent, preset, width);
     }
 
     add(DIVIDER, DIVIDER_RANK);
     if (this.note) {
       const style: Style = { color: this.note.tone };
-      for (const words of wrap(this.note.text, width)) add(new Row().add(words, style), FIRST);
+      for (const words of noteLines) add(new Row().add(words, style), FIRST);
     }
     add(this.hints(width), FIRST);
     return this.keep(lines, maxRows);
   }
 
-  /** The slider, then what its shown stop means: what Off does (or what keeps
-   * it from turning off), or the mode's guideline as the parent model gets it
-   * with agent_spawn. That text keeps as many rows as the longest one needs. */
-  private modeRows(add: Add, width: number, label: number): void {
+  /** The full-width slider, then the active or previewed stop's guideline
+   * inside a subtle callout stripe. Height stays constant across stops so the
+   * dock does not jump. */
+  private modeRows(add: Add, width: number): void {
     const { routing, focus } = this;
     const blocking = this.blocking();
-    const slider = this.slider(width, label, blocking > 0);
-    add(slider ?? this.stepper(label), focus === "presets" ? 1 : 5, {
-      key: "mode",
+    const slider = this.slider(width, blocking > 0);
+    add(slider ?? this.stepper(), focus === "presets" ? 1 : 5, {
+      keys: ["mode"],
       ...(slider && { whole: { kind: "slider" } }),
     });
-    const indent = label || 2;
-    const room = Math.max(1, width - indent);
+
+    const stripe = width >= 24;
+    const prefixWidth = 2;
+    const room = Math.max(1, width - prefixWidth);
     const meaning = (stop: string): string =>
       stop !== OFF ? routing.guideline(stop) : blocking ? cantTurnOff(blocking).text : OFF_TEXT;
     const height = Math.min(
       GUIDELINE_ROWS,
       Math.max(...this.stops().map((stop) => wrap(meaning(stop), room).length)),
     );
+    // A quiet breath row between the slider and guideline when everything fits.
+    if (stripe) add("", 75);
     const shown = this.drag?.preview ?? this.current();
     const text = wrap(meaning(shown), room);
-    const style: Style = shown === OFF && blocking ? { color: "warning" } : MUTED;
-    const line = (words: string) => new Row().pad(indent).add(words, style).spans;
+    const blockedPreview = shown === OFF && blocking > 0;
+    const barStyle: Style = blockedPreview ? WARNING : shown === OFF ? DIM : ACCENT;
+    const textStyle: Style = blockedPreview ? WARNING : MUTED;
+    const line = (words: string) =>
+      stripe
+        ? new Row().add("▎", barStyle).add(" ").add(words, textStyle).spans
+        : new Row().pad(prefixWidth).add(words, textStyle).spans;
     const cut = (words: string) => line(truncateToWidth(`${words} …`, room, "…"));
     for (let index = 0; index < height; index++) {
       const words = text[index];
@@ -383,149 +427,404 @@ export class DelegationPanel {
     }
   }
 
-  /** Off and every mode on one track: the current stop filled and, during a
-   * drag, the one a release would choose ringed. Off is dimmed while work
-   * keeps it from turning off. Undefined when the track between neighbours
-   * would vanish. */
-  private slider(width: number, label: number, blocked: boolean): Row | undefined {
+  /** Off and every mode across one edge-to-edge track: the current stop filled
+   * (`●`) and, during a drag, the stop a release would choose ringed (`◉`).
+   * Off's track is dashed because past it the `agent_*` tools exist, while
+   * steps between modes change only guidance. Undefined when the track between
+   * neighbours would vanish. */
+  private slider(width: number, blocked: boolean): Row | undefined {
     this.nodes = [];
-    if (!label) return undefined;
     const stops = this.stops();
+    if (stops.length < 2) return undefined;
     const current = this.current();
     const preview = this.drag?.preview;
+    const enabled = this.routing.enabled;
     const glyph = (stop: string) => (stop === current ? "●" : stop === preview ? "◉" : "○");
     const cells = stops.map((stop) => `${glyph(stop)} ${modeLabel(stop)}`);
-    const room = width - label - cells.reduce((sum, cell) => sum + visibleWidth(cell), 0);
-    const gap = Math.floor(room / (cells.length - 1));
-    if (gap < 3) return undefined;
-    const row = new Row().add("Mode".padEnd(label), MUTED);
+    const room = width - cells.reduce((sum, cell) => sum + visibleWidth(cell), 0);
+    const gaps = cells.length - 1;
+    const baseGap = Math.floor(room / gaps);
+    if (baseGap < 3) return undefined;
+    const extra = room % gaps;
+
+    const row = new Row();
     const nodes: { mode: string; start: number; end: number }[] = [];
     stops.forEach((stop, index) => {
-      // Off's track is dashed: past it the tools exist, and the modes change only guidance.
-      if (index) row.add(` ${(index === 1 ? "╌" : "─").repeat(gap - 2)} `, DIM);
-      const style: Style =
-        stop === current ? KEY : stop === OFF && blocked ? DIM : stop === preview ? ACCENT : MUTED;
+      if (index) {
+        const gap = baseGap + (index <= extra ? 1 : 0);
+        // Off's track is dashed: past it the tools exist, and the modes change only guidance.
+        row.add(` ${(index === 1 ? "╌" : "─").repeat(gap - 2)} `, DIM);
+      }
       const start = row.width;
-      row.add(cells[index]!, style, { kind: "mode", mode: stop });
+      const target: Target = { kind: "mode", mode: stop };
+      if (stop === current) {
+        const style: Style = stop === OFF ? { color: "warning", bold: true } : KEY;
+        row.add(cells[index]!, style, target);
+      } else if (stop === preview) {
+        const style: Style = stop === OFF && blocked ? WARNING : ACCENT;
+        row.add(cells[index]!, style, target);
+      } else {
+        const labelStyle: Style = stop === OFF ? (blocked ? DIM : MUTED) : enabled ? MUTED : DIM;
+        row.add("○", DIM, target).add(` ${modeLabel(stop)}`, labelStyle, target);
+      }
       nodes.push({ mode: stop, start, end: row.width });
     });
     this.nodes = nodes;
     return row;
   }
 
-  /** The current stop between arrows, for a panel too narrow for the slider. */
-  private stepper(label: number): Row {
+  /** Compact stepper when the panel is too narrow for the full slider track. */
+  private stepper(): Row {
+    const current = this.current();
+    const labelStyle: Style = current === OFF ? { color: "warning", bold: true } : KEY;
     return new Row()
-      .add(label ? "Mode".padEnd(label) : "Mode ", MUTED)
+      .add("Mode ", MUTED)
       .add("‹", DIM, { kind: "mode-step", delta: -1 })
       .add(" ")
-      .add(modeLabel(this.current()), KEY)
+      .add(modeLabel(current), labelStyle)
       .add(" ")
       .add("›", DIM, { kind: "mode-step", delta: 1 });
   }
 
-  /** The highlighted preset's slots: model, then effort in a right-hand column. */
-  private slotRows(
+  /** Master-detail split: Presets on the left, highlighted preset's Slots on the right. */
+  private splitRows(
+    add: Add,
+    presets: readonly string[],
+    preset: string,
+    width: number,
+    maxRows: number,
+    noteRows: number,
+  ): void {
+    const { routing, focus } = this;
+    const longestName = Math.max(0, ...presets.map((name) => visibleWidth(name)));
+    const leftWidth = Math.min(
+      SPLIT_LEFT_MAX,
+      Math.max(SPLIT_LEFT_MIN, Math.min(width - 42, longestName + 7)),
+    );
+    const rightWidth = width - leftWidth - visibleWidth(SPLIT_SEP);
+
+    // Reserve room for mode bar, minimal guideline, dividers, header, note & hints.
+    const overhead = 1 + GUIDELINE_FIRST + 2 + 1 + (routing.followsDefault ? 0 : 1) + noteRows + 1;
+    const listCap = Math.max(SLOTS.length, Math.min(SPLIT_MAX_ROWS, maxRows - overhead));
+    const rowCount = Math.max(SLOTS.length, Math.min(presets.length, listCap));
+    const { start, end } = windowSlice(presets.length, this.row, rowCount);
+    const visiblePresets = presets.slice(start, end);
+
+    const presetsFocused = focus === "presets";
+    const slotsFocused = focus === "slots";
+
+    // Header row: PRESETS [n/m]  │  SLOTS · <preset>    [tags]
+    const leftHeader = spread(
+      new Row().add("PRESETS", presetsFocused ? KEY : MUTED),
+      presets.length > rowCount
+        ? new Row().add(`${this.row + 1}/${presets.length}`, DIM)
+        : new Row(),
+      leftWidth,
+      1,
+    );
+    const rightHeader = this.slotsHeader(preset, rightWidth, slotsFocused);
+    add(new Row().append(leftHeader).pad(leftWidth).add(SPLIT_SEP, DIM).append(rightHeader), 2);
+
+    const available = new Set(this.source.models().map(({ ref }) => ref));
+    const anyEffortChanged = SLOTS.some((slot) => routing.slot(preset, slot).changed.effort);
+    const effortPad = this.effortColumnWidth(preset, slotsFocused, anyEffortChanged);
+
+    for (let index = 0; index < rowCount; index++) {
+      const presetIndex = start + index;
+      const name = presetIndex < end ? visiblePresets[index] : undefined;
+      const slot = SLOTS[index];
+      const keys: string[] = [];
+      const row = new Row();
+
+      if (name !== undefined) {
+        const here = presetIndex === this.row;
+        const active = routing.preset === name;
+        const edited = routing.edited(name);
+        const cell = this.presetCell(name, here, presetsFocused, active, edited, leftWidth);
+        row.append(cell).pad(leftWidth);
+        row.cover(0, leftWidth, { kind: "preset", name });
+        keys.push(`preset:${name}`);
+      } else {
+        row.pad(leftWidth);
+      }
+
+      row.add(SPLIT_SEP, DIM);
+
+      if (slot !== undefined) {
+        const rightStart = row.width;
+        const here = slotsFocused && index === this.slotRow;
+        const { row: slotRow, editable } = this.slotCell(
+          preset,
+          slot,
+          here,
+          slotsFocused,
+          available,
+          rightWidth,
+          effortPad,
+          anyEffortChanged,
+        );
+        row.append(slotRow);
+        row.cover(rightStart, width, { kind: "slot", slot });
+        if (editable) keys.push(`slot:${preset}:${slot}`);
+      }
+
+      const rank =
+        (presetsFocused && name !== undefined && presetIndex === this.row) ||
+        (slotsFocused && slot !== undefined && index === this.slotRow)
+          ? FIRST
+          : 3 + index;
+      add(row, rank, { ...(keys.length && { keys }) });
+    }
+  }
+
+  private presetCell(
+    name: string,
+    here: boolean,
+    focused: boolean,
+    active: boolean,
+    edited: boolean,
+    width: number,
+  ): Row {
+    const cursor = here ? (focused ? "▸" : "·") : " ";
+    const cursorStyle = here ? (focused ? ACCENT : MUTED) : DIM;
+    const badge = active ? "●" : "";
+    const rightSpace = badge ? 2 : 0; // " ●"
+    const nameRoom = Math.max(1, width - 2 - (edited ? 1 : 0) - rightSpace);
+    const clipped = clip(name, nameRoom);
+    const nameStyle: Style | undefined =
+      active && here && focused
+        ? KEY
+        : active
+          ? ACCENT
+          : here && focused
+            ? BOLD
+            : here
+              ? undefined
+              : MUTED;
+    const left = new Row()
+      .add(cursor, cursorStyle)
+      .add(" ")
+      .add(clipped, nameStyle)
+      .add(edited ? "*" : "", ACCENT);
+    if (!badge) return left;
+    return spread(left, new Row().add(badge, ACCENT), width, 1);
+  }
+
+  private slotsHeader(preset: string, width: number, editing: boolean): Row {
+    const { routing } = this;
+    const tags = [
+      preset === routing.savedPreset ? { text: "settings default", style: MUTED } : undefined,
+      routing.edited(preset) ? { text: "changed", style: ACCENT } : undefined,
+      editing ? { text: "editing", style: ACCENT } : undefined,
+    ].filter((tag): tag is { text: string; style: Style } => tag !== undefined);
+    const left = new Row()
+      .add("SLOTS", editing ? KEY : MUTED)
+      .add(" · ", DIM)
+      .add(preset, editing ? BOLD : undefined);
+    const right = new Row();
+    tags.forEach((tag, index) => {
+      if (index) right.add(" · ", DIM);
+      right.add(tag.text, tag.style);
+    });
+    if (left.width + 4 + right.width <= width) return spread(left, right, width, 4);
+    // Drop verbose "settings default" tag first if the header gets tight.
+    const compact = tags.filter((tag) => tag.text !== "settings default");
+    const shortRight = new Row();
+    compact.forEach((tag, index) => {
+      if (index) shortRight.add(" · ", DIM);
+      shortRight.add(tag.text, tag.style);
+    });
+    if (shortRight.width && left.width + 2 + shortRight.width <= width)
+      return spread(left, shortRight, width, 2);
+    return left;
+  }
+
+  /** Width of the right-aligned effort column for a preset's 5 slots. */
+  private effortColumnWidth(preset: string, editing: boolean, anyChanged: boolean): number {
+    const widest = Math.max(...SLOTS.map((slot) => this.routing.slot(preset, slot).effort.length));
+    return (editing ? widest + 4 : widest) + (anyChanged ? 1 : 0);
+  }
+
+  private slotCell(
+    preset: string,
+    slot: DelegationSlot,
+    here: boolean,
+    editing: boolean,
+    available: ReadonlySet<string>,
+    width: number,
+    effortColWidth: number,
+    anyEffortChanged: boolean,
+  ): { row: Row; editable: boolean } {
+    const cell = this.routing.slot(preset, slot);
+    const effortInner = effortColWidth - (anyEffortChanged ? 1 : 0);
+    const effort = new Row();
+    const effortTextStyle: Style | undefined = here ? KEY : cell.effort === "inherit" ? DIM : MUTED;
+    if (editing) {
+      const innerWidth = cell.effort.length + 4;
+      effort
+        .pad(effortInner - innerWidth)
+        .add("‹", here ? ACCENT : DIM, { kind: "effort", slot, delta: -1 })
+        .add(" ")
+        .add(cell.effort, effortTextStyle)
+        .add(" ")
+        .add("›", here ? ACCENT : DIM, { kind: "effort", slot, delta: 1 });
+    } else {
+      effort.pad(effortInner - cell.effort.length).add(cell.effort, effortTextStyle);
+    }
+    if (anyEffortChanged) effort.add(cell.changed.effort ? "*" : " ", ACCENT);
+
+    // Prefix: `▸ d5  ` when editing (6 cols), `d5  ` when browsing (4 cols).
+    const prefixCols = editing ? 6 : 4;
+    const changeCols = cell.changed.model ? 1 : 0;
+    const rest = width - prefixCols - changeCols - 2 - effort.width;
+    const tag = available.has(cell.model)
+      ? ""
+      : rest - UNAVAILABLE.length - 2 >= Math.min(visibleWidth(cell.model), 10)
+        ? UNAVAILABLE
+        : "!";
+    const room = rest - (tag ? tag.length + 2 : 0);
+    const model = clip(cell.model, room);
+
+    const row = new Row();
+    if (editing) row.add(here ? "▸" : " ", ACCENT).add(" ");
+    row.add(slot, here ? KEY : DIM).add("  ");
+    if (model) {
+      addModelRef(row, model, here ? BOLD : undefined, { kind: "model-cell", slot });
+      if (cell.changed.model) row.add("*", ACCENT, { kind: "model-cell", slot });
+    }
+    if (tag) row.add("  ").add(tag, WARNING);
+    row.pad(width - effort.width).append(effort);
+    return { row, editable: room >= 1 };
+  }
+
+  /** Compact single-column preset list for narrow or very short viewports. */
+  private stackedPresetRows(
     add: Add,
     near: (distance: number) => number,
-    section: (name: string) => Row,
-    indent: number,
-    preset: string,
+    presets: readonly string[],
     width: number,
   ): void {
     const { routing, focus } = this;
-    const editing = focus === "slots";
-    add(section("Slots").add(preset, { bold: true }), editing ? 2 : 3);
-    const available = new Set(this.source.models().map(({ ref }) => ref));
-    SLOTS.forEach((slot, index) => {
-      const cell = routing.slot(preset, slot);
-      const here = editing && index === this.slotRow;
-      // A right-hand column: the effort (between arrows while editing) and its change mark.
-      const effort = new Row().pad(EFFORT - cell.effort.length);
-      const value: Style | undefined = here ? KEY : undefined;
-      if (editing)
-        effort
-          .add("‹", here ? ACCENT : DIM, { kind: "effort", slot, delta: -1 })
-          .add(" ")
-          .add(cell.effort, value)
-          .add(" ")
-          .add("›", here ? ACCENT : DIM, { kind: "effort", slot, delta: 1 });
-      else effort.add("  ").add(cell.effort, value).add("  ");
-      effort.add(cell.changed.effort ? "*" : " ", ACCENT);
-      // Cursor, slot and gap; the model, its change mark and any tag; a gap; the effort.
-      const rest = width - (indent + 4) - 1 - 2 - effort.width;
-      // A model Pi lacks is tagged; the tag shrinks to `!` before the model drops under 10 cells.
-      const tag = available.has(cell.model)
-        ? ""
-        : rest - UNAVAILABLE.length - 2 >= Math.min(visibleWidth(cell.model), 10)
-          ? UNAVAILABLE
-          : "!";
-      const room = rest - (tag ? tag.length + 2 : 0);
-      const model =
-        room < 1
-          ? ""
-          : visibleWidth(cell.model) <= room
-            ? cell.model
-            : `${sliceByColumn(cell.model, 0, room - 1, true)}…`;
-      const row = new Row()
-        .pad(indent - 2)
-        .add(here ? "›" : " ", ACCENT)
+    const presetsFocused = focus === "presets";
+    add(new Row().add("PRESETS", presetsFocused ? KEY : MUTED), presetsFocused ? 2 : 40);
+    presets.forEach((name, index) => {
+      const here = index === this.row;
+      const active = routing.preset === name;
+      const edited = routing.edited(name);
+      const tags = [
+        active ? "●" : "",
+        name === routing.savedPreset ? "settings default" : "",
+        edited ? "changed" : "",
+      ].filter(Boolean);
+      const left = new Row()
+        .add(here ? (presetsFocused ? "▸" : "·") : " ", here && presetsFocused ? ACCENT : DIM)
         .add(" ")
-        .add(slot, MUTED)
-        .add("  ")
-        .add(model, here ? { bold: true } : undefined, { kind: "model-cell", slot })
-        .add(cell.changed.model ? "*" : "", ACCENT);
-      if (tag) row.add("  ").add(tag, { color: "warning" });
-      add(
-        row.pad(width - effort.width).append(effort),
-        editing ? near(Math.abs(index - this.slotRow)) : 4 + index,
-        {
-          // Too narrow for even one model column: its effort would be cut off.
-          ...(room >= 1 && { key: `slot:${preset}:${slot}` }),
-          whole: { kind: "slot", slot },
-        },
+        .add(
+          name,
+          active && here && presetsFocused
+            ? KEY
+            : active
+              ? ACCENT
+              : here && presetsFocused
+                ? BOLD
+                : MUTED,
+        )
+        .add(edited ? "*" : "", ACCENT);
+      const right = new Row();
+      tags.forEach((tag, tagIndex) => {
+        if (tagIndex) right.add(" · ", DIM);
+        right.add(tag, tag === "●" || tag === "changed" ? ACCENT : MUTED);
+      });
+      const distance = Math.abs(index - this.row);
+      add(spread(left, right, width, 2), presetsFocused ? near(distance) : 50 + distance, {
+        keys: [`preset:${name}`],
+        whole: { kind: "preset", name },
+      });
+    });
+  }
+
+  /** Compact single-column slot list for narrow or very short viewports. */
+  private stackedSlotRows(
+    add: Add,
+    near: (distance: number) => number,
+    preset: string,
+    width: number,
+  ): void {
+    const editing = this.focus === "slots";
+    add(this.slotsHeader(preset, width, editing), editing ? 2 : 3);
+    const available = new Set(this.source.models().map(({ ref }) => ref));
+    const anyEffortChanged = SLOTS.some((slot) => this.routing.slot(preset, slot).changed.effort);
+    const effortPad = this.effortColumnWidth(preset, editing, anyEffortChanged);
+    SLOTS.forEach((slot, index) => {
+      const here = editing && index === this.slotRow;
+      const { row, editable } = this.slotCell(
+        preset,
+        slot,
+        here,
+        editing,
+        available,
+        width,
+        effortPad,
+        anyEffortChanged,
       );
+      add(row, editing ? near(Math.abs(index - this.slotRow)) : 4 + index, {
+        ...(editable && { keys: [`slot:${preset}:${slot}`] }),
+        whole: { kind: "slot", slot },
+      });
     });
   }
 
   private modelRows(
     add: Add,
     near: (distance: number) => number,
-    section: (name: string) => Row,
-    indent: number,
     preset: string,
+    width: number,
     maxRows: number,
   ): void {
-    add(
-      section("Model")
-        .add(`${preset} ${this.slot()}`, { bold: true })
-        .add("   filter: ", MUTED)
-        .add(`${this.filter}▏`),
-      1,
-    );
     const models = this.matches();
+    const total = this.source.models().length;
     const selected = Math.max(
       0,
       models.findIndex(({ ref }) => ref === this.modelRef),
     );
     this.modelRef = models[selected]?.ref;
-    if (!models.length)
-      add(new Row().pad(indent).add("No matching model with credentials in Pi.", MUTED), FIRST);
-    // Only rows within one screen of the selection could show.
-    const last = Math.min(models.length, selected + Math.max(0, maxRows) + 1);
-    for (let index = Math.max(0, selected - Math.max(0, maxRows)); index < last; index++) {
+
+    const headerLeft = new Row()
+      .add("MODEL", KEY)
+      .add(" · ", DIM)
+      .add(`${preset} ${this.slot()}`, BOLD)
+      .add("   filter: ", MUTED)
+      .add(`${this.filter}▏`);
+    const countLabel = this.filter ? `${models.length}/${total}` : `${total}`;
+    add(spread(headerLeft, new Row().add(countLabel, DIM), width, 2), 1);
+
+    const listHeight = Math.max(
+      SLOTS.length,
+      Math.min(Math.max(this.rows().length, SLOTS.length), MODEL_MAX_ROWS),
+    );
+    if (!models.length) {
+      add(new Row().pad(2).add("No matching model with credentials in Pi.", MUTED), FIRST);
+      for (let pad = 1; pad < listHeight; pad++) add("", 70 + pad);
+      return;
+    }
+
+    const currentModel = this.routing.slot(preset, this.slot()).model;
+    const visibleCount = Math.min(models.length, Math.max(1, Math.min(listHeight, maxRows)));
+    const { start, end } = windowSlice(models.length, selected, visibleCount);
+    for (let index = start; index < end; index++) {
       const { ref } = models[index]!;
       const here = index === selected;
-      add(
-        new Row()
-          .pad(indent - 2)
-          .add(here ? "›" : " ", ACCENT)
-          .add(" ")
-          .add(ref, here ? KEY : undefined),
-        near(Math.abs(index - selected)),
-        { key: `model:${ref}`, whole: { kind: "model", ref } },
-      );
+      const isCurrent = ref === currentModel;
+      const right = isCurrent ? new Row().add("current", MUTED) : new Row();
+      const room = Math.max(1, width - 2 - (isCurrent ? right.width + 2 : 0));
+      const left = new Row().add(here ? "▸" : " ", ACCENT).add(" ");
+      addModelRef(left, clip(ref, room), here ? KEY : undefined);
+      add(spread(left, right, width, 2), near(Math.abs(index - selected)), {
+        keys: [`model:${ref}`],
+        whole: { kind: "model", ref },
+      });
     }
+    for (let pad = end - start; pad < listHeight; pad++) add("", 70 + pad);
   }
 
   /** The keys for this focus; the ones that act alone can be clicked. */
@@ -542,10 +841,10 @@ export class DelegationPanel {
     const build = (labels: boolean) => {
       const row = new Row();
       hints.forEach(({ key, label, data, alt }, index) => {
-        if (index) row.add(labels ? "   " : " ");
+        if (index) row.add(labels ? " · " : " ", DIM);
         const target: Target | undefined = data === undefined ? undefined : { kind: "key", data };
         if (key) row.add(key, KEY, target);
-        if (alt) row.add("/", MUTED).add(alt.key, KEY, { kind: "key", data: alt.data });
+        if (alt) row.add("/", DIM).add(alt.key, KEY, { kind: "key", data: alt.data });
         if (labels || !key) row.add(key ? ` ${label}` : label, MUTED, alt ? undefined : target);
       });
       return row;
@@ -576,7 +875,9 @@ export class DelegationPanel {
     const targets = new Map<number, { hits: readonly Hit[]; whole?: Target }>();
     shown.forEach((index, at) => {
       const line = lines[index]!;
-      if (line.key !== undefined) painted.set(line.key, rows.length);
+      if (line.keys) {
+        for (const key of line.keys) painted.set(key, rows.length);
+      }
       if (line.hits?.length || line.whole)
         targets.set(rows.length, {
           hits: line.hits ?? [],
@@ -604,7 +905,7 @@ export class DelegationPanel {
     else this.presetInput(data, paintedBodyRows);
   }
 
-  /** Joinery's body pointer. A press claims what it can act on: the slider
+  /** Joinery's body pointer. A press claims what it can act on: the mode bar
    * starts a drag that a release ends on the nearest stop; anything else acts
    * on its click. The wheel moves the list under it. */
   handlePointer(event: PanelPointerEvent): boolean {
@@ -613,7 +914,8 @@ export class DelegationPanel {
       this.pressed = undefined;
       return true;
     }
-    if (event.type === "wheel") return this.wheel(event.row, Math.sign(event.wheelDelta ?? 0));
+    if (event.type === "wheel")
+      return this.wheel(event.row, event.column, Math.sign(event.wheelDelta ?? 0));
     if (event.type === "press") {
       this.drag = undefined;
       this.pressed = undefined;
@@ -652,7 +954,7 @@ export class DelegationPanel {
     );
   }
 
-  /** The slider stop nearest a column. */
+  /** The mode stop nearest a column. */
   private nearest(column: number): string | undefined {
     let best: { mode: string; distance: number } | undefined;
     for (const { mode, start, end } of this.nodes) {
@@ -662,17 +964,17 @@ export class DelegationPanel {
     return best?.mode;
   }
 
-  private wheel(row: number, delta: number): boolean {
-    const whole = this.targets.get(row)?.whole;
-    if (!delta || !whole) return false;
+  private wheel(row: number, column: number, delta: number): boolean {
+    const target = this.targetAt(row, column);
+    if (!delta || !target) return false;
     this.note = undefined;
-    if (whole.kind === "preset") {
+    if (target.kind === "preset") {
       this.focus = "presets";
       this.row = Math.max(0, Math.min(this.rows().length - 1, this.row + delta));
-    } else if (whole.kind === "slot") {
+    } else if (target.kind === "slot" || target.kind === "model-cell" || target.kind === "effort") {
       this.focus = "slots";
       this.slotRow = Math.max(0, Math.min(SLOTS.length - 1, this.slotRow + delta));
-    } else if (whole.kind === "model") {
+    } else if (target.kind === "model") {
       const models = this.matches();
       const index = Math.max(
         0,
@@ -760,7 +1062,7 @@ export class DelegationPanel {
             };
   }
 
-  /** The stop `delta` steps along the slider, held at its ends so that Off is
+  /** The stop `delta` steps along the mode bar, held at its ends so that Off is
    * never one wrap away. */
   private stepped(delta: -1 | 1): string {
     const stops = this.stops();
@@ -768,7 +1070,7 @@ export class DelegationPanel {
     return stops[Math.max(0, Math.min(stops.length - 1, index))]!;
   }
 
-  /** Move the slider to `stop`: Off, or a mode, which turns delegation on. */
+  /** Move to `stop`: Off, or a mode, which turns delegation on. */
   private choose(stop: string): void {
     if (stop === this.current()) return;
     if (stop === OFF) return this.turnOff();

@@ -258,11 +258,11 @@ test("the Delegation panel docks at the bottom right, in sections, over the mode
   assert.equal(screen[bottom + 1], "> editor", "it sits right above the editor");
   for (const line of screen.slice(top, bottom + 1)) {
     assert.equal(line.length, 100, "flush with the right edge");
-    assert.match(line, /^transcript {14}\S/, "the conversation stays in view on its left");
+    assert.match(line, /^transcript {6}\S/, "the conversation stays in view on its left");
   }
-  const body = screen.slice(top + 1, bottom).map((line) => line.slice(24));
-  assert.match(body[0], /^│ Mode {4}○ Off ╌+ ○ Manual ─+ ● Lead ─+ ○ Supervisor │$/);
-  assert.match(body[1], /^│ {9}Lead the work: /);
+  const body = screen.slice(top + 1, bottom).map((line) => line.slice(16));
+  assert.match(body[0], /^│ ○ Off ╌+ ○ Manual ─+ ● Lead ─+ ○ Supervisor │$/);
+  assert.match(body[2], /^│ ▎ Lead the work: /);
   assert.match(
     body.find((line) => line.startsWith("├")),
     /^├─+┤$/,
@@ -270,8 +270,8 @@ test("the Delegation panel docks at the bottom right, in sections, over the mode
   );
   f.input("\x1b[C"); // the dock took the keyboard when it opened
   const after = f.paint();
-  assert.match(after[top + 1], /│ Mode {4}○ Off ╌+ ○ Manual ─+ ○ Lead ─+ ● Supervisor │$/);
-  assert.match(after[top + 2], /│ {9}Supervise the work: /);
+  assert.match(after[top + 1], /│ ○ Off ╌+ ○ Manual ─+ ○ Lead ─+ ● Supervisor │$/);
+  assert.match(after[top + 3], /│ ▎ Supervise the work: /);
   assert.equal(after.indexOf(screen[top]), top, "the dock keeps its height across modes");
   // Pi runs Alt+S from its editor only; the focused dock closes on it itself.
   f.input("\x1bs");
