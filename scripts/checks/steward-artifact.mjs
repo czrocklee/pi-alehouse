@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+
+// Steward's entries share the preset router and the alehouse.yaml readers.
+// Only the plugin ships supervision and the Delegation panel's reviewed saves.
+// Hearth supplies the Pi subagent runtime and Joinery the panel
+// controls, each through its public package entries.
+const steward = "lib/packages/steward";
+const autoloadEntry = `${steward}/index`;
+const hostEntry = `${steward}/host`;
+const supervision = `${steward}/supervision`;
+const ui = (name) => `${steward}/ui/${name}`;
+const runtime = (name) => `${steward}/runtime/${name}`;
+const settings = (name) => `${steward}/settings/${name}`;
+const presentation = (name) => `${steward}/presentation/${name}`;
+const shared = (name) => `lib/src/shared/${name}`;
+const router = `${steward}/router`;
+const difficulty = `${steward}/difficulty`;
+const resolveRoute = `${steward}/runtime/resolve-route`;
+const delegationSettings = runtime("delegation-settings");
+const delegationSave = runtime("delegation-save");
+const packagedModes = runtime("packaged-modes");
+const commandEntry = "lib/src/commands/entry";
+const settingsModule = (name) => `lib/src/settings/${name}`;
+const settingsFiles = shared("settings-files");
+const settingsWrite = shared("settings-write");
+const moduleStem = (path) => path.replace(/\.(d\.mts|mjs|d\.ts|ts|js)$/, "");
+const entrypoint = (stem) => Object.freeze({ types: `./${stem}.d.ts`, import: `./${stem}.js` });
+const pairs = (stems) => stems.flatMap((stem) => [`${stem}.js`, `${stem}.d.ts`]);
+
+export const stewardCommandOutputs = Object.freeze(pairs([commandEntry]));
+export const stewardYamlOutputs = Object.freeze(
+  pairs(["document", "fields", "layers", "ui"].map(settingsModule)),
+);
+/** Settings report helpers, used only by the plugin's settings inspection. */
+export const stewardReportOutputs = Object.freeze(pairs([settingsModule("report")]));
+/** YAML edit helpers, used only by the plugin's reviewed saves. */
+export const stewardSaveOutputs = Object.freeze(pairs(["save", "source-edit"].map(settingsModule)));
+const stewardYamlHelpers = Object.freeze([`${settingsFiles}.mjs`, `${settingsFiles}.d.mts`]);
+export const stewardEntrypoints = Object.freeze({
+  ".": entrypoint(autoloadEntry),
+  "./host": entrypoint(hostEntry),
+});
+const sharedClosure = Object.freeze([
+  ...pairs([
+    router,
+    difficulty,
+    resolveRoute,
+    delegationSettings,
+    packagedModes,
+    settings("delegation"),
+    settings("roles"),
+  ]),
+  ...stewardYamlOutputs,
+  ...stewardYamlHelpers,
+]);
+// The Subagents widget, Agent Detail and Delegation panel, with the child
+// observers and parent actions they use. Only the plugin entry loads them.
+const supervisionClosure = Object.freeze([
+  ...pairs([
+    supervision,
+    ...[
+      "agent-detail",
+      "agent-detail-fields",
+      "communication-bubble",
+      "delegation-panel",
+      "delegation-save-review",
+      "detail-actions-menu",
+      "detail-transcript-cache",
+      "format",
+      "overlay-request",
+      "panel-coordinator",
+      "permission-dialog-yield",
+      "panel-frame",
+      "run-presentation",
+      "styled-row",
+      "subagents-widget",
+      "text",
+      "tool-result-projection",
+      "transcript",
+      "transcript-tool-card",
+      "widget-cost",
+      "widget-render",
+      "widget-row",
+    ].map(ui),
+    ...[
+      "activity-observer",
+      "activity-types",
+      "line-preview",
+      "session-handoff",
+      "session-routing",
+      "settings-report",
+      "source-stats",
+      "user-stop",
+    ].map(runtime),
+    ...["display-data", "plain-text", "tool-argument-text", "tool-identity"].map(presentation),
+  ]),
+  ...["overlay-protocol", "stats-protocol", "token-format", "ui-prompt-observer"].flatMap(
+    (name) => [`${shared(name)}.mjs`, `${shared(name)}.d.mts`],
+  ),
+]);
+export const stewardModules = Object.freeze({
+  ".": Object.freeze([
+    ...pairs([autoloadEntry]),
+    ...stewardCommandOutputs,
+    ...stewardReportOutputs,
+    ...stewardSaveOutputs,
+    ...pairs([delegationSave]),
+    `${settingsWrite}.mjs`,
+    `${settingsWrite}.d.mts`,
+    ...sharedClosure,
+    ...supervisionClosure,
+  ]),
+  "./host": Object.freeze([...pairs([hostEntry]), ...sharedClosure]),
+});
+
+// Every reviewed local edge between staged Steward modules. The two entries
+// never import each other, and shared readers and inspections never reach a writer.
+const localEdges = new Map([
+  [
+    autoloadEntry,
+    [
+      delegationSettings,
+      supervision,
+      commandEntry,
+      router,
+      runtime("session-handoff"),
+      runtime("session-routing"),
+      runtime("settings-report"),
+    ],
+  ],
+  [hostEntry, [delegationSettings, router, settings("delegation")]],
+  [router, [difficulty, resolveRoute, settings("delegation")]],
+  [resolveRoute, [difficulty, settings("delegation")]],
+  [
+    delegationSettings,
+    [
+      packagedModes,
+      settings("delegation"),
+      settings("roles"),
+      settingsModule("layers"),
+      settingsModule("ui"),
+      settingsFiles,
+    ],
+  ],
+  [packagedModes, [settings("delegation"), settingsModule("document")]],
+  [settings("delegation"), [settingsModule("fields")]],
+  [settings("roles"), [settings("delegation"), settingsModule("fields")]],
+  [settingsModule("document"), [settingsModule("fields")]],
+  [settingsModule("layers"), [settingsModule("document")]],
+  [settingsModule("report"), [settingsModule("layers")]],
+  [settingsModule("ui"), [settingsModule("fields")]],
+  [settingsModule("save"), ["document", "layers", "source-edit"].map(settingsModule)],
+  [settingsModule("source-edit"), [settingsModule("document")]],
+  [settingsWrite, [settingsFiles]],
+  [
+    delegationSave,
+    [
+      delegationSettings,
+      packagedModes,
+      settings("delegation"),
+      settingsModule("layers"),
+      settingsModule("save"),
+      settingsWrite,
+    ],
+  ],
+  [
+    runtime("settings-report"),
+    [
+      delegationSettings,
+      packagedModes,
+      settings("delegation"),
+      settings("roles"),
+      settingsModule("layers"),
+      settingsModule("report"),
+      settingsModule("ui"),
+      settingsFiles,
+    ],
+  ],
+  [
+    supervision,
+    [
+      runtime("activity-observer"),
+      delegationSave,
+      delegationSettings,
+      runtime("session-routing"),
+      runtime("source-stats"),
+      runtime("user-stop"),
+      ui("agent-detail-fields"),
+      ui("delegation-panel"),
+      ui("subagents-widget"),
+      ui("panel-coordinator"),
+      shared("overlay-protocol"),
+    ],
+  ],
+  [runtime("session-routing"), [resolveRoute, settings("delegation")]],
+  [runtime("session-handoff"), [runtime("session-routing")]],
+  [ui("delegation-panel"), [resolveRoute, runtime("session-routing"), settings("delegation")]],
+  [
+    runtime("activity-observer"),
+    [
+      presentation("plain-text"),
+      presentation("tool-identity"),
+      runtime("activity-types"),
+      runtime("line-preview"),
+    ],
+  ],
+  [runtime("line-preview"), [presentation("plain-text")]],
+  [runtime("source-stats"), [shared("stats-protocol")]],
+  [presentation("tool-identity"), [presentation("plain-text"), presentation("tool-argument-text")]],
+  [
+    ui("agent-detail"),
+    [
+      ui("agent-detail-fields"),
+      ui("detail-actions-menu"),
+      ui("format"),
+      ui("overlay-request"),
+      ui("panel-frame"),
+      ui("text"),
+    ],
+  ],
+  [
+    ui("agent-detail-fields"),
+    [
+      difficulty,
+      presentation("tool-argument-text"),
+      runtime("activity-types"),
+      ui("subagents-widget"),
+      ui("format"),
+      ui("panel-frame"),
+      ui("run-presentation"),
+      ui("text"),
+      ui("widget-cost"),
+      shared("token-format"),
+    ],
+  ],
+  [
+    ui("subagents-widget"),
+    [runtime("activity-observer"), runtime("activity-types"), ui("format"), ui("widget-render")],
+  ],
+  [ui("communication-bubble"), [ui("text")]],
+  [ui("detail-actions-menu"), [ui("format"), ui("panel-frame"), ui("text")]],
+  [
+    ui("format"),
+    [
+      presentation("tool-argument-text"),
+      runtime("activity-types"),
+      ui("styled-row"),
+      ui("text"),
+      ui("widget-cost"),
+      shared("token-format"),
+    ],
+  ],
+  [
+    ui("panel-coordinator"),
+    [
+      shared("overlay-protocol"),
+      shared("ui-prompt-observer"),
+      ui("agent-detail"),
+      ui("delegation-panel"),
+      ui("delegation-save-review"),
+      ui("subagents-widget"),
+      ui("detail-transcript-cache"),
+      ui("overlay-request"),
+      ui("permission-dialog-yield"),
+      ui("transcript"),
+    ],
+  ],
+  [ui("permission-dialog-yield"), [ui("overlay-request"), shared("ui-prompt-observer")]],
+  [ui("run-presentation"), [difficulty, ui("format"), ui("text")]],
+  [ui("text"), [presentation("plain-text")]],
+  [ui("tool-result-projection"), [presentation("display-data")]],
+  [
+    ui("transcript"),
+    [
+      presentation("display-data"),
+      presentation("tool-argument-text"),
+      ui("communication-bubble"),
+      ui("format"),
+      ui("text"),
+      ui("tool-result-projection"),
+      ui("transcript-tool-card"),
+    ],
+  ],
+  [ui("transcript-tool-card"), [presentation("display-data"), ui("tool-result-projection")]],
+  [
+    ui("widget-render"),
+    [ui("subagents-widget"), ui("format"), ui("run-presentation"), ui("text"), ui("widget-row")],
+  ],
+  [
+    ui("widget-row"),
+    [ui("subagents-widget"), ui("format"), ui("run-presentation"), ui("text"), ui("widget-cost")],
+  ],
+]);
+// Edges allowed only in type positions.
+const typeOnlyEdges = new Map([
+  [settings("delegation"), [settingsModule("document"), settingsModule("layers")]],
+  [settings("roles"), [settingsModule("layers")]],
+  [settingsModule("fields"), [settingsModule("document")]],
+  [settingsModule("ui"), [settingsModule("document"), settingsModule("layers")]],
+  [delegationSave, [runtime("session-routing"), settingsFiles]],
+  [ui("delegation-save-review"), [delegationSave]],
+  [ui("panel-coordinator"), [delegationSave]],
+]);
+
+export function allowsStewardLocalEdge(importer, imported, { typeOnly }) {
+  const from = moduleStem(importer);
+  const to = moduleStem(imported);
+  if (localEdges.get(from)?.includes(to)) return true;
+  return typeOnly && (typeOnlyEdges.get(from)?.includes(to) ?? false);
+}
+
+const ai = "@earendil-works/pi-ai";
+const sdk = "@earendil-works/pi-coding-agent";
+const tui = "@earendil-works/pi-tui";
+const hearth = "@pi-alehouse/hearth";
+const hearthCore = `${hearth}/core`;
+const joinery = "@pi-alehouse/joinery";
+const joineryControls = "@pi-alehouse/joinery/controls";
+const typebox = "typebox";
+const path = "node:path";
+const util = "node:util";
+
+// Relative sibling sources are compiled against these public Hearth and
+// Joinery entries; no source file from either is copied into the Steward stage.
+export const stewardSiblingSourceEntries = Object.freeze({
+  "packages/hearth/index.ts": hearth,
+  "packages/hearth/core/index.ts": hearthCore,
+  "packages/joinery/index.ts": joinery,
+  "packages/joinery/controls.ts": joineryControls,
+});
+
+// Review the exact bare specifiers for each module pair, including imports
+// used only in declarations. A host peer is not an import permission by itself.
+const externals = new Map([
+  [autoloadEntry, [sdk, hearth]],
+  [hostEntry, [sdk, hearth, typebox]],
+  [delegationSettings, [sdk, path, hearth]],
+  [packagedModes, ["node:fs"]],
+  [settings("roles"), [hearth]],
+  [router, [ai, typebox, hearth]],
+  [resolveRoute, [hearth]],
+  [commandEntry, [sdk]],
+  [settingsModule("document"), ["yaml"]],
+  [settingsModule("save"), [util]],
+  [settingsModule("source-edit"), [util, "yaml"]],
+  [settingsFiles, ["node:fs", path]],
+  [settingsWrite, ["node:fs", path]],
+  [delegationSave, ["node:os", util]],
+  [runtime("session-handoff"), [sdk]],
+  [supervision, [ai, sdk, hearth, hearthCore, joineryControls]],
+  [runtime("activity-observer"), [sdk, hearthCore]],
+  [runtime("line-preview"), [ai]],
+  [runtime("settings-report"), [sdk, path]],
+  [runtime("source-stats"), [sdk]],
+  [runtime("user-stop"), [sdk, hearth]],
+  [presentation("plain-text"), [tui]],
+  [ui("agent-detail"), [tui, hearth, hearthCore, joineryControls]],
+  [ui("agent-detail-fields"), [tui, hearth, hearthCore, joineryControls]],
+  [ui("subagents-widget"), [sdk, tui, hearth, hearthCore]],
+  [ui("communication-bubble"), [sdk, tui]],
+  [ui("detail-actions-menu"), [tui, joineryControls]],
+  [ui("detail-transcript-cache"), [sdk]],
+  [ui("format"), [tui, hearthCore]],
+  [ui("panel-coordinator"), [sdk, tui, hearth, joinery, joineryControls]],
+  [ui("delegation-panel"), [tui, joinery]],
+  [ui("delegation-save-review"), [tui, joineryControls]],
+  [ui("panel-frame"), [tui, joineryControls]],
+  [ui("run-presentation"), [hearthCore]],
+  [ui("text"), [tui]],
+  [ui("tool-result-projection"), [sdk]],
+  [ui("transcript"), [sdk, tui, hearth, hearthCore]],
+  [ui("transcript-tool-card"), [sdk, tui]],
+  [ui("widget-cost"), [hearthCore]],
+  [ui("widget-render"), [tui, hearthCore, joineryControls]],
+  [ui("widget-row"), [tui]],
+  [shared("ui-prompt-observer"), [util]],
+]);
+export function allowsStewardExternal(importer, specifier) {
+  return externals.get(moduleStem(importer))?.includes(specifier) ?? false;
+}
+/** Data the settings reader loads beside its modules, staged from source as is. */
+export const stewardData = Object.freeze([
+  [`packages/steward/defaults.yaml`, `${steward}/defaults.yaml`],
+]);
+export const stewardFiles = Object.freeze(
+  [
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "package.json",
+    ...new Set(Object.values(stewardModules).flat()),
+    ...stewardData.map(([, member]) => member),
+  ].sort(),
+);
+
+// The contract is strict member equality for trusted, reviewed npm archives,
+// not a safe extraction algorithm for arbitrary tar input. Compare an array,
+// not a set, so even repeated allowlisted members fail.
+export function assertStewardTarball(listing) {
+  assert.deepEqual(
+    listing.replace(/\n$/, "").split("\n").sort(),
+    stewardFiles.map((member) => `package/${member}`),
+    "Steward tarball must contain exactly the plugin and host closures",
+  );
+}
+
+export function assertStewardEntrypoints(manifest) {
+  assert.equal(manifest.type, "module");
+  assert.deepEqual(manifest.exports, stewardEntrypoints);
+  assert.deepEqual(manifest.pi, { extensions: [stewardEntrypoints["."].import] });
+  assert.equal(manifest.bin, undefined, "Steward ships no launcher");
+  assert.equal(manifest.directories?.bin, undefined, "Steward ships no bin directory");
+}

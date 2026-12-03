@@ -1,74 +1,99 @@
 # Validation scope and evidence
 
-Public release remains **PENDING** in [release-policy.json](../release-policy.json).
-A passing check describes only the lane, revision and environment exercised.
-It is not approval to publish, deploy, activate a generation or run live trials.
-See [limitations](limitations.md) for the supported operating boundaries.
+Public release remains **PENDING**. A passing check describes only the lane,
+revision and environment exercised; it is not approval to publish, deploy or
+run live provider trials. See [limitations](limitations.md) for the supported
+operating boundaries.
 
 ## Lanes
 
-| Lane                         | What a pass can establish                                                                                                        | What it does not establish                                                            |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Portable package             | Locked source dependencies, lint/types, a matched build, and local unit, pinned-SDK, packaging and scripted composition checks.  | Compatibility with an arbitrary installed host, or behavior of an installed artifact. |
-| Portable policy              | Matched generated definitions, managed permission authority, guard/search and controlled policy checks.                          | OS isolation, arbitrary shell effects or live human approval.                         |
-| Controlled host and PTY      | Selected loading, tools, permission forwarding, lifecycle and terminal behavior on the exact supplied host with synthetic IO.    | Real providers, human UI acceptance, or atomic input/cancellation.                    |
-| Optional Jev and SDK history | Fabricated review and defer/forwarding behavior, or bounded SDK journal observations, respectively.                              | Reviewer calibration, human consent, crash durability or restart recovery.            |
-| Installed tarball            | Exact artifact contents and production dependency tree; a separate RPC smoke can show startup, status and closure using host Pi. | Human rendering, live work or billing. `--help` alone isn't an RPC smoke.             |
-| Nix and Home Manager         | Flake build, or inspection and controlled loading of a specified prebuilt generation, when separately run.                       | Activation, settings migration on a real profile, or the npm artifact's behavior.     |
+| Lane                            | Command                                                       | What a pass establishes                                                                                                                                          | What it does not establish                                                                   |
+| ------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Repository gate                 | `npm run check`                                               | Lint, Prettier check, offline `dist/` build, package/helper declaration checks, and all `unit`, `sdk`, `packaging`.                                              | Behavior of packed tarballs in an external consumer without running product gates.           |
+| Focused product or layer suites | `npm run test:<product>` / `test:{unit,sdk,packaging}`        | Targeted verification of one package (`hearth`, `steward`, `lantern`, `joinery`, `settings`, `repo`) or lane.                                                    | Cross-package regressions outside the selected glob.                                         |
+| Installed preview gate          | `npm run check:products -- "$previews"`                       | Checksum-verified offline install of all four `.tgz` archives, public library imports, Pi plugin smoke and an explicit host Run with synthetic guards.           | An installed plugin Run, upstream permission policy, human approval, or real provider calls. |
+| Pi delegation gate              | `npm run check:plugin-delegation -- "$previews"`              | Pi CLI Run through installed Steward, Hearth and Joinery with a child that loads the parent's extensions but not Steward, executing native `read` and releasing. | Guarded child execution, custom tools, or explicit `@pi-alehouse/steward/host` usage.        |
+| Steward packaging fixture       | `node --test test/steward/packaging/steward-package.test.mjs` | Installed entrypoint and package boundaries, and read-only settings inspection in Pi.                                                                            | A Run through either Steward entry, upstream permission policy, or human approval.           |
 
-A negative assertion about unsupported live-Owner reload or an SDK post-guard
-race is evidence of that limit. It isn't a fix or authorization to try the
-operation on a user's session. A matched portable build is not an installed
-runtime swap.
+A negative assertion about unsupported live-Owner `/reload` or an SDK
+post-guard race is evidence of that limit, not authorization to run that
+operation on a live session.
 
-## Running the lanes
+## npm products
 
-The [single validation owner](development.md#task-floor-and-validation-ownership)
-coordinates the portable build and gate. Use the
-[source prerequisites and commands](development.md#commands-repository-root)
-for `npm ci --ignore-scripts`, `npm run check` or the standalone
-`npm run test:policy`. The latter rebuilds unless given `--built` with current
-matched inputs. If a user namespace obscures audit path ownership, record
-that limit; see [Jev audit ownership](development.md#jev-audit-ownership-in-user-namespaces).
-
-Controlled collectors are separately authorized. From a Linux source checkout
-with locked development dependencies and the [test prerequisites](development.md#tests-and-scope)
-(including Python 3 for PTY), use fresh evidence paths outside source:
+With locked development dependencies installed (`npm ci --ignore-scripts`),
+pack and verify the four preview tarballs on Linux:
 
 ```sh
-reports=$(mktemp -d)
-PI_TEST_EXECUTABLE=/absolute/path/to/pi bash scripts/collect-alehouse-evidence.sh --all --output "$reports/host"
-PI_TEST_EXECUTABLE=/absolute/path/to/pi bash scripts/collect-alehouse-evidence.sh --jev-only --output "$reports/jev"
-bash scripts/checks/check-pi-sdk-history.sh --output "$reports/history"
+pack_root=$(mktemp -d)
+previews="$pack_root/previews"
+node scripts/pack-previews.mjs "$previews"
+(cd "$previews" && sha256sum -c SHA256SUMS)
+npm run check:products -- "$previews"
+npm run check:plugin-delegation -- "$previews"
 ```
 
-`npm run test:integration` is the `--all` collector with a default temporary
-output path. Use this collector for host session and Run lifecycle evidence;
-there are no `test:host*` npm aliases. The scripts in `test/host` are fixture
-entrypoints, not standalone commands: the collector prepares isolated state,
-matched resources and evidence paths for these offline probes. The host/Jev
-collectors run `check:package` first; the SDK-history probe expects a fresh
-matched build and takes `pi` from PATH. Use the
-[tarball](development.md#build-and-verify-a-tarball)
-and [Nix](nix.md#verify-a-generation) instructions for those separate lanes.
+Use a real temporary directory outside the checkout without a surrounding
+`node_modules`. The checksums in `SHA256SUMS` identify the exact bytes tested;
+they do not authenticate an untrusted publisher.
 
-The separately authorized `scripts/run-alehouse-live-trial.sh` uses real auth.
-Its Codex parent and all children use their catalogue output limits. Other
-live trial parents retain the 2,048-token model override. For Codex, the
-per-response limit includes reasoning and visible output; it is not a budget
-for the trial as a whole. The JSON report records which limits were selected.
+`npm run check:products -- "$previews"` installs those exact bytes offline and
+starts pinned Pi in a clean workspace. It checks the public Hearth and
+Joinery entries, discovers Steward and Lantern from their manifests, and
+invokes `/alehouse-delegation settings --json` first with no roles and then with
+user roles and a named route (plus text `/alehouse-delegation settings`
+and `/stats footer`). The expected `state: "configured"` describes saved settings,
+**not** a successful Run or an authority binding. The same gate separately
+runs an installed `@pi-alehouse/steward/host` consumer. Its scripted model and
+synthetic guards exercise a real SDK child, refusals and confirmed drain for
+that consumer, not Pi plugin delegation or any external permission plugin.
+
+`npm run check:plugin-delegation -- "$previews"` installs only Steward, Hearth,
+Joinery and `yaml@2.9.0` beside Pi. A local test extension supplies scripted
+model responses, not tools, policy or a host adapter. No roles and saved Off
+must expose no parent tools to the model. With delegation on, the parent must spawn
+an Agent, wait for and read its `task: 1` result (containing a nonce read
+from a fixture file by the child's native `read`), then release it. The test
+extension must run in both parent and child, Steward only in the parent. The
+provider must see the real tool result in the child and the same Run result
+in the parent. A missing tool is a failing acceptance check, not an
+expected-failure pass. This lane says nothing about other extension tools or
+permission plugins in children.
+
+## Steward's fullscreen save review
+
+The [pinned Pi SDK tests](../test/steward/sdk/panel-sdk-dialogs.test.mjs)
+exercise the composed fullscreen review and verify that the panel forwards the
+reviewed plan to a test writer only after a complete Save-selected frame and
+confirmation. The [Steward save tests](../test/steward/unit/delegation-save.test.mjs)
+exercise the real YAML writer on temporary files, including refusal of stale
+settings. See the [writer source map](design/settings/README.md#gated-writer-source).
+
+The installed-preview gates do not exercise the fullscreen save workflow.
+Installed acceptance needs a separate pinned Pi fullscreen run that confirms
+only reviewed routing values reach disk and that cancellation, clipping, resize,
+obscuring, dialog interruption and stale settings prevent writes. Scripted screen
+checks are not human terminal acceptance.
+
+## Running the gates
+
+The [single validation owner](development.md#task-floor-and-validation-ownership)
+coordinates shared `dist/` builds and the full `npm run check` gate after
+shared source and schemas freeze. Focused tasks run only their assigned
+`node --test ...` or targeted Prettier/ESLint commands and report unrun full
+gates explicitly.
 
 ## Evidence and gaps
 
 Keep raw outputs outside source. Tie a concise record to the commit or change
-that it validates: source revision and dirty diff state, lockfile and generated
-manifest hashes, artifact/generation identity if relevant, platform/Node/npm/Pi
-versions, key configuration, commands, exit codes, test counts and evidence
-paths. State explicitly what passed, failed, skipped, was blocked, interrupted,
-matched zero tests, or wasn't run. A zero match isn't a pass, and an old run
-isn't evidence for new source. Don't publish private transcripts, credentials,
-session fingerprints or approval packets.
+that it validates: source revision and dirty diff state, lockfile and preview
+`SHA256SUMS` hashes if applicable, platform/Node/npm/Pi versions, commands,
+exit codes and test counts. State explicitly what passed, failed, skipped, was
+blocked, interrupted, matched zero tests, or was not run. A zero match is not a
+pass, and an earlier run is not evidence for modified source. Never commit
+private transcripts, credentials or session fingerprints.
 
-No routine lane establishes real-provider quality, complete billing, human
-approval, safe live reload, forced exit or end-to-end recovery. Those gaps
-remain visible; this page records no run outcomes or public acceptance.
+No automated lane establishes real-provider quality, complete billing,
+human approval, physical terminal rendering, safe live `/reload` or forced process
+exit. Those boundaries remain documented in [limitations](limitations.md) and
+[security](security.md).

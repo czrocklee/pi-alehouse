@@ -1,27 +1,39 @@
 # Pi Alehouse
 
-Pi Alehouse lets your main [Pi](https://github.com/earendil-works/pi) agent delegate work without leaving the conversation. A **worker** can investigate, edit and test locally. A **scout** can read local files and research the web. Each keeps its own conversation, so you can send a follow-up to the agent that did the work.
+Pi Alehouse is a Linux repository of four private `0.1.0-preview.0` packages for [Pi](https://github.com/earendil-works/pi): two plugins (**Steward**, **Lantern**) and two ESM libraries (**Hearth**, **Joinery**). Users install verified local tarballs in Pi; these are private local previews, not published npm releases.
 
-**[Get started](docs/getting-started.md)** · **[Documentation](docs/README.md)** · [Support and limits](docs/limitations.md)
+**[Install the previews](docs/products.md#pack-and-install-locally)** · **[Documentation](docs/README.md)** · [Slash commands](docs/commands.md) · [Product contracts](docs/contracts.md) · [Support and limits](docs/limitations.md)
 
-Alehouse is a Linux source preview, not a published npm release. It uses your installed Pi and provider setup. Launch it with `pi-alehouse`; installing the npm package does not add delegation to ordinary `pi`. New installations start with workers **off**.
+## Four products
 
-## Choose the team
+- **Hearth** (`@pi-alehouse/hearth`, `@pi-alehouse/hearth/core`): Pi subagent runtime library. The root binds plain (in the parent's environment) or host-bound Pi child sessions, the parent tools and their lifecycle to one Owner per parent session; `/core` is the SDK-free Owner for Agents, Runs, scheduling, cooperative stop, bounded result paging and cleanup.
+- **Steward** (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`): saved roles, per-role preset routing and work guidance for Hearth. Its Pi plugin contributes [`/alehouse-delegation`](docs/commands.md#alehouse-delegation) (session switching, the Delegation panel and read-only `settings [--json]` inspection) plus [configured plugin delegation](docs/contract-steward.md#plugin-installation-target) with children that load the parent's installed extensions; its [explicit host entry](docs/contract-steward.md#explicit-host-integration) (`openStewardSession`, `createStewardRouter`) serves trusted hosts. With delegation open in the TUI, the plugin also shows the Subagents widget and Agent Detail (`Alt+A`). Requires `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and `yaml@2.9.0`.
+- **Lantern** (`@pi-alehouse/lantern`): Session activity (`/stats`, plus `/stats footer` for read-only footer and panel-label settings inspection), context occupancy (`/context`), cost and tokens by model (`/cost`) and optional [`ui.footer`](docs/joinery-footer.md) monitoring plugin. Requires `@pi-alehouse/joinery` and `yaml@2.9.0`.
+- **Joinery** (`@pi-alehouse/joinery`, `@pi-alehouse/joinery/controls`): Non-autoloading TUI library for centered and docked panels, focus handoff and body-bounded text selection.
 
-The main agent assigns a reasoning difficulty from 1 to 5, not a model name. You choose the provider, model and thinking effort for each difficulty in a five-slot preset. Slots can share a model. Press **Alt+S** to select a preset and adjust how much to delegate. Agents already admitted keep their model and effort. In Co-worker, Lead and Supervisor modes, scouts handle web research instead of the main agent. See [routing and presets](docs/routing.md).
+## Delegate and supervise work
 
-![Five-slot thinking effort editor, rendered with illustrative models](docs/assets/effort-panel.svg)
+In Steward, the parent model assigns a reasoning difficulty from 1 to 5 rather than naming a model. You define roles in user `alehouse.yaml` and map difficulties `d1`–`d5` to physical host models and thinking effort in a five-slot preset. Sessions start **Off** until you turn delegation on in the Delegation panel or set `delegation.enabled: true`; Agents already admitted keep their role, model and effort across follow-up tasks. See [routing and presets](docs/routing.md) and the [parent tools quickstart](docs/parent-tools-quickstart.md).
 
-_Current UI renderer with example models, not a live-provider capture._
+Steward's Subagents widget and Agent Detail inspect active Agents, tasks, transcripts and retained results, while Lantern's **`/stats`**, **`/context`** and **`/cost`** observe the main Pi session and any attached sources without replacing Pi's footer by default. See the [panel guide](docs/interface.md) and [Agents, tasks and sessions](docs/orchestration.md).
 
-## Follow the work
+![Model activity in a main session and its attached sources](docs/assets/stats-panel.svg)
 
-Press **Alt+A** to inspect an agent's current task, tool activity and conversation. An agent can ask its parent a question, wait for an answer, or take another assignment. Use **`/stats`** to inspect activity and timings. The [panel guide](docs/interface.md) covers inspection, steering and stopping; the [agent tools quickstart](docs/agent-tools-quickstart.md) shows the corresponding model calls.
+_An earlier Stats dashboard from a working session. The values are observations, not defaults._
 
-![Model activity across the main conversation and its workers](docs/assets/stats-panel.svg)
+Agents share the parent's working directory; Alehouse does not create worktrees or provide an OS sandbox. Steward plugin delegation children load the extensions Pi loads for every session in that directory, without Alehouse's own plugins, so an installed permission plugin binds them as it binds the parent; extensions passed with `-e` stay with the parent. A role picks from the parent's active tools, every child also has `tell_parent` and `ask_parent`, and no credentials are copied. Explicit hosts using `@pi-alehouse/steward/host` own child guard binding, parent tool registration and teardown, and site permission assembly lives outside this repository. See [security](docs/security.md).
 
-_Stats from a working session; these are observed values, not default settings._
+## Pack, install and verify locally
 
-Agents share the parent's working directory; Alehouse does not create worktrees or provide an OS sandbox. Web results remain untrusted. Cancellation is cooperative: before exiting or switching installations, use `/alehouse-close` and wait for confirmed closure. See [how sessions work](docs/orchestration.md) and [security](docs/security.md).
+Pack all four tarballs offline from a checkout with locked development dependencies installed (`npm ci --ignore-scripts`):
+
+```sh
+pack_root=$(mktemp -d)
+previews="$pack_root/previews"
+node scripts/pack-previews.mjs "$previews"
+(cd "$previews" && sha256sum -c SHA256SUMS)
+```
+
+Validate the checkout with `npm run check`, and validate the exact packed tarballs with `npm run check:products -- "$previews"` and `npm run check:plugin-delegation -- "$previews"`. Run [`/alehouse`](docs/commands.md#alehouse) in Pi to list subcommands contributed by the plugins you loaded. See [offline installation](docs/products.md#pack-and-install-locally) and [development](docs/development.md).
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · Created by Yang Li.

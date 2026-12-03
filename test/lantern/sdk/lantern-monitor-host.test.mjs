@@ -1,0 +1,1294 @@
+// Pi's pinned extension runner, widget/footer lifecycle and renderer switch,
+// with an inert terminal and in-memory journal. No host startup or provider.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import test from "node:test";
+import {
+  Container,
+  stripTerminalSequences,
+  TuiAltScreen,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { createJiti } from "jiti";
+import { fixtureWorkspace, isolateFixtureAgentDir } from "../../../scripts/checks/ui-fixture.mjs";
+import { FOOTER_INDICATOR_CLICK_EVENT } from "../../../src/shared/overlay-protocol.mjs";
+import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
+
+const agentDir = isolateFixtureAgentDir("lantern");
+const { createEventBus, ExtensionRunner, getAgentDir, initTheme, InteractiveMode, SessionManager } =
+  await import("@earendil-works/pi-coding-agent");
+assert.equal(getAgentDir(), agentDir);
+const defaultCwd = fixtureWorkspace();
+const footerLocation = "~/lantern"; // Same visible path even under a long private TMPDIR.
+const settingsName = "alehouse.yaml";
+const settingsPath = join(agentDir, settingsName);
+const example =
+  "version: 1\nui:\n  footer:\n    left: [model, context]\n    right: [cost, health]\n";
+const disabled = "version: 1\nui: { footer: false }\n";
+const privateInput = "SYNTHETIC_PRIVATE_YAML";
+const malformed = `version: 1\nui: { footer: [${privateInput}\n`;
+function configure(t, yaml) {
+  writeFileSync(settingsPath, yaml, { flag: "wx" });
+  t.after(() => unlinkSync(settingsPath));
+}
+
+const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+const sdkModule = (path) => import(new URL(path, sdk).href);
+const { createExtensionRuntime, loadExtensionFromFactory } = await sdkModule(
+  "core/extensions/loader.js",
+);
+const { createInteractiveTuiReference } = await sdkModule("modes/interactive/tui-renderer.js");
+const { createChatViewport } = await sdkModule("modes/interactive/chat-viewport.js");
+const jiti = createJiti(import.meta.url, { fsCache: false });
+const { default: lantern } = await jiti.import("../../../packages/lantern/index.ts");
+const MONITOR_WIDGET = "lantern-monitor-host";
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const plain = stripTerminalSequences;
+const component = (...lines) => ({ invalidate() {}, render: () => lines });
+globalThis.fetch = () => assert.fail("LAN/provider IO is forbidden in this fixture");
+initTheme("dark", false);
+
+async function newRunner({
+  tag = "original",
+  tokens = 250,
+  cwd = defaultCwd,
+  projectTrusted = false,
+  empty = false,
+} = {}) {
+  const manager = SessionManager.inMemory(cwd);
+  if (!empty)
+    manager.appendMessage({
+      role: "assistant",
+      api: "openai-responses",
+      provider: "synthetic",
+      model: tag,
+      content: [{ type: "text", text: "SYNTHETIC_PRIVATE_BODY" }],
+      usage: {
+        input: tokens,
+        output: 20,
+        cacheRead: 80,
+        cacheWrite: 0,
+        totalTokens: tokens + 100,
+        cost: { input: 0.1, output: 0.025, cacheRead: 0, cacheWrite: 0, total: 0.125 },
+      },
+      stopReason: "stop",
+      timestamp: 1,
+    });
+  const runtime = createExtensionRuntime();
+  runtime.getThinkingLevel = () => "off";
+  runtime.getSessionName = () => manager.getSessionName();
+  const events = createEventBus();
+  const extension = await loadExtensionFromFactory(lantern, cwd, events, runtime);
+  const runner = new ExtensionRunner([extension], runtime, cwd, manager, {});
+  // This renderer-only fixture has no AgentSession or prompt templates.
+  runtime.getCommands = () =>
+    runner.getRegisteredCommands().map(({ invocationName }) => ({
+      name: invocationName,
+      source: "extension",
+    }));
+  runner.getModel = () => ({
+    id: tag,
+    provider: "synthetic",
+    api: "openai-responses",
+    contextWindow: 1000,
+  });
+  runner.getContextUsageFn = () => ({ tokens, contextWindow: 1000, percent: tokens / 10 });
+  runner.isProjectTrustedFn = () => projectTrusted;
+  const errors = [];
+  runner.onError((error) => errors.push(error));
+  return { runner, errors, events };
+}
+
+function command(runner, name) {
+  const spec = runner.getCommand(name);
+  assert.ok(spec, `/${name} is registered`);
+  return spec.handler("", runner.createCommandContext());
+}
+
+const start = (runner, reason = "startup") => runner.emit({ type: "session_start", reason });
+const shutdown = (runner, reason = "quit") => runner.emit({ type: "session_shutdown", reason });
+const beforeCompact = (runner) =>
+  runner.emit({
+    type: "session_before_compact",
+    preparation: {},
+    branchEntries: runner.sessionManager.getBranch(),
+    reason: "manual",
+    signal: new AbortController().signal,
+  });
+const compactFailed = (runner) =>
+  runner.emit({ type: "session_compact_failed", aborted: false, reason: "manual" });
+const compactGlyph = /[⣿⣶⣤⣀]/u;
+
+function animationClock(t, renderer) {
+  let elapsed = 0;
+  const renders = t.mock.method(renderer, "requestRender", () => {}).mock;
+  t.mock.method(performance, "now", () => elapsed);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  return (milliseconds = 250) => {
+    renders.resetCalls();
+    for (let ms = 0; ms < milliseconds; ms += 250) {
+      const step = Math.min(250, milliseconds - ms);
+      elapsed += step;
+      t.mock.timers.tick(step);
+    }
+    return renders.callCount();
+  };
+}
+
+const stop = (renderer) => renderer.stop({ preserveScreen: true });
+
+function inertHost(t) {
+  const titles = [];
+  const terminal = {
+    columns: 120,
+    rows: 32,
+    start() {},
+    stop() {},
+    write() {},
+    setTitle: (title) => titles.push(title),
+    hideCursor() {},
+    showCursor() {},
+  };
+  const builtInFooter = component("Built-in fixture footer");
+  const editor = {
+    ...component("Fixture editor"),
+    handleInput() {},
+    getText: () => "",
+    setText() {},
+  };
+  const notices = [];
+  const statuses = new Map();
+  const footerWrites = [];
+  const host = Object.assign(Object.create(InteractiveMode.prototype), {
+    options: { tuiMode: "fullscreen" },
+    runtimeHost: {
+      session: {
+        settingsManager: {
+          getFullscreenCopyOnSelect: () => false,
+          getFullscreenWheelScrollLines: () => "auto",
+          getShowTerminalProgress: () => false,
+        },
+      },
+    },
+    editor,
+    editorContainer: new Container(),
+    widgetContainerAbove: new Container(),
+    widgetContainerBelow: new Container(),
+    extensionWidgetsAbove: new Map(),
+    extensionWidgetsBelow: new Map(),
+    extensionDialogs: [],
+    extensionTerminalInputSubscriptions: new Set(),
+    footer: builtInFooter,
+    footerContainer: new Container(),
+    setExtensionFooter(factory) {
+      footerWrites.push(factory);
+      InteractiveMode.prototype.setExtensionFooter.call(this, factory);
+    },
+    footerDataProvider: {
+      getGitBranch: () => undefined,
+      getExtensionStatuses: () => statuses,
+      onBranchChange: () => () => {},
+      setExtensionStatus(key, value) {
+        if (value === undefined) statuses.delete(key);
+        else statuses.set(key, value);
+      },
+    },
+    showExtensionNotify: (message, level) => notices.push({ message, level }),
+    themeController: { rebindTui() {} },
+    programStatus: { setBlocked() {} },
+  });
+  host.renderer = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+  host.ui = createInteractiveTuiReference(() => host.renderer);
+  const document = component("Synthetic transcript"),
+    pending = new Container(),
+    status = new Container();
+  host.editorContainer.addChild(editor);
+  host.footerContainer.addChild(builtInFooter);
+  host.renderWidgets();
+  host.fullscreenLayoutRoot = createChatViewport({
+    document,
+    pendingMessages: pending,
+    status,
+    widgetsAbove: host.widgetContainerAbove,
+    editor: host.editorContainer,
+    widgetsBelow: host.widgetContainerBelow,
+    footer: host.footerContainer,
+  }).root;
+  host.mountInteractiveTui(host.renderer, [
+    document,
+    pending,
+    status,
+    host.widgetContainerAbove,
+    host.editorContainer,
+    host.widgetContainerBelow,
+    host.footerContainer,
+  ]);
+  host.ui.setFocus(editor);
+  host.ui.start();
+  t.after(() => {
+    host.clearExtensionTerminalInputListeners();
+    host.setExtensionFooter(undefined);
+    host.clearExtensionWidgets();
+    stop(host.renderer);
+  });
+  const paintOnce = () => {
+    host.renderer.renderNow();
+    return host.renderer.getScreenLines().map(plain);
+  };
+  const text = () => {
+    // The two docked panels measure height bottom-up, settling over paints.
+    for (let pass = 0; pass < 3; pass++) host.renderer.renderNow();
+    return paintOnce();
+  };
+  const click = (needle) => {
+    const lines = text();
+    const y = lines.findIndex((line) => line.includes(needle));
+    assert.ok(y >= 0, `could not find ${needle} in fullscreen`);
+    const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(needle)));
+    terminalInput(`\x1b[<0;${x + 1};${y + 1}M`);
+    terminalInput(`\x1b[<0;${x + 1};${y + 1}m`);
+  };
+  const footerLine = () => text().at(-1);
+  const terminalInput = (text) => host.renderer.handleTerminalInput(text);
+  const widget = () =>
+    host.extensionWidgetsAbove.get(MONITOR_WIDGET) ??
+    host.extensionWidgetsBelow.get(MONITOR_WIDGET);
+  return {
+    host,
+    paintOnce,
+    text,
+    click,
+    footerLine,
+    notices,
+    widget,
+    editor,
+    footerWrites,
+    titles,
+  };
+}
+
+function assertSummary(notice, pattern, details, reason) {
+  assert.equal(notice.level, "info");
+  assert.match(notice.message, pattern);
+  assert.match(notice.message, details);
+  if (reason) assert.match(notice.message, reason);
+  assert.doesNotMatch(notice.message, /SYNTHETIC_PRIVATE_BODY/);
+  assert.equal(plain(notice.message), notice.message, "summary is plain text");
+}
+
+async function assertMonitoring(runner, f) {
+  await command(runner, "stats");
+  assert.match(f.text().join("\n"), /\bStats\b/);
+  await command(runner, "stats");
+  await command(runner, "cost");
+  await command(runner, "context");
+  const screen = f.text().join("\n");
+  assert.match(screen, /cost by model/i);
+  assert.match(screen, /\bContext\b/);
+  assert.equal(f.host.renderer.overlayStack.length, 2);
+}
+
+if (process.argv[2] === "--rpc-fixture") {
+  // Actual RPC adapters write notifications to stdout and exit on stdin EOF.
+  // The command-only session refuses all prompt strings not admitted by this fixture.
+  const { runRpcMode } = await sdkModule("modes/rpc/rpc-mode.js");
+  writeFileSync(settingsPath, malformed, { flag: "wx" });
+  const { runner } = await newRunner();
+  let trustReads = 0;
+  runner.isProjectTrustedFn = () => {
+    trustReads++;
+    return true;
+  };
+  const noop = () => () => {};
+  const mountCalls = [];
+  let contextReads = 0;
+  let commands = Promise.resolve();
+  await runRpcMode({
+    setRebindSession() {},
+    async dispose() {
+      await shutdown(runner);
+      assert.deepEqual(mountCalls, [], "RPC never calls the footer or widget ceding/mount APIs");
+      assert.equal(trustReads, 0, "RPC does not sample settings trust");
+    },
+    session: {
+      subscribe: noop,
+      agent: { subscribe: noop },
+      async bindExtensions({ uiContext, mode, onError }) {
+        assert.equal(mode, "rpc");
+        runner.setUIContext(
+          {
+            ...uiContext,
+            // Pi's RPC adapter silently ignores these factories. Check actual
+            // calls, not just messages that survived the adapter.
+            setFooter: () => mountCalls.push("footer"),
+            setWidget: () => mountCalls.push("widget"),
+          },
+          mode,
+        );
+        assert.equal(runner.createContext().hasUI, true);
+        runner.onError(onError);
+        await start(runner);
+      },
+      prompt(message, { preflightResult }) {
+        // RPC can receive the next request while this fixture awaits injected hooks.
+        commands = commands.then(async () => {
+          assert.ok(["/context", "/cost", "/stats"].includes(message));
+          if (message === "/context") {
+            if (contextReads++ === 0) {
+              runner.isIdleFn = () => false;
+              await beforeCompact(runner);
+              runner.getContextUsageFn = () => ({
+                tokens: 125,
+                contextWindow: 1000,
+                percent: 12.5,
+              });
+            } else await compactFailed(runner);
+          }
+          await command(runner, message.slice(1));
+          preflightResult("handled");
+        });
+        return commands;
+      },
+    },
+  });
+} else {
+  test.describe("Native monitoring and settings", () => {
+    test("does no Context projection or occupancy reads on headless compaction", async (t) => {
+      const { runner, errors } = await newRunner();
+      const manager = runner.sessionManager;
+      for (let index = 0; index < 6_000; index++) manager.appendCustomEntry("fixture", index);
+      const reads = [
+        ...["buildSessionProjection", "getEntries"].map((key) => t.mock.method(manager, key)),
+        t.mock.method(runner, "getContextUsageFn"),
+      ];
+      assert.equal(runner.createContext().mode, "print");
+      assert.equal(runner.createContext().hasUI, false);
+      t.after(() => shutdown(runner));
+      await start(runner);
+      await beforeCompact(runner);
+      await compactFailed(runner);
+      for (const read of reads) assert.equal(read.mock.callCount(), 0, read.name);
+      assert.deepEqual(errors, []);
+    });
+
+    test("mounts the explicitly configured footer", async (t) => {
+      configure(t, example);
+      const f = inertHost(t);
+      const { runner, errors } = await newRunner();
+      runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+      t.after(() => shutdown(runner));
+      await start(runner);
+      assert.equal(f.footerWrites.length, 1);
+      assert.ok(f.host.customFooter);
+      const row = f.footerLine();
+      assert.match(row, /^original .*250\/1\.0k.*↑330.*●\s*$/);
+      assert.ok(!row.includes(footerLocation));
+      assert.doesNotMatch(row, /Built-in fixture footer/);
+      f.click("↑330");
+      assert.match(f.text().join("\n"), /cost by model/i);
+      f.click("250/1.0k");
+      assert.match(f.text().join("\n"), /\bContext\b/);
+      assert.equal(f.host.renderer.overlayStack.length, 2);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    test("moves controls across sides and claims each foreign status at most once", async (t) => {
+      configure(
+        t,
+        'version: 1\nui:\n  footer:\n    left: [health, otherStatuses, model]\n    right: ["status:build", context]\n',
+      );
+      const f = inertHost(t);
+      const { runner, errors, events } = await newRunner();
+      const ui = f.host.createExtensionUIContext();
+      runner.setUIContext(ui, "tui");
+      t.after(() => shutdown(runner));
+      ui.setStatus("build", "Build OK");
+      ui.setStatus("tests", "Foreign tests");
+      const clicks = [];
+      events.on(FOOTER_INDICATOR_CLICK_EVENT, (click) => {
+        clicks.push([click.key, click.handled]);
+        if (click.key === "build") click.handled = true;
+      });
+      await start(runner);
+      const row = f.footerLine();
+      assert.match(row, /^● .*Foreign tests.*original\s+Build OK.*250\/1\.0k/);
+      assert.equal(row.split("Build OK").length, 2, "otherStatuses excludes explicit status keys");
+      assert.doesNotMatch(row, /↑|↓|\$0\.125/);
+      for (const label of ["Build OK", "Foreign tests", "original"]) {
+        f.click(label);
+        assert.equal(f.host.renderer.hasOverlayEntries, false, `${label} cannot open hidden Cost`);
+      }
+      assert.deepEqual(clicks, [
+        ["build", false],
+        ["tests", false],
+      ]);
+      f.click("●");
+      assert.match(f.text().join("\n"), /\bStats\b/);
+      await command(runner, "stats");
+      assert.equal(f.host.renderer.hasOverlayEntries, false);
+      f.click("250/1.0k");
+      assert.equal(f.host.renderer.overlayStack.length, 1);
+      assert.match(f.text().join("\n"), /\bContext\b/);
+      await command(runner, "cost");
+      assert.equal(f.host.renderer.overlayStack.length, 2, "Cost remains available by command");
+      assert.match(f.text().join("\n"), /cost by model/i);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    for (const [condition, yaml, diagnostic] of [
+      ["an explicit false footer", disabled],
+      ["malformed YAML", malformed, /user settings at line \d+, column \d+/],
+      [
+        "an unknown root field",
+        `${example}theme: {name: dark}\n`,
+        /user settings at line 6, column 1/,
+      ],
+      [
+        "an unknown bare part",
+        "version: 1\nui: { footer: { left: [model, build], right: [health] } }\n",
+        /ui\.footer/,
+      ],
+    ])
+      test(`preserves a foreign footer with ${condition}`, async (t) => {
+        configure(t, yaml);
+        const f = inertHost(t);
+        const { runner, errors } = await newRunner();
+        const ui = f.host.createExtensionUIContext();
+        const foreign = component("Foreign fixture footer");
+        ui.setFooter(() => foreign);
+        runner.setUIContext(ui, "tui");
+        t.after(() => shutdown(runner));
+        await start(runner);
+        assert.equal(f.host.customFooter, foreign);
+        assert.equal(f.footerWrites.length, 1, "no install or clear was attempted");
+        assert.match(f.footerLine(), /Foreign fixture footer/);
+        await assertMonitoring(runner, f);
+        assert.equal(f.notices.length, diagnostic ? 1 : 0);
+        if (diagnostic) {
+          assert.equal(f.notices[0].level, "warning");
+          assert.match(f.notices[0].message, /alehouse\.yaml/);
+          assert.match(f.notices[0].message, diagnostic);
+          assert.ok(!f.notices[0].message.includes(privateInput));
+          assert.ok(!f.notices[0].message.includes(agentDir));
+        }
+        await start(runner, "new");
+        await shutdown(runner);
+        assert.equal(f.host.customFooter, foreign);
+        assert.equal(f.footerWrites.length, 1, "neither restart nor shutdown touches the slot");
+        assert.equal(f.notices.length, diagnostic ? 1 : 0, "a bad file is reported only once");
+        assert.equal(readFileSync(settingsPath, "utf8"), yaml);
+        assert.deepEqual(errors, []);
+      });
+
+    test("keeps Pi's footer when YAML is missing or omits ui.footer", async (t) => {
+      const f = inertHost(t);
+      const { runner, errors } = await newRunner();
+      runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+      t.after(() => shutdown(runner));
+      for (const reason of ["startup", "new"]) {
+        if (reason === "new") configure(t, "version: 1\nui: { borderLabels: false }\n");
+        await start(runner, reason);
+        assert.deepEqual(f.footerWrites, [], "no install or clear was attempted");
+        assert.equal(f.host.customFooter, undefined);
+        assert.match(f.footerLine(), /Built-in fixture footer/);
+        await assertMonitoring(runner, f);
+      }
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    test("gates workspace YAML by each native session's own trust", async (t) => {
+      configure(t, example);
+      const cwd = join(defaultCwd, "workspace-trust");
+      mkdirSync(join(cwd, ".pi"), { recursive: true });
+      writeFileSync(join(cwd, ".pi", settingsName), disabled, { flag: "wx" });
+      const withheld = inertHost(t);
+      const admitted = inertHost(t);
+      const first = await newRunner({ cwd, tag: "withheld", projectTrusted: false });
+      const second = await newRunner({ cwd, tag: "admitted", projectTrusted: true });
+      assert.notEqual(
+        first.runner.sessionManager.getSessionId(),
+        second.runner.sessionManager.getSessionId(),
+      );
+      first.runner.setUIContext(withheld.host.createExtensionUIContext(), "tui");
+      second.runner.setUIContext(admitted.host.createExtensionUIContext(), "tui");
+      t.after(() => shutdown(first.runner));
+      t.after(() => shutdown(second.runner));
+      await start(first.runner);
+      await start(second.runner);
+      assert.match(withheld.footerLine(), /^withheld .*250\/1\.0k.*↑330/);
+      assert.equal(withheld.footerWrites.length, 1);
+      assert.deepEqual(withheld.notices, []);
+      assert.match(admitted.footerLine(), /Built-in fixture footer/);
+      assert.deepEqual(
+        admitted.footerWrites,
+        [],
+        "illegal trusted workspace footer blocks mounting the user recipe",
+      );
+      assert.equal(admitted.notices.length, 1);
+      assert.equal(admitted.notices[0].level, "warning");
+      assert.match(admitted.notices[0].message, /workspace.*ui\.footer/);
+      await assertMonitoring(first.runner, withheld);
+      await assertMonitoring(second.runner, admitted);
+      assert.match(withheld.text().join("\n"), /│ withheld/);
+      assert.doesNotMatch(withheld.text().join("\n"), /│ admitted/);
+      assert.match(admitted.text().join("\n"), /│ admitted/);
+      assert.doesNotMatch(admitted.text().join("\n"), /│ withheld/);
+      assert.deepEqual(first.errors, []);
+      assert.deepEqual(second.errors, []);
+    });
+
+    test("restores Pi's footer on reconfiguration and can mount again", async (t) => {
+      configure(t, example);
+      const f = inertHost(t);
+      const { runner, errors } = await newRunner();
+      runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+      t.after(() => shutdown(runner));
+      await start(runner);
+      assert.ok(f.host.customFooter);
+      for (const yaml of [disabled, malformed]) {
+        const previous = f.host.customFooter;
+        const writes = f.footerWrites.length;
+        writeFileSync(settingsPath, yaml);
+        assert.match(f.footerLine(), /^original .*250\/1\.0k.*↑330/);
+        assert.equal(f.host.customFooter, previous, "painting uses the session startup snapshot");
+        await start(runner, "new");
+        assert.equal(f.host.customFooter, undefined);
+        assert.match(f.footerLine(), /Built-in fixture footer/);
+        assert.deepEqual(
+          f.footerWrites.slice(writes),
+          [undefined],
+          "only the owned slot is cleared",
+        );
+        await assertMonitoring(runner, f);
+        writeFileSync(settingsPath, example);
+        await start(runner, "new");
+        assert.ok(f.host.customFooter);
+        assert.notEqual(f.host.customFooter, previous);
+        assert.equal(f.footerWrites.length, writes + 2);
+        assert.match(f.footerLine(), /^original .*250\/1\.0k.*↑330/);
+        assert.equal(f.host.renderer.hasOverlayEntries, false);
+      }
+      assert.deepEqual(
+        f.notices.map(({ level }) => level),
+        ["warning"],
+      );
+      assert.deepEqual(errors, []);
+    });
+
+    test("can paint statuses without reading omitted fields", async (t) => {
+      configure(t, 'version: 1\nui: { footer: { left: [health], right: ["status:build"] } }\n');
+      const f = inertHost(t);
+      const { runner, errors } = await newRunner();
+      const ui = f.host.createExtensionUIContext();
+      runner.setUIContext(ui, "tui");
+      t.after(() => shutdown(runner));
+      ui.setStatus("build", "Build OK");
+      const reads = [
+        ...["getEntries", "getEntryCount", "getLeafId", "getBranch"].map((key) =>
+          t.mock.method(runner.sessionManager, key),
+        ),
+        t.mock.method(runner, "getContextUsageFn"),
+        t.mock.method(f.host.footerDataProvider, "getGitBranch"),
+        t.mock.method(f.host.footerDataProvider, "onBranchChange"),
+      ];
+      await start(runner);
+      assert.match(f.footerLine(), /^●\s+Build OK\s*$/);
+      for (const read of reads) assert.equal(read.mock.callCount(), 0, read.name);
+      await assertMonitoring(runner, f);
+      assert.deepEqual(errors, []);
+    });
+
+    test("never reads footer settings or mounts panels in print mode", async (t) => {
+      configure(t, malformed);
+      const f = inertHost(t);
+      const { runner, errors } = await newRunner();
+      const trust = t.mock.method(runner, "isProjectTrustedFn");
+      // Even if a headless bridge supplies UI callbacks, the mode is not TUI.
+      runner.setUIContext(f.host.createExtensionUIContext(), "print");
+      t.after(() => shutdown(runner));
+      await start(runner);
+      assert.deepEqual(f.notices, [], "no diagnostic from the malformed YAML");
+      for (const name of ["context", "cost", "stats"]) await command(runner, name);
+      assert.equal(f.host.extensionWidgetsAbove.size, 0);
+      assert.equal(f.host.extensionWidgetsBelow.size, 0);
+      assert.equal(f.host.renderer.hasOverlayEntries, false);
+      await shutdown(runner);
+      assert.deepEqual(f.footerWrites, []);
+      assert.deepEqual(
+        f.notices.map(({ level }) => level),
+        ["info", "info", "info"],
+      );
+      assert.equal(trust.mock.callCount(), 0, "print does not sample settings trust");
+      assert.deepEqual(errors, []);
+    });
+  });
+
+  for (const outcome of ["success", "failure"])
+    test(`Context opens mid-compaction with frozen composition, then thaws on ${outcome}`, async (t) => {
+      const f = inertHost(t);
+      const { runner, errors } = await newRunner();
+      runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+      const manager = runner.sessionManager;
+      const firstKept = manager.appendMessage({ role: "user", content: "Retained", timestamp: 2 });
+      runner.isIdleFn = () => false;
+      t.after(() => shutdown(runner));
+      await start(runner);
+      assert.equal(f.host.customFooter, undefined);
+      assert.equal(f.host.renderer.hasOverlayEntries, false);
+      f.text();
+      const advance = animationClock(t, f.host.renderer);
+      await beforeCompact(runner);
+      assert.equal(advance(750), 0, "a closed standalone Context requests no animation frames");
+
+      // Pi appends the summary before notifying extensions of success. For a
+      // failed attempt, use an independent branch change to test the thaw.
+      const entryId =
+        outcome === "success"
+          ? manager.appendCompaction("Fixture compacted branch", firstKept, 250)
+          : manager.branchWithSummary(firstKept, "Fixture alternate branch");
+      const summary = outcome === "success" ? /Compaction summary/ : /Branch summary/;
+      const summaryRole = outcome === "success" ? "compactionSummary" : "branchSummary";
+      assert.ok(
+        manager.buildSessionProjection().messages.some((message) => message.role === summaryRole),
+        "Pi already sees a summary on the changed branch",
+      );
+      runner.getContextUsageFn = () => ({ tokens: 125, contextWindow: 1000, percent: 12.5 });
+      const reprojection = t.mock.method(manager, "buildSessionProjection").mock;
+      await command(runner, "context");
+      const frozen = f.text().join("\n");
+      assert.match(frozen, /250\/1\.0k.*⣀ 0s/u);
+      assert.doesNotMatch(frozen, summary);
+      assert.equal(
+        reprojection.callCount(),
+        0,
+        "mid-compaction paint does not read the changed branch",
+      );
+      assert.equal(advance(), 1, "a mid-compaction panel becomes an animation consumer");
+      assert.match(f.text().join("\n"), /250\/1\.0k.*⣿ 1s/u);
+
+      if (outcome === "failure") {
+        f.host.ui.terminal.rows = 4;
+        assert.doesNotMatch(f.text().join("\n"), /\bContext\b|[⣿⣶⣤⣀]/u);
+        assert.equal(advance(750), 0, "a still-pinned but off-screen panel cannot animate");
+        f.host.ui.terminal.rows = 32;
+        assert.match(f.text().join("\n"), /250\/1\.0k.*⣀ 1s/u);
+        assert.equal(
+          advance(),
+          1,
+          "the revealed panel resumes animation without resetting elapsed time",
+        );
+        await compactFailed(runner);
+      } else {
+        await runner.emit({
+          type: "session_compact",
+          compactionEntry: manager.getEntry(entryId),
+          fromExtension: false,
+          reason: "manual",
+        });
+      }
+      const thawed = f.text().join("\n");
+      assert.match(thawed, /125\/1\.0k/u);
+      assert.match(thawed, summary);
+      assert.doesNotMatch(thawed, compactGlyph);
+      assert.equal(advance(750), 0, "settlement retires the animation");
+      assert.deepEqual(errors, []);
+    });
+
+  test("only complete cover above the native Context progress span stops animation", async (t) => {
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    runner.isIdleFn = () => false;
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    f.text();
+    const advance = animationClock(t, f.host.renderer);
+    await beforeCompact(runner);
+    // This cover is below the later noncapturing Context pin in paint order.
+    const backdrop = f.host.renderer.showOverlay(
+      component(...Array(f.host.ui.terminal.rows).fill("Backdrop")),
+      { anchor: "top-left", width: "100%", nonCapturing: true },
+    );
+    t.after(() => backdrop.hide());
+    await command(runner, "context");
+    const initial = f.text();
+    assert.match(initial.join("\n"), /⣿ 0s/u);
+    assert.equal(advance(), 1, "a painted overlay underneath Context does not conceal it");
+    const frame = f.text();
+    const row = frame.findIndex((line) => line.includes("⣶ 0s"));
+    assert.ok(row >= 0);
+    const col = visibleWidth(frame[row].split("⣶", 1)[0]);
+    const width = visibleWidth("⣶ 0s");
+    const cover = (offset) =>
+      f.host.renderer.showOverlay(component("X"), {
+        row,
+        col: col + offset,
+        width: width - offset,
+        nonCapturing: true,
+      });
+    const partial = cover(1);
+    t.after(() => partial.hide());
+    assert.match(f.text()[row], /⣶X/u);
+    assert.equal(advance(), 1, "an uncovered spinner cell keeps the animation live");
+    assert.match(f.text()[row], /⣤X/u);
+    partial.hide();
+
+    const opaque = cover(0);
+    t.after(() => opaque.hide());
+    const covered = f.text().join("\n");
+    assert.match(covered, /\bContext\b/u, "the pin is otherwise still visible");
+    assert.match(f.text()[row], /X/u);
+    assert.doesNotMatch(covered, compactGlyph);
+    assert.equal(advance(1000), 0, "higher cells cover the entire progress span");
+    opaque.hide();
+    assert.match(
+      f.paintOnce().join("\n"),
+      /⣤ 1s/u,
+      "the first uncovered paint has current elapsed time",
+    );
+    assert.equal(advance(), 1, "the first uncovered paint rearms animation");
+    assert.deepEqual(errors, []);
+  });
+
+  test("a native footer animates its painted Context, not an omitted or displaced part", async (t) => {
+    configure(t, 'version: 1\nui: { footer: { left: [context], right: ["status:build"] } }\n');
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    runner.isIdleFn = () => false;
+    const ui = f.host.createExtensionUIContext();
+    runner.setUIContext(ui, "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    const status = "Fixture build done";
+    ui.setStatus("build", status);
+    assert.match(f.footerLine(), /250\/1\.0k/u);
+    const advance = animationClock(t, f.host.renderer);
+    await beforeCompact(runner);
+    assert.match(f.footerLine(), /⣿ 0s/u);
+    assert.equal(advance(), 1);
+    assert.match(f.footerLine(), /⣶ 0s/u);
+
+    f.host.ui.terminal.columns = status.length + 1;
+    assert.equal(f.footerLine().trim(), status);
+    assert.equal(advance(750), 0, "the layout omitted Context");
+    f.host.ui.terminal.columns = 120;
+    assert.match(f.footerLine(), /⣿ 1s/u);
+    assert.equal(advance(), 1, "restored footer geometry starts animation again");
+    const cover = f.host.renderer.showOverlay(
+      component(...Array(f.host.ui.terminal.rows).fill("FULL COVER")),
+      { anchor: "top-left", width: "100%", nonCapturing: true },
+    );
+    t.after(() => cover.hide());
+    assert.match(f.footerLine(), /^FULL COVER\s*$/u);
+    assert.equal(advance(1000), 0, "whole-viewport cover conceals footer progress");
+    cover.hide();
+    assert.match(f.paintOnce().at(-1), /⣶ 2s/u);
+    assert.equal(advance(), 1, "the first uncovered footer paint resumes animation");
+    ui.setFooter(() => component("Replacement fixture footer"));
+    assert.match(f.footerLine(), /Replacement fixture footer/u);
+    assert.equal(advance(750), 0, "the displaced footer has no timer-driven renders");
+    await compactFailed(runner);
+    assert.deepEqual(errors, []);
+  });
+
+  test("regular /cost, fullscreen /cost and the footer agree on unknown and partial Pi-accounted costs", async (t) => {
+    configure(t, "version: 1\nui: { footer: { left: [cost], right: [] } }\n");
+    const f = inertHost(t);
+    const { runner, errors, events } = await newRunner({ empty: true });
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    t.after(() => shutdown(runner));
+    const manager = runner.sessionManager;
+    const metrics = (input, cost) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, cost });
+    let id = 0;
+    const tool = (input, cost, metadata = {}) => {
+      manager.appendMessage({
+        role: "toolResult",
+        toolCallId: `synthetic-${++id}`,
+        toolName: "fixture",
+        isError: false,
+        content: [],
+        timestamp: id,
+        usage: {
+          ...metrics(input, { ...metrics(0, 0), total: cost }),
+          totalTokens: input,
+          ...metadata,
+        },
+      });
+    };
+    tool(0, 0, { alehousePartial: ["cost"] });
+    for (const budget of [undefined, 0]) {
+      tool(0, budget, {
+        alehouseModels: [{ model: "fixture/tiny-overclaim", ...metrics(0, 5e-10) }],
+      });
+    }
+    await start(runner);
+    assert.match(f.footerLine(), /cost \?/);
+    assert.equal(f.host.switchTuiMode("regular"), true);
+    await command(runner, "cost");
+    assertSummary(f.notices.at(-1), /^Cost by model/, /tools: prompt 0.*cost \?/);
+    assert.doesNotMatch(f.notices.at(-1).message, /\$0\.000|tiny-overclaim|Nothing recorded/);
+
+    // An older split may have only row-level partial flags; these describe the
+    // bill, not which model was unpriced. A zero-valued partial row still matters.
+    tool(10, 0.09375, {
+      alehouseModels: [
+        { model: "fixture/known-part", ...metrics(10, 0.09375), partial: ["cost"] },
+        { model: "fixture/\x1b[32munpriced\x1b[0m\n\u202esample", ...metrics(0, 0) },
+      ],
+    });
+    tool(5, 0, {
+      alehousePartial: "cost", // Invalid annotation is not a marker.
+      alehouseModels: [{ model: "fixture/free", ...metrics(5, 0), partial: [null, "cache_read"] }],
+    });
+    tool(2, -1, { alehouseModels: [{ model: "fixture/bad-split", ...metrics(90, 1) }] });
+    tool(3, 0.125, { alehouseModels: [{ model: "fixture/overclaimed", ...metrics(50, 1) }] });
+    const attachment = { sessionId: manager.getSessionId(), sourceId: "unbilled-residue" };
+    events.emit(STATS_SOURCE_ATTACH, attachment);
+    assert.ok(attachment.sink);
+    attachment.sink.beginRun();
+    attachment.sink.startActivity();
+    attachment.sink.requestStart("residue-model", "fixture");
+    attachment.sink.messageEnd({
+      role: "assistant",
+      stopReason: "stop",
+      usage: { output: 9999, cost: { total: 99 } },
+    });
+    attachment.sink.endRun("success");
+    attachment.sink.dispose();
+
+    await command(runner, "cost");
+    const notice = f.notices.at(-1);
+    assertSummary(notice, /^Cost by model/, /Total \(all rows\): prompt 20.*≥\$0\.218/);
+    assert.match(notice.message, /fixture\/known-part: prompt 10.*≥\$0\.093/);
+    assert.match(notice.message, /fixture\/unpriced sample: prompt 0.*cost \?/);
+    assert.match(notice.message, /fixture\/free: prompt 5.* · \$0\.000/);
+    assert.match(notice.message, /tools: prompt 5.*≥\$0\.125/);
+    assert.doesNotMatch(notice.message, /residue|bad-split|overclaimed/);
+
+    assert.equal(f.host.switchTuiMode("fullscreen"), true);
+    await command(runner, "cost");
+    const screen = f.text().join("\n");
+    assert.match(screen, /│ total\s+20\b[^\n]*≥0\.218 │/);
+    assert.match(screen, /│ known-part\s+10\b[^\n]*≥0\.093 │/);
+    assert.match(screen, /│ unpriced sample\s+0\b[^\n]*\? │/);
+    assert.match(screen, /│ free\s+5\b[^\n]*\s0\.000 │/);
+    assert.doesNotMatch(screen, /residue|bad-split|overclaimed|tiny-overclaim/);
+    assert.match(f.footerLine(), /↑20.*≥\$0\.218/);
+    assert.deepEqual(errors, []);
+  });
+
+  test("standalone Lantern resolves a relative Pi agent directory against process cwd", async (t) => {
+    configure(t, example);
+    const relativeAgentDir = relative(process.cwd(), agentDir);
+    // Stay deep enough that a leading ../ in the override cannot make both
+    // process cwd and the session cwd resolve to the same directory.
+    const workspace = join(agentDir, ...Array(relativeAgentDir.split(sep).length).fill("project"));
+    mkdirSync(workspace, { recursive: true });
+    assert.notEqual(resolve(workspace, relativeAgentDir), agentDir);
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    assert.equal(previous, agentDir);
+    process.env.PI_CODING_AGENT_DIR = relativeAgentDir;
+    t.after(() => {
+      process.env.PI_CODING_AGENT_DIR = previous;
+    });
+    assert.equal(getAgentDir(), relativeAgentDir);
+
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner({ cwd: workspace });
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    assert.equal(f.footerWrites.length, 1);
+    assert.match(f.footerLine(), /^original .*250\/1\.0k.*↑330.*●\s*$/);
+    assert.deepEqual(f.notices, []);
+    assert.deepEqual(errors, []);
+  });
+
+  test("standalone Lantern keeps only its monitoring widget without a user footer", async (t) => {
+    const workspace = join(agentDir, "..", "workspace");
+    mkdirSync(join(workspace, ".pi"), { recursive: true });
+    writeFileSync(join(workspace, ".pi", settingsName), malformed, { flag: "wx" });
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner({ cwd: workspace });
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    assert.ok(f.widget(), "the independent monitoring host is mounted");
+    assert.deepEqual(f.widget().render(120), []);
+    assert.equal(f.host.customFooter, undefined);
+    assert.deepEqual(f.footerWrites, []);
+    await command(runner, "stats");
+    assert.match(f.text().join("\n"), /\bStats\b/);
+    await command(runner, "stats");
+    await command(runner, "cost");
+    assert.equal(f.host.ui.getFocusedComponent(), f.editor, "Cost is a passive pin");
+    await command(runner, "context");
+    const lines = f.text().join("\n");
+    assert.match(lines, /cost by model/i);
+    assert.match(lines, /│ original\s+330\s+80\s+24\.2%\s+20\s+0\.125 │/);
+    assert.match(lines, /Context/);
+    assert.match(lines, /250\s*\/\s*1\.0k/);
+    assert.match(lines, /Built-in fixture footer/);
+    assert.notEqual(f.host.ui.getFocusedComponent(), f.editor);
+    assert.equal(f.host.renderer.overlayStack.length, 2);
+    await command(runner, "cost");
+    await command(runner, "context");
+    assert.equal(
+      f.host.renderer.overlayStack.length,
+      2,
+      "explicit inspection does not duplicate or toggle pins",
+    );
+    await shutdown(runner);
+    assert.equal(f.widget(), undefined);
+    assert.equal(f.host.renderer.hasOverlayEntries, false);
+    assert.equal(f.host.ui.getFocusedComponent(), f.editor);
+    await command(runner, "context");
+    await command(runner, "cost");
+    assert.deepEqual(f.notices, []);
+    assert.equal(f.host.renderer.hasOverlayEntries, false, "retired commands cannot remount pins");
+    assert.deepEqual(errors, []);
+  });
+
+  test("replacing the Stats widget retires only its dashboard", async (t) => {
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    const ui = f.host.createExtensionUIContext();
+    runner.setUIContext(ui, "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    const monitor = f.widget();
+    const statsKey = "stats-host";
+    const statsWidget = () => f.host.extensionWidgetsAbove.get(statsKey);
+    assert.ok(monitor);
+    assert.ok(statsWidget());
+    await command(runner, "stats");
+    assert.match(f.text().join("\n"), /\bStats\b/);
+
+    const foreign = component("Foreign fixture widget");
+    ui.setWidget(statsKey, () => foreign);
+    assert.equal(statsWidget(), foreign);
+    assert.equal(f.host.renderer.hasOverlayEntries, false, "displacement closes Stats");
+    await command(runner, "stats");
+    assert.equal(f.host.renderer.hasOverlayEntries, false, "/stats cannot reuse the old host");
+    assert.equal(f.notices.length, 1);
+    assertSummary(f.notices[0], /^Stats · main session, since opening/, /Compaction.*not observed/);
+
+    assert.equal(f.widget(), monitor);
+    await command(runner, "cost");
+    await command(runner, "context");
+    const lines = f.text().join("\n");
+    assert.match(lines, /cost by model/i);
+    assert.match(lines, /Context/);
+    assert.equal(f.host.renderer.overlayStack.length, 2);
+    assert.equal(f.notices.length, 1, "Context and Cost still open as panels");
+
+    await shutdown(runner);
+    assert.equal(statsWidget(), foreign, "Stats must not remove its replacement");
+    assert.equal(f.widget(), undefined);
+    assert.equal(f.host.renderer.hasOverlayEntries, false);
+    assert.deepEqual(errors, []);
+  });
+
+  test("a displaced footer yields its slot but leaves monitoring intact", async (t) => {
+    configure(t, example);
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    const ui = f.host.createExtensionUIContext();
+    runner.setUIContext(ui, "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    const hostWidget = f.widget();
+    assert.ok(hostWidget);
+    assert.ok(f.host.customFooter);
+    assert.equal(f.footerWrites.length, 1);
+    f.click("↑");
+    f.click("250/1.0k");
+    const pins = f.host.renderer.overlayStack.map(({ component }) => component);
+    assert.equal(pins.length, 2, "both original footer click paths reach the monitor");
+    const foreign = component("Replacement fixture footer");
+    ui.setFooter(() => foreign);
+    assert.equal(f.widget(), hostWidget);
+    assert.deepEqual(
+      f.host.renderer.overlayStack.map(({ component }) => component),
+      pins,
+    );
+    await assertMonitoring(runner, f);
+    assert.equal(f.host.ui.getFocusedComponent(), pins[1]);
+    assert.match(f.footerLine(), /Replacement fixture footer/);
+
+    // The same extension instance cannot reclaim the slot on a session event.
+    await start(runner, "new");
+    assert.equal(f.host.customFooter, foreign);
+    assert.equal(f.footerWrites.length, 2);
+    assert.equal(f.host.renderer.hasOverlayEntries, false, "new sessions inherit no pins");
+    await assertMonitoring(runner, f);
+    assert.deepEqual(f.notices, []);
+    // Pi's replacement hook can clear widgets before the old SDK shutdown.
+    f.host.clearExtensionWidgets();
+    assert.equal(f.host.renderer.hasOverlayEntries, false);
+    await shutdown(runner, "new");
+    assert.equal(f.host.customFooter, foreign);
+    assert.equal(f.footerWrites.length, 2, "shutdown leaves the foreign slot alone");
+
+    // A fresh SDK runtime is created after Pi itself resets its extension UI.
+    ui.setFooter(undefined);
+    const replacement = await newRunner({ tag: "replacement", tokens: 375 });
+    replacement.runner.setUIContext(ui, "tui");
+    t.after(() => shutdown(replacement.runner));
+    await start(replacement.runner, "new");
+    assert.ok(f.widget());
+    assert.notEqual(f.widget(), hostWidget);
+    assert.equal(f.host.renderer.hasOverlayEntries, false);
+    await command(runner, "cost");
+    assert.equal(
+      f.host.renderer.hasOverlayEntries,
+      false,
+      "retired invocation cannot take over the new host",
+    );
+    await assertMonitoring(replacement.runner, f);
+    const updated = f.text().join("\n");
+    assert.match(updated, /│ replacement\s+455\s+80\s+17\.6%\s+20\s+0\.125 │/);
+    assert.match(updated, /375\s*\/\s*1\.0k/);
+    assert.doesNotMatch(updated, /│ original/);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(replacement.errors, []);
+  });
+
+  test("a Context pin waits for the first native base frame before acquiring focus", async (t) => {
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    const renderer = f.host.renderer;
+    t.mock.method(renderer, "requestRender", () => {});
+    renderer.setLayoutRoot(f.host.fullscreenLayoutRoot); // No matching layout has been painted.
+    await command(runner, "context");
+    assert.equal(renderer.getFocusedComponent(), f.editor);
+    assertSummary(f.notices[0], /^Context/, /250\/1\.0k/, /needs at least \d+ free rows/);
+    assert.match(f.text().join("\n"), /\bContext\b/);
+    await tick();
+    assert.notEqual(renderer.getFocusedComponent(), f.editor, "the painted pin can take focus");
+    assert.deepEqual(errors, []);
+  });
+
+  for (const initiallyOpen of [false, true]) {
+    test(`native dialog priority before the SDK report with Stats ${initiallyOpen ? "open" : "closed"}`, async (t) => {
+      configure(t, example);
+      const f = inertHost(t);
+      const { runner, errors, events } = await newRunner();
+      runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+      t.after(() => shutdown(runner));
+      await start(runner);
+      f.text();
+      if (initiallyOpen) await command(runner, "stats");
+      const renderer = f.host.renderer;
+      const overlays = () => renderer.overlayStack.map(({ component }) => component);
+      const before = overlays();
+      assert.equal(before.length, initiallyOpen ? 1 : 0);
+      const clicks = [];
+      t.after(events.on(FOOTER_INDICATOR_CLICK_EVENT, (click) => clicks.push(click)));
+      const emitted = t.mock.method(runner, "emit").mock;
+      const reported = () =>
+        emitted.calls.some(({ arguments: [event] }) => event.type === "ui_prompt_start");
+
+      const abort = new AbortController();
+      const dialog = runner
+        .getUIContext()
+        .select("Fixture dialog", ["Continue"], { signal: abort.signal });
+      t.after(async () => {
+        abort.abort();
+        await dialog;
+      });
+      const dialogFocus = f.host.extensionDialogs.at(-1).component;
+      assert.equal(renderer.getFocusedComponent(), dialogFocus);
+
+      // Stay in the same turn: Pi has focused the inline selector, but its
+      // queued SDK notification has not reached the runner yet.
+      f.click("●");
+      assert.equal(reported(), false);
+      assert.equal(clicks.length, 1, "the native press reaches the footer indicator listener");
+      assert.equal(clicks[0].handled, true);
+      assert.deepEqual(overlays(), before, "the footer neither opens nor dismisses Stats");
+      assert.deepEqual(f.notices, [], "the footer stays quiet");
+      const request = command(runner, "stats");
+      assert.equal(reported(), false);
+      assert.deepEqual(overlays(), before, "/stats leaves the original overlay state alone");
+      assert.equal(renderer.getFocusedComponent(), dialogFocus);
+      assert.deepEqual(renderer.renderedOverlayLayouts, [], "no overlay covers the native dialog");
+      await request;
+      assert.equal(f.notices.length, 1);
+      assertSummary(
+        f.notices[0],
+        /^Stats · main session, since opening/u,
+        /LLM\/tool sums overlap/u,
+        /unavailable while another dialog owns the UI/u,
+      );
+
+      abort.abort();
+      await dialog;
+      f.text();
+      await tick();
+      assert.equal(reported(), true, "Pi did deliver its queued notification");
+      assert.equal(renderer.renderedOverlayLayouts.length, before.length);
+      assert.equal(renderer.getFocusedComponent(), initiallyOpen ? before[0] : f.editor);
+      if (initiallyOpen) await command(runner, "stats");
+      else f.click("●");
+      assert.equal(overlays().length, initiallyOpen ? 0 : 1, "Stats toggles normally again");
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  test("Context pinned under a native dialog returns the next key to the editor after closing", async (t) => {
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    t.after(() => shutdown(runner));
+    await start(runner);
+    f.text();
+    const renderer = f.host.renderer;
+    const abort = new AbortController();
+    const dialog = runner
+      .getUIContext()
+      .select("Fixture dialog", ["Continue"], { signal: abort.signal });
+    t.after(async () => {
+      abort.abort();
+      await dialog;
+    });
+    const dialogFocus = f.host.extensionDialogs.at(-1).component;
+    assert.equal(renderer.getFocusedComponent(), dialogFocus);
+    assert.equal(renderer.isComponentMounted(dialogFocus), true);
+    await command(runner, "context");
+    const [context] = renderer.overlayStack;
+    assert.ok(context, "Context is pinned while the dialog has focus");
+    assert.equal(renderer.getFocusedComponent(), dialogFocus);
+    assert.doesNotMatch(f.text().join("\n"), /\bContext\b/);
+
+    abort.abort();
+    await dialog;
+    assert.equal(renderer.isComponentMounted(dialogFocus), false);
+    assert.match(f.text().join("\n"), /\bContext\b/);
+    await tick();
+    assert.equal(renderer.getFocusedComponent(), f.editor, "Context reveals as a passive pin");
+    f.click("Context");
+    assert.equal(renderer.getFocusedComponent(), f.editor, "a Context click remains passive");
+    await command(runner, "context");
+    assert.equal(
+      renderer.getFocusedComponent(),
+      context.component,
+      "explicit inspection focuses it",
+    );
+
+    const editorInput = t.mock.method(f.editor, "handleInput").mock;
+    renderer.handleTerminalInput("\x1b");
+    assert.equal(renderer.hasOverlayEntries, false, "Escape closes Context");
+    renderer.handleTerminalInput("e");
+    assert.deepEqual(
+      editorInput.calls.map(({ arguments: args }) => args),
+      [["e"]],
+    );
+    assert.equal(renderer.getFocusedComponent(), f.editor);
+    assert.deepEqual(errors, []);
+  });
+
+  test("a native dialog steps both pins aside; they return in their places once it settles", async (t) => {
+    const f = inertHost(t);
+    const { runner, errors } = await newRunner();
+    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+    await start(runner);
+    t.after(() => shutdown(runner));
+    f.text(); // Pi has painted its base layout by the time the user can open a pin.
+    await command(runner, "context");
+    await command(runner, "cost");
+    const rows = (screen) => [
+      screen.findIndex((line) => line.includes("Context")),
+      screen.findIndex((line) => line.includes("cost by model")),
+    ];
+    const [contextRow, costRow] = rows(f.text());
+    assert.ok(costRow >= 0 && contextRow > costRow, "Context starts in the lower slot");
+    const renderer = f.host.renderer;
+    assert.equal(renderer.overlayStack.length, 2);
+
+    const abort = new AbortController();
+    const dialog = runner
+      .getUIContext()
+      .select("Fixture dialog", ["Continue"], { signal: abort.signal });
+    t.after(async () => {
+      abort.abort();
+      await dialog;
+    });
+    await tick();
+    f.text();
+    assert.equal(renderer.overlayStack.length, 2, "both pins stay mounted");
+    assert.deepEqual(renderer.renderedOverlayLayouts, [], "and step aside for the dialog");
+    const dialogFocus = renderer.getFocusedComponent();
+    assert.equal(dialogFocus, f.host.extensionDialogs.at(-1).component);
+    await command(runner, "context");
+    await command(runner, "cost");
+    assert.equal(renderer.getFocusedComponent(), dialogFocus, "the dialog keeps the keyboard");
+    assert.deepEqual(renderer.renderedOverlayLayouts, [], "commands cannot cover the dialog");
+    assertSummary(f.notices[0], /^Context/, /250\/1\.0k/, /dialog/i);
+    assertSummary(f.notices[1], /^Cost by model/, /synthetic\/original.+\$0\.125/, /dialog/i);
+    assert.equal(
+      f.host.switchTuiMode("regular"),
+      false,
+      "Pi refuses a mode switch while the pins are mounted",
+    );
+
+    abort.abort();
+    await dialog;
+    await tick();
+    assert.deepEqual(rows(f.text()), [contextRow, costRow], "both return in their places");
+    assert.equal(renderer.getFocusedComponent(), f.editor, "the editor keeps the keyboard");
+    assert.deepEqual(errors, []);
+  });
+
+  test("RPC ignores malformed footer settings and sends only local non-modal summaries", () => {
+    const prompts = ["/context", "/context", "/cost", "/stats"].map((message, id) =>
+      JSON.stringify({ type: "prompt", id: String(id), message }),
+    );
+    const child = spawnSync(process.execPath, [import.meta.filename, "--rpc-fixture"], {
+      input: `${prompts.join("\n")}\n`,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    const results = child.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(
+      results.some(({ type }) => type === "extension_error"),
+      false,
+      child.stdout,
+    );
+    assert.deepEqual(
+      results.filter(({ type }) => type === "response").map(({ id, success }) => [id, success]),
+      [
+        ["0", true],
+        ["1", true],
+        ["2", true],
+        ["3", true],
+      ],
+    );
+    const notifications = results.filter(({ type }) => type === "extension_ui_request");
+    assert.deepEqual(
+      notifications.filter(({ method }) => method !== "setStatus").map(({ method }) => method),
+      ["notify", "notify", "notify", "notify"],
+      "monitoring uses no RPC widget or dialog requests",
+    );
+    const summaries = notifications
+      .filter(({ method }) => method === "notify")
+      .map(({ message, notifyType }) => ({ message, level: notifyType }));
+    assertSummary(summaries[0], /^Context/, /250\/1\.0k/, /fullscreen/i);
+    assertSummary(summaries[1], /^Context/, /125\/1\.0k/, /fullscreen/i);
+    assertSummary(summaries[2], /^Cost by model/, /synthetic\/original.+\$0\.125/);
+    assertSummary(summaries[3], /^Stats · main session, since opening/, /Compaction.*not observed/);
+  });
+}

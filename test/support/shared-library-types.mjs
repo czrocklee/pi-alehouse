@@ -5,9 +5,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-export const sharedLibraryDirectory = fileURLToPath(new URL("../../src/shared/", import.meta.url));
+const checkout = fileURLToPath(new URL("../../", import.meta.url));
+const libraryRoots = ["src/shared", "packages/joinery/internal"];
 
-export function readLibraryPairs(directory = sharedLibraryDirectory) {
+export function readLibraryPairs(directory) {
   const names = readdirSync(directory);
   const implementations = names
     .filter((name) => name.endsWith(".mjs"))
@@ -17,11 +18,11 @@ export function readLibraryPairs(directory = sharedLibraryDirectory) {
     .filter((name) => name.endsWith(".d.mts"))
     .map((name) => name.slice(0, -6))
     .sort();
-  assert(implementations.length > 0, "No shared JavaScript implementations found");
+  assert(implementations.length > 0, `${directory}: No JavaScript implementations found`);
   assert.deepEqual(
     declarations,
     implementations,
-    "Every shared implementation needs exactly one paired declaration",
+    `${directory}: Every implementation needs exactly one paired declaration`,
   );
   return implementations.map((name) => ({
     name,
@@ -46,7 +47,7 @@ type Assert<T extends true> = T;
 `;
 
 export function checkLibraryPairs(pairs) {
-  assert(pairs.length > 0, "No shared library pairs to check");
+  assert(pairs.length > 0, "No library pairs to check");
   const scratch = mkdtempSync(join(tmpdir(), "pi-shared-types-"));
   try {
     const implementation = join(scratch, "implementation"),
@@ -56,7 +57,7 @@ export function checkLibraryPairs(pairs) {
     const roots = [],
       checks = [assertions];
     for (const [index, pair] of pairs.entries()) {
-      assert(/^[\w-]+$/.test(pair.name), "Expected a simple shared module name");
+      assert(/^[\w-]+$/.test(pair.name), "Expected a simple library module name");
       const file = join(implementation, `${pair.name}.mjs`);
       // Never put a .d.mts beside the implementation: NodeNext would silently
       // prefer it and turn an implementation check into declaration self-check.
@@ -76,7 +77,7 @@ export function checkLibraryPairs(pairs) {
       target: ts.ScriptTarget.ES2023,
       lib: ["lib.es2023.d.ts"],
       types: ["node"],
-      typeRoots: [resolve(sharedLibraryDirectory, "../../node_modules/@types")],
+      typeRoots: [join(checkout, "node_modules/@types")],
       module: ts.ModuleKind.NodeNext,
       moduleResolution: ts.ModuleResolutionKind.NodeNext,
       allowJs: true,
@@ -103,15 +104,20 @@ export function checkLibraryPairs(pairs) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const pairs = readLibraryPairs(process.argv[2] ?? sharedLibraryDirectory);
-  const failures = checkLibraryPairs(pairs);
-  if (failures.length) {
-    console.error(
-      `FAIL: shared JavaScript implementation/declaration contract\n${failures.join("")}`,
-    );
-    process.exitCode = 1;
-  } else
-    console.log(
-      `PASS: ${pairs.length} shared JS implementations checked independently against paired declarations`,
-    );
+  const requested = process.argv.slice(2);
+  // Check each source root in its own scratch tree; sibling resolution must not
+  // find another root's files or opposite-side declarations by accident.
+  for (const directory of requested.length ? requested : libraryRoots) {
+    const pairs = readLibraryPairs(resolve(requested.length ? process.cwd() : checkout, directory));
+    const failures = checkLibraryPairs(pairs);
+    if (failures.length) {
+      console.error(
+        `FAIL: ${directory} JavaScript implementation/declaration contract\n${failures.join("")}`,
+      );
+      process.exitCode = 1;
+    } else
+      console.log(
+        `PASS: ${directory}: ${pairs.length} JS implementations checked independently against paired declarations`,
+      );
+  }
 }

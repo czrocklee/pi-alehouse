@@ -1,132 +1,139 @@
 # Architecture
 
-Pi Alehouse is an explicit extension composition for the host Pi process. The
-launcher selects the composition and its matched generated resources; the host
-supplies SDK sessions, the model runtime and credentials. There is no second
-Pi installation, backend service, or extension-discovery mechanism. For the
-Agent, Run and Owner concepts, see [orchestration](orchestration.md).
+Pi Alehouse is a repository of four modular packages for the host Pi process:
+two non-autoloading ESM libraries (**Hearth**, **Joinery**) and two Pi
+plugins (**Steward**, **Lantern**). The host supplies SDK sessions,
+the model runtime and credentials; there is no second Pi installation or
+backend service. For the Agent, Run and Owner concepts, see
+[orchestration](orchestration.md).
 
 ## Source boundary
 
-| Area                                               | Responsibility                                                                   |
-| -------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `bin/`, `src/composition.ts`                       | Launch and integrity preflight; register the matched Pi extensions.              |
-| `src/orchestration/extension.ts`, `routing.ts`     | Bind a parent session to the core and resolve trusted presets.                   |
-| `src/orchestration/core/`                          | SDK-free Owner lifecycle, claims, scheduling, retention and accounting.          |
-| `src/orchestration/runtime/`                       | Adapt Pi sessions, assemble children, observe execution and manage local leases. |
-| `src/orchestration/tools/`, `permissions/`         | Model API adapters, permission readiness and Run-bound provenance.               |
-| `src/orchestration/history/`                       | SDK journal links and boundaries, bounded cold reads and usage audits.           |
-| `src/orchestration/ui/`, `presentation/`           | Host panels and input; shared width-independent text projections.                |
-| `src/authority/`, `src/extensions/`, `src/shared/` | Authority patch inputs, policy and UI integrations, and neutral shared helpers.  |
+The [product contracts](contracts.md) decide which module may own an effect.
+The map below locates the implementation in this repository.
 
-The core's Promise cleanup leaf imports only Node's `isPromise` brand check
-from `node:util/types`. It lets synchronous ports reject native Promises
-without consulting an object's `then`, and adds no SDK or adapter dependency.
+| Area                                                      | Responsibility                                                                                                  |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `packages/hearth/core/`                                   | SDK-free Owner lifecycle, scheduling, retention, paging and accounting.                                         |
+| `packages/hearth/runtime/`                                | Pi child sessions, parent claims, tool group binding and the child opener.                                      |
+| `packages/hearth/tools/`                                  | Parent tool schemas/executors and the `tell_parent`/`ask_parent` communication tools.                           |
+| `packages/steward/index.ts`, `host.ts`                    | Pi delegation plugin (`.`) and explicit host entry.                                                             |
+| `packages/steward/router.ts`, `runtime/`, `settings/`     | Per-role preset routing, YAML snapshots and reports, plugin save planning and commit, child activity and Stats. |
+| `packages/steward/supervision.ts`, `ui/`, `presentation/` | The plugin's Agents widget, Agent Detail, Delegation and save review, plus width-independent text projections.  |
+| `packages/lantern/`                                       | Standalone Pi monitoring plugin (`/stats`, `/context`, `/cost`) and optional footer.                            |
+| `packages/joinery/`                                       | Centered and docked panels, focus, selection and resize controls for Pi TUI.                                    |
+| `src/commands/`, `src/settings/`, `src/shared/`           | Shared `/alehouse` registrar, YAML envelope/appearance/report helpers and protocols.                            |
+
+In the [packed previews](products.md#preview-slice), Hearth's typed package
+root is the Pi subagent runtime (`openPluginSession`, `openHearthSession`,
+`bindAgentTools`, `createPiChildOpener`), and `@pi-alehouse/hearth/core` is the
+SDK-free Owner lifecycle and host ports. The core imports
+nothing from the runtime, Pi or TypeBox. Other products must not import Hearth
+internals. Steward is Hearth's router: it reads saved roles and presets and
+gives Hearth roles, capacity, work guidance and a `HearthRouter` that picks
+each new Agent's preset by role and its slot by `reasoning_difficulty`.
+
+Steward's Pi plugin entry reads fresh YAML for `/alehouse-delegation settings`; plugin
+delegation separately reads one startup snapshot and asks Hearth to open a plugin
+Owner, whose real parent tools Hearth registers in `resources_discover` after
+`session_start`, so explicitly installed Owners can open first. The plugin
+Owner's children load the parent's installed extensions, without Alehouse's
+own plugins. Steward's separate
+[`@pi-alehouse/steward/host` entry](contract-steward.md#explicit-host-integration)
+explicitly opens a parent-bound Hearth Owner from one YAML snapshot; Hearth
+keeps in-memory exclusivity for that parent session ID and reserves it from
+plugin delegation. The host binds the real child sessions and any required guards,
+registers the parent tools and owns teardown. Neither product chooses a
+permission backend or requires one when the host uses none.
+
+Only Hearth's Promise-handling leaf (`packages/hearth/core/discard-async-result.ts`)
+imports Node's `isPromise` brand check. Synchronous ports reject native
+Promises without consulting an object's `then`. History ports can return either
+a Promise or a synchronous reference; Hearth projects the reference data
+without treating it as a thenable.
 
 `AgentSessionPort` is the SDK-free execution seam; `PiAgentSessionAdapter` is
 its concrete Pi implementation. Runtime reports execution and drain facts to
-the Owner. It does not admit or release Runs independently. Orchestration UI
-only projects Owner state; it owns presentation and painted input, never an
-SDK session or a second lifecycle. An explicit human Stop is routed to the
-Owner with the identity of the Run it targets; rendering cannot issue it.
-Runtime and UI can both use `presentation/`, but runtime must not import UI.
-The independently bundled footer uses `src/shared/` for common primitives,
-without importing orchestration. Centered panels use one Pi adapter in
-`src/extensions/lib/centered-panel.ts`. Its shared controller in
-`src/shared/centered-resize.mjs` owns frame hits, capture, keyboard sizing and
-restore state. Each panel retains its own content measurement and input guards.
+the Owner. It does not admit or release Runs independently. Supervision UI
+(`packages/steward/ui/`) only projects Owner state; it owns presentation and
+painted input, never an SDK session or a second lifecycle. An explicit user
+Stop is routed to the Owner with the identity of the Run it targets; rendering
+cannot issue it. Runtime and UI can both use `presentation/`, while runtime
+must not import UI or Joinery.
+
+[Joinery](products.md#joinery-preview) owns panel frames, focus, pointer
+capture, selection and resize in `packages/joinery/`. A plugin can open a text
+panel from `@pi-alehouse/joinery` or use `@pi-alehouse/joinery/controls` to
+frame its own view. Stats, Context and Cost belong to Lantern; Agent Detail
+and Delegation belong to Steward. Each owns its content and actions, and none
+imports Joinery's private `internal/` files. Lantern uses
+`packages/lantern/footer.ts` to mount a [configured row](joinery-footer.md) and
+`footer-layout.ts` to paint it from user-only `ui.footer` at interactive
+session start, leaving the host footer alone by default. Lantern also applies
+YAML `ui.borderLabels` to Joinery's shared panel appearance at interactive
+session start; Steward applies the same value from each Owner's snapshot. None
+of Lantern's views depends on Steward or Hearth.
+
+Lantern's `/stats footer` reads `<Pi agent directory>/alehouse.yaml` and, only
+with current Pi project trust, `<cwd>/.pi/alehouse.yaml` on demand to report
+saved `ui.footer` and `ui.borderLabels` values and the user file path to edit.
+Users can edit `alehouse.yaml` directly. Only the Steward plugin's
+[fullscreen save review](contract-steward.md#settings-changes) can write its
+limited routing fields; Lantern and the explicit host entry do not write.
+There is no watcher or live apply.
 
 ## Ownership and lifecycle
 
-`OwnerController` is the only lifecycle authority. Admission reserves capacity,
-result budget and declared claims together. The scheduler must see those same
-reservations to decide what can run, and cleanup must know exactly which Run
-and Agent own them before anything is released. Splitting admission, execution
-or release into independent state owners would allow double allocation, stale
-commands or premature reuse. Adapters report facts; one Owner makes those
-state transitions against the original Run identities.
+`OwnerController` is the only lifecycle authority. Admission reserves capacity
+and result budget together. The scheduler sees those same
+reservations to decide what can run, and cleanup knows which Run and Agent own
+them before anything is released. Adapters report facts; one Owner makes state
+transitions against the original Run identities.
 
 There is one Owner for the live parent session, with a FIFO admission queue.
 The earliest dependency-ready Run with an available slot can start; an unmet
 dependency or saturated provider need not block later eligible work. By default
-there are four executing slots per admitted provider ID and sixteen resident
-reservations across the Owner, including queued and completed-unreleased Agents.
-Models under one provider ID share slots. This is not an account-wide or
-cross-process rate limit. Accepted request replay is scoped to the Owner and
-call identity, not semantic deduplication. A later Owner cannot take over a
-stale result or command.
+there are four executing slots per admitted provider ID, sixteen resident
+reservations (including queued and completed-unreleased Agents), and sixteen
+queued Runs. Steward resolves user-only [capacity](routing.md#owner-capacity)
+and [roles](routing.md#agent-roles) before opening an Owner; both remain fixed
+for that Owner. Models under one provider ID share slots. Accepted request
+replay is scoped to the Owner and call identity, not semantic deduplication.
 
 An execution slot is released after actual execution exit. The Agent's
-reservation and required resources remain through finalization and confirmed
-cleanup; uncertain cleanup quarantines instead of permitting reuse. Runs have
-cooperative cancellation and a soft turn budget, not a wall-clock execution
-deadline. The SDK's post-hook input race limits cancellation guarantees. The
-local Linux `flock` lease is not distributed coordination or proof of detached
-process exit. No force-unlock or repair path is provided.
+reservation remains through finalization and confirmed cleanup; uncertain cleanup quarantines instead of permitting reuse. Runs have
+cooperative stop and a soft turn budget, not a wall-clock execution
+deadline. Closing seals admission and drains the Owner permanently. Never
+`/reload` or swap runtime under an open Owner; see
+[limitations](limitations.md) for operational precautions.
 
-Closing seals admission and drains the Owner permanently. Switch/fork requires
-confirmed closure; an unused Owner can close automatically, while a used one
-needs explicit closure or a confirmed UI drain. Closure and replacement are
-not an atomic transaction. `/tree` needs explicit `/alehouse-close`. Never
-reload or swap runtime under an open Owner. See [limitations](limitations.md)
-for the full operational precautions.
+## Roles and working directory
 
-## Profiles and working directory
-
-`worker` maps to internal `editor`; `scout` maps to internal `researcher`.
-Those internal IDs still identify managed definitions and historical data;
-`researcher` is not a public alias. Worker has local tools under normal policy
-and no web tools. Scout has local read/search and controlled web tools, not
-model-facing Bash/edit/write. Neither is an OS sandbox. Web-derived findings
-are untrusted, and lack of worker web tools is not network isolation. See
-[security](security.md) for permissions, web isolation and residual effects.
-
-Children inherit the parent's admitted cwd for resource discovery and tools.
-They share local files, dependencies and Git state. Alehouse does not allocate
-or manage working copies; the parent coordinates overlapping work.
-
-## Task dispatch boundary
-
-The [dispatch contract](task-dispatch.md) distinguishes runtime preflight and
-observation from core admission. Runtime checks declared paths and profile
-constraints, handles local build-directory leases and captures optional
-execution-start Git metadata. Core atomically admits claims, rechecks eligibility
-before startup and holds claims across pending questions and answer lineage.
-Acknowledged cancellation, `ask`/unknown preflight and optional source metadata
-are not approval, cleanup proof or validation. Receipts require valid history
-boundaries and record only partial observations.
+Steward admits user-defined role IDs, inline instructions and exact tool lists
+from user `delegation.roles`. The role stays pinned across reuse. Children
+inherit the parent's admitted cwd and project trust. They share local files,
+dependencies and Git state; Alehouse does not allocate or manage working
+copies, so the parent coordinates overlapping work.
+See [security](security.md) for plugin and explicit-host child boundaries.
 
 ## State, retention, and history
 
-Live Agents, Runs, results, request identities, alerts and questions are bounded
-Owner memory. There is no automatic eviction, durable outbox or restart
+Live Agents, Runs, results, request identities, updates and questions are
+bounded Owner memory. There is no automatic eviction, durable outbox or restart
 hydration. Result limits cover retained and reserved text, not total heap.
-Model observations consume alerts and finished facts only after valid local
+Model observations consume updates and completion notices only after valid local
 publication; this is not a receipt from the SDK or model. See the
 [tool contract](tool-contract.md) for paging and publication rules.
 
-SDK journals are the only historical transcript source. Alehouse adds bounded
-`alehouse:*` links, Run boundaries and audit records; they don't become a second
-result store. `/alehouse-history` performs bounded reads of trusted SDK-derived
-paths and can report missing or invalid history. It does not repair journals,
-accept arbitrary paths or resume work. An append ID is not fsync evidence.
+Child sessions run in memory, so there is no persisted child journal or cold
+history: a Run's transcript and result last only while its Owner retains them.
 
 ## Accounting
 
 Child usage is an observed floor, attributed where the SDK provides the facts.
-Totals derive from model shares; an incomplete share is not a zero. The next
-parent tool result can carry settled usage as normal Pi usage. Settlement after
-the last result leaves `unreported_usage`, with a best-effort audit snapshot on
-orderly close. Neither a UI total nor a journal record proves complete billing.
-
-## Host and policy seams
-
-The host bridge validates the SDK capabilities it uses; for example,
-`ModelRegistry.runtime` is a compatibility seam, not a public runtime getter.
-The patched authority, worker policy, static guard, search policy and optional
-Jev reviewer are composed outside the orchestration core. Readiness and
-approval provenance bind a Run to the existing authority, not a second grant
-system. The [immutable resource floor](security.md#immutable-resource-floor-in-writable-installations)
-protects detectable effects on matched runtime resources and exact credential
-paths; it isn't OS isolation. Changes at these seams need the appropriate
-[validation lane](validation-evidence.md), not just a passing core test.
+Totals derive from model shares. If an executor was called but reported no
+usage, the Owner marks its roll-up incomplete without inventing a model share
+or charge. A Run that never reached the executor does not create this marker.
+When bridged by a host history adapter, the next parent tool result can carry
+settled usage as normal Pi usage; settlement after the last result leaves
+`unreported_usage`. A UI total does not prove complete billing.

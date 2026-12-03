@@ -1,42 +1,38 @@
 # Runtime feedback
 
-Runtime feedback is an optional signal to the parent, not a permission grant,
-retry detector, availability diagnosis or instruction to the child. It does not
-stop work, change settings, release resources or start a parent model turn.
+Runtime feedback is an optional host-originated signal to the parent
+(`RunCallbacks.hostFeedback` in [`@pi-alehouse/hearth`](contract-hearth.md)),
+not a permission grant, retry detector, availability diagnosis or instruction to
+the child. It does not stop work, change settings, release resources or start a
+parent model turn.
 
-## Repeated managed blocks
+## Host feedback channel (`source: "host"`)
 
-The managed authority observes actual `block === true` returns from its own
-registered tool-call handlers (guard, original Bash deny/hardening and vendor
-permissions), without changing their return or throw. Observations bind to the
-actual child SDK session and authority service. Revoked/replaced bindings and
-late results from a previous task do not count. Without configured observation,
-this feedback is disabled.
+When a custom execution adapter or host permission integration invokes
+`callbacks.hostFeedback(message)` on an active Run, Hearth queues the message in
+the Owner's shared update FIFO with a structural `source: "host"` tag.
+Child-authored `tell_parent` calls cannot set or spoof `source: "host"`, and
+Steward plugin delegation emits no host feedback.
 
-Only exact allowlisted tool names count. Per task, accept up to 128 distinct
-opaque call IDs (1–256 UTF-16 units), with no eviction; ignore duplicates. Two
-distinct blocks of **the same tool** latch one summary. At the next SDK
-`tool_execution_end`, Alehouse makes at most one alert attempt for that task.
-The summary names the tool but contains no inputs, paths, call IDs, reasons or
-model details. Its structural `source: "managed"` tag is not child-supplied.
+The entry uses the [same FIFO and publication rules](tool-contract.md#communication-tools)
+as child updates, with a separate admission quota (**16 per Owner, 1 pending per
+Agent**) so host feedback never consumes child update slots (64 per Owner / 16
+per Agent, 80 total). Quota separation is not delivery priority. When the host
+feedback quota is full or the Run input gate is closed, Hearth drops the
+optional feedback attempt silently without evicting queued updates, advancing
+the child's `Update #N` counter or throwing into the caller.
 
-The alert uses the [same FIFO and publication rules](tool-contract.md#child-tools)
-as child alerts, with a separate admission quota (16 per Owner, one pending per
-Agent), not delivery priority. Full quota, a closed gate or an observer error
-can lose the optional attempt; there is no retry or eviction. Stop seals the
-observation before SDK stop; settlement/disposal unsubscribes, and reuse starts
-fresh. Steering invalidates automatic approval, not this observation.
+Host feedback on the target Run still triggers the ordinary
+[pending-update send guard](interaction-ordering.md#when-the-report-comes-first),
+so a fresh `agent_send` to that Run returns `sent: false` until the queued
+update is published. Keep host feedback messages free of raw paths, secrets,
+prompts or provider payloads.
 
-**Coverage is partial.** Independent safety hooks, policy-grep execution,
-dispatch/readiness checks, SDK validation, tool failures and throws do not count.
-UI permission events, error text and the SDK's `isError` flag are not evidence.
-A managed block may be validation or fail-closed, not a policy denial; two calls
-need not be equivalent. Silence proves neither no blocks nor no prohibited retries.
+## Failures and fixed spec
 
-## Failures and fixed settings
-
-Read concrete task errors and availability facts in the [tool contract](tool-contract.md).
-A failed task is not evidence about model ability or availability. A different
-model or binding requires a fresh Agent; `agent_run.max_turns` only changes the
-new task's soft budget. Neither failure nor feedback changes question, claim,
-permission or cleanup gates. See [security](security.md) and [limitations](limitations.md).
+Read concrete task errors and availability facts in the
+[tool contract](tool-contract.md). A failed task is not evidence about model
+ability or availability. A different model, role or binding requires a fresh
+Agent; `agent_run.max_turns` only changes the new task's soft budget. Neither
+failure nor feedback changes question, permission or cleanup gates. See
+[security](security.md) and [limitations](limitations.md).

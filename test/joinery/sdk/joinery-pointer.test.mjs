@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stripTerminalSequences, TuiAltScreen } from "@earendil-works/pi-tui";
+import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
+import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
+
+const theme = { fg: (_role, s) => s, bold: (s) => s };
+
+// Pi's native terminal input and compositor, without a TTY.
+function fixture(t) {
+  let input;
+  const terminal = {
+    columns: 80,
+    rows: 24,
+    start(callback) {
+      input = callback;
+    },
+    stop() {},
+    write() {},
+    hideCursor() {},
+    showCursor() {},
+  };
+  const previous = panelAppearance();
+  applyPanelAppearance({ borderLabels: true });
+  const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+  // The layout root stands in for Pi's editor, which has the keyboard by default.
+  const root = {
+    render: () => Array(terminal.rows).fill(".".repeat(terminal.columns)),
+    invalidate() {},
+    getText: () => "",
+    setText() {},
+  };
+  tui.setLayoutRoot(root);
+  tui.setFocus(root);
+  tui.start();
+  t.after(() => {
+    tui.stop({ preserveScreen: true });
+    applyPanelAppearance(previous);
+  });
+  const paint = () => {
+    tui.renderNow();
+    return tui.getScreenLines().map(stripTerminalSequences);
+  };
+  /** The screen cell of `text`'s first character. */
+  const at = (text) => {
+    const rows = paint();
+    const y = rows.findIndex((row) => row.includes(text));
+    assert(y >= 0, `${text} is on screen`);
+    return [rows[y].indexOf(text), y];
+  };
+  const mouse = ([x, y], action, button = 0) => input(`\x1b[<${button};${x + 1};${y + 1}${action}`);
+  return {
+    tui,
+    terminal,
+    root,
+    paint,
+    at,
+    key: (data) => input(data),
+    press: (point) => mouse(point, "M"),
+    drag: (point) => mouse(point, "M", 32),
+    release: (point) => mouse(point, "m"),
+    wheel: (point, down = true) => mouse(point, "M", down ? 65 : 64),
+  };
+}
+
+/** A panel whose body records each pointer event and claims what `claim` says. */
+function open(t, f, { docked = true, claim = () => true, rows, ...more } = {}) {
+  const events = [];
+  const keys = [];
+  const handle = (docked ? openDockedPanel : openCenteredPanel)(f.tui, theme, {
+    title: "Pointer",
+    width: 40,
+    renderBody: () => rows ?? ["alpha row", "bravo row", "charlie row"],
+    handleInput: (data) => keys.push(data),
+    handlePointer(event) {
+      events.push(
+        event.type === "cancel"
+          ? "cancel"
+          : `${event.type} ${event.row},${event.column}${event.wheelDelta ? ` ${event.wheelDelta}` : ""}`,
+      );
+      return claim(event);
+    },
+    ...more,
+  });
+  t.after(() => handle.close());
+  f.paint();
+  return { events, keys, handle };
+}
+
+for (const docked of [true, false]) {
+  test(`a ${docked ? "docked" : "centered"} body reports a claimed press, its drag, release and click in body cells`, (t) => {
+    const f = fixture(t);
+    const { events } = open(t, f, { docked });
+    const [x, y] = f.at("bravo");
+    f.press([x + 2, y]);
+    // The rest of the gesture follows the pointer out of the panel.
+    f.drag([x - 10, y - 5]);
+    f.release([x - 10, y - 5]);
+    assert.deepEqual(events, ["press 1,2", "drag -4,-10", "release -4,-10"], "moved: no click");
+    assert.equal(f.tui.selectionPressActive, false, "a claimed press starts no text selection");
+    assert.equal(f.tui.hasActiveSelection(), false);
+
+    events.length = 0;
+    f.press([x, y + 1]);
+    f.release([x, y + 1]);
+    assert.deepEqual(events, ["press 2,0", "release 2,0", "click 2,0"]);
+  });
+}
+
+test("an unclaimed press selects text and the rest of its gesture stays native", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f, { claim: () => false });
+  const [x, y] = f.at("alpha");
+  f.press([x, y]);
+  assert.equal(f.tui.selectionPressActive, true, "Pi's selection owns the press");
+  f.drag([x + 4, y]);
+  f.release([x + 4, y]);
+  assert.deepEqual(events, ["press 0,0"]);
+  assert.equal(f.tui.hasActiveSelection(), true);
+});
+
+test("the wheel over the body is reported, and claimed only when the body says so", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f, { claim: (event) => event.type === "wheel" });
+  const point = f.at("charlie");
+  f.wheel(point);
+  f.wheel(point, false);
+  assert.deepEqual(events, ["wheel 2,0 1", "wheel 2,0 -1"]);
+});
+
+test("chrome, dividers' frame edges and unpainted rows are not body cells", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f, { rows: ["alpha row", { divider: true }, "bravo row"] });
+  const [x, y] = f.at("alpha");
+  for (const point of [
+    f.at("Pointer"), // the title
+    f.at("Esc close"), // the footer
+    [x - 2, y], // the left edge
+    [x - 1, y], // the gutter
+  ]) {
+    f.press(point);
+    f.release(point);
+  }
+  assert.deepEqual(events, []);
+  // A divider row is a body row: the caller decides what it does.
+  f.press([x, y + 1]);
+  f.release([x, y + 1]);
+  assert.deepEqual(events, ["press 1,0", "release 1,0", "click 1,0"]);
+});
+
+test("a divider joins both sides of the frame between body rows", (t) => {
+  const f = fixture(t);
+  open(t, f, { rows: ["alpha row", { divider: true }, "bravo row"] });
+  const rows = f.paint();
+  const [x, y] = f.at("alpha");
+  const edge = rows[y].lastIndexOf("│");
+  assert.equal(rows[y + 1].slice(x - 2, edge + 1), `├${"─".repeat(edge - x + 1)}┤`);
+  assert.match(rows[y + 2], /│ bravo row/);
+});
+
+for (const docked of [true, false]) {
+  test(`a claimed press takes the ${docked ? "dock's" : "centered panel's"} keyboard`, (t) => {
+    const f = fixture(t);
+    const { keys } = open(t, f, { docked });
+    f.tui.setFocus(f.root);
+    const point = f.at("alpha");
+    f.press(point);
+    f.release(point);
+    f.key("x");
+    assert.deepEqual(keys, ["x"]);
+  });
+}
+
+test("a gesture the panel cannot finish is cancelled, and its rest is not reported", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  applyPanelAppearance({ borderLabels: false }); // The frame reflows under the pointer.
+  f.drag([point[0] + 3, point[1]]);
+  f.release([point[0] + 3, point[1]]);
+  assert.deepEqual(events, ["press 0,0", "cancel"]);
+});
+
+for (const docked of [true, false]) {
+  test(`a terminal resize during a ${docked ? "docked" : "centered"} gesture cancels it`, (t) => {
+    const f = fixture(t);
+    const { events } = open(t, f, { docked });
+    const point = f.at("bravo");
+    f.press(point);
+    // The panel moves with the terminal's right edge or center; Pi keeps the
+    // press's old origin, so the same control would be reported off by the move.
+    f.terminal.columns = 100;
+    const [x, y] = f.at("bravo");
+    assert.notEqual(x, point[0], "the panel moved");
+    f.drag([x + 1, y]);
+    f.release([x + 1, y]);
+    assert.deepEqual(events, ["press 1,0", "cancel"]);
+
+    // The next press starts afresh.
+    events.length = 0;
+    f.press([x, y]);
+    f.release([x, y]);
+    assert.deepEqual(events, ["press 1,0", "release 1,0", "click 1,0"]);
+  });
+}
+
+test("a docked gesture is cancelled when the dock itself grows taller at the same size", (t) => {
+  const f = fixture(t);
+  const rows = ["alpha row", "bravo row", "charlie row"];
+  const { events } = open(t, f, { rows });
+  const point = f.at("bravo");
+  f.press(point);
+  // The dock's bottom edge stays put, so its body moves up under the pointer.
+  rows.push("delta row", "echo row");
+  f.paint();
+  const [x, y] = f.at("bravo");
+  assert.notEqual(y, point[1], "the body moved");
+  f.drag([x + 1, y]);
+  f.release([x + 1, y]);
+  assert.deepEqual(events, ["press 1,0", "cancel"]);
+});
+
+for (const docked of [true, false]) {
+  test(`a ${docked ? "docked" : "centered"} gesture is cancelled when the terminal loses focus`, (t) => {
+    const f = fixture(t);
+    const { events } = open(t, f, { docked });
+    const point = f.at("bravo");
+    f.press(point);
+    f.key("\x1b[O"); // Pi drops its mouse capture; the release may never come.
+    f.drag([point[0] + 1, point[1]]);
+    f.release([point[0] + 1, point[1]]);
+    assert.deepEqual(events.slice(0, 2), ["press 1,0", "cancel"]);
+    assert(!events.includes("click 1,0") && !events.includes("release 1,1"));
+  });
+}
+
+for (const docked of [true, false]) {
+  test(`a press on a ${docked ? "dock" : "centered panel"} while a dialog overlay has the keyboard neither acts nor takes it`, (t) => {
+    const f = fixture(t);
+    const { events, keys } = open(t, f, { docked });
+    const point = f.at("alpha");
+    const dialogKeys = [];
+    const dialog = f.tui.showOverlay(
+      { render: () => ["Allow?"], invalidate() {}, handleInput: (data) => dialogKeys.push(data) },
+      { width: 10, anchor: "top-left" },
+    );
+    t.after(() => dialog.hide());
+    f.paint();
+    assert.deepEqual(f.at("alpha"), point, "the panel is still on screen");
+    f.press(point);
+    f.release(point);
+    f.key("\r");
+    assert.deepEqual(events, []);
+    assert.deepEqual(keys, []);
+    assert.deepEqual(dialogKeys, ["\r"]);
+  });
+}
+
+test("a failing pointer handler is reported and claims nothing", (t) => {
+  const f = fixture(t);
+  const errors = [];
+  const failure = new Error("pointer");
+  const { events } = open(t, f, {
+    claim() {
+      throw failure;
+    },
+    onError: (error) => errors.push(error),
+  });
+  const point = f.at("alpha");
+  f.press(point);
+  assert.deepEqual(events, ["press 0,0"]);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(f.tui.selectionPressActive, true, "the press falls back to text selection");
+  f.release(point);
+});
+
+test("a panel without a pointer handler keeps native selection on its body", (t) => {
+  const f = fixture(t);
+  const handle = openDockedPanel(f.tui, theme, {
+    title: "Plain",
+    renderBody: () => ["alpha row"],
+  });
+  t.after(() => handle.close());
+  const point = f.at("alpha");
+  f.press(point);
+  assert.equal(f.tui.selectionPressActive, true);
+  f.release(point);
+});

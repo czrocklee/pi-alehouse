@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=./alehouse.schema.json
+# Annotated example of a user file (<Pi agent directory>/alehouse.yaml). `version: 1` is sufficient.
+# Lantern reads ui.footer and ui.borderLabels at interactive session start.
+# Steward reads delegation, ui.borderLabels and ui.beerMugs when it opens each session's Owner.
+version: 1
+
+delegation:
+  enabled: false # The default: each session starts Off; turn it on for that session from the panel or /alehouse-delegation on.
+  mode: lead # The mode a session starts in, one of the modes below.
+  modes: # User-only, in Delegation panel order. Replaces Steward's packaged manual, lead and supervisor (its defaults.yaml) whole.
+    solo:
+      guideline: Do the work yourself; start Agent work only when the user asks for it.
+    review-first:
+      guideline: Do the work yourself, then hand each finished change to an Agent for review.
+    lead:
+      guideline: Own key decisions and core work; delegate separable diagnosis, implementation and review.
+  childSkills: true
+  roles: # User-only. List tools active in the parent session; every child has tell_parent and ask_parent.
+    scout:
+      description: Find and summarize the files a task needs
+      instructions: Read only what the task names. Report paths and findings briefly.
+      tools: [read]
+    reviewer:
+      description: Review a change for correctness
+      instructions: Read the change and its tests. Report concrete problems with locations.
+      tools: [read]
+  models:
+    defaultPreset: local-team # Required while a role has no role preset.
+    rolePresets: # User-only. Other roles use defaultPreset.
+      scout: quick
+    presets:
+      local-team:
+        version: "1"
+        slots:
+          d1: { model: local/small }
+          d2: { model: local/small }
+          d3: { model: example/medium }
+          d4: { model: example/large, effort: inherit } # Follow the parent's thinking.
+          d5: { model: example/large, effort: high }
+      quick:
+        version: "1"
+        slots:
+          d1: { model: local/small }
+          d2: { model: local/small }
+          d3: { model: local/small }
+          d4: { model: example/medium }
+          d5: { model: example/medium }
+  capacity:
+    concurrencyPerProvider: 4
+    byProvider:
+      local: 1 # local/small shares this slot with every other model on local.
+    maxResidentAgents: 8 # Idle Agents still count; an execution slot is separate.
+    maxQueuedRuns: 16
+
+ui:
+  borderLabels: true # Inlaid; false selects Inset.
+  beerMugs: false
+  footer:
+    left: [model, context]
+    right: [cost, health] # Keep health at the far right.

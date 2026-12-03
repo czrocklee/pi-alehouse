@@ -1,0 +1,34 @@
+import type { readSettingsFiles } from "./settings-files.mjs";
+
+/** Why a save was refused, in words for the user. */
+export class SettingsWriteError extends Error {}
+/** The destination and exact admitted text used for a save review. */
+export interface ReviewedSettingsTarget {
+  readonly path: string;
+  readonly target: string;
+  /** The destination's identity, or undefined when it does not exist. */
+  readonly file: { readonly dev: bigint; readonly ino: bigint } | undefined;
+  readonly files: Readonly<ReturnType<typeof readSettingsFiles>>;
+}
+/** The file a save to `scope` would write and the admitted texts to review.
+ * Neither scope saves through a symlink at the final filename. */
+export function settingsTarget(
+  location: { agentDir: string; cwd: string; projectTrusted: boolean },
+  scope: "user" | "workspace",
+): ReviewedSettingsTarget;
+/** Save one settings file on an explicit user action: under the destination's
+ * lock and the other layer's where writable, read both admitted files, take
+ * `scope`'s new text from `update`, and write that file. An existing file is
+ * written in place, so its owner, group, mode and ACL stay. A missing one is
+ * created, never over a file that appeared meanwhile. While it is written,
+ * `alehouse.yaml.saving` beside it holds its
+ * previous text and readers wait. A final symlink or read-only destination is
+ * an error. When given `reviewed`, checks the destination and exact contents
+ * under the save locks before changing the file. Each locked directory is
+ * held open through lock release. The file is changed through its directory. */
+export function writeSettingsFile(
+  location: { agentDir: string; cwd: string; projectTrusted: boolean },
+  scope: "user" | "workspace",
+  update: (files: { user: string | undefined; workspace: string | undefined }) => string,
+  reviewed?: ReviewedSettingsTarget,
+): { path: string; target: string };

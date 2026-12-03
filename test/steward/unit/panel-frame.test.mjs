@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { PANEL_FRAME, panelCloseHit } from "../../../packages/joinery/internal/panel-frame.mjs";
+import { panelInlayWidth } from "../../../packages/joinery/internal/panel-chrome.mjs";
+import {
+  panelBottom,
+  panelDivider,
+  panelLabelRows,
+  panelRow,
+  panelSide,
+  panelTitleRows,
+} from "../../../dist/packages/steward/ui/panel-frame.js";
+
+const record = () => {
+  const colors = [];
+  const theme = {
+    fg: (color, text) => {
+      colors.push(color);
+      return text;
+    },
+    bold: (text) => text,
+  };
+  return { colors, theme };
+};
+
+test("panel chrome is a rounded accent frame with muted sides", () => {
+  const { colors, theme } = record();
+  const top = panelTitleRows(theme, 24, "Worker routing")[0];
+  assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h}`));
+  assert.match(top, new RegExp(`${PANEL_FRAME.tr}$`));
+  assert.ok(top.includes(" Worker routing "));
+  assert.deepEqual([...new Set(colors)], ["borderAccent", "accent"]);
+  assert.equal(visibleWidth(top), 24);
+
+  colors.length = 0;
+  const row = panelRow(theme, " hello", 10);
+  assert.equal(row[0], PANEL_FRAME.v);
+  assert.equal(row.at(-1), PANEL_FRAME.v);
+  assert.equal(colors[0], "borderMuted");
+  assert.equal(visibleWidth(row), 12);
+
+  colors.length = 0;
+  const divider = panelDivider(theme, 24);
+  assert.match(divider, new RegExp(`^${PANEL_FRAME.ml}${PANEL_FRAME.h}+${PANEL_FRAME.mr}$`));
+  assert.deepEqual(colors, ["borderMuted"]);
+
+  colors.length = 0;
+  const bottom = panelBottom(theme, 24);
+  assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h}+${PANEL_FRAME.br}$`));
+  assert.deepEqual(colors, ["borderAccent"]);
+  assert.equal(panelSide(theme), PANEL_FRAME.v);
+});
+
+test("an inlaid edge keeps the same outer colors and never leaves the box open", () => {
+  const { colors, theme } = record();
+  for (const width of [20, 40, 80]) {
+    colors.length = 0;
+    const top = panelLabelRows(theme, width, "reviewer  ⠋ running", "top")[0];
+    const bottom = panelLabelRows(theme, width, "1/1 agents", "bottom")[0];
+    assert.equal(visibleWidth(top), width);
+    assert.equal(visibleWidth(bottom), width);
+    assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h} `));
+    assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h} `));
+    assert.doesNotMatch(top, / {3}/);
+    assert.doesNotMatch(bottom, / {3}/);
+    assert.ok(colors.every((color) => color === "borderAccent"));
+  }
+});
+
+test("inlays keep the SDK default ellipsis independently of title styling", () => {
+  const { theme } = record();
+  const line = panelLabelRows(theme, 20, "long-label-".repeat(10), "top")[0];
+  assert.ok(line.includes("..."), line);
+  assert.ok(!line.includes("…"), line);
+  assert.equal(visibleWidth(line), 20);
+  assert.ok(panelTitleRows(theme, 20, "long-label-".repeat(10))[0].includes("…"));
+});
+
+test("a filled closable inlay keeps exactly one space before ✕ without shifting its hit area", () => {
+  const { theme } = record();
+  const styled = { ...theme, fg: (_color, text) => `\u001b[36m${text}\u001b[39m` };
+  for (const th of [theme, styled])
+    for (const width of [9, 14, 24, 40, 80]) {
+      const room = panelInlayWidth(width, "top", true);
+      for (const caption of [
+        PANEL_FRAME.h.repeat(room),
+        "x".repeat(Math.max(0, room - 1)),
+        "x".repeat(room + 10),
+        "标题".repeat(40),
+        "",
+      ]) {
+        const top = panelLabelRows(th, width, caption, "top", true)[0];
+        const plain = stripTerminalSequences(top);
+        assert.equal(visibleWidth(top), width, plain);
+        assert.match(plain, / ✕ ─╮$/);
+        assert.doesNotMatch(plain, / {2}✕/, plain);
+        const closeColumn = visibleWidth(plain.slice(0, plain.indexOf(PANEL_FRAME.close)));
+        assert.equal(closeColumn, width - 4, plain);
+        assert.deepEqual(panelCloseHit(width), { x: closeColumn, width: 1 });
+      }
+    }
+});
+
+test("a closable edge ends in ` ✕ ─╮` exactly where the shared hit test looks", () => {
+  const { theme } = record();
+  for (const width of [9, 24, 80]) {
+    const title = panelTitleRows(theme, width, "Worker routing", true)[0];
+    const inlay = panelLabelRows(theme, width, "reviewer", "top", true)[0];
+    for (const top of [title, inlay]) {
+      assert.equal(visibleWidth(top), width, top);
+      assert.ok(top.endsWith(` ${PANEL_FRAME.close} ${PANEL_FRAME.h}${PANEL_FRAME.tr}`), top);
+      const x = visibleWidth(top.slice(0, top.indexOf(PANEL_FRAME.close)));
+      assert.deepEqual(panelCloseHit(width), { x, width: 1 });
+    }
+    assert.equal(
+      visibleWidth(panelLabelRows(theme, width, "x".repeat(200), "top", true)[0]),
+      width,
+    );
+  }
+  // Too narrow to carry the control: plain corner, and no invisible hit area.
+  assert.equal(panelCloseHit(8), undefined);
+  for (const top of [
+    panelTitleRows(theme, 8, "Worker routing", true)[0],
+    panelLabelRows(theme, 8, "reviewer", "top", true)[0],
+  ]) {
+    assert.equal(visibleWidth(top), 8, top);
+    assert.ok(top.endsWith(PANEL_FRAME.tr) && !top.includes(PANEL_FRAME.close), top);
+  }
+  // Bottom edges never carry it, and opting out keeps the old edge.
+  assert.ok(!panelLabelRows(theme, 40, "footer", "bottom", true)[0].includes(PANEL_FRAME.close));
+  assert.ok(!panelTitleRows(theme, 40, "Worker routing")[0].includes(PANEL_FRAME.close));
+  assert.equal(panelInlayWidth(40, "top", true), 32);
+  assert.equal(panelInlayWidth(40, "top"), 34);
+});

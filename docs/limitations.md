@@ -1,186 +1,177 @@
 # Current limitations and release scope
 
-This is the operating boundary for the explicit `pi-alehouse` launcher. See
+This page summarizes the operating limits of the four Pi Alehouse packages
+(**Hearth**, **Steward**, **Lantern**, **Joinery**). See
 [orchestration](orchestration.md) for Owner, Agent and Run behavior, and
-[security](security.md) for tool policy, credentials and network boundaries.
+[security](security.md) for child, settings and data-handling boundaries.
 
 ## Release position
 
-[Public release acceptance](../release-policy.json) is **PENDING**. The
-`cooperative-local-v1` contract describes how to operate the launcher, not a
-public release decision. Portable checks, controlled host tests and installed
-package smokes establish only their stated [validation scope](validation-evidence.md).
-None implies npm publication, deployment, live provider acceptance, human UI
-acceptance, a hosted service or changes to ordinary `pi`.
+Public release acceptance is **PENDING**. The four `0.1.0-preview.0` packages
+are private local tarballs, not npm registry releases. Repository checks
+(`npm run check`) and packed-preview gates (`npm run check:products`,
+`npm run check:plugin-delegation`) establish only their stated
+[validation scope](validation-evidence.md); none implies npm publication, live
+provider acceptance, human terminal acceptance or a hosted service.
 
-Use a matched generated runtime with a fresh Pi process. For production,
-[install a verified built tarball](getting-started.md#2-install-the-launcher)
-with `--omit=dev --legacy-peer-deps --ignore-scripts`; host Pi is separate.
+- **[Pi 1.7.0 plugin delegation](contract-steward.md#plugin-installation-target):**
+  requires `npm run check:plugin-delegation -- "$previews"` on the exact
+  tarballs. Children load the extensions Pi loads for every session in that
+  directory, without Alehouse's own plugins. Extensions passed with `-e` or by
+  an SDK host load only in the parent, so a guard loaded that way does not bind
+  children. Each child runs its own copy of those extensions in the parent's
+  process: Pi reuses one loaded module per directory, and an extension's own
+  timers, files and UI calls (a no-op without a UI) happen once per child too.
+  The files are those Pi resolves when delegation opens; if one of them cannot
+  be read then, every child is refused, and a child whose recorded extension
+  changed, is gone or fails to load is refused. Pi lists no
+  session's loaded files, so this is not proof that a child runs exactly the
+  parent's set: a deployment that must prove a guard binds every child uses
+  the explicit host integration. MCP tools stay with the parent, and provider registrations by a
+  child's extensions do not change its model route.
+- **[Explicit host integration](contract-steward.md#explicit-host-integration):**
+  requires trusted host code to bind real children and any selected guards via
+  `@pi-alehouse/steward/host`, and to own parent tool registration and
+  `shutdown()`. A passing explicit-host fixture does not establish Pi
+  delegation or external permission-plugin behavior.
+- **Settings scope:** `/alehouse-delegation settings` and `/stats footer`
+  inspect YAML on demand and never write it. Users can edit `alehouse.yaml`
+  directly. Only the Steward plugin offers a [gated save](interface.md#save-startup-defaults)
+  in fullscreen Pi 1.7.0, for mode, default preset and changed slots, never
+  On/Off. No writer in the explicit host entry or Lantern; no watcher or live
+  apply. If an interrupted write leaves an `alehouse.yaml.saving` marker
+  beside the file, the reader refuses the settings. The marker holds the
+  previous text; check the YAML before removing it.
+- **Session choices:** choices in the [Delegation panel](interface.md#delegation-panel)
+  and `/alehouse-delegation` change only the current session, not the file.
+  Resume, fork, `/new` and the next Pi start begin from `alehouse.yaml` again;
+  only a new session started through Steward's
+  [session handoff](contract-steward.md#session-handoff) keeps them, and only
+  within this Pi process. Alehouse ships no `/clear`; the handoff serves a
+  command in your own extension.
+  They cannot add a role the Owner did not offer at open, or turn on
+  delegation when no Owner opened (no roles, or no role can run here). A mode or Off change alters the
+  parent's system prompt or tools. Depending on the provider, Pi appends the
+  change to the conversation or rebuilds the prompt; a rebuild does not reuse
+  the provider's prompt cache for that turn.
 
-## Lifecycle and cancellation
+## Lifecycle and stop
 
-| If you need to…                    | Do this                                                                                                          | Do not infer                                                         |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Stop waiting for a Run             | Press Esc or let the observation timeout expire.                                                                 | The Run was cancelled or an alert was acknowledged.                  |
-| Stop child work                    | Request interruption or use the confirmed Stop action. Check `/alehouse-status` for execution and cleanup state. | Immediate exit, rollback or zero later filesystem/provider activity. |
-| Free an Agent slot                 | Release the Agent and wait for confirmed cleanup.                                                                | Finishing a task or requesting a kill frees its Agent reservation.   |
-| Leave, change, or reload a session | Use `/alehouse-close` and wait for confirmed closure before exit or reload; see replacement below.               | Idle, Off, or releasing every Agent closes the Owner.                |
+In Pi, Steward seals its tool executors and attempts to drain on
+`session_shutdown`, which cannot veto exit or `/reload` and does not guarantee
+cleanup. Release Agents before leaving and avoid `/reload` with live work. In
+host integrations using `@pi-alehouse/steward/host`, await confirmed closure
+(`{ closed: true }`) before tearing down the parent or its guards.
 
-**Cancellation is cooperative.** The Run gate seals new work and requests SDK
+| If you need to…                    | Do this                                                                            | Do not infer                                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Stop waiting for a Run             | Press Esc or let the observation timeout expire.                                   | The Run was stopped or a notification was consumed.                  |
+| Stop child work                    | Call `agent_stop` or use Steward's confirmed Stop action, then observe settlement. | Immediate exit, rollback or zero later filesystem/provider activity. |
+| Free an Agent slot                 | Call `agent_kill` (or release via host API) and verify `released` status.          | Finishing a task or requesting a kill frees its Agent reservation.   |
+| Leave, switch, or reload a session | Release Agents (or confirm Owner `shutdown()`) before exiting/switching.           | Idle, Off, or releasing every Agent closes the Owner.                |
+
+**Stop is cooperative.** The Run gate seals new work and requests SDK
 stop. The SDK can still accept queued input after its input hook or continue
-prompting after a compaction abort. Alehouse re-aborts and quarantines known
-crossings; it cannot make SDK or provider admission atomic. Steering can also
-race natural completion. Do not assume the exact input was delivered or can
+prompting after a compaction abort. Steward re-aborts and quarantines known
+crossings, without making SDK or provider admission atomic. Steering can also
+race natural completion; do not assume a stopped input was delivered or can
 safely be replayed.
 
-- There is no wall-clock execution deadline. A soft turn budget cannot stop a
-  single long-running tool or enforce a cost ceiling. Tool/request timeouts,
+- **No wall-clock execution deadline.** A soft turn budget cannot stop a single
+  long-running tool or enforce a cost ceiling. Tool/request timeouts,
   observation waits and stop/cleanup bounds are separate. An SDK `abort()`
   exceeding its stop budget (30 seconds by default) leaves stop uncertainty,
   not proof of exit.
-- The four default execution slots are **per provider, per Owner**. Models on
-  the same provider share that cap; providers sharing an account do not. An
-  execution slot is freed after actual execution exit, before history and
-  cleanup need necessarily finish. The sixteen resident Agent reservations
-  include queued Agents and uncertain cleanup. Neither limit is a provider
-  account rate limiter.
-- Execution drain and finalization can wait indefinitely. Inspect
-  `/alehouse-status` and the [health view](interface.md#health-and-stats) for
-  stopping work, idle waits and finalization (inputs, release, history).
-  These are diagnostics, not timeouts. Uncertain cleanup keeps reservations
-  and can prevent closure. There is no forced release or cleanup retry tool.
-
-**Session replacement:** A switch or fork proceeds only after confirmed Owner
-closure. A never-used Owner can close automatically; a used Owner requires
-explicit UI confirmation or a prior `/alehouse-close`. Without confirmation
-UI, close explicitly first. Confirmation covers all work, including work
-accepted while the dialog was open. Closure is permanent in that Owner even
-if a later hook vetoes the switch or the target fails to open. Wait for each
-switch/fork to finish; the guard does not serialize later hooks or target
-loading. `/tree` changes the session in place and always needs explicit close.
-A new session or process can create a fresh Owner; a preset change cannot.
-
-**Do not `/reload` with an open Owner.** Pi has no pre-teardown reload veto for
-this purpose; an idle parent can still have live children. Local `flock`
-coordination is neither distributed locking nor proof that detached processes
-have stopped. Do not remove a lock file because of age, a PID check or an
-unconfirmed drain. If closure cannot be confirmed, keep the diagnostic and
-inspect rather than treating replacement or restart as a repair.
+- **Owner-local capacity.** The four default execution slots are **per
+  provider, per Owner**. Models on the same provider share that cap; separate
+  provider IDs sharing an account do not. An execution slot frees after actual
+  execution exit, before finalization and cleanup need finish. By default there
+  are sixteen resident Agent reservations (including queued Agents and
+  uncertain cleanup) and room for sixteen queued Runs.
+  [YAML capacity overrides](routing.md#owner-capacity) apply on Owner open, not
+  to a live Owner, and are not an account rate limiter.
+- **Drain and uncertain cleanup.** Execution drain and finalization can wait
+  indefinitely. A cleared source warning in [Stats](interface.md#health-and-stats)
+  is a display change, not proof that a result was delivered or read. Uncertain
+  cleanup retains reservations and prevents confirmed Owner closure; there is no
+  forced release or force-unlock. A `shutdown(timeoutMs)` timeout ends only the
+  caller's wait while the shared drain continues.
+- **No live `/reload` or multi-process parent sharing.** Resuming the same
+  parent session simultaneously in two Pi processes is unsupported, and
+  reloading extensions under an open Owner is unsupported.
 
 ## Host SDK and runtime scope
 
-The development SDK baseline is Pi/AI/TUI 1.6.1 and TypeBox 1.3.27. The installed
-host supplies the runtime; there is no version allowlist, legacy fallback or
-historical support matrix. Missing required API shapes block the affected
-boundary. The model bridge uses `ModelRegistry.runtime` and checks its required
-methods; that access is not an upstream stability promise. The package targets
-Linux with trusted util-linux `flock`. Portable checks do not establish native
-Windows/MSYS or general cross-platform support.
+The development SDK baseline is `@earendil-works/pi-ai`, `pi-coding-agent` and
+`pi-tui` `1.7.0` with `typebox` `1.3.27` on Linux (`node ^22.19.0 || >=24`).
+The installed host supplies the runtime; missing required API shapes block the
+affected boundary. Steward plugin's model bridge checks the parent registry's
+runtime shape rather than relying on an upstream stability guarantee. Portable
+Linux checks do not establish native Windows/macOS support.
 
 Pi validates tool calls through JSON Schema and may coerce values. Parent
-management tools check raw arguments before coercion and recheck at execution;
-child tools generally use Pi's coercion rules. TypeBox-only refinements are not
-Pi schema guarantees. For `mistral-conversations`, Alehouse sends a more
-permissive copy of non-strict schemas to avoid argument ordering constraints;
-registered validation is unchanged. This shim and [`/fast`](routing.md#fast-requests)
-see the session's selected model, not the resolved route of a virtual parent
-model. A virtual parent routed to Mistral or Codex therefore does not receive
-the corresponding rewrite. Child preset slots require physical models. See
-[routing](routing.md) for local resolution; a locally valid selection does
-not verify remote availability.
+tools check raw arguments before coercion and recheck at execution;
+communication tools use Pi's validation plus post-hook rechecks. Child preset
+slots require physical models (`pi-virtual` is rejected); a locally valid
+selection does not verify remote availability or account entitlement.
 
 ## Retention, history, and accounting
 
-- **Live results are bounded, not durable.** Shipped Owner limits are 512
+- **Live results are bounded, not durable.** Default Owner limits are 512
   cumulative Runs and 64 Mi UTF-16 result units, including reservations. They
   do not bound heap/RSS, prompt data or resident SDK memory. There is no
-  automatic eviction; closing and using a new Owner is necessary when this
-  limit prevents new work. Keep result cursors or use a named task read while
-  that Owner remains; there is no all-history dump or restart hydration.
-- **Acceptance is not delivery.** Alerts are bounded, not an outbox; a full
-  queue rejects new alerts without evicting earlier ones. Successful local
-  publication consumes the displayed alerts/finished reminders, not after SDK
-  persistence, model receipt or user acknowledgement. They are not restored
-  on SDK loss or restart. Unanswered questions remain visible when eligible;
-  history alone cannot be answered. See the [tool contract](tool-contract.md).
-- **Request replay depends on provider call IDs.** Within the relevant replay
-  window, reusing an ID with identical arguments replays the earlier acceptance
-  or delivery, not a new Run. Changed arguments can return `REQUEST_CONFLICT`.
-  A replay does not restore previously consumed observations.
-- **SDK journals are historical evidence.** They can contain sensitive content.
-  Bounded cold reads can fail on changed, malformed, oversized or incomplete
-  records. Per-Run unavailability does not edit the journal. The maintainer's
-  offline journal analyzer validates its whole batch rather than salvaging a
-  partial report. Neither path repairs history or recovers a live Owner.
-- **Usage is an observation, not a bill.** The SDK does not expose all failed,
-  cancelled or retried work, or the actual routed model used for compaction.
-  Child usage can be merged only into a later parent tool result; later residue
-  may remain `unreported_usage` even with an audit snapshot. Partial amounts
-  are observed floors, not zero or complete billing. Child cache warming is
-  stopped; the parent's host settings can still cause idle provider activity.
-- **Jev active-file rotation does not bound its archives.** Plan for disk use.
-  [Audit recovery](jev-audit-recovery.md) is offline, with all writers stopped;
-  the recovery utility is maintainer-checkout only, not in the production
-  tarball. It does not unlock an Owner or recover model activity.
+  automatic eviction; close the Owner and open a fresh session when cumulative
+  Run history reaches its limit. Keep result cursors or read by `task` ordinal
+  while the Owner remains open; there is no restart hydration.
+- **Acceptance is not delivery.** Updates are bounded (64 child updates per
+  Owner / 16 per Agent, plus 16 Owner / 1 Agent for optional host feedback),
+  without eviction. Wait, read and spawn/run/send/answer replies consume only
+  the FIFO prefix they display on successful local publication, not on SDK
+  persistence or model receipt. Updates and completion notices are not restored
+  on SDK loss or restart. See the [tool contract](tool-contract.md).
+- **The send guard knows only what is still queued.** It refuses a fresh
+  ordinary model send only for queued updates on its exact target Run. An empty
+  queue does not prove the model has seen earlier reports. See
+  [message ordering](interaction-ordering.md).
+- **Request replay depends on provider call IDs.** Within the replay window,
+  reusing an ID with identical arguments replays the earlier acceptance or send
+  disposition, including an update refusal; changed arguments fail with
+  `REQUEST_CONFLICT`. Evicted IDs from the 512-entry send window can act as new
+  requests.
+- **Cost is an observation, not a bill.** The SDK does not expose all
+  failed, stopped or retried work, or the physical model behind compaction.
+  Child usage reaches Pi's parent totals only when bridged onto a later parent
+  tool result; residue after the final tool call remains `unreported_usage`.
 
-## Task dispatch and validation scope
+## Shared working directory and validation scope
 
-Use [task dispatch](task-dispatch.md) to declare inputs, ownership, build
-directory and checks. All Agents share the parent's cwd; ownership claims and
-local build-directory leases coordinate declared overlaps, not hidden IO or
-separate hosts, agent directories or distinct tree identities. Alehouse does
-not allocate, merge or clean worktrees. A healthy pending question keeps its
-claims: answer it or explicitly abandon it and verify release rather than
-passively waiting for its resources.
-
-Scout `return_to` admits a source and a worker continuation together; stopping
-one is not an atomic stop of both. Stopping the worker does not stop the scout.
-A scout that was not fully delivered or could not be auto-released may still
-need explicit release. The continuation cannot fetch omitted handoff text;
-use the [documented result-read path](tool-contract.md#scout-return_to) to
-recover retained text when available. Nothing here survives Owner restart as
-a live continuation.
-
-`checks` declarations are not execution proof. Execution-start `source_state`
-is optional superproject metadata for supported local repository layouts, not
-content identity or a whole-tree snapshot. Missing trusted Git or unsafe
-configuration leaves it unknown, without blocking routine work. A receipt
-needs a valid history boundary and a successful end append; the returned append
-ID is not an fsync guarantee. Optional receipt failure can leave valid core
-history without a receipt. Run notes can be omitted from model replies and
-are not persisted. Have one explicitly delegated validation owner run the full
-gate after shared inputs are stable; report what actually ran, not what was
-declared or inferred.
+All Agents share the parent's `cwd`, including uncommitted changes, build
+outputs and Git state. Alehouse does not lock files between concurrent tasks:
+the parent assigns non-overlapping writes in each prompt. A child's report of
+a check is not proof that it ran or passed.
 
 ## UI scope
 
-Use the [interface guide](interface.md) for controls and layout. Floating panels
-and mouse interaction depend on fullscreen mode and host/terminal support;
-regular mode docks inspection. A small or unknown viewport may withhold a
-control. A display marker, clipped preview or warning tint is not lifecycle,
-permission, delivery or accounting proof. Transcript display is not secret
-redaction, and rendered links are not trusted destinations. Scripted TUI
-coverage is not human-terminal or multiplexer acceptance.
+Use the [interface guide](interface.md) for controls and layout. Floating
+Joinery panels and mouse interaction require fullscreen mode and host/terminal
+support; regular mode uses text summaries or docked views. A small or unknown
+viewport may withhold controls. Display markers, clipped previews and health
+tints are not lifecycle, permission, delivery or billing proof, and transcript
+rendering does not redact secrets. Scripted TUI tests do not establish physical
+terminal or multiplexer acceptance.
 
-After rapid consecutive manual `/compact` calls, Pi 1.6.1 can omit an end
-notification. The compaction display clears on the next observed confirmed
-idle, not while the session is busy for another reason. A prompt entering a
-new run can therefore delay cleanup until idle.
+The Delegation save review refuses confirmation when Kitty or iTerm2 inline
+images are anywhere on Pi's composed screen, even outside the review frame.
+Scroll the images out of view, then press `G` or `W` to review again.
 
-## Matched migration scope
+Panels step aside only for a dialog in the editor's place, which Joinery
+recognizes by the keyboard leaving a component with `getText` and `setText`:
+a custom editor without them makes panels step aside as if it were a dialog.
+Pi paints a dialog with the next frame after it takes the keyboard; until then,
+a click on Agent Detail or Stats can still act on the view the screen shows
+(keys are dropped). A host that keeps no record of painted frames gets no
+dropped keys.
 
-[Reconcile the package, generated resources and managed user definitions](development.md#matched-resource-migration)
-before upgrade or rollback. Absent-only init never repairs a digest mismatch,
-rewrites existing files or converts older catalogue/selection records. Back up
-user files and update them deliberately. A resumed branch restores its recorded
-routing snapshot even if a same-name disk preset changed or was removed, but
-still requires valid configuration. Older branches may lack historical routing
-facts; do not guess them. If restoration is invalid, correct the configuration
-or use `/new`; do not silently route to another model.
-
-Close Owners and stop all affected Pi processes before changing generations.
-[Earlier lease namespaces](development.md#one-time-naming-cutover) do not
-coordinate with current leases; an empty new directory proves nothing about
-old processes. Rollback also requires a fresh matched process. Do not mix
-Jev writers against one sink. Nix activation, publication and provider or
-human-approval trials require separate authorization and evidence.
+After rapid consecutive manual `/compact` calls, Pi 1.7.0 can omit an end
+notification; Lantern's compaction display clears on the next observed
+confirmed idle.

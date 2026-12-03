@@ -1,7 +1,6 @@
-# Generated output and temporary build/evidence trees are not source.
+# Build output and temporary build/evidence trees are not source.
 /node_modules/
-/generated/
-/.generated-build-*/
+/.build-*/
 /dist/
 /.evidence/
 /artifacts/
@@ -21,14 +20,10 @@
 auth.json
 web-search.json
 
-# Package-manager output and optional Nix packaging use their own tools.
+# Package-manager lockfile uses its own tool.
 /package-lock.json
-/flake.lock
-/flake.nix
-/nix/
 
-# Preserve literal prompts/seeds, captured assets and license notices.
-/resources/
+# Preserve captured assets and license notices.
 /docs/assets/
 /LICENSE
 /THIRD_PARTY_NOTICES.md

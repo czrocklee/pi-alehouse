@@ -1,0 +1,52 @@
+{
+  "name": "@pi-alehouse/lantern",
+  "version": "0.1.0-preview.0",
+  "private": true,
+  "description": "Session performance, context and cost observations for Pi. No subagent framework required.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/czrocklee/pi-alehouse.git",
+    "directory": "packages/lantern"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "observability"
+  ],
+  "pi": {
+    "extensions": [
+      "./lib/packages/lantern/index.js"
+    ]
+  },
+  "files": [
+    "lib"
+  ],
+  "dependencies": {
+    "@pi-alehouse/joinery": "0.1.0-preview.0",
+    "yaml": "2.9.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24"
+  },
+  "os": [
+    "linux"
+  ]
+}

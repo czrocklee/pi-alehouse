@@ -1,0 +1,144 @@
+# Hearth contract
+
+[Product contracts](contracts.md) · [Library and embedding surface](../packages/hearth/README.md)
+
+Hearth is the Pi subagent runtime: it owns the lifecycle of one parent
+session's Agents and Runs, from admission through confirmed release. It has two
+entries. The package root (`@pi-alehouse/hearth`) binds that lifecycle to Pi;
+the SDK-free core (`@pi-alehouse/hearth/core`) is the Owner itself, usable by
+any trusted host without Pi.
+
+## Owns, inputs and outputs
+
+- **Owner lifecycle (core).** The Owner is the sole authority for admission,
+  queueing, execution slots, cooperative stop, release and confirmed
+  shutdown. The host opens it with an acquired lease and a factory for
+  execution ports, and may supply capacity and history adapters.
+  The host supplies actual lease exclusivity and execution facts; Hearth
+  coordinates their use, not the host's permission policy.
+- **Communication and accounting (core).** Hearth owns live questions,
+  updates, completion notices, bounded result retention and paging, and Run
+  usage settlement. It supplies detached projections and settled usage to the
+  host, not a session dashboard or bill. If an attempted Run reports no usage,
+  the roll-up is incomplete; the Owner must not infer a free Run or invent an
+  answering model.
+- **Pi runtime (root).** Hearth adapts Pi child sessions to the Owner, builds
+  the [parent tools](tool-contract.md) and the `tell_parent` and
+  `ask_parent` communication tools, verifies each assembled child, and keeps one Owner per
+  parent session ID in a Pi JavaScript runtime. `openPluginSession` serves
+  plain children that load the parent's installed extensions;
+  `openHearthSession` serves a trusted host that binds its own children with
+  `{ sdk }` or `{ openChild }`. `bindAgentTools`
+  publishes a session's parent tools as one group and manages that Owner
+  across Pi's session lifecycle (including post-compaction reminders when
+  communication is still owed). An open session also exposes the Owner's
+  read-only `reader`, a user `stopRun` and `steerRun`, and optional
+  display-only child observers (`observeChild`) for a supervision UI. An
+  observer sees each Run begin and settle and is released once, after
+  confirmed disposal or a failed open; an Agent whose cleanup is uncertain
+  keeps its observer.
+- **Inputs from a router.** Hearth takes roles (ID, description, literal
+  instructions, exact tool list) and a `HearthRouter` from its caller. The
+  router may contribute validated `agent_spawn` fields, say which roles are
+  routable, and choose an exact physical model and thinking level for each new
+  Agent. Without a router, new Agents use the parent's current model and
+  thinking level. Hearth never reads `alehouse.yaml` or chooses a preset.
+
+## Allowed interactions
+
+- Trusted hosts use `@pi-alehouse/hearth/core` for explicit lifecycle controls
+  and give observers only `owner.reader`. Reading one Run's result, pending
+  question or usage is inspection of that work, not session monitoring. A read
+  must not consume a notice, answer or control work.
+- Only Hearth's parent tools bind the model publisher; `/core` does not export
+  it. The parent tools validate their live context; successful local publication consumes only notices shown in the
+  result. Publication is not proof of SDK persistence or model receipt.
+- The execution port must report actual input entry and keep its Run promise
+  pending until execution exits. Joined messages count as delivered only at
+  that entry; exit without entry discards them. A port that reports its
+  session unavailable cannot run again, regardless of its diagnostic text.
+  Only confirmed cleanup permits Agent release; only confirmed drain and lease
+  release close the Owner. A stop request or an expired wait must not be
+  treated as exit, release or rollback. A child initialization failure is
+  recognised by its stable `CHILD_INITIALIZATION_FAILED` code, so an error from
+  another installed Hearth copy still blocks reuse.
+- **Parent claims.** A configured open rejects with `OWNER_LOCKED` while
+  another Owner for the same parent session ID is opening, active or draining
+  in the same runtime. `openHearthSession` (and `reserveParentForHost`) first
+  reserve the parent for the explicit host for the rest of that runtime, so
+  plugin delegation refuses with `HOST_RESERVED` even if the host's own open
+  fails. Plugin delegation that finds a previous plugin Owner still draining (for
+  example after `/reload`) waits for its release and then opens.
+- **Tool group.** `bindAgentTools` registers the parent tools in Pi's
+  `resources_discover`, after every `session_start` handler, and executes them
+  only while the whole group is registered by it and active. Its opener
+  returns a handle created by the same Hearth runtime. Use a spread of that
+  handle to add a shutdown wrapper while preserving the internal binding. Deactivating some
+  members withdraws the rest and refuses calls without closing the Owner;
+  re-enabling the whole set restores them. A member replaced by another
+  extension closes the Owner. An optional `policy` (`HearthPolicy`) carries
+  live `admission` (refusing new work, answers and messages while accepted work
+  continues), `offered` (keeping the group hidden across tool registry refreshes
+  without closing the Owner),
+  `guideline` (re-registering `agent_spawn` with the same parameters when it
+  changes) and `subscribe`. Settled child usage rides out as Pi usage on the
+  next tool result Pi stores as returned, and is returned to the Owner if that
+  fails. A call another tool made through `ctx.executeTool()`, and a
+  model-issued call whose nested calls reported usage, never carry it: Pi sums
+  their usage and drops the per-model rows.
+  When Pi compacts the parent session while communication is still owed,
+  `bindAgentTools` queues one fixed, non-triggering
+  `pi-alehouse:hearth:compaction-reminder:v1` reminder without consuming any
+  updates or completion notices.
+- **Leaving a session.** With no running, queued or finalizing work and no
+  child session whose closing is unconfirmed, session switch or fork has no
+  side effect here; `session_shutdown` closes the Owner. With running work,
+  Hearth asks the user before stopping it. A declined or unanswerable prompt,
+  or work that has not settled within 10 seconds of the stop, cancels the
+  switch or fork. If the work stops but child cleanup is still unconfirmed,
+  Hearth cancels the replacement without a second prompt. Retry the same session
+  action to decide whether to leave anyway while cleanup is still unconfirmed;
+  declining or being unable to answer cancels it. A confirmed stop keeps the
+  Owner open: another handler may still cancel the replacement, and `session_shutdown`
+  closes the Owner only when Pi replaces the session. Pi does not let
+  `session_shutdown` veto `/reload` or exit.
+
+## Must not
+
+- Do not create an Owner or register tools on import, read user settings,
+  choose a preset, define roles, render supervision UI or grant permissions in
+  Hearth. The core must not import Pi, TypeBox or any adapter.
+- Do not let an adapter or a view independently advance or release Owner state.
+  Do not reconstruct live state, permissions or undelivered notices from
+  history, or treat retained data and replay as durable.
+- Plain children load the extensions Pi loads for every session in the
+  parent's directory, except those of the opener's `parentOnlyPackages`
+  (Steward lists Alehouse's own plugins), and never copy credentials. The
+  files are found once per Owner, when it opens; a child whose recorded file
+  changed, is gone or fails to load is refused, never opened without it.
+  Extensions passed with `-e` or by an SDK host stay with the parent, so a
+  guard loaded that way does not bind children. A child gets a role tool from
+  Pi only where the parent has Pi's own tool, never in place of an extension's.
+  Provider registrations by a child's extensions never change its model route.
+- Do not give a child observer the session, or let one prompt, steer, stop or
+  dispose a child. Observation is display only and never blocks a child.
+
+## Delivery and review
+
+Hearth is a non-autoloading ESM package, not a Pi plugin: its manifest lists no
+extensions. The root entry needs the host's Pi (`@earendil-works/pi-ai` and
+`@earendil-works/pi-coding-agent` 1.7.0) and `typebox`, declared as optional
+peers so a core-only consumer installs none of them. It ships one shared
+protocol helper (`src/shared/usage-attribution`) and no npm dependencies.
+[Steward](contract-steward.md) supplies the roles, router and plugin entry for
+Pi.
+
+Review read and publication changes against the
+[detached read](../test/hearth/unit/hearth-read.test.mjs) and
+[publisher binding](../test/steward/unit/model-communication-binding.test.mjs)
+fixtures, cleanup against [shutdown](../test/hearth/unit/hearth-shutdown.test.mjs),
+and Pi binding against the
+[tool group binding tests](../test/steward/sdk/steward-tool-binding.test.mjs).
+The [packed library fixture](../test/hearth/packaging/hearth-package.test.mjs)
+checks a typed core consumer without Pi; it does not establish
+permission-guard behavior, host acceptance or release readiness.

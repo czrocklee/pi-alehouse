@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { AgentWidget, renderWidgetLines } from "../../dist/orchestration/ui/agent-widget.js";
-import { ChildActivityRegistry } from "../../dist/orchestration/runtime/activity-observer.js";
+import { SubagentsWidget, renderWidget } from "../../dist/packages/steward/ui/subagents-widget.js";
+import { ChildActivityRegistry } from "../../dist/packages/steward/runtime/activity-observer.js";
 
 export const ROW_BREAK = new RegExp("[\\t\\n\\v\\f\\r\\u0085\\u2028\\u2029]");
 
@@ -19,11 +19,11 @@ export const base = {
   preview: "",
   question: false,
   limit_reached: false,
-  pending_messages: 0,
+  pending_updates: 0,
   has_run_warnings: false,
   finishing: false,
   name: "",
-  profile: "editor",
+  role: "worker",
   difficulty: 3,
   model: "m",
   effort: "high",
@@ -39,7 +39,7 @@ export const run = (id, overrides) => ({
 });
 
 export const render = (runs, options = {}) =>
-  renderWidgetLines({
+  renderWidget({
     runs,
     owner,
     spinnerFrame: 0,
@@ -48,7 +48,7 @@ export const render = (runs, options = {}) =>
     maxLines: 12,
     shouldShowFinished: () => true,
     ...options,
-  });
+  }).lines;
 
 export const tool = (name, detail) => ({ name, detail });
 
@@ -67,28 +67,19 @@ export const viewOf = (agent_id, status, run_id = `${agent_id}-1`) => ({
   resident: true,
   resumable: false,
   owner_blocked: false,
-  pending_messages: 0,
-  isolation: "shared",
+  pending_updates: 0,
   elapsed_ms: 1000,
   turns: 1,
   max_turns: 8,
   cleanup_errors: [],
   discarded_inputs: [],
-  effective_settings: {
+  spec: {
     provider: "p",
     model: "m",
     thinking: "off",
-    parent_thinking: "off",
-    thinking_resolution: "identity",
-    profile: "editor",
+    role: "worker",
     difficulty: 3,
-    strength: "d3",
-    preset: "fixture",
-    preset_version: "v1",
-    selection_digest: "1".repeat(64),
     cwd: "/w",
-    tools: [],
-    definition_digest: "0".repeat(64),
     context_mode: "none",
   },
 });
@@ -108,18 +99,21 @@ export const mounted = (initial = [], residentLimit = 8) => {
     },
   };
   const activities = new ChildActivityRegistry();
-  const widget = new AgentWidget(
+  const widget = new SubagentsWidget(
     {
-      list: (options) => {
+      listAgents: (options) => {
         reads++;
         return views.filter((view) => options.include_released !== false || view.resident);
       },
       stats: () => {
         statsReads++;
-        return { resident: views.filter((view) => view.resident).length, cleanup_uncertain: false };
+        return {
+          resident: views.filter((view) => view.resident).length,
+          limits: { resident: residentLimit },
+          cleanup_uncertain: false,
+        };
       },
     },
-    residentLimit,
     activities.observations,
     (ids) => activities.retain(ids),
   );
@@ -169,17 +163,14 @@ export function refreshFixture(t, status = "running") {
     renders = 0,
     reads = 0,
     opens = 0;
-  const widget = new AgentWidget(
-    {
-      list: () => {
-        reads++;
-        if (projectionFails) throw new Error("PROJECTION_FAILED");
-        return views;
-      },
-      stats: () => ({ resident: views.length, cleanup_uncertain: false }),
+  const widget = new SubagentsWidget({
+    listAgents: () => {
+      reads++;
+      if (projectionFails) throw new Error("PROJECTION_FAILED");
+      return views;
     },
-    8,
-  );
+    stats: () => ({ resident: views.length, limits: { resident: 8 }, cleanup_uncertain: false }),
+  });
   const tui = {
     terminal: { columns: 120 },
     mode: "fullscreen",
@@ -243,10 +234,10 @@ export function reentryHost(t, views) {
     renders = 0,
     opens = 0,
     mode = "apply";
-  const widget = new AgentWidget(
-    { list: () => views, stats: () => ({ resident: views.length, cleanup_uncertain: false }) },
-    8,
-  );
+  const widget = new SubagentsWidget({
+    listAgents: () => views,
+    stats: () => ({ resident: views.length, limits: { resident: 8 }, cleanup_uncertain: false }),
+  });
   const tui = {
     terminal: { columns: 120, rows: 36 },
     mode: "fullscreen",

@@ -1,12 +1,61 @@
 # Third-party integrations
 
-Alehouse supplies the orchestration code, not a second Pi runtime. The lockfile pins source-development dependencies; the launcher uses the operator's host Pi. [Third-party notices](../THIRD_PARTY_NOTICES.md) contains the copyright notices and reproduced MIT texts.
+Pi Alehouse supplies modular libraries and Pi plugins, never a second Pi
+runtime or a vendored permission backend. [Third-party notices](../THIRD_PARTY_NOTICES.md)
+contains the runtime `yaml@2.9.0` license and reproduced MIT notices.
 
-| Project                                                                                                                         | Relationship to Alehouse                                                                                                                                                                                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Pi](https://github.com/earendil-works/pi)                                                                                      | Supplies the SDK sessions, model registry, extension events and terminal components. The host implementation is not forked. Pinned development SDKs exercise these interfaces; they are not a host-version allowlist.                                                             |
-| [pi-permission-system](https://github.com/gotgenes/pi-packages/tree/pi-permission-system-v32.0.3/packages/pi-permission-system) | The build patches a **private copy** of the pinned authority. Parent and child sessions use that same authority, including Alehouse's deny-only protection for runtime and credential paths. The generated vendor directory must retain the upstream `LICENSE`.                   |
-| [pi-web-access](https://github.com/nicobailon/pi-web-access)                                                                    | Loaded from the package's pinned dependency, not from an ambient Pi extension. The parent integration and each active scout use separate module instances; the scout gets a restricted tool surface. See [web access and data handling](security.md#researcher-web-access).       |
-| [pi-subagents](https://github.com/gotgenes/pi-packages/tree/b3b6159399f541fd0623f65818557dd3e707a34f/packages/pi-subagents)     | A design reference, **not** a runtime dependency. Alehouse follows its child lifecycle ordering, event vocabulary, widget glyphs, overflow/linger conventions and docked transcript approach. The scheduler, manager, tools and rendering code here are Alehouse implementations. |
+| Project                                                                                                                     | Relationship to Alehouse                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Pi](https://github.com/earendil-works/pi)                                                                                  | Supplies the host SDK sessions, model registry, extension events and terminal components at runtime. The lockfile pins `@earendil-works/*` `1.7.0` as development/peer baselines without forking or bundling the host runtime.                                                                                                      |
+| [`yaml@2.9.0`](https://github.com/eemeli/yaml)                                                                              | The sole runtime third-party npm dependency across Steward and Lantern, used for bounded `alehouse.yaml` parsing. Hearth and Joinery have no runtime npm dependencies.                                                                                                                                                              |
+| [pi-subagents](https://github.com/gotgenes/pi-packages/tree/b3b6159399f541fd0623f65818557dd3e707a34f/packages/pi-subagents) | Design reference only, **not** a runtime or build dependency. Hearth repeats its child lifecycle events under pi-subagents' `subagents:child:*` names so permission plugins that link children by them recognize Hearth's, and Steward's roster widget follows its display vocabulary; all code here is an Alehouse implementation. |
 
-Consult [architecture](architecture.md) for ownership boundaries and [development](development.md) before changing pins or the generated authority. Neither upstream UI conventions nor the name of a worker profile confer permission.
+## Connecting a permission plugin
+
+With Steward plugin delegation, install the permission plugin in Pi as usual
+(a settings package or the extension directory, not `-e`). Every child loads
+it, and Hearth announces each child on the parent's event bus before binding
+it, so the plugin links the child to the parent, applies the same rules and
+forwards asks to the parent's dialog. Alehouse adds no setting for this.
+
+For guarded delegation in an explicit host integration, use the
+[SDK child opener](contract-steward.md#optional-sdk-child-opener)
+(Hearth's `createPiChildOpener`, passed to `@pi-alehouse/steward/host`'s
+`openStewardSession` or to Hearth's `openHearthSession`). Install the permission plugin's Pi extension on
+each actual child via `prepare`, before `request.runGate`; `lifecycle`
+(`beforeBind`, `assertBound`, `assertReleased`) is an optional interface for
+plugins that also verify parent/child linkage. The permission plugin owns its
+rules, decision UI and ask forwarding without sending policy or decisions to
+any Alehouse package. Site-specific permission assembly lives outside this
+repository.
+
+For display coordination only, any permission or dialog integration can notify
+Lantern and Steward's UI about an active approval dialog on **the Pi
+session displaying it**, even if another session requested the action. Panels
+step aside for a dialog in the editor's place by themselves; the report also
+keeps Steward's panels and Stats from opening while the dialog is pending, even
+before it is shown, and counts toward Stats' approval wait. Emit
+immediately before showing the dialog, and close the same ID in a `finally`
+when it settles or fails:
+
+```ts
+const span = { sessionId: ctx.sessionManager.getSessionId(), requestId: crypto.randomUUID() };
+pi.events.emit("pi-alehouse:shared:approval-ui:v1", { ...span, phase: "open" });
+try {
+  return await showDialog();
+} finally {
+  pi.events.emit("pi-alehouse:shared:approval-ui:v1", { ...span, phase: "close" });
+}
+```
+
+Use an opaque, unique request ID per dialog (at most 256 UTF-16 code units). Do
+not send a path, prompt text or verdict. A missing listener changes nothing,
+and `close` does not mean approved. An SDK dialog ending cannot identify which
+request ended, so a missing `close` can keep Steward's panels and Stats from
+opening for that session; more than 128 simultaneous open
+IDs has the same effect until a fresh session. Neither condition blocks delegation or alters
+permission rules.
+
+Consult [architecture](architecture.md) for ownership boundaries and
+[development](development.md) before changing dependency pins. Neither UI
+events nor a role's name confer permission.

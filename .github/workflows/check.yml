@@ -1,7 +1,9 @@
 name: Source checks
 
 on:
+  # A pull request runs the gate for its branch; a push runs it only on main.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -9,6 +11,26 @@ permissions:
   contents: read
 
 jobs:
+  products:
+    name: Pi / prebuilt npm products
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node scripts/pack-previews.mjs "$RUNNER_TEMP/previews"
+        env:
+          PI_OFFLINE: "1"
+      - run: npm run check:products -- "$RUNNER_TEMP/previews"
+        env:
+          PI_OFFLINE: "1"
+      - run: npm run check:plugin-delegation -- "$RUNNER_TEMP/previews"
+        env:
+          PI_OFFLINE: "1"
+
   portable:
     name: Linux / Node ${{ matrix.node }} (portable source gate)
     runs-on: ubuntu-latest
@@ -22,15 +44,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - name: Install required system tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
       - run: npm ci --ignore-scripts
       - run: npm run check
         env:
           PI_OFFLINE: "1"
-          PI_TELEMETRY: "0"
-          PI_JEV_APPROVAL_MODE: shadow
 
-# Controlled host integration needs a separately reviewed fixture runner and
-# matched generated authority; do not accidentally run legacy private collectors
-# or real-model/approval lanes in public CI. No publish job or npm credentials.
+# The products job validates the packed standalone previews against a local
+# fixture host, not a deployed installation. No human validation, publish job
+# or npm credentials.

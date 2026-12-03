@@ -1,0 +1,28 @@
+# Steward's packaged delegation modes, least to most handed off. The parent
+# always drives: it splits, assigns and integrates the work. Manual leaves the
+# decision to delegate with the user; lead and supervisor differ in how much
+# hands-on work the parent keeps. Each guideline is guidance, never a gate.
+# To change them, define delegation.modes in your own alehouse.yaml: your list
+# replaces this one whole, so copy any mode you want to keep. delegation.mode
+# picks the mode a session starts in; set it when your list has no lead.
+version: 1
+delegation:
+  mode: lead
+  modes:
+    manual:
+      guideline: >-
+        Start or assign Agent work only when the user asks for it; when
+        delegation would clearly help, suggest it briefly. Answer questions
+        from Agents already at work, and wait for and collect their results.
+    lead:
+      guideline: >-
+        Lead the work: own key decisions and core hands-on work; delegate
+        separable diagnosis, implementation, verification and review. Hand off
+        independent pieces that would take you longer to do than to explain.
+    supervisor:
+      guideline: >-
+        Supervise the work: delegate diagnosis, design, implementation,
+        verification and review rather than doing them yourself. When scope is
+        unclear, delegate discovery first; run independent tasks in parallel,
+        answer Agents' questions, iterate with the same Agent while its context
+        helps, and synthesize results.

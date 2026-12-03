@@ -1,5 +1,5 @@
 /**
- * Display-only token counts, shared by the standalone footer and orchestration UI.
+ * Display-only token counts, shared by the Lantern footer and Steward's supervision UI.
  * Compact surfaces use whole k above 10k; detailed usage keeps one decimal.
  * Unit promotion is based on the rounded display, never on the raw threshold.
  * @param {number | null | undefined} value

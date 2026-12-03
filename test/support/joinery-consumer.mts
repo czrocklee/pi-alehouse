@@ -1,0 +1,443 @@
+import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { sep } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import type {
+  Component,
+  OverlayHandle,
+  OverlayOptions,
+  Terminal,
+  TUI,
+} from "@earendil-works/pi-tui";
+import type {
+  PanelHandle,
+  PanelOptions,
+  PanelRow,
+  PanelSpan,
+  PanelTheme,
+} from "@pi-alehouse/joinery";
+import type {
+  PanelAppearance,
+  CenteredPanelLayout,
+  CenteredResize,
+  FrameEdges,
+  ResizeMouse,
+  StackMember,
+} from "@pi-alehouse/joinery/controls";
+
+// Node may walk up to an enclosing checkout's node_modules if TMPDIR lives
+// there. Independently check every runtime resolution, including transitives.
+const consumer = realpathSync(process.cwd()) + sep;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context);
+    if (!result.url.startsWith("node:")) {
+      const path = realpathSync(fileURLToPath(result.url));
+      assert.ok(path.startsWith(consumer), `non-consumer runtime import: ${specifier} -> ${path}`);
+    }
+    return result;
+  },
+});
+const { stripTerminalSequences, TuiAltScreen, TuiMainScreen, visibleWidth } =
+  await import("@earendil-works/pi-tui");
+const { openCenteredPanel, openDockedPanel } = await import("@pi-alehouse/joinery");
+const controls = await import("@pi-alehouse/joinery/controls");
+const { applyPanelAppearance, panelAppearance } = controls;
+const other = await import("./other/entry.mjs");
+const deepImport: string = "@pi-alehouse/joinery/lib/internal/panel-chrome.mjs";
+await assert.rejects(import(deepImport), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
+
+const theme: PanelTheme = { fg: (_role, text) => text, bold: (text) => text };
+assert.equal(controls.shortcutHint(theme, "accept", "c"), "accept");
+assert.equal(controls.shortcutHint(theme, "close", "Esc"), "Esc close");
+for (const removed of [
+  "bindBottomFooter",
+  "layoutFooterTray",
+  "PANEL_FRAME",
+  "PANEL_CLOSE_COLUMNS",
+  "frameGlyphs",
+  "panelCloseHit",
+  "panelCloseTail",
+  "panelInlay",
+  "panelInsetLabelRows",
+  "panelTitleRow",
+  "centeredPanelTitleWidth",
+  "focusOrigin",
+  "focusRevealed",
+  "DOCK_BOTTOM_ROWS",
+  "dockRoom",
+]) {
+  assert.equal(
+    (controls as Record<string, unknown>)[removed],
+    undefined,
+    `removed low-level helper ${removed} must not leak from /controls`,
+  );
+}
+const esc = "\x1b";
+const noop = () => {};
+let input: (data: string) => void = () => assert.fail("TUI did not start");
+const terminal: Terminal = {
+  columns: 100,
+  rows: 28,
+  kittyProtocolActive: false,
+  start(onInput) {
+    input = onInput;
+  },
+  stop: noop,
+  drainInput: async () => {},
+  write: noop,
+  moveBy: noop,
+  hideCursor: noop,
+  showCursor: noop,
+  clearLine: noop,
+  clearFromCursor: noop,
+  clearScreen: noop,
+  setTitle: noop,
+  setProgress: noop,
+  setProgramStatus: noop,
+};
+
+// Use Pi's real focus handling and compositor through public TUI methods.
+// Observe real handles; neither the renderer nor its input routing is replaced.
+class FixtureTui extends TuiAltScreen {
+  lastHandle: OverlayHandle | undefined;
+  rendersRequested = 0;
+
+  override showOverlay(component: Component, options?: OverlayOptions) {
+    return (this.lastHandle = super.showOverlay(component, options));
+  }
+
+  override requestRender(force?: boolean) {
+    this.rendersRequested++;
+    super.requestRender(force);
+  }
+}
+
+assert.notEqual(openDockedPanel, other.openDockedPanel, "distinct installed instances");
+const regular: TUI = new TuiMainScreen(terminal);
+for (const open of [openCenteredPanel, openDockedPanel]) {
+  assert.throws(
+    () => open(regular, theme, { title: "Not fullscreen", renderBody: () => [] }),
+    /fullscreen/iu,
+  );
+  assert.equal(regular.hasOverlay(), false);
+}
+
+const tui = new FixtureTui(terminal, false, undefined, { copyOnSelect: false });
+const rootInput: string[] = [];
+// Stands in for Pi's editor, which has the keyboard by default.
+const root = {
+  focused: false,
+  handleInput: (data: string) => rootInput.push(data),
+  render: () => Array.from({ length: terminal.rows }, () => "Fixture transcript"),
+  invalidate: noop,
+  getText: () => "",
+  setText: noop,
+};
+tui.setLayoutRoot(root);
+tui.setFocus(root);
+const paint = () => {
+  tui.renderNow();
+  return tui.getScreenLines().map(stripTerminalSequences);
+};
+const currentHandle = () => {
+  assert.ok(tui.lastHandle);
+  return tui.lastHandle;
+};
+const bounds = (handle: OverlayHandle) => {
+  const rect = handle.getBounds();
+  assert.ok(rect, "the native overlay painted bounds");
+  return rect;
+};
+
+function checkCenteredLayouts() {
+  class ReceiverLayout implements CenteredPanelLayout {
+    readonly theme = theme;
+    readonly minWidth = 30;
+    #viewport = { columns: 80, rows: 24 };
+    #minHeight = 4;
+    #calls: string[] = [];
+
+    get minHeight() {
+      return this.#minHeight;
+    }
+
+    set minHeight(value: number) {
+      this.#minHeight = value;
+    }
+
+    get calls(): readonly string[] {
+      return this.#calls;
+    }
+
+    terminal() {
+      return this.#viewport;
+    }
+
+    changed() {
+      this.#calls.push("changed");
+    }
+
+    requestRender() {
+      this.#calls.push("render");
+    }
+  }
+
+  const calls: string[] = [];
+  const literal = {
+    theme,
+    minWidth: 30,
+    minHeight: 4,
+    terminal: () => terminal,
+    changed: () => calls.push("changed"),
+    requestRender: () => calls.push("render"),
+    calls,
+  };
+  const width = 38;
+  const side = controls.panelChrome.side(theme);
+  const lines = [
+    controls.panelChrome.rule(theme, width, "top"),
+    ...Array.from({ length: 4 }, () => side + " ".repeat(width - 2) + side),
+    controls.panelChrome.rule(theme, width, "bottom"),
+  ];
+  for (const layout of [literal, new ReceiverLayout()]) {
+    const resize = controls.createCenteredPanel(layout);
+    assert.equal(resize.height, undefined);
+    assert.match(resize.paint(lines, width)[0] ?? "", /□/u);
+    const press: ResizeMouse = {
+      type: "press",
+      button: "left",
+      x: 0,
+      y: 0,
+      screenX: 10,
+      screenY: 10,
+    };
+    const capture = resize.mouse(press);
+    assert.ok(capture?.capture, "a border press captures the pointer");
+    capture.target.component.handleMouse({ ...press, type: "release" });
+    assert.deepEqual(layout.calls, ["render", "render"], "press/release only repaint the frame");
+
+    assert.equal(resize.input("\x1b[12~"), true); // F2
+    assert.equal(resize.modal, true);
+    assert.match(resize.paint(lines, width)[0] ?? "", /\bResize\b/u);
+    assert.equal(resize.input("\x1b[B"), true); // Down
+    assert.equal(resize.input("\r"), true); // Enter
+    assert.equal(resize.modal, false);
+    assert.equal(resize.height, 8);
+    layout.minHeight = 10;
+    assert.equal(resize.height, 10, "the live minimum still applies after keyboard resize");
+    layout.minHeight = 4;
+    assert.equal(resize.height, 8, "lowering the minimum restores the requested height");
+    assert.deepEqual(layout.calls, ["render", "render", "changed", "changed", "changed"]);
+  }
+}
+
+const closed: string[] = [];
+tui.start();
+try {
+  const inlaidLabels: PanelAppearance = { borderLabels: true };
+  applyPanelAppearance(inlaidLabels);
+  assert.deepEqual(other.panelAppearance(), inlaidLabels);
+  checkCenteredLayouts();
+  const panelInput: string[] = [];
+  const errors: unknown[] = [];
+  const closeFailure = new Error("Fixture async close failed");
+  const centerOptions: PanelOptions = {
+    title: "Fixture center",
+    width: 38,
+    footer: "Fixture footer",
+    renderBody(width, maxRows) {
+      assert.ok(width > 0 && maxRows > 0);
+      const accent: PanelSpan = { text: "body", color: "accent", bold: true };
+      const rows: readonly PanelRow[] = ["Centered body", ["Styled ", accent]];
+      return rows;
+    },
+    handleInput(data) {
+      panelInput.push(data);
+    },
+    async onClose() {
+      closed.push("center");
+      await setImmediate();
+      throw closeFailure;
+    },
+    onError(error) {
+      errors.push(error);
+    },
+  };
+  const center: PanelHandle = openCenteredPanel(tui, theme, centerOptions);
+  const centerHandle = currentHandle();
+  assert.equal(centerHandle.isFocused(), true);
+  assert.equal(root.focused, false);
+  const inlaid = paint();
+  const initial = bounds(centerHandle);
+  assert.equal(initial.width, 38);
+  assert.equal(initial.col, Math.floor((terminal.columns - initial.width) / 2));
+  assert.match(inlaid[initial.row] ?? "", /Fixture center/u);
+  assert.ok(inlaid.some((row) => row.includes("Centered body")));
+  assert.ok(inlaid.some((row) => row.includes("Styled body")));
+  assert.ok(inlaid.some((row) => row.includes("Fixture footer")));
+
+  const beforeInset = tui.rendersRequested;
+  other.applyPanelAppearance({ borderLabels: false });
+  assert.equal(controls.panelChrome.layout({ framed: true }).top.placement, "inside");
+  assert.equal(panelAppearance().borderLabels, false);
+  assert.ok(tui.rendersRequested > beforeInset, "the mounted panel requested a repaint");
+  const inset = paint();
+  const insetBounds = bounds(centerHandle);
+  assert.doesNotMatch(inset[insetBounds.row] ?? "", /Fixture center/u);
+  assert.match(inset[insetBounds.row + 1] ?? "", /Fixture center/u);
+  assert.ok(insetBounds.height > initial.height);
+  assert.equal(centerHandle.isFocused(), true, "an appearance change preserves focus");
+
+  input("q");
+  assert.deepEqual(panelInput, ["q"], "focused panel receives unhandled keys");
+  input("\x1b[12~"); // F2: enter keyboard resize.
+  input("\x1b[C"); // Right: grow one column.
+  input("\r"); // Enter: commit.
+  const resized = paint();
+  const frame = bounds(centerHandle);
+  assert.ok(frame.width > initial.width, "keyboard resize changed actual bounds");
+  assert.deepEqual(panelInput, ["q"], "resize input is owned by the panel");
+
+  // Send real SGR mouse sequences to the painted inset close control. The old
+  // inlaid hit row is now bare border and must not close the panel.
+  const closeRow = frame.row + 1;
+  const closeLine = resized[closeRow] ?? "";
+  const glyph = closeLine.indexOf("✕");
+  assert.ok(glyph >= 0, "the inset close control is painted");
+  const closeX = visibleWidth(closeLine.slice(0, glyph));
+  const mouse = (y: number, release = false) =>
+    input(`\x1b[<0;${closeX + 1};${y + 1}${release ? "m" : "M"}`);
+  mouse(frame.row);
+  mouse(frame.row, true);
+  assert.equal(centerHandle.isFocused(), true, "clicking the old close row does not close");
+  assert.equal(closed.length, 0);
+  paint();
+  mouse(closeRow);
+  assert.equal(closed.length, 0, "a press alone does not close");
+  mouse(closeRow, true);
+  assert.equal(tui.hasOverlay(), false);
+  assert.equal(tui.getFocusedComponent(), root, "mouse dismissal restores Pi's previous focus");
+  center.close();
+  assert.deepEqual(closed, ["center"], "closing by handle after a mouse dismissal is inert");
+
+  controls.applyPanelAppearance({ borderLabels: true });
+  assert.equal(panelAppearance().borderLabels, true);
+  assert.equal(
+    other.panelAppearance().borderLabels,
+    true,
+    "both copies share the controls appearance",
+  );
+  const bottom = openDockedPanel(tui, theme, {
+    title: "Dock bottom",
+    width: 31,
+    renderBody: () => ["First docked body"],
+    onClose() {
+      closed.push("bottom");
+    },
+  });
+  const bottomHandle = currentHandle();
+  paint();
+  const narrow = bounds(bottomHandle);
+  assert.equal(narrow.width, 31);
+  assert.equal(bottomHandle.isFocused(), true);
+  // This consumer has only the TUI peer. Mirror Pi's stable widget reference:
+  // methods (including valueOf) receive the live renderer as their receiver.
+  const reference = new Proxy({} as TUI, {
+    get(_target, property) {
+      const value = Reflect.get(tui, property, tui);
+      return typeof value === "function" ? value.bind(tui) : value;
+    },
+  });
+  const top = other.openDockedPanel(reference, theme, {
+    title: "Dock top",
+    width: 44,
+    renderBody: () => ["Second docked body"],
+    onClose() {
+      closed.push("top");
+    },
+  });
+  const topHandle = currentHandle();
+  assert.equal(bottomHandle.isFocused(), true, "the wider column is not yet measured");
+  const stacked = paint();
+  const lower = bounds(bottomHandle);
+  const upper = bounds(topHandle);
+  assert.deepEqual(
+    [lower.width, upper.width, lower.row, upper.row],
+    [44, 44, narrow.row, narrow.row - upper.height],
+    "separate copies share the same dock through raw and stable references",
+  );
+  assert.equal(upper.col, lower.col);
+  assert.equal(lower.col + lower.width, terminal.columns, "the column is right-aligned");
+  assert.match(stacked[lower.row] ?? "", /Dock bottom/u);
+  assert.match(stacked[upper.row] ?? "", /Dock top/u);
+  assert.equal(bottomHandle.isFocused(), true, "the first paint is passive");
+  top.focus();
+  assert.equal(topHandle.isFocused(), true);
+  assert.equal(bottomHandle.isFocused(), false);
+
+  top.close();
+  top.close();
+  paint();
+  assert.equal(bottomHandle.isFocused(), true, "disposing the top restores the underlying focus");
+  assert.equal(bounds(bottomHandle).width, narrow.width, "disposing releases the preferred width");
+  input(esc);
+  bottom.close();
+  assert.equal(tui.hasOverlay(), false);
+  assert.equal(tui.getFocusedComponent(), root);
+  assert.equal(root.focused, true);
+  assert.deepEqual(closed, ["center", "top", "bottom"]);
+  input("q");
+  assert.deepEqual(rootInput, ["q"], "native input resumes after panel disposal");
+  const requests = tui.rendersRequested;
+  other.applyPanelAppearance({ borderLabels: false });
+  assert.equal(
+    tui.rendersRequested,
+    requests,
+    "disposed panels no longer observe appearance changes",
+  );
+  assert.deepEqual(errors, [], "panel teardown does not wait for the close callback");
+  await setImmediate();
+  assert.deepEqual(errors, [closeFailure], "a late close failure still reaches the plugin");
+} finally {
+  tui.stop({ preserveScreen: true });
+}
+
+// Compile-time checks only: ensure a strict consumer doesn't see an untyped
+// entry or acquire permissive signatures for these model-independent controls.
+function checkTypes(host: TUI) {
+  const layout: CenteredPanelLayout = {
+    host,
+    theme,
+    requestRender: () => host.requestRender(),
+    terminal: () => host.terminal,
+    minWidth: 30,
+    minHeight: 5,
+    changed: () => host.requestRender(),
+  };
+  const resize: CenteredResize = controls.createCenteredPanel(layout);
+  const edge: FrameEdges | undefined = resize.edges;
+  const mouse: ResizeMouse = { type: "press", button: "left", x: 0, y: 0 };
+  const frame: string = controls.panelChrome.rule(theme, 38, "top", { edges: edge });
+  resize.paint([frame], 38);
+  resize.mouse(mouse);
+  const stack: StackMember = controls.joinDock(host);
+  controls.stackedOverlayOptions(stack, { width: 38 });
+  stack.leave();
+  // @ts-expect-error custom frame layout uses a numeric minimum width
+  controls.createCenteredPanel({ ...layout, minWidth: "30" });
+  // @ts-expect-error frame rules have a fixed set of kinds
+  controls.panelChrome.rule(theme, 38, "left", { edges: edge });
+  // @ts-expect-error shortcut hints take a textual key
+  controls.shortcutHint(theme, "select", 1);
+  // @ts-expect-error border labels are a boolean, not a placement name
+  assert.throws(() => applyPanelAppearance({ borderLabels: "border" }), TypeError);
+  // @ts-expect-error body rendering must return text rows
+  openCenteredPanel(host, theme, { title: "Bad body", renderBody: () => [123] });
+  // @ts-expect-error body rendering is synchronous even though close may be async
+  openCenteredPanel(host, theme, { title: "Async body", renderBody: async () => ["body"] });
+  // @ts-expect-error a width is a number of terminal cells
+  openDockedPanel(host, theme, { title: "Bad width", width: "30", renderBody: () => [] });
+}

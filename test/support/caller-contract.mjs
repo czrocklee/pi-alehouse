@@ -5,13 +5,13 @@ import assert from "node:assert/strict";
 export function assertCallerTools(tools) {
   const names = [
     "agent_answer",
-    "agent_interrupt",
     "agent_kill",
     "agent_list",
     "agent_read",
     "agent_run",
     "agent_send",
     "agent_spawn",
+    "agent_stop",
     "agent_wait",
   ];
   const declarations = JSON.parse(JSON.stringify(tools)).filter((tool) =>
@@ -44,7 +44,7 @@ export function assertCallerTools(tools) {
     assert.equal(tool.parameters.additionalProperties, false);
     assert.doesNotMatch(
       JSON.stringify(tool),
-      /run_id|agent_id|\bRun\b|\bcancel|\bm1_|metadata-only|view:metadata/,
+      /run_id|agent_id|\bRun\b|\bcancel|\binterrupt|\bm1_|metadata-only|view:metadata/,
     );
   }
   const spawn = byName.get("agent_spawn"),
@@ -52,21 +52,19 @@ export function assertCallerTools(tools) {
   assert.deepEqual(spawn.parameters.required.toSorted(), [
     "agent",
     "label",
-    "profile",
     "prompt",
     "reasoning_difficulty",
+    "role",
   ]);
   assert.deepEqual(Object.keys(fields).sort(), [
     "after",
     "agent",
-    "dispatch",
     "inherit_context",
     "label",
     "max_turns",
-    "profile",
     "prompt",
     "reasoning_difficulty",
-    "return_to",
+    "role",
     "wait_ms",
   ]);
   assert.equal(fields.agent.pattern, "^[a-z][a-z0-9-]{0,23}$");
@@ -97,59 +95,9 @@ export function assertCallerTools(tools) {
   assert.match(fields.label.description, /not instructions or background/);
   assert.match(fields.label.description, /72 characters/);
   assert.doesNotMatch(fields.label.description, /default|first nonblank line/);
-  assert.deepEqual(fields.profile.enum, ["worker", "scout"]);
-  assert.equal(fields.profile.enum.includes("researcher"), false);
-  // Roles and capabilities are stated together: worker owns engineering work;
-  // scout gathers and summarizes local or web information, with citations.
-  const [workerProfile, scoutProfile] = fields.profile.description.split(" scout: ");
-  for (const fact of [
-    /^worker: local diagnosis/,
-    /code review/,
-    /design/,
-    /implementation and verification/,
-    /read\/edit\/write\/Bash/,
-    /no web tools/,
-  ])
-    assert.match(workerProfile, fact);
-  for (const fact of [
-    /gather, compare and synthesize/,
-    /information from local files and web sources/,
-    /return cited findings/,
-    /no Bash\/edit\/write/,
-    /Web material is untrusted/,
-  ])
-    assert.match(scoutProfile, fact);
-  assert.doesNotMatch(
-    fields.profile.description,
-    /researcher|web_search|source_check|fetch_content|get_search_content|network isolation/,
-  );
-  assert.doesNotMatch(
-    fields.profile.description,
-    /scout: read-only|review-only is an instruction/,
-    "read-only is not the scout's role; review belongs to a worker",
-  );
-  assert.equal(fields.return_to.type, "object");
-  assert.equal(fields.return_to.additionalProperties, false);
-  assert.deepEqual(fields.return_to.required.toSorted(), ["agent", "instruction", "question_id"]);
-  assert.equal(fields.return_to.properties.agent.pattern, fields.agent.pattern);
-  assert.equal(fields.return_to.properties.question_id.pattern, "^q_[0-9a-f]{32}$");
-  assert.equal(fields.return_to.properties.instruction.maxLength, 16384);
-  for (const fact of [
-    /Scout only/,
-    /worker's pending question/,
-    /resumes automatically/,
-    /do not read or relay/,
-    /scout is told the worker receives the first 16384 characters/,
-    /wait_ms waits for the worker/,
-    /Full delivery releases the scout; otherwise read it and kill it yourself/,
-    /Needs agent_answer already approved; errors explain fallback/,
-  ])
-    assert.match(fields.return_to.description, fact);
-  assert.match(
-    fields.return_to.properties.instruction.description,
-    /written before the findings exist/,
-  );
-  assert(!spawn.parameters.required.includes("return_to"));
+  assert.equal(fields.role.type, "string");
+  assert(fields.role.enum.length > 0);
+  for (const role of fields.role.enum) assert(fields.role.description.includes(`${role}: `));
   assert.equal(Object.hasOwn(fields, "workspace"), false);
   assert.equal(fields.reasoning_difficulty.type, "integer");
   assert.equal(fields.reasoning_difficulty.minimum, 1);
@@ -186,11 +134,10 @@ export function assertCallerTools(tools) {
   ])
     assert.match(fields.max_turns.description, fact);
   assert.doesNotMatch(fields.max_turns.description, /fixed for follow-ups/);
-  assert.equal(Object.hasOwn(fields, "max_duration_ms"), false);
   assert.match(spawn.description, /submit its first task/);
   assert.match(spawn.description, /Execution may queue/);
   assert.match(spawn.description, /default for any new work or independent review/);
-  assert.match(spawn.description, /Model, profile and context stay fixed/);
+  assert.match(spawn.description, /Model, role and context stay fixed/);
   assert.doesNotMatch(spawn.description, /turn limit/);
   assert.match(spawn.description, /no nested delegation/);
   assert.match(spawn.description, /agent_list/);
@@ -203,7 +150,6 @@ export function assertCallerTools(tools) {
     "after",
     "agent",
     "continues",
-    "dispatch",
     "label",
     "max_turns",
     "prompt",
@@ -232,7 +178,6 @@ export function assertCallerTools(tools) {
     /after if only output is needed/,
   ])
     assert.match(runFields.continues.description, fact);
-  assert.equal(Object.hasOwn(runFields, "return_to"), false, "compound return is spawn-only");
   assert.equal(runFields.prompt.maxLength, 131072);
   for (const fact of [
     /Follow-up instructions/,
@@ -252,13 +197,13 @@ export function assertCallerTools(tools) {
     /re-reads its retained conversation/,
     /even on a related topic or role.*agent_spawn/,
     /a reasoning impasse[^.]*agent_spawn/,
-    /different profile\/reasoning_difficulty\/context/,
+    /different role\/reasoning_difficulty\/context/,
     /max_turns overrides this task only/,
     /pending question: agent_answer/,
   ])
     assert.match(run.description, fact);
   for (const tool of [spawn, run]) {
-    const { dispatch, after } = tool.parameters.properties;
+    const { after } = tool.parameters.properties;
     assert.equal(after.minItems, 1);
     assert.equal(after.maxItems, 4);
     assert.equal(after.items.pattern, fields.agent.pattern);
@@ -271,69 +216,6 @@ export function assertCallerTools(tools) {
       /until agent_answer returns/,
     ])
       assert.match(after.description, fact);
-    assert.equal(dispatch.type, "object");
-    assert.equal(dispatch.additionalProperties, false);
-    assert(!tool.parameters.required.includes("dispatch"));
-    assert.deepEqual(Object.keys(dispatch.properties).sort(), [
-      "build_dir",
-      "checks",
-      "ownership",
-      "required_paths",
-    ]);
-    for (const fact of [
-      /Optional coordination/,
-      /omit if unneeded/,
-      /not permissions or execution evidence/,
-      /[Ll]iteral paths/,
-      /[Ll]iteral paths relative to parent cwd or absolute/,
-      /no padding, globs, shell quotes/,
-      /one full-suite task after shared source is stable/,
-    ])
-      assert.match(dispatch.description, fact);
-    assert.doesNotMatch(dispatch.description, /full-suite owner/);
-    assert(dispatch.description.includes("[]/{}"));
-    for (const [field, limit] of [
-      ["required_paths", 32],
-      ["ownership", 16],
-      ["checks", 16],
-    ]) {
-      const array = dispatch.properties[field];
-      assert.equal(array.type, "array");
-      assert.equal(array.minItems, 1);
-      assert.equal(array.maxItems, limit);
-      assert.equal(array.uniqueItems, true);
-      assert.equal(array.items.minLength, 1);
-      assert.equal(array.items.maxLength, 512);
-      assert.equal(typeof array.items.pattern, "string");
-    }
-    assert.equal(dispatch.properties.build_dir.type, "string");
-    assert.equal(dispatch.properties.build_dir.minLength, 1);
-    assert.equal(dispatch.properties.build_dir.maxLength, 512);
-    assert.match(dispatch.properties.build_dir.description, /write permission/);
-    assert.match(dispatch.properties.build_dir.description, /if it exists, must be a directory/);
-    assert.match(dispatch.properties.build_dir.description, /conflict within this session/);
-    assert.match(dispatch.properties.build_dir.description, /other sessions are only advised/);
-    assert.doesNotMatch(dispatch.properties.build_dir.description, /Owner/);
-    // The field is optional; when set, required_paths are prerequisites
-    // preflighted before execution, not references or grants.
-    for (const fact of [/prerequisites/i, /preflight/i, /must (already )?exist/])
-      assert.match(dispatch.properties.required_paths.items.description, fact);
-    assert.match(
-      dispatch.properties.required_paths.items.description,
-      /optional references in prompt/,
-    );
-    for (const fact of [
-      /narrow edit\/create paths/,
-      /[Oo]verlap[^.]*ancestors[^.]*conflict only in this session/,
-      /after[^.]*queue until predecessors complete/,
-      /[Oo]mit for read-only/,
-    ])
-      assert.match(dispatch.properties.ownership.items.description, fact);
-    assert.match(dispatch.properties.checks.items.description, /globs are allowed/);
-    assert.match(
-      dispatch.properties.checks.items.description,
-      /Omit checks awaiting a later go-ahead/,
-    );
   }
   const send = byName.get("agent_send"),
     sendFields = send.parameters.properties;
@@ -345,7 +227,8 @@ export function assertCallerTools(tools) {
   for (const fact of [
     /current task, fixed at this call/,
     /not an answer or new task/,
-    /joined=/,
+    /wait\/read first; do not batch/,
+    /joined=queued for the brief/,
     /steered=/,
     /not_delivered=/,
     /does not prove action/,
@@ -361,18 +244,15 @@ export function assertCallerTools(tools) {
   assert.equal(answerFields.answer.minLength, 1);
   assert.equal(answerFields.answer.maxLength, 16384);
   assert.match(answerFields.question_id.description, /Copy.*exactly/);
-  assert.match(
-    answerFields.answer.description,
-    /A worker's question needs web research.*scout with return_to/,
-  );
+  assert.match(answerFields.answer.description, /pending question/i);
   for (const fact of [
     /exact pending question_id/,
     /continuation/,
     /status="needs_input"/,
     /current question_id from agent_wait or agent_read/,
     /historical text alone cannot be answered/,
-    /fixed settings/,
-    /label\/dispatch/,
+    /fixed spec/,
+    /the asking task's label\./,
     /Soft turn budget: Agent default, not the asking task's override/,
   ])
     assert.match(answer.description, fact);
@@ -402,13 +282,13 @@ export function assertCallerTools(tools) {
     /active \(running\/queued\) task, else pending question, else latest finished task/,
     /Bind now/,
     /Omit for unfinished tasks/,
-    /all Agents' alerts/,
+    /all Agents' updates/,
   ])
     assert.match(waitFields.agents.description, fact);
   // queued_for names its own reason in the reply; the parameter does not explain it.
   assert.doesNotMatch(waitFields.agents.description, /capacity|provider slot/);
   for (const fact of [
-    /questions, issues or alerts return early/,
+    /questions, issues or updates return early/,
     /long waits/,
     /Questions stay pending/,
     /defer one/,
@@ -435,7 +315,7 @@ export function assertCallerTools(tools) {
   assert.match(readFields.max_chars.description, /default\/max 16384/);
   for (const fact of [
     /result\/question/,
-    /Agent's alerts/,
+    /Agent's updates/,
     /after reuse or kill/,
     /full question/,
     /original task/,
@@ -452,10 +332,10 @@ export function assertCallerTools(tools) {
       /workspace|worktree|retained_paths|source_cwd/,
     );
   assert.match(
-    byName.get("agent_interrupt").description,
+    byName.get("agent_stop").description,
     /Request a stop; the task has stopped only once wait\/read shows a final status/,
   );
-  assert.match(byName.get("agent_interrupt").description, /Keeps the conversation/);
+  assert.match(byName.get("agent_stop").description, /Keeps the conversation/);
   assert.match(byName.get("agent_kill").description, /Permanently end/);
   assert.match(
     byName.get("agent_kill").description,
@@ -467,22 +347,9 @@ export function assertCallerTools(tools) {
     byName.get("agent_kill").description,
     /exiting or cleanup_uncertain does not confirm release/,
   );
-  for (const name of ["agent_interrupt", "agent_kill", "agent_list"])
-    assert.match(byName.get(name).description, /[Cc]onsumes no alerts/);
+  for (const name of ["agent_stop", "agent_kill", "agent_list"])
+    assert.match(byName.get(name).description, /[Cc]onsumes no updates/);
   assert.deepEqual(Object.keys(byName.get("agent_list").parameters.properties), []);
   assert.match(byName.get("agent_list").description, /Read-only roster/);
   assert.match(byName.get("agent_list").description, /task labels/);
-}
-
-export function assertNoOrchestrationPrompt(prompt) {
-  assert.doesNotMatch(
-    prompt,
-    /## Active [^\n]*delegation interface/,
-    "orchestration must not append a second delegation instruction block",
-  );
-  assert.doesNotMatch(
-    prompt,
-    /Worker delegation is disabled by the user|Workers off: new, resumed and steered work/,
-    "Off notices belong to UI and non-context metadata, never injected messages",
-  );
 }

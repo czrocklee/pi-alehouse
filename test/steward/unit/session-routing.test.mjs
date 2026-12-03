@@ -1,0 +1,706 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createJiti } from "jiti";
+import { resolveDelegationSettings } from "../../../packages/steward/settings/delegation.ts";
+import { packagedModes } from "../../../packages/steward/runtime/packaged-modes.ts";
+import { parseSettingsLayers } from "../../../src/settings/layers.ts";
+
+const load = createJiti(import.meta.url, { fsCache: false }).import;
+const { SessionRouting } = await load("../../../packages/steward/runtime/session-routing.ts");
+const { createStewardRouter } = await load("../../../packages/steward/router.ts");
+const { DelegationPanel } = await load("../../../packages/steward/ui/delegation-panel.ts");
+
+const slots = (provider, effort) =>
+  [1, 2, 3, 4, 5]
+    .map(
+      (n) => `          d${n}: { model: ${provider}/d${n}${effort ? `, effort: ${effort}` : ""} }`,
+    )
+    .join("\n");
+const settings = (extra = "") =>
+  resolveDelegationSettings(
+    parseSettingsLayers({
+      user: `version: 1
+delegation:
+  enabled: true
+  mode: lead
+  models:
+    defaultPreset: team
+    presets:
+      team:
+        version: "1"
+        slots:
+${slots("local", "high").replace("local/d1, effort: high", "local/d1, effort: low")}
+      wide:
+        version: "1"
+        slots:
+${slots("cloud")}
+${extra}`,
+      workspace: undefined,
+    }),
+    packagedModes(),
+  );
+
+const fresh = (extra, roles = ["worker"]) => new SessionRouting(settings(extra), roles);
+
+const models = [
+  { ref: "local/d1", levels: ["off", "low", "high"] },
+  { ref: "local/d5", levels: ["off", "low", "high"] },
+  { ref: "cloud/d5", levels: ["off", "minimal", "max"] },
+];
+const panelFor = (routing, unfinished = 0) =>
+  new DelegationPanel({ routing, models: () => models, unfinished: () => unfinished });
+/** A row's text; a divider reads as a rule. */
+const flat = (row) =>
+  typeof row === "string"
+    ? row
+    : Array.isArray(row)
+      ? row.map((span) => (typeof span === "string" ? span : span.text)).join("")
+      : "─".repeat(8);
+const text = (panel) => panel.render(80, 40).map(flat).join("\n");
+/** The color of the first span on a row that contains `needle`. */
+const colorOf = (panel, needle) => {
+  for (const row of panel.render(80, 40)) {
+    if (!Array.isArray(row)) continue;
+    const span = row.find((part) => typeof part !== "string" && part.text.includes(needle));
+    if (span) return span.color;
+  }
+  return undefined;
+};
+
+test("a session starts from its settings snapshot and saves nothing back", () => {
+  const saved = settings();
+  const before = structuredClone(saved);
+  const routing = new SessionRouting(saved, ["worker"]);
+  assert.equal(routing.mode, "lead");
+  assert.equal(routing.preset, "team");
+  assert.equal(routing.enabled, true);
+  assert.deepEqual(routing.presets, ["team", "wide"]);
+  assert.equal(routing.status(), "lead/team");
+  assert.deepEqual(routing.slot("team", "d1"), {
+    model: "local/d1",
+    effort: "low",
+    changed: { model: false, effort: false },
+  });
+  routing.usePreset("wide");
+  routing.setModel("team", "d2", "cloud/other");
+  routing.setEffort("team", "d3", "max");
+  routing.setMode("supervisor");
+  assert.deepEqual(saved, before, "the snapshot is never changed");
+});
+
+test("slot changes route new work and keep only what differs from the settings", () => {
+  const routing = fresh();
+  routing.setModel("team", "d2", "cloud/other");
+  routing.setEffort("team", "d3", "max");
+  assert.equal(routing.status(), "lead/team*");
+  assert.equal(routing.edited("team"), true);
+  assert.equal(routing.edited("wide"), false);
+  const models = routing.models();
+  assert.equal(models.presets.team.slots.d2.model, "cloud/other");
+  assert.equal(models.presets.team.slots.d3.effort, "max");
+  assert.equal(models.presets.team.slots.d1.effort, "low", "unchanged slots stay");
+  assert.deepEqual(routing.slot("team", "d2").changed, { model: true, effort: false });
+
+  // Choosing the settings' value again is no change.
+  routing.setModel("team", "d2", "local/d2");
+  routing.setEffort("team", "d3", "high");
+  assert.equal(routing.edited("team"), false);
+  assert.equal(routing.status(), "lead/team");
+
+  routing.setEffort("team", "d4", "minimal");
+  routing.resetSlot("team", "d4");
+  assert.equal(routing.edited("team"), false);
+  assert.throws(() => routing.setModel("nope", "d1", "a/b"), /Unknown preset/);
+  assert.throws(() => routing.setModel("team", "d1", "no-provider"), /provider\/model/);
+  assert.throws(() => routing.usePreset("nope"), /Unknown preset/);
+});
+
+test("Off withdraws admission with a new revision; only On restores it", () => {
+  const routing = fresh();
+  const seen = [];
+  routing.subscribe(() => seen.push(routing.status()));
+  routing.subscribe(() => {
+    throw new Error("a failing listener cannot undo the choice");
+  });
+  assert.deepEqual(routing.admission(), { enabled: true, revision: 0 });
+  routing.setEnabled(false);
+  assert.deepEqual(routing.admission(), { enabled: false, revision: 1 });
+  assert.equal(routing.status(), "off");
+  routing.setEnabled(false);
+  assert.equal(routing.admission().revision, 1, "repeating Off is no change");
+  routing.usePreset("wide");
+  assert.deepEqual(routing.admission(), { enabled: false, revision: 1 }, "a preset is not On");
+  routing.setEnabled(true);
+  assert.deepEqual(routing.admission(), { enabled: true, revision: 2 });
+  routing.setMode("lead");
+  assert.equal(routing.admission().revision, 2, "only Off and On change admission");
+  assert.deepEqual(seen, ["off", "off", "lead/wide"]);
+});
+
+test("a session starts Off when its settings do", () => {
+  const routing = new SessionRouting({ ...settings(), enabled: false }, ["worker"]);
+  assert.equal(routing.enabled, false);
+  assert.deepEqual(routing.admission(), { enabled: false, revision: 0 });
+  assert.equal(routing.status(), "off");
+  const panel = text(panelFor(routing));
+  assert.match(
+    panel,
+    /^Mode {4}● Off ╌+ ○ Manual ─+ ○ Lead ─+ ○ Supervisor\n {8}The parent model gets no agent_\* tools/,
+  );
+  assert.match(panel, /E slots {3}O on$/);
+  routing.setEnabled(true);
+  assert.deepEqual(routing.admission(), { enabled: true, revision: 1 });
+  assert.equal(routing.status(), "lead/team");
+});
+
+test("the guideline and status follow the mode", () => {
+  const routing = fresh();
+  const lead = routing.guideline();
+  routing.setMode("manual");
+  assert.equal(routing.status(), "manual/team");
+  assert.notEqual(routing.guideline(), lead);
+  routing.setMode("supervisor");
+  assert.equal(routing.status(), "supervisor/team");
+  assert.match(routing.guideline(), /^Supervise the work/);
+});
+
+test("the session and its panel use the settings' own modes, in settings order", () => {
+  const routing = fresh(`  modes:
+    solo: { guideline: Work alone. }
+    lead: { guideline: Lead and delegate. }
+    pair-review: { guideline: Pair with Agents and review their work. }`);
+  assert.deepEqual(routing.modes, ["solo", "lead", "pair-review"]);
+  assert.equal(routing.guideline(), "Lead and delegate.");
+  const panel = panelFor(routing);
+  assert.equal(colorOf(panel, "Lead"), "accent");
+  panel.handleInput("\x1b[C"); // right
+  assert.equal(routing.mode, "pair-review");
+  assert.match(
+    text(panel),
+    /^Mode {4}○ Off ╌+ ○ Solo ─+ ○ Lead ─+ ● Pair-review\n {8}Pair with Agents and review their work\.\n/,
+  );
+  assert.equal(routing.status(), "pair-review/team");
+  assert.equal(routing.guideline(), "Pair with Agents and review their work.");
+  panel.handleInput("\x1b[C"); // right stays on the last mode: Off is never a wrap away
+  assert.equal(routing.mode, "pair-review");
+  panel.handleInput("\x1b[D"); // left
+  assert.equal(routing.mode, "lead");
+  // Packaged modes are gone once the settings define their own.
+  assert.throws(() => routing.setMode("supervisor"), /Unknown mode: supervisor/);
+  assert.throws(() => routing.setMode("toString"), /Unknown mode: toString/);
+  assert.equal(routing.mode, "lead");
+});
+
+test("a session whose every role has a role preset shows only the mode", () => {
+  const routing = fresh("    rolePresets: { worker: wide }", ["worker"]);
+  assert.equal(routing.followsDefault, false);
+  assert.equal(routing.status(), "lead");
+  const panel = panelFor(routing);
+  assert.match(text(panel), /Each role uses its own role preset/);
+  panel.handleInput("\r");
+  assert.match(text(panel), /the default changes no route/);
+  assert.equal(routing.preset, "team");
+  // `*` marks a change only in a preset new Agents use.
+  routing.setModel("team", "d1", "cloud/d1");
+  assert.equal(routing.status(), "lead");
+  routing.setModel("wide", "d1", "local/d1");
+  assert.equal(routing.status(), "lead*");
+  routing.offer(["worker", "helper"]);
+  assert.equal(routing.followsDefault, true);
+  assert.equal(routing.status(), "lead/team*", "the role preset's change still shows");
+  routing.resetSlot("wide", "d1");
+  assert.equal(routing.status(), "lead/team*", "and so does the default's");
+});
+
+test("choosing a preset reports what changed and never turns delegation on", () => {
+  const own = fresh("    rolePresets: { worker: wide }", ["worker"]);
+  assert.equal(own.usePreset("wide"), "unchanged");
+  assert.equal(own.preset, "team", "an unchanged choice keeps the default");
+  own.setEnabled(false);
+  assert.equal(own.usePreset("wide"), "unchanged");
+  assert.equal(own.enabled, false);
+
+  const follows = fresh();
+  assert.equal(follows.usePreset("wide"), "routed");
+  follows.setEnabled(false);
+  assert.equal(follows.usePreset("team"), "routed");
+  assert.deepEqual([follows.enabled, follows.preset], [false, "team"]);
+  const panel = panelFor(follows);
+  panel.handleInput("\x1b[B");
+  panel.handleInput("\r");
+  assert.match(
+    text(panel),
+    /New Agents in roles without a role preset use wide once delegation is on\./,
+  );
+  assert.deepEqual([follows.enabled, follows.preset], [false, "wide"]);
+});
+
+test("the live router routes each spawn through the session's current choice", () => {
+  const saved = settings();
+  const routing = new SessionRouting(saved, ["worker"]);
+  const router = createStewardRouter(saved, routing);
+  const catalogue = ["local", "cloud"].flatMap((provider) =>
+    [1, 2, 3, 4, 5].map((n) => ({ provider, id: `d${n}`, reasoning: true })),
+  );
+  const route = (difficulty) =>
+    router.route({
+      role: "worker",
+      fields: { reasoning_difficulty: difficulty },
+      parentThinking: "medium",
+      parentModel: undefined,
+      models: catalogue,
+    });
+  assert.deepEqual([route(3).provider, route(3).model, route(3).thinking], ["local", "d3", "high"]);
+  routing.usePreset("wide");
+  assert.deepEqual([route(3).provider, route(3).thinking], ["cloud", "medium"], "wide inherits");
+  routing.setModel("wide", "d3", "local/d5");
+  routing.setEffort("wide", "d3", "minimal");
+  assert.deepEqual(
+    [route(3).provider, route(3).model, route(3).thinking],
+    ["local", "d5", "minimal"],
+  );
+  // Off is Hearth's admission, checked before it asks for a route.
+  routing.setEnabled(false);
+  assert.equal(route(3).model, "d5");
+});
+
+/** The body cell where `needle` starts in a paint of `width` columns. */
+const cell = (panel, needle, width = 80) => {
+  const rows = panel.render(width, 40).map(flat);
+  const row = rows.findIndex((each) => each.includes(needle));
+  assert(row >= 0, `${needle} is painted`);
+  return { row, column: rows[row].indexOf(needle) };
+};
+const pointer = (panel, type, at) =>
+  panel.handlePointer({ type, button: "left", shift: false, alt: false, ctrl: false, ...at });
+const click = (panel, at) => {
+  assert.equal(pointer(panel, "press", at), true, "the press is claimed");
+  pointer(panel, "release", at);
+  pointer(panel, "click", at);
+};
+const DIVIDER = "─".repeat(8);
+/** The guideline rows under the mode row, without padding. */
+const guidelineRows = (rows) => {
+  const at = rows.findIndex((row) => row.startsWith("Mode "));
+  return rows.slice(at + 1, rows.indexOf(DIVIDER, at)).filter(Boolean);
+};
+
+test("the panel shows sections for mode, presets and slots and changes them with keys", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const rows = panel.render(80, 40);
+  const screen = rows.map(flat).join("\n");
+  assert.match(screen, /^Mode {4}○ Off ╌+ ○ Manual ─+ ● Lead ─+ ○ Supervisor\n {8}Lead the work: /);
+  assert.match(screen, /\nPreset {2}› ● team +settings default\n {10}○ wide\n/);
+  assert.match(
+    screen,
+    /\nSlots {3}team\n {8}d5 {2}local\/d5 +high {3}\n {8}d4 {2}local\/d4 {2}unavailable +high {3}\n/,
+  );
+  assert.match(screen, /\n←→ mode {3}↑↓ preset {3}Enter use {3}E slots {3}O off$/);
+  assert.deepEqual(
+    rows.filter((row) => !Array.isArray(row) && typeof row === "object").length,
+    3,
+    "dividers between the mode, preset, slot and hint sections",
+  );
+  assert.equal(colorOf(panel, "unavailable"), "warning");
+  assert.equal(colorOf(panel, "team"), "accent", "the current preset");
+  assert.equal(colorOf(panel, "settings default"), "muted");
+  assert.equal(colorOf(panel, "● Lead"), "accent");
+  assert.equal(colorOf(panel, "Lead the work"), "muted");
+  assert.equal(colorOf(panel, "←→"), "accent");
+
+  panel.handleInput("\x1b[B"); // down
+  panel.handleInput("\r"); // enter
+  assert.equal(routing.preset, "wide");
+  assert.match(text(panel), /New Agents in roles without a role preset use wide/);
+  assert.equal(colorOf(panel, "New Agents in roles without a role preset use wide"), "success");
+  panel.handleInput("\x1b[C"); // right
+  assert.equal(routing.mode, "supervisor");
+  panel.handleInput("\x1b[D"); // left
+  assert.equal(routing.mode, "lead");
+});
+
+test("the mode row is a slider over the shown mode's guideline, which keeps its height", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const rows = () => panel.render(80, 40).map(flat);
+  const height = rows().length;
+  assert.equal(guidelineRows(rows()).join(" ").replace(/\s+/g, " ").trim(), routing.guideline());
+  for (const row of guidelineRows(rows()))
+    assert(row.length <= 80 && row.startsWith(" ".repeat(8)));
+  panel.handleInput("\x1b[C"); // right
+  assert.match(rows().join("\n"), /○ Lead ─+ ● Supervisor\n {8}Supervise the work: /);
+  assert.equal(guidelineRows(rows()).join(" ").replace(/\s+/g, " ").trim(), routing.guideline());
+  assert.equal(rows().length, height, "every mode's guideline gets the same rows");
+
+  // Too narrow for the track: the mode steps in place.
+  assert.equal(
+    panel
+      .render(30, 40)
+      .map(flat)
+      .find((row) => row.startsWith("Mode")),
+    "Mode ‹ Supervisor ›",
+  );
+  // Short: the guideline keeps its beginning and ends in an ellipsis.
+  const short = panel.render(80, 5).map(flat);
+  assert.equal(short.length, 5);
+  assert.match(short[1], /^ {8}Supervise the work: /);
+  assert.match(short[2], /^ {8}\S.* …$/);
+  assert(short[2].length <= 80);
+
+  // Off fills its own stop, and what it does takes the guideline's rows.
+  routing.setEnabled(false);
+  assert.equal(colorOf(panel, "● Off"), "accent");
+  assert.equal(colorOf(panel, "○ Supervisor"), "muted");
+  assert.match(
+    guidelineRows(rows()).join(" "),
+    /^ +The parent model gets no agent_\* tools and no new work is admitted\./,
+  );
+  assert.equal(rows().length, height, "and keeps the height");
+});
+
+test("a guideline word wider than the panel wraps across rows", () => {
+  const word = "x".repeat(48);
+  const routing = fresh(`  modes:
+    lead: { guideline: Read ${word} first. }`);
+  const screen = new DelegationPanel({ routing, models: () => models, unfinished: () => 0 })
+    .render(30, 40)
+    .map(flat);
+  const at = screen.indexOf("Mode ‹ Lead ›");
+  assert.deepEqual(screen.slice(at + 1, at + 4), [
+    "  Read",
+    `  ${"x".repeat(28)}`,
+    `  ${"x".repeat(20)} first.`,
+  ]);
+});
+
+test("a press on the slider drags a preview of the nearest stop and its release chooses it", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const supervisor = cell(panel, "○ Supervisor");
+  assert.equal(pointer(panel, "press", supervisor), true);
+  assert.equal(routing.mode, "lead", "a press only previews");
+  assert.match(text(panel), /◉ Supervisor\n {8}Supervise the work: /);
+  // The drag follows the pointer anywhere, choosing the nearest stop.
+  pointer(panel, "drag", { row: supervisor.row + 6, column: 2 });
+  assert.match(text(panel), /◉ Off ╌+ ○ Manual/);
+  assert.match(
+    guidelineRows(text(panel).split("\n"))[0],
+    /The parent model gets no agent_\* tools/,
+  );
+  const below = { row: supervisor.row + 6, column: cell(panel, "○ Manual").column };
+  pointer(panel, "drag", below);
+  assert.match(text(panel), /◉ Manual ─+ ● Lead/);
+  assert.match(guidelineRows(text(panel).split("\n"))[0], /Start or assign Agent work/);
+  pointer(panel, "release", below);
+  pointer(panel, "click", below);
+  assert.equal(routing.mode, "manual");
+  assert.match(text(panel), /● Manual/);
+
+  // A cancelled drag, or a key during one, chooses nothing.
+  pointer(panel, "press", cell(panel, "○ Lead"));
+  panel.handlePointer({ type: "cancel" });
+  pointer(panel, "release", cell(panel, "○ Lead"));
+  pointer(panel, "press", cell(panel, "○ Supervisor"));
+  panel.handleInput("x");
+  pointer(panel, "release", cell(panel, "○ Supervisor"));
+  assert.equal(routing.mode, "manual");
+  assert.doesNotMatch(text(panel), /◉/);
+
+  // The narrow stepper's arrows step along the same stops, Off first.
+  click(panel, cell(panel, "›", 30));
+  assert.equal(routing.mode, "lead");
+  click(panel, cell(panel, "‹", 30));
+  click(panel, cell(panel, "‹", 30));
+  assert.deepEqual([routing.enabled, routing.mode], [false, "manual"]);
+  assert(panel.render(30, 40).map(flat).includes("Mode ‹ Off ›"));
+  click(panel, cell(panel, "‹", 30));
+  assert.equal(routing.enabled, false, "held at Off");
+  click(panel, cell(panel, "›", 30));
+  assert.deepEqual([routing.enabled, routing.mode], [true, "manual"]);
+});
+
+test("clicks toggle delegation, use a preset, edit slots and pick a model", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  click(panel, cell(panel, "○ Off"));
+  assert.equal(routing.enabled, false);
+  click(panel, cell(panel, "O on"));
+  assert.deepEqual([routing.enabled, routing.mode], [true, "lead"], "on again in its mode");
+
+  click(panel, cell(panel, "○ wide"));
+  assert.equal(routing.preset, "wide");
+  assert.match(text(panel), /New Agents in roles without a role preset use wide\./);
+
+  // A slot row enters the slots; its arrows step the effort.
+  click(panel, cell(panel, "d3  cloud/d3"));
+  assert.match(text(panel), /› d3 {2}cloud\/d3 {2}unavailable +‹ inherit ›/);
+  const d3 = cell(panel, "d3  cloud/d3");
+  const arrow = panel.render(80, 40).map(flat)[d3.row].indexOf("‹ inherit ›") + "‹ inherit ".length;
+  click(panel, { row: d3.row, column: arrow });
+  assert.equal(routing.slot("wide", "d3").effort, "off");
+  // The model opens the chooser for its slot; a model row uses it.
+  click(panel, cell(panel, "cloud/d1"));
+  assert.match(text(panel), /Model {3}wide d1 {3}filter: ▏/);
+  click(panel, cell(panel, "local/d5"));
+  assert.equal(routing.slot("wide", "d1").model, "local/d5");
+  // A hint acts as its key.
+  click(panel, cell(panel, "Tab presets"));
+  assert.match(text(panel), /\n {8}› ● wide +changed\n/);
+
+  // Blank rows, guideline rows and dividers are not claimed: they select text.
+  const rows = panel.render(80, 40).map(flat);
+  for (const row of [rows.indexOf(DIVIDER), rows.findIndex((each) => /^ {8}Lead/.test(each))])
+    assert.equal(pointer(panel, "press", { row, column: 10 }), false);
+});
+
+test("the wheel moves the list under the pointer", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const wheel = (at, wheelDelta) =>
+    panel.handlePointer({
+      type: "wheel",
+      button: "none",
+      shift: false,
+      alt: false,
+      ctrl: false,
+      wheelDelta,
+      ...at,
+    });
+  assert.equal(wheel(cell(panel, "● team"), 1), true);
+  assert.match(text(panel), /Slots {3}wide/, "the highlight moved without choosing");
+  assert.equal(routing.preset, "team");
+  assert.equal(wheel(cell(panel, "d5  cloud/d5"), 1), true);
+  assert.match(text(panel), /› d4 {2}cloud\/d4/);
+  assert.equal(wheel(cell(panel, "Mode "), 1), false, "nothing to scroll");
+});
+
+test("the panel edits a slot's effort within its model and picks a scoped model", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  assert.match(text(panel), /› d5 {2}local\/d5 +‹ high ›/);
+  panel.handleInput("\x1b[C"); // right: after high comes inherit, the first option
+  assert.equal(routing.slot("team", "d5").effort, "inherit");
+  panel.handleInput("\x1b[C");
+  assert.equal(routing.slot("team", "d5").effort, "off", "only levels local/d5 accepts");
+
+  panel.handleInput("1");
+  panel.handleInput("m");
+  for (const key of "cloud") panel.handleInput(key);
+  assert.match(text(panel), /Model {3}team d1 {3}filter: cloud/);
+  panel.handleInput("\r");
+  assert.equal(routing.slot("team", "d1").model, "cloud/d5");
+  assert.equal(routing.slot("team", "d1").effort, "inherit", "low is not a cloud/d5 level");
+  assert.match(text(panel), /does not accept low; d1 now inherits/);
+  panel.handleInput("r");
+  assert.deepEqual(routing.slot("team", "d1"), {
+    model: "local/d1",
+    effort: "low",
+    changed: { model: false, effort: false },
+  });
+});
+
+test("Enter uses the last painted model identity after the live catalogue moves", () => {
+  const routing = fresh();
+  let catalogue = [models[1], models[2]];
+  const panel = new DelegationPanel({ routing, models: () => catalogue, unfinished: () => 0 });
+  panel.handleInput("e");
+  panel.handleInput("m");
+  panel.handleInput("\x1b[B");
+  assert.match(text(panel), /› cloud\/d5/);
+  catalogue = catalogue.toReversed();
+  panel.handleInput("\r");
+  assert.equal(routing.slot("team", "d5").model, "cloud/d5");
+});
+
+test("Enter requires a visible model that is still in scope", () => {
+  const routing = fresh();
+  routing.setEnabled(false);
+  let catalogue = [models[2]];
+  const panel = new DelegationPanel({ routing, models: () => catalogue, unfinished: () => 0 });
+  panel.handleInput("e");
+  panel.handleInput("m");
+  assert.deepEqual(panel.render(80, 0), [], "nothing painted");
+  panel.handleInput("\r");
+  assert.equal(routing.slot("team", "d5").model, "local/d5");
+
+  assert.match(text(panel), /› cloud\/d5/);
+  panel.handleInput("\r", 0); // Joinery replaced the last body with title-only chrome.
+  assert.equal(routing.slot("team", "d5").model, "local/d5");
+
+  assert.match(text(panel), /› cloud\/d5/);
+  catalogue = [models[0]];
+  panel.handleInput("\r");
+  assert.equal(routing.slot("team", "d5").model, "local/d5");
+  assert.match(text(panel), /The selected model is no longer available in Pi/);
+});
+
+test("the slider turns delegation off only when no work is unfinished, and O toggles it", () => {
+  const busy = fresh();
+  const panel = panelFor(busy, 2);
+  assert.equal(colorOf(panel, "○ Off"), "dim", "unfinished work dims Off");
+  panel.handleInput("o");
+  assert.equal(busy.enabled, true);
+  assert.match(
+    text(panel),
+    /\nCan't turn off: 2 unfinished .*\n.*Agent Detail \(Alt\+A\) or wait\.\n/,
+    "the note wraps",
+  );
+  assert.equal(colorOf(panel, "Can't turn off"), "warning");
+  panel.handleInput("\x1b[D"); // left to Manual
+  panel.handleInput("\x1b[D"); // and to Off, refused
+  assert.deepEqual([busy.enabled, busy.mode], [true, "manual"]);
+  // Pressing Off previews why it is refused; its release keeps the mode.
+  const stop = cell(panel, "○ Off");
+  pointer(panel, "press", stop);
+  assert.match(guidelineRows(text(panel).split("\n"))[0], /^ {8}Can't turn off: 2 unfinished/);
+  assert.equal(colorOf(panel, "(running, queued"), "warning");
+  pointer(panel, "release", stop);
+  assert.deepEqual([busy.enabled, busy.mode], [true, "manual"]);
+  assert.match(text(panel), /^Mode {4}○ Off ╌+ ● Manual/);
+
+  const idle = fresh();
+  const off = panelFor(idle);
+  off.handleInput("o");
+  assert.equal(idle.enabled, false);
+  assert.match(text(off), /^Mode {4}● Off ╌+ ○ Manual ─+ ○ Lead/);
+  assert.match(
+    text(off),
+    /Off: the agent_\* tools are hidden until you choose a mode or press O\.\n.*O on$/,
+  );
+  off.handleInput("O");
+  assert.deepEqual([idle.enabled, idle.mode], [true, "lead"], "O restores the mode it had");
+  assert.match(text(off), /On: new Agents can start in this session\./);
+  off.handleInput("o");
+  off.handleInput("\x1b[C"); // right from Off turns on in the first mode
+  assert.deepEqual([idle.enabled, idle.mode], [true, "manual"]);
+  assert.equal(idle.preset, "team");
+});
+
+test("the panel fits a short body by scrolling the preset list", () => {
+  const saved = settings();
+  for (let i = 1; i <= 5; i++) saved.models.presets[`extra-${i}`] = saved.models.presets.wide;
+  const routing = new SessionRouting(saved, ["worker"]);
+  const panel = panelFor(routing);
+  const paint = () => panel.render(60, 13).map(flat);
+  const initial = paint();
+  assert.equal(initial.length, 13);
+  assert(initial.some((row) => row.startsWith("Preset  › ● team")));
+  assert(!initial.some((row) => row.includes("extra-5")), "the last preset starts offscreen");
+
+  for (let i = 0; i < 6; i++) panel.handleInput("\x1b[B", initial.length);
+  const scrolled = paint();
+  assert.equal(scrolled.length, 13);
+  assert(scrolled.some((row) => /^ {8}› ○ extra-5$/.test(row)));
+  assert(
+    scrolled.some((row) => row.includes("↑↓ preset")),
+    "the hints stay",
+  );
+  assert(scrolled.includes("Slots   extra-5"), "the slots follow the highlighted preset");
+  panel.handleInput("\r", scrolled.length);
+  assert.equal(routing.preset, "extra-5");
+});
+
+test("a narrow panel shortens the model and its tag, never the effort it changes", () => {
+  const routing = fresh();
+  const long = "local/a-very-long-model-name-that-cannot-fit";
+  routing.setModel("team", "d1", long);
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  panel.handleInput("1");
+  const painted = (width) => panel.render(width, 40).map(flat);
+  const slot = (rows) => rows.find((row) => /^ *› d1/.test(row));
+  let rows = painted(46);
+  assert.equal(slot(rows), "      › d1  local/a-very-lo…*  !      ‹ low › ");
+  assert.equal(slot(rows).length, 46);
+  assert.equal(colorOf(panel, "!"), undefined, "an 80-column panel has room for the word");
+  assert.match(
+    slot(painted(80)),
+    /local\/a-very-long-model-name-that-canno…\* {2}unavailable +‹ low ›/,
+  );
+  panel.handleInput("\x1b[C", rows.length);
+  assert.equal(routing.slot("team", "d1").effort, "medium");
+  assert.equal(
+    slot(painted(46)),
+    "      › d1  local/a-very-lo…*  !   ‹ medium ›*",
+    "the changed effort is on screen",
+  );
+
+  // Too narrow for any of the model: the effort would be cut off, so a key
+  // that would change this slot is refused and says why.
+  rows = painted(20);
+  panel.handleInput("\x1b[C", rows.length);
+  assert.equal(routing.slot("team", "d1").effort, "medium");
+  panel.handleInput("r", rows.length);
+  assert.equal(routing.slot("team", "d1").model, long);
+  assert(painted(80).some((row) => row.includes("Enlarge the panel to change this")));
+  panel.handleInput("\x1b[C", painted(46).length);
+  assert.equal(routing.slot("team", "d1").effort, "high");
+});
+
+test("a short panel keeps the selected slot, the hints and the note, and edits only painted rows", () => {
+  const routing = fresh();
+  const panel = panelFor(routing, 2);
+  const paint = (rows) => panel.render(60, rows).map(flat);
+  panel.handleInput("e");
+  panel.handleInput("1");
+  let rows = paint(4);
+  assert.equal(rows.length, 4);
+  assert(
+    rows.some((row) => /› d1 {2}local\/d1/.test(row)),
+    "the selected slot shows",
+  );
+  assert(
+    rows.some((row) => row.includes("↑↓ slot")),
+    "the hints show",
+  );
+
+  // d5 was not on the last paint: a blind effort change is refused and says why.
+  panel.handleInput("5");
+  panel.handleInput("\x1b[C", rows.length);
+  assert.equal(routing.slot("team", "d5").effort, "high");
+  rows = paint(4);
+  assert(
+    rows.some((row) => row.includes("Enlarge the panel to change this")),
+    rows.join("\n"),
+  );
+  assert(
+    rows.some((row) => /› d5 {2}local\/d5/.test(row)),
+    "now it shows",
+  );
+  panel.handleInput("\x1b[C", rows.length);
+  assert.equal(routing.slot("team", "d5").effort, "inherit");
+  panel.handleInput("r", 0); // Joinery painted no body rows.
+  assert.equal(routing.slot("team", "d5").effort, "inherit");
+
+  // A refusal stays visible in a short presets view.
+  panel.handleInput("\t");
+  rows = paint(5);
+  panel.handleInput("o", rows.length);
+  assert.equal(routing.enabled, true);
+  rows = paint(5);
+  assert(
+    rows.some((row) => row.includes("Can't turn off: 2 unfinished")),
+    rows.join("\n"),
+  );
+  assert(rows.some((row) => row.includes("↑↓ preset")));
+});
+
+test("the model filter takes pasted and multi-unit text, never controls", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  panel.handleInput("m");
+  panel.handleInput("\x1b[200~clo\nud\x1b[201~");
+  assert.match(text(panel), /filter: cloud▏/);
+  panel.handleInput("🛠");
+  assert.match(text(panel), /filter: cloud🛠▏/);
+  panel.handleInput("\x7f");
+  assert.match(text(panel), /filter: cloud▏/);
+  panel.handleInput("\x1b[3~");
+  panel.handleInput("\x07");
+  assert.match(text(panel), /filter: cloud▏/);
+  panel.handleInput("\r");
+  assert.equal(routing.slot("team", "d5").model, "cloud/d5");
+});

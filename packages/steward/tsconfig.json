@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "noEmitOnError": true,
+    "rootDir": "../..",
+    "paths": {
+      "@pi-alehouse/hearth": ["../hearth/index.ts"],
+      "@pi-alehouse/hearth/core": ["../hearth/core/index.ts"],
+      "@pi-alehouse/joinery": ["../joinery/index.ts"],
+      "@pi-alehouse/joinery/controls": ["../joinery/controls.ts"]
+    }
+  },
+  "include": ["**/*.ts"]
+}

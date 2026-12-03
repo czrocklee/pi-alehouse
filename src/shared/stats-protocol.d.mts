@@ -1,32 +1,39 @@
-export const STATS_WORKER_ATTACH: "pi-stats:worker-attach:v1";
+export const STATS_SOURCE_ATTACH: "pi-alehouse:lantern:stats-source-attach:v1";
 /** Small metadata-only interface across separately bundled extensions. */
-export interface WorkerStatsSink {
+export interface SourceStatsSink {
+  /** Open the reported run. Observations outside a run are ignored. */
   beginRun(): void;
+  /** Begin a busy interval within this run for request and tool timings. */
   startActivity(): void;
   settleActivity(): void;
   requestStart(model: string, provider?: string): void;
   /** A nonempty effective delta was seen; never transport its content. */
   delta(kind: "text_delta" | "thinking_delta" | "toolcall_delta"): void;
-  messageEnd(message: WorkerStatsMessage): void;
+  messageEnd(message: SourceStatsMessage): void;
   toolStart(id: string, name: string): void;
-  /** `durationMs` is the execution time Pi reported; 0 for a call it never ran. */
+  /** An observed execution time, including a measured zero. Omit if not timed. */
   toolEnd(id: string, isError: boolean, durationMs?: number): void;
   endRun(kind: "success" | "error" | "aborted"): void;
+  /** Close this observation stream. Further calls on this sink are inert. */
   dispose(): void;
 }
-export interface WorkerStatsMessage {
+export interface SourceStatsMessage {
   role: "assistant";
   provider?: string;
   model?: string;
   responseModel?: string;
   stopReason?: string;
-  /** Failed responses only: the provider's error, one bounded line. */
+  /** Failed responses only: a bounded, safe summary supplied by the producer.
+   * Do not forward free-form provider diagnostics, headers or request/response bodies. */
   errorMessage?: string;
   usage?: { output?: number; cost?: { total?: number } };
 }
-export interface WorkerStatsAttachment {
-  parentId: string;
-  workerId: string;
-  /** Filled synchronously by the owning parent; no listener means no observer. */
-  sink?: WorkerStatsSink;
+export interface SourceStatsAttachment {
+  /** Pi session whose observation window should receive this stream. */
+  sessionId: string;
+  /** Opaque key for an open stream in that window. Repeated attachment while
+   * open returns the same sink; reuse after dispose opens a new connection. */
+  sourceId: string;
+  /** Filled synchronously by the matching observer; no listener means no sink. */
+  sink?: SourceStatsSink;
 }

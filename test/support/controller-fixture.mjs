@@ -1,33 +1,20 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { OwnerController } from "../../dist/orchestration/core/owner-controller.js";
-import { FileOwnerLease } from "../../dist/orchestration/runtime/owner-lease.js";
-import { boundedOutput } from "../../dist/orchestration/core/result-text.js";
+import { OwnerController } from "../../dist/packages/hearth/core/owner-controller.js";
+import { boundedOutput } from "../../dist/packages/hearth/core/result-text.js";
+import { memoryLease, hearthView } from "./memory-lease.mjs";
 import { assertOwnerInvariants } from "./owner-invariants.mjs";
-import { flock } from "./flock.mjs";
-import { managedBlockToolNames } from "../../src/shared/managed-block-tools.mjs";
 
 export const deferred = () => Promise.withResolvers();
-export const settings = {
+export const spec = {
   provider: "fixture",
   model: "controlled",
   thinking: "off",
-  parent_thinking: "off",
-  thinking_resolution: "identity",
-  profile: "editor",
+  role: "worker",
   difficulty: 3,
-  strength: "d3",
-  preset: "fixture",
-  preset_version: "v1",
-  selection_digest: "2".repeat(64),
   cwd: "/tmp",
-  tools: ["read"],
-  definition_digest: "1".repeat(64),
 };
-export const task = (prompt, rest = {}) => ({ prompt, description: prompt, settings, ...rest });
+export const task = (prompt, rest = {}) => ({ prompt, description: prompt, spec, ...rest });
 export const errorCode = (code) => (error) => error.code === code;
 export class FakePort {
   session_id = randomUUID();
@@ -95,7 +82,6 @@ function cleanupFailure(errors) {
 async function releaseFixture({
   controller,
   owner,
-  directory,
   ports,
   beforeShutdown,
   cleanupUncertainExpected,
@@ -135,7 +121,6 @@ async function releaseFixture({
     } catch (error) {
       capture(error);
     }
-    let released = report?.closed === true;
     try {
       if (report && !report.closed) {
         if (
@@ -151,35 +136,28 @@ async function releaseFixture({
           // Test-only cleanup of a simulated uncertain report, with no live child.
           // The controller is required to REFUSE unlocking in the assertions.
           owner.close();
-          released = true;
         }
       }
     } catch (error) {
       capture(error);
-    }
-    // Preserve lock inode identity if a real execution/cleanup remains owned.
-    if (released) {
-      try {
-        await rm(directory, { recursive: true, force: true });
-      } catch (error) {
-        capture(error);
-      }
     }
   }
   const error = cleanupFailure(errors);
   if (error) throw error;
 }
 export async function fixture(t, options = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "pi-p1-core-"));
   const owner_id = options.owner_id ?? randomUUID();
   const ports = [];
   const events = [];
-  const owner = await FileOwnerLease.open({ directory, owner_id, flock });
+  const owner = memoryLease(owner_id);
   const pinned = options.omitLimits ? {} : { concurrency: 1, resident_limit: 8, queue_limit: 16 };
+  // Most fixtures exercise Steward's flat projection. Plain Hearth tests
+  // opt out explicitly and get no Steward tool vocabulary by default.
+  const plain = options.family === "plain";
   const controller = await OwnerController.open({
+    ...(plain ? {} : { describeSpec: hearthView }),
     owner,
     ...pinned,
-    managedBlockTools: managedBlockToolNames,
     createSession: async () => {
       const port = new FakePort();
       ports.push(port);
@@ -205,13 +183,12 @@ export async function fixture(t, options = {}) {
     releaseFixture({
       controller,
       owner,
-      directory,
       ports,
       beforeShutdown: options.beforeShutdown,
       cleanupUncertainExpected: options.cleanupUncertainExpected,
     }),
   );
-  return { controller, owner, directory, owner_id, ports, events };
+  return { controller, owner, owner_id, ports, events };
 }
 export async function tick() {
   await new Promise((resolve) => setImmediate(resolve));
@@ -223,7 +200,7 @@ export async function until(predicate) {
     await tick();
   }
 }
-// Lifecycle assertion helper only: never publishes alerts, finished reminders or faults.
+// Lifecycle assertion helper only: never publishes updates, finished reminders or faults.
 export async function ended(controller, run) {
   assert.equal(
     await controller.waitForRuns([run.run_id], { mode: "all", timeout_ms: 3000 }),

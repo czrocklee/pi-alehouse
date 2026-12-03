@@ -1,0 +1,326 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Pi Alehouse settings",
+  "description": "Offline editor and design-test schema for alehouse.yaml. Runtime consumers use the user footer, panel label placement (applied by Lantern and Steward), Steward's settings inspection, and Steward's Owner-open snapshot of user-only capacity, roles and modes, model routes, the starting mode, child skills and beer mugs. Validate parsed values without coercion or inserting defaults.",
+  "allOf": [{ "$ref": "#/definitions/global" }],
+  "definitions": {
+    "global": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1,
+          "description": "Version of this document format, not a preset revision."
+        },
+        "delegation": { "$ref": "#/definitions/delegation" },
+        "ui": { "$ref": "#/definitions/ui" }
+      }
+    },
+    "workspace": {
+      "title": "Pi Alehouse workspace editor schema",
+      "description": "Optional overlay for Pi's current trusted working directory, with no Git-root lookup or ancestor search. Scalar overrides apply by presence, including false. delegation.capacity, delegation.roles, delegation.modes, delegation.models.rolePresets and ui.footer must be absent, even if empty or false. This schema validates document shape, not filesystem paths or project trust.",
+      "type": "object",
+      "allOf": [{ "$ref": "#/definitions/global" }],
+      "properties": {
+        "delegation": {
+          "type": "object",
+          "properties": {
+            "capacity": false,
+            "roles": false,
+            "modes": false,
+            "models": { "type": "object", "properties": { "rolePresets": false } }
+          }
+        },
+        "ui": { "type": "object", "properties": { "footer": false } }
+      }
+    },
+    "modeName": {
+      "description": "Mode name: a lowercase letter, then up to 23 lowercase letters, digits or hyphens. 'on' and 'off' are reserved: Off is the switch, not a mode.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,23}$",
+      "not": { "enum": ["on", "off", "constructor", "prototype"] }
+    },
+    "delegationModes": {
+      "description": "User-only work modes, in the order the Delegation panel cycles them. They replace Steward's packaged modes (manual, lead and supervisor in its defaults.yaml) whole: copy any you want to keep.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 16,
+      "propertyNames": { "$ref": "#/definitions/modeName" },
+      "additionalProperties": { "$ref": "#/definitions/delegationMode" }
+    },
+    "delegationMode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["guideline"],
+      "properties": {
+        "guideline": {
+          "description": "Work guidance the parent model receives with agent_spawn while this mode is current: one nonblank printable line, never a gate. The schema checks code-point length and basic controls; runtime limits length to 1024 UTF-16 units and also excludes Unicode format controls and lone surrogates.",
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "\\S",
+          "not": { "type": "string", "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]" }
+        }
+      }
+    },
+    "presetName": {
+      "description": "Case-sensitive preset name: 1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. 'on', 'off' and 'settings' are reserved.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "not": { "enum": ["on", "off", "settings", "__proto__", "constructor", "prototype"] }
+    },
+    "presetMap": {
+      "description": "Routing definitions by preset name. A workspace definition replaces the entire same-name user preset, efforts included.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/presetName" },
+      "additionalProperties": { "$ref": "#/definitions/preset" }
+    },
+    "preset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "slots"],
+      "properties": {
+        "version": {
+          "description": "Operator-chosen preset revision. Steward's validator checks at most 64 UTF-16 code units and disallows Unicode category C (Other); this schema checks code-point length and rejects C0/C1 controls.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        },
+        "slots": { "$ref": "#/definitions/presetSlots" }
+      }
+    },
+    "presetSlots": {
+      "description": "One closed slot per reasoning difficulty: d1 is mechanical or specified; d5 requires first-principles reasoning or resolves an impasse.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["d1", "d2", "d3", "d4", "d5"],
+      "properties": {
+        "d1": { "$ref": "#/definitions/presetSlot" },
+        "d2": { "$ref": "#/definitions/presetSlot" },
+        "d3": { "$ref": "#/definitions/presetSlot" },
+        "d4": { "$ref": "#/definitions/presetSlot" },
+        "d5": { "$ref": "#/definitions/presetSlot" }
+      }
+    },
+    "presetSlot": {
+      "description": "Model and optional reasoning effort for this difficulty. Omitted effort is treated as 'inherit' by the consumer; it is not stored by this schema.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model"],
+      "properties": {
+        "model": {
+          "description": "Exact physical provider/model ID, with nested model IDs allowed and no wildcards. The consumer checks registration, physical routing and effort support. Steward's validator checks at most 256 UTF-16 code units and disallows whitespace and Unicode category C (Other); this schema checks code-point length, JavaScript whitespace and C0/C1 controls.",
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[^\\s\\u0000-\\u001f\\u007f-\\u009f*?]+$"
+        },
+        "effort": { "$ref": "#/definitions/effort" }
+      }
+    },
+    "effort": {
+      "description": "A fixed Pi thinking level or 'inherit' to derive a supported level from the parent model's thinking level.",
+      "type": "string",
+      "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "inherit"]
+    },
+    "delegation": {
+      "description": "Routing, handoff, capacity and role settings for Steward where available. Delegation settings confer no permissions.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Whether a new session starts with delegation on. Default false: the parent tools stay hidden until the user turns delegation on in that session. Accepted work is unaffected.",
+          "type": "boolean"
+        },
+        "models": { "$ref": "#/definitions/delegationModels" },
+        "mode": {
+          "description": "The mode a session starts in: a name from the effective modes. Default lead, from Steward's packaged defaults; set it when your modes have no lead.",
+          "$ref": "#/definitions/modeName"
+        },
+        "modes": { "$ref": "#/definitions/delegationModes" },
+        "childSkills": {
+          "description": "Whether new child sessions discover skill metadata. Discovery is not a permission grant.",
+          "type": "boolean"
+        },
+        "capacity": { "$ref": "#/definitions/delegationCapacity" },
+        "roles": { "$ref": "#/definitions/userRoles" }
+      }
+    },
+    "userRoles": {
+      "description": "User-only role requests, with no implicit roles. Steward snapshots admitted roles at Owner startup and checks its own tool ceilings separately.",
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,23}$",
+        "not": { "enum": ["__proto__", "constructor", "prototype", "<<"] }
+      },
+      "additionalProperties": { "$ref": "#/definitions/userRole" }
+    },
+    "userRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "instructions", "tools"],
+      "properties": {
+        "description": {
+          "description": "Nonblank printable line. The schema checks code-point length and basic controls; runtime limits length to 160 UTF-16 units and also excludes Unicode format controls and lone surrogates.",
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "\\S",
+          "not": { "type": "string", "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]" }
+        },
+        "instructions": {
+          "description": "Nonblank inline text, not a file or template. Tabs and line feeds are allowed. The schema checks code-point length and basic controls; runtime limits length to 8192 UTF-16 units and also excludes Unicode format controls and lone surrogates.",
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "\\S",
+          "not": { "type": "string", "pattern": "[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]" }
+        },
+        "tools": {
+          "description": "Tools the role's child gets from the parent's session: Pi's own or one an installed extension registers. An empty list is valid; every child also has tell_parent and ask_parent. A tool name is not a permission grant, and a role whose tools a child cannot get is not offered.",
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "not": {
+              "enum": [
+                "tell_parent",
+                "ask_parent",
+                "agent_spawn",
+                "agent_run",
+                "agent_send",
+                "agent_answer",
+                "agent_wait",
+                "agent_read",
+                "agent_stop",
+                "agent_kill",
+                "agent_list"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "delegationModels": {
+      "description": "Startup preset choices and named routing definitions.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "defaultPreset": {
+          "description": "The preset for roles without a role preset, from the effective catalogue. Required while any role has no role preset. This schema checks spelling, not whether the name resolves.",
+          "$ref": "#/definitions/presetName"
+        },
+        "presets": { "$ref": "#/definitions/presetMap" },
+        "rolePresets": { "$ref": "#/definitions/rolePresets" }
+      }
+    },
+    "rolePresets": {
+      "description": "User-only startup preset for each named role, from the effective catalogue. Roles without an entry use defaultPreset. Steward requires each key to name a role in delegation.roles and each name to resolve; this schema checks spelling only.",
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,23}$",
+        "not": { "enum": ["__proto__", "constructor", "prototype", "<<"] }
+      },
+      "additionalProperties": { "$ref": "#/definitions/presetName" }
+    },
+    "delegationCapacity": {
+      "description": "User-only limits snapshotted when an Owner starts and fixed for its lifetime. These are local scheduling limits, not account rate limits. Omitted values leave the corresponding host defaults in effect.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "concurrencyPerProvider": {
+          "description": "Maximum executing Runs per admitted provider without an exact override, including initialization and stopping until execution exits.",
+          "allOf": [{ "$ref": "#/definitions/positiveSafeInteger" }]
+        },
+        "byProvider": {
+          "description": "Per-provider concurrency overrides. Match the exact, case-sensitive admitted provider ID; no globbing, trimming or merging of providers on the same account. In YAML, quote keys that would otherwise parse as nonstrings.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/providerId" },
+          "additionalProperties": { "$ref": "#/definitions/positiveSafeInteger" }
+        },
+        "maxResidentAgents": {
+          "description": "Maximum resident Agents across all providers in one Owner. Reservations remain until confirmed release. Hearth's parent tools cap this at 16.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "maxQueuedRuns": {
+          "description": "Maximum queued Runs across all providers in one Owner, including those waiting for dependencies or a provider slot.",
+          "allOf": [{ "$ref": "#/definitions/positiveSafeInteger" }]
+        }
+      }
+    },
+    "positiveSafeInteger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "providerId": {
+      "description": "Exact nonempty provider ID, matching Hearth's string check. Unsafe object keys and the YAML merge key are not allowed.",
+      "type": "string",
+      "minLength": 1,
+      "not": { "enum": ["__proto__", "constructor", "prototype", "<<"] }
+    },
+    "ui": {
+      "description": "Appearance settings only.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "beerMugs": {
+          "description": "Replace the arrows in the collapsed and expanded Subagents widget headings with beer mug glyphs.",
+          "type": "boolean"
+        },
+        "borderLabels": {
+          "description": "Use inlaid panel labels when true or inset labels when false.",
+          "type": "boolean"
+        },
+        "footer": { "$ref": "#/definitions/footer" }
+      }
+    },
+    "footer": {
+      "description": "User-only display recipe for the one-row footer. Set false to leave the Alehouse footer unmounted. Neither a recipe nor any part installs an extension, starts a poll or grants permission.",
+      "oneOf": [{ "const": false }, { "$ref": "#/definitions/footerRecipe" }]
+    },
+    "footerRecipe": {
+      "description": "Both sides are required, in paint order. Either side may be empty, but not both. A part may appear only once across the row: the schema checks each side separately, and the consumer must reject repeats across sides.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["left", "right"],
+      "properties": {
+        "left": { "$ref": "#/definitions/footerSide" },
+        "right": { "$ref": "#/definitions/footerSide" }
+      },
+      "anyOf": [
+        { "properties": { "left": { "type": "array", "minItems": 1 } } },
+        { "properties": { "right": { "type": "array", "minItems": 1 } } }
+      ]
+    },
+    "footerSide": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/footerPart" }
+    },
+    "footerPart": {
+      "anyOf": [
+        {
+          "description": "Built-in footer part. 'otherStatuses' collects published statuses not explicitly placed on either side.",
+          "type": "string",
+          "enum": ["location", "model", "context", "cost", "otherStatuses", "approval", "health"]
+        },
+        { "$ref": "#/definitions/footerStatusPart" }
+      ]
+    },
+    "footerStatusPart": {
+      "description": "One extension status by exact, case-sensitive key ('status:KEY'). The consumer checks that KEY has 1–128 UTF-16 code units and excludes Unicode White_Space, control and format characters. This schema checks code-point length, JavaScript whitespace and C0/C1 controls. Use the named parts for approval and health.",
+      "type": "string",
+      "maxLength": 135,
+      "pattern": "^status:[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$",
+      "not": {
+        "enum": ["status:approval", "status:session-health"]
+      }
+    }
+  }
+}

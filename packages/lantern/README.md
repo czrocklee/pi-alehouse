@@ -1,0 +1,65 @@
+# Alehouse Lantern
+
+Lantern leaves Pi’s footer in place by default. It adds a health indicator and three monitoring commands:
+
+- `/stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
+- `/context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
+- `/cost` shows cost and tokens by model from the session journal, including recorded summary and tool usage. These are Pi’s accounted amounts, not an invoice; attached-source observations are not added again.
+
+`/alehouse` lists these as `stats`, `context` and `cost` without opening a view. For example, `/alehouse stats footer` calls the same handler as `/stats footer`.
+
+In fullscreen, Context and Cost can stay pinned together. `/context` requests keyboard focus; `/cost` leaves the editor focused. In regular mode the commands report text instead of painting overlays into scrollback.
+
+Lantern creates no agents and registers no tools. The host supplies Pi AI, the coding agent SDK and TUI. Lantern uses the matching Joinery library for its fullscreen panels and `yaml@2.9.0` for settings. Neither Hearth, Steward nor a routing preset is required.
+
+Lantern starts with the main session only. A compatible in-process producer, such as Steward, can attach a source to that session. Stats then shows source observations alongside the main session. Disconnecting leaves measurements in that session's totals; a new Pi session starts a fresh window. Source timings can overlap and do not measure main-session wall time.
+
+## Optional one-row footer
+
+Run `/stats footer` to print a read-only report of saved `ui.footer` and `ui.borderLabels` settings and the path to user `alehouse.yaml`. This inspection never writes or applies settings.
+
+To mount the footer, put this recipe in `alehouse.yaml` in the Pi agent directory (usually `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) and start a new interactive session:
+
+```yaml
+version: 1
+ui:
+  footer:
+    left: [model, context]
+    right: [cost, health]
+```
+
+Lantern's Linux settings reader verifies opened file descriptors through `/proc/self/fd`.
+
+Choose either side and order for `location`, `model`, `context`, `cost`, `approval`, `health`, an individual `status:KEY` or `otherStatuses`. The last collects only statuses not explicitly placed. Both arrays are required; use at least one part and no duplicates. Missing statuses are omitted. The `approval` part displays a status only if another extension publishes it; it does not configure approval. Lantern does not provide account quota (another extension can publish one as a status), enable delegation or decide permissions.
+
+Set `ui.footer: false` or omit the key to keep your existing footer. `ui.footer` is user-only; it is invalid in a trusted `.pi/alehouse.yaml`. A malformed or unreadable settings document or invalid footer setting warns instead of mounting. The old `alehouse-footer.json` is left untouched and is never a fallback. Pi has one footer slot; if a different extension takes it, Lantern does not take it back. The three commands remain available. See the [full recipe and fitting rules](https://github.com/czrocklee/pi-alehouse/blob/main/docs/joinery-footer.md).
+
+## Panel label placement
+
+Lantern also reads `ui.borderLabels` when an interactive session starts and applies it to every Joinery panel in the process; Steward applies the same value when it opens an Owner. The default is `true` (Inlaid); `false` selects Inset, and an invalid value warns and leaves the current placement. A trusted workspace value can override the user value. Edit the YAML to change it; `/stats footer` shows the saved value and its source. Start a new interactive session to apply it: there is no watcher or live reload, and Lantern never writes settings. Lantern applies no other YAML settings.
+
+## Attach a source
+
+Emit `pi-alehouse:lantern:stats-source-attach:v1` (the shared `STATS_SOURCE_ATTACH` constant) on Pi's event bus. Set `sessionId` to the Pi session **receiving** the metrics and `sourceId` to an opaque ID for the stream in that session, not a Steward role. Pass a plain, mutable `{ sessionId, sourceId }` data object so the observer can put a `sink` on it synchronously. Proxy or accessor payloads are not accepted. If no matching observer accepts it, continue without reporting metrics. This handshake grants no execution rights and does not accept earlier event names or field names.
+
+```js
+// pi is the extension API; ctx belongs to the session receiving the metrics.
+const request = { sessionId: ctx.sessionManager.getSessionId(), sourceId: "indexer" };
+pi.events.emit("pi-alehouse:lantern:stats-source-attach:v1", request);
+const sink = request.sink;
+
+// Forward the source's observed boundaries, not estimates.
+sink?.beginRun();
+sink?.startActivity();
+sink?.toolStart("scan-1", "scan");
+sink?.toolEnd("scan-1", false, 37); // observed execution time in milliseconds
+sink?.settleActivity();
+sink?.endRun("success");
+sink?.dispose(); // disconnect when the source is done reporting
+```
+
+Send only metrics and producer-authored, safe diagnostic summaries. A bounded string is not necessarily safe: do not send raw provider errors, headers, prompts or response bodies. Steward labels requests with the configured child model, not a provider-supplied response label, and reports provider failures without forwarding their diagnostic text.
+
+Attaching the same ID while it is open returns the same sink. Reattaching after disposal opens a new connection and increments the session's total.
+
+This is a local, private preview, not a registry release. Install the prebuilt tarball as described in [the product guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/products.md#pack-and-install-locally); load the installed directory, not this source directory. Do not load a second Stats extension into the same Pi session.

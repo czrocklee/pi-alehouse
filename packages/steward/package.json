@@ -1,0 +1,63 @@
+{
+  "name": "@pi-alehouse/steward",
+  "version": "0.1.0-preview.0",
+  "private": true,
+  "description": "Saved roles, preset routing and an Agents supervision view for Hearth's Pi subagents, configured in alehouse.yaml.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/czrocklee/pi-alehouse.git",
+    "directory": "packages/steward"
+  },
+  "pi": {
+    "extensions": [
+      "./lib/packages/steward/index.js"
+    ]
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/packages/steward/index.d.ts",
+      "import": "./lib/packages/steward/index.js"
+    },
+    "./host": {
+      "types": "./lib/packages/steward/host.d.ts",
+      "import": "./lib/packages/steward/host.js"
+    }
+  },
+  "files": [
+    "lib",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dependencies": {
+    "@pi-alehouse/hearth": "0.1.0-preview.0",
+    "@pi-alehouse/joinery": "0.1.0-preview.0",
+    "yaml": "2.9.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
+    "typebox": "1.3.27"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24"
+  },
+  "os": [
+    "linux"
+  ]
+}

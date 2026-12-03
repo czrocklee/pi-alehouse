@@ -1,0 +1,40 @@
+{
+  "name": "@pi-alehouse/joinery",
+  "version": "0.1.0-preview.0",
+  "private": true,
+  "description": "Reusable centered panels and docked panels for Pi extensions.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/czrocklee/pi-alehouse.git",
+    "directory": "packages/joinery"
+  },
+  "pi": {
+    "extensions": []
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js"
+    },
+    "./controls": {
+      "types": "./lib/controls.d.ts",
+      "import": "./lib/controls.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-tui": "1.7.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24"
+  }
+}

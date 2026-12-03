@@ -1,0 +1,374 @@
+// Maintainer smoke for the four private previews.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertStewardEntrypoints, assertStewardTarball } from "./steward-artifact.mjs";
+
+const version = "0.1.0-preview.0";
+const yamlVersion = "2.9.0";
+const pi = "@earendil-works/pi-coding-agent";
+const hostPins = {
+  [pi]: "1.7.0",
+  "@earendil-works/pi-ai": "1.7.0",
+  "@earendil-works/pi-agent-core": "1.7.0",
+  "@earendil-works/pi-tui": "1.7.0",
+  typebox: "1.3.27",
+};
+const products = {
+  hearth: {},
+  joinery: {},
+  lantern: { "@pi-alehouse/joinery": version, yaml: yamlVersion },
+  steward: { "@pi-alehouse/hearth": version, "@pi-alehouse/joinery": version, yaml: yamlVersion },
+};
+const names = Object.keys(products);
+const archiveName = (product) => `pi-alehouse-${product}-${version}.tgz`;
+const archives = names.map(archiveName);
+const sums = "SHA256SUMS";
+const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
+const inside = (parent, path) => path === parent || path.startsWith(parent + sep);
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+const manifest = (path) => join(path, "package.json");
+
+function readPlainFile(path, limit) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    const { size } = stat;
+    assert(
+      stat.isFile() && stat.nlink === 1 && size > 0 && size <= limit,
+      `Expected a nonempty, bounded regular file: ${path}`,
+    );
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0) break;
+      offset += count;
+    }
+    assert.equal(offset, size, `File size changed while reading ${path}`);
+    return bytes.subarray(0, size);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Copy only verified bytes into an absent, private destination. Do not hand npm
+// caller-controlled filenames or re-open caller-controlled archives after hashing.
+export function snapshotPreviews(input, snapshot) {
+  assert(
+    lstatSync(input).isDirectory() && realpathSync(input) === input,
+    `Expected a real, canonical preview directory: ${input}`,
+  );
+  assert.deepEqual(
+    readdirSync(input).sort(),
+    [sums, ...archives].sort(),
+    "Preview directory inventory",
+  );
+  const list = readPlainFile(join(input, sums), 8192);
+  const expected = new Map();
+  for (const line of list.toString("utf8").replace(/\n$/, "").split("\n")) {
+    const match = /^([0-9a-f]{64})  (\S+)$/.exec(line);
+    assert(
+      match && archives.includes(match[2]) && !expected.has(match[2]),
+      "SHA256SUMS must list each expected tarball exactly once in packer format",
+    );
+    expected.set(match[2], match[1]);
+  }
+  assert.equal(expected.size, archives.length, "Missing tarball checksum");
+  const bytes = archives.map((name) => {
+    const archive = readPlainFile(join(input, name), 16 * 1024 * 1024);
+    assert.equal(
+      createHash("sha256").update(archive).digest("hex"),
+      expected.get(name),
+      `Checksum mismatch: ${name}`,
+    );
+    return archive;
+  });
+  mkdirSync(snapshot, { mode: 0o700 });
+  for (const [i, name] of archives.entries())
+    writeFileSync(join(snapshot, name), bytes[i], { flag: "wx" });
+  writeFileSync(join(snapshot, sums), list, { flag: "wx" });
+  return new Map(
+    archives.map((name, index) => [
+      name,
+      {
+        sha256: expected.get(name),
+        integrity: `sha512-${createHash("sha512").update(bytes[index]).digest("base64")}`,
+      },
+    ]),
+  );
+}
+
+function run(label, command, args, cwd, env) {
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 180_000 });
+  if (result.status !== 0 || result.error)
+    throw new Error(
+      `${label} failed (${result.error?.message ?? result.signal ?? result.status})\n${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd(),
+    );
+  if (result.stderr?.trim()) process.stderr.write(result.stderr);
+  return result.stdout;
+}
+
+// Use only the host's installed, lock-matched runtime closure, preserving
+// nested versions. Do not copy the full development node_modules, a prior
+// trial, or symlink anything back to the checkout.
+function stageHost(consumer, locked) {
+  const modules = join(repo, "node_modules");
+  const copied = new Set();
+  function copyPackage(source, name) {
+    if (copied.has(source)) return;
+    const { version, dependencies, optionalDependencies, peerDependencies, peerDependenciesMeta } =
+      readJson(manifest(source));
+    assert(
+      !name.startsWith("@pi-alehouse/") &&
+        !["pi-web-access", "@gotgenes/pi-permission-system"].includes(name),
+      `Unexpected host dependency: ${name}`,
+    );
+    assert.equal(realpathSync(source), source, `Not a physical development dependency: ${source}`);
+    const key = relative(repo, source);
+    assert(
+      locked[key] && !locked[key].link && locked[key].version === version,
+      `Not a locked development dependency: ${key} (run npm ci --ignore-scripts)`,
+    );
+    copied.add(source);
+    // YAML was already installed from the pinned local dependency tarball.
+    const target = join(consumer, key);
+    if (target === join(consumer, "node_modules/yaml")) {
+      assert.equal(readJson(manifest(target)).version, version);
+    } else {
+      cpSync(source, target, {
+        recursive: true,
+        filter(path) {
+          if (path === join(source, "node_modules")) return false;
+          assert(!lstatSync(path).isSymbolicLink(), `Unexpected dependency symlink: ${path}`);
+          return true;
+        },
+      });
+    }
+    const fromSource = createRequire(manifest(source));
+    const searchPaths = fromSource.resolve.paths("alehouse-product-dependency");
+    for (const dep of Object.keys({
+      ...dependencies,
+      ...optionalDependencies,
+      ...peerDependencies,
+    })) {
+      const installed = searchPaths
+        .map((path) => join(path, dep))
+        .find((path) => inside(modules, path) && existsSync(manifest(path)));
+      if (installed) copyPackage(installed, dep);
+      else
+        assert(
+          Object.hasOwn(optionalDependencies ?? {}, dep) || peerDependenciesMeta?.[dep]?.optional,
+          `Missing ${dep} for ${key} (run npm ci --ignore-scripts)`,
+        );
+    }
+  }
+  for (const [name, pin] of Object.entries(hostPins)) {
+    const source = join(modules, name);
+    assert.equal(readJson(manifest(source)).version, pin, `Host pin for ${name}`);
+    copyPackage(source, name);
+  }
+}
+
+function installPreviews(consumer, snapshot, digests, scratch, env, locked, selected) {
+  const userConfig = join(scratch, "user.npmrc");
+  const globalConfig = join(scratch, "global.npmrc");
+  writeFileSync(userConfig, "", { flag: "wx" });
+  writeFileSync(globalConfig, "", { flag: "wx" });
+  writeFileSync(manifest(consumer), '{"private":true,"type":"module"}\n', { flag: "wx" });
+  const npm = (verb, ...args) =>
+    run(
+      `Offline npm ${verb}`,
+      "npm",
+      [
+        verb,
+        "--offline",
+        "--ignore-scripts",
+        "--legacy-peer-deps",
+        "--no-audit",
+        "--no-fund",
+        "--no-update-notifier",
+        "--workspaces=false",
+        "--prefix",
+        consumer,
+        "--userconfig",
+        userConfig,
+        "--globalconfig",
+        globalConfig,
+        "--cache",
+        join(scratch, "npm-cache"),
+        ...args,
+      ],
+      consumer,
+      env,
+    );
+
+  // Allow only the known preview dependency edges before npm sees the inputs.
+  for (const product of selected) {
+    const tarball = join(snapshot, archiveName(product));
+    if (product === "steward") {
+      const listing = run("Listing Steward tarball", "tar", ["-tzf", tarball], consumer, env);
+      assertStewardTarball(listing);
+    }
+    const pkg = JSON.parse(
+      run(
+        `Reading ${archiveName(product)}`,
+        "tar",
+        ["-xOzf", tarball, "package/package.json"],
+        consumer,
+        env,
+      ),
+    );
+    assert.equal(pkg.name, `@pi-alehouse/${product}`);
+    assert.equal(pkg.version, version);
+    assert.equal(pkg.private, true);
+    assert.equal(pkg.scripts, undefined, `${pkg.name} must not ship lifecycle hooks`);
+    assert.deepEqual(pkg.dependencies ?? {}, products[product], `${pkg.name} dependencies`);
+    if (product === "steward") assertStewardEntrypoints(pkg);
+    for (const field of ["optionalDependencies", "bundleDependencies", "bundledDependencies"])
+      assert.equal(pkg[field], undefined, `${pkg.name} must not declare ${field}`);
+  }
+  const yaml = join(repo, "node_modules/yaml");
+  assert.equal(realpathSync(yaml), yaml, "YAML must be a physical development dependency");
+  assert.equal(readJson(manifest(yaml)).version, yamlVersion);
+  assert.equal(locked["node_modules/yaml"]?.version, yamlVersion);
+  // Supply the third-party YAML pin locally; the four product archives are not repacked.
+  npm("pack", "--pack-destination", scratch, yaml);
+  npm(
+    "install",
+    "--omit=dev",
+    join(scratch, `yaml-${yamlVersion}.tgz`),
+    ...selected.map((name) => join(snapshot, archiveName(name))),
+  );
+  const installed = readJson(join(consumer, "package-lock.json")).packages;
+  for (const product of names) {
+    const key = `node_modules/@pi-alehouse/${product}`;
+    const name = archiveName(product);
+    const resolution = installed[key];
+    if (!selected.includes(product)) {
+      assert(!resolution && !existsSync(join(consumer, key)), `Unexpected installation: ${key}`);
+      continue;
+    }
+    assert(
+      resolution && !resolution.link && resolution.resolved.startsWith("file:"),
+      `Expected a physical npm install of ${name}`,
+    );
+    assert.equal(resolve(consumer, resolution.resolved.slice(5)), join(snapshot, name));
+    assert.equal(resolution.integrity, digests.get(name).integrity, name);
+    assert.equal(realpathSync(join(consumer, key)), join(consumer, key));
+  }
+}
+
+function checkProducts(args) {
+  const delegation = args[0] === "--plugin-delegation";
+  const paths = delegation ? args.slice(1) : args;
+  if (paths.length > 1 || paths[0]?.startsWith("-") || paths[0] === "")
+    throw new Error(
+      "Usage: check-products.mjs [--plugin-delegation] [<verified-preview-directory>]",
+    );
+  const temp = realpathSync(tmpdir());
+  assert(!inside(repo, temp), "Use TMPDIR outside the checkout");
+  // Node would search these ancestors if a local dependency were missing.
+  for (let dir = temp; ; dir = dirname(dir)) {
+    assert(
+      !lstatSync(join(dir, "node_modules"), { throwIfNoEntry: false }),
+      `Use a TMPDIR without ambient ancestor node_modules: ${dir}`,
+    );
+    if (dirname(dir) === dir) break;
+  }
+  const scratch = mkdtempSync(join(temp, "alehouse-products-"));
+  try {
+    const home = join(scratch, "home");
+    const agent = join(home, "agent");
+    const consumer = join(scratch, "consumer");
+    const workspace = join(scratch, "workspace");
+    const tmp = join(scratch, "tmp");
+    for (const dir of [agent, consumer, workspace, tmp]) mkdirSync(dir, { recursive: true });
+    const path = (process.env.PATH || "/usr/bin:/bin")
+      .split(delimiter)
+      .filter((item) => isAbsolute(item) && !inside(repo, resolve(item)));
+    const env = {
+      PATH: [dirname(process.execPath), ...path].join(delimiter),
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      XDG_CACHE_HOME: join(home, ".cache"),
+      XDG_DATA_HOME: join(home, ".local/share"),
+      XDG_STATE_HOME: join(home, ".local/state"),
+      TMPDIR: tmp,
+      PI_CODING_AGENT_DIR: agent,
+      PI_OFFLINE: "1",
+      COREPACK_ENABLE_NETWORK: "0",
+    };
+    const input = paths.length ? resolve(paths[0]) : join(scratch, "packed");
+    if (!paths.length)
+      run(
+        "Packing previews once",
+        process.execPath,
+        [join(repo, "scripts/pack-previews.mjs"), input],
+        scratch,
+        env,
+      );
+    const snapshot = join(scratch, "verified");
+    const digests = snapshotPreviews(input, snapshot);
+    const locked = readJson(join(repo, "package-lock.json")).packages;
+    installPreviews(
+      consumer,
+      snapshot,
+      digests,
+      scratch,
+      env,
+      locked,
+      delegation ? ["hearth", "joinery", "steward"] : names,
+    );
+    stageHost(consumer, locked);
+    for (const file of ["product-smoke.mjs", "product-offline-guard.mjs"])
+      copyFileSync(join(import.meta.dirname, file), join(consumer, file));
+    const fixture = delegation ? "steward-plugin-consumer.mjs" : "steward-host-consumer.mjs";
+    for (const file of [fixture, "controlled-provider.mjs"])
+      copyFileSync(join(repo, "test/support", file), join(consumer, file));
+    const label = delegation ? "Steward plugin delegation" : "Installed Pi product smoke";
+    const stdout = run(
+      label,
+      process.execPath,
+      [join(consumer, delegation ? fixture : "product-smoke.mjs")],
+      workspace,
+      env,
+    );
+    for (const [name, { sha256 }] of digests) console.log(`${sha256}  ${name}`);
+    process.stdout.write(stdout);
+    console.log(`${label} passed on Pi ${hostPins[pi]} (Node ${process.versions.node})`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    checkProducts(process.argv.slice(2));
+  } catch (error) {
+    console.error(`check-products: ${error.message}`);
+    process.exitCode = 1;
+  }
+}

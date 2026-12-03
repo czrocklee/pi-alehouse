@@ -1,0 +1,891 @@
+import type { ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { reported, terminal, type InputOrigin, type RunView } from "../../hearth/core/index.ts";
+import type { HearthReader, HearthRunView } from "../../hearth/index.ts";
+import type {
+  ActivityHistoryState,
+  ActivityObservationSource,
+  ChildActivityObservation,
+  ChildActivitySnapshot,
+} from "../runtime/activity-observer.ts";
+import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
+import type { Theme } from "./format.ts";
+import { lineBudget, renderWidget, type WidgetFrame } from "./widget-render.ts";
+
+export { renderWidget, type WidgetFrame } from "./widget-render.ts";
+
+/** One rendered Agent row: the Agent's latest Run plus its ephemeral activity. */
+export interface WidgetRun extends GenerationPreview {
+  agent_id: string;
+  resident: boolean;
+  name: string;
+  role: string;
+  model: string;
+  /** The router's creation-time rating, if any; displayed only when valid. */
+  difficulty: unknown;
+  /** Effective creation-time effort/thinking level. */
+  effort: string;
+  description: string;
+  status: RunView["status"];
+  /** Execution exited but the Run has not settled: shown as "finishing". */
+  finishing: boolean;
+  execution_exited?: boolean;
+  turns: number;
+  max_turns: number;
+  elapsed_ms: number;
+  turn_elapsed_ms?: number;
+  /** Provider-reported Run cost in USD, or undefined when nothing was reported. */
+  cost?: number;
+  cost_partial?: boolean;
+  /** Observed Agent cost through the displayed Run. */
+  agent_cost?: RunView["agent_cost"];
+  runtime?: RunView["runtime"];
+  drain?: RunView["drain"];
+  tool_uses: number;
+  active_tools: readonly ActiveTool[];
+  /** Latest Run's Owner question flag, distinct from historical outcome text. */
+  has_question: boolean;
+  /** Task ordinal for a still-pending question on an earlier Run. */
+  reopenedQuestionTask?: number;
+  question: boolean;
+  limit_reached: boolean;
+  error?: string;
+  reason?: string;
+  /** Accepted updates still pending from this Run; not a delivery-loss count. */
+  pending_updates: number;
+  /** Recorded cleanup/input/output issues, not proof that resources remain held. */
+  has_run_warnings: boolean;
+}
+export interface WidgetOwner {
+  blocked: boolean;
+  error?: string;
+  resident: number;
+  resident_limit: number;
+}
+
+const active = (run: WidgetRun): boolean => !terminal(run.status);
+
+export interface WidgetTui {
+  readonly terminal: { readonly columns: number; readonly rows?: number };
+  /** "regular" or "fullscreen"; absent on a host that predates the field. */
+  readonly mode?: string;
+  requestRender(): void;
+}
+/** Structural subset of pi-tui's normalized mouse event. `y` is already local to
+ * this component, which is exactly the widget row that was clicked. */
+export interface WidgetMouseEvent {
+  type: string;
+  button: string;
+  x: number;
+  y: number;
+  screenX?: number;
+  screenY?: number;
+}
+export interface WidgetComponent {
+  render(width: number): string[];
+  invalidate(): void;
+  handleMouse?(event: WidgetMouseEvent): { handled?: boolean; render?: boolean } | undefined;
+}
+/**
+ * Agent activity and capacity stay in the widget above the editor rather than
+ * being duplicated in a footer entry; `/alehouse-delegation settings` reports
+ * saved routing on demand, including for hosts with no widget.
+ */
+export interface WidgetUi {
+  /** Optional: a headless host may carry no widget surface at all. */
+  setWidget?(
+    key: string,
+    content: ((tui: WidgetTui, theme: Theme) => WidgetComponent) | undefined,
+    options?: { placement?: "aboveEditor" | "belowEditor" },
+  ): void;
+}
+/** UI-only annotations on the latest Run snapshot. An earlier question does
+ * not change the latest Run's status, identity, or action target. */
+export interface DetailRunView extends HearthRunView {
+  reopenedQuestion?: { task: number; text: string };
+  dependencyLabels?: readonly string[];
+}
+/** One Agent as the detail pane needs it: the Run projection, its live render
+ * state, and a thunk for the child transcript the caller knows how to project. */
+export interface AgentDetail {
+  agent_id: string;
+  view: DetailRunView;
+  live: GenerationPreview & { active_tools: ActiveTool[]; tool_uses: number };
+  cwd: string;
+  entries(): unknown[] | undefined;
+  historyState?(): ActivityHistoryState | undefined;
+  inFlight(): unknown;
+  /** Display callbacks only, never an executable tool definition or session. */
+  toolRenderers?(name: string): ToolRenderers | undefined;
+  /** Stable opaque binding token; unlike streaming activity it changes rarely. */
+  toolRenderersRevision?(): unknown;
+  /** Provenance the child's observation recorded for this exact message, or
+   * undefined when it has none. Absence is unknown, never inferred from text. */
+  inputOrigin?(message: unknown): InputOrigin | undefined;
+}
+interface WidgetReader extends Partial<Pick<HearthReader, "pendingQuestion">> {
+  /** Presentation hint only. Commands and explicit inspection remain fresh. */
+  readonly presentationRevision?: number;
+  listAgents(options: { include_released?: boolean }): HearthRunView[];
+  view?(run_id: string): HearthRunView | undefined;
+  stats(): {
+    resident: number;
+    limits?: { resident: number };
+    parent_error?: string;
+    internal_error?: string;
+    cleanup_uncertain: boolean;
+  };
+}
+/** Each setter attempt is an identity token and possible host ownership, even
+ * after a partial failure. Absence means there is no widget left to remove. */
+interface WidgetMount {
+  phase: "installing" | "ready" | "retry";
+  pendingWake: boolean;
+  instance?: WidgetInstance;
+}
+interface WidgetSnapshot {
+  runs: WidgetRun[];
+  owner: WidgetOwner;
+}
+/** A factory may be invoked more than once. Only its current instance owns the
+ * renderer and hit geometry; replacing either identity retires old callbacks. */
+interface WidgetInstance {
+  tui: WidgetTui;
+  page: number;
+  /** Pure comparison work, never evidence that its hit geometry was painted. */
+  pending?: { key: unknown[]; frame: WidgetFrame };
+  paint?: { frame: WidgetFrame; columns: number; rows?: number; width: number; theme: Theme };
+}
+/**
+ * The main-screen display: a tree above the editor, and nothing in the footer
+ * (see WidgetUi). Detached UI snapshots refresh on explicit ticks/inspection,
+ * never editor renders. This cache is presentation only; agents() stays fresh.
+ */
+export class SubagentsWidget {
+  private ui?: WidgetUi;
+  private mount?: WidgetMount;
+  private frame = 0;
+  private timer?: ReturnType<typeof setInterval>;
+  private repaint?: ReturnType<typeof setTimeout>;
+  private snapshot?: WidgetSnapshot;
+  private sampled?: WidgetSnapshot;
+  private sampledAt = 0;
+  private revision?: number;
+  private rosterEpoch = 0;
+  private detailIds: string[] = [];
+  private detailCache?: { revision: number; epoch: number; at: number; views: DetailRunView[] };
+  private version = 0;
+  private versionKey: unknown[] = [];
+  private readonly liveCache = new Map<
+    string,
+    { child: ChildActivityObservation; revision: number; live: ChildActivitySnapshot }
+  >();
+  private expanded = false;
+  private beerMugs = false;
+  private open?: (agent_id: string) => void;
+  private rosterUpdate?: (inspectableCount: number) => void;
+  /** Latest Run's linger per Agent. Expired ages remain as small tombstones so
+   * reading a retained released result cannot start its linger over again. */
+  private readonly age = new Map<string, { run_id: string; turns: number }>();
+  private static readonly LINGER = { normal: 1, error: 3 };
+
+  constructor(
+    private readonly controller: WidgetReader,
+    private readonly activities: ActivityObservationSource = { get: () => undefined },
+    private readonly onVisibleAgents?: (ids: ReadonlySet<string>) => void,
+  ) {}
+
+  /** Bound at session_start; a different context means the old widget is gone. */
+  setUi(ui: WidgetUi): void {
+    if (ui === this.ui) return;
+    this.detachMount();
+    this.ui = ui;
+    this.snapshot = undefined;
+    this.sampled = undefined;
+    this.detailCache = undefined;
+    this.expanded = false;
+  }
+  /** Appearance only: retire hit geometry without refreshing Owner projections. */
+  setBeerMugs(enabled: boolean): void {
+    if (this.beerMugs === enabled) return;
+    this.beerMugs = enabled;
+    const mount = this.mount,
+      instance = mount?.instance;
+    if (!mount || !instance) return;
+    instance.pending = undefined;
+    instance.paint = undefined;
+    try {
+      instance.tui.requestRender();
+    } catch (error) {
+      this.retryMount(mount);
+      throw error;
+    }
+  }
+  /** What a click on an Agent row does. Unset until the host can mount a pane. */
+  onOpen(handler: ((agent_id: string) => void) | undefined): void {
+    this.open = handler;
+  }
+  /** Update projections notify pane coordination, never paint/inspection reads. */
+  onRosterUpdate(handler: ((inspectableCount: number) => void) | undefined): void {
+    this.rosterUpdate = handler;
+  }
+  /** Inspectable Agents in creation order, independent of widget recency. */
+  agents(): AgentDetail[] {
+    return this.details(this.views());
+  }
+  /** Pane animation reads detached presentation data, never admission evidence. */
+  presentationAgents(): AgentDetail[] {
+    const revision = this.controller.presentationRevision;
+    if (revision === undefined) return this.agents();
+    let cached = this.detailCache;
+    if (!cached || cached.revision !== revision || cached.epoch !== this.rosterEpoch) {
+      const views = this.views();
+      cached = this.detailCache ?? {
+        revision,
+        epoch: this.rosterEpoch,
+        at: performance.now(),
+        views,
+      };
+    }
+    const delta = Math.max(0, performance.now() - cached.at);
+    return this.details(
+      cached.views.map((view) =>
+        terminal(view.status)
+          ? view
+          : {
+              ...view,
+              elapsed_ms: view.elapsed_ms + delta,
+              ...(view.turn_elapsed_ms === undefined
+                ? {}
+                : { turn_elapsed_ms: view.turn_elapsed_ms + delta }),
+              ...(view.execution_elapsed_ms === undefined || view.execution_exited
+                ? {}
+                : { execution_elapsed_ms: view.execution_elapsed_ms + delta }),
+              ...(view.drain
+                ? { drain: { ...view.drain, elapsed_ms: view.drain.elapsed_ms + delta } }
+                : {}),
+            },
+      ),
+    );
+  }
+  /** Cheap pane wake key. Undefined asks structural sources to project fresh. */
+  presentationVersion(): number | undefined {
+    const revision = this.controller.presentationRevision;
+    if (revision === undefined) return undefined;
+    const key: unknown[] = [revision, this.rosterEpoch];
+    for (const id of this.detailIds) {
+      const child = this.activities.get(id);
+      const history = child?.historyState?.();
+      if (child && (child.presentationRevision === undefined || !history)) return undefined;
+      key.push(id, child, child?.presentationRevision, history, child?.toolRenderersRevision);
+    }
+    if (
+      key.length !== this.versionKey.length ||
+      key.some((part, i) => part !== this.versionKey[i])
+    ) {
+      this.versionKey = key;
+      this.version++;
+    }
+    return this.version;
+  }
+  private details(views: DetailRunView[]): AgentDetail[] {
+    this.detailIds = views.map((view) => view.agent_id);
+    return views.map((view) => {
+      return {
+        agent_id: view.agent_id,
+        view,
+        live: this.live(view.agent_id),
+        cwd: view.spec.cwd,
+        // Resolve observations lazily as sessions start and retain diagnostics.
+        entries: () => this.activities.get(view.agent_id)?.entries(),
+        historyState: () => this.activities.get(view.agent_id)?.historyState?.(),
+        inFlight: () => this.activities.get(view.agent_id)?.inFlight(),
+        toolRenderers: (name) => this.activities.get(view.agent_id)?.toolRenderers?.(name),
+        toolRenderersRevision: () => this.activities.get(view.agent_id)?.toolRenderersRevision,
+        // Resolved per message, so retained history still answers after a
+        // session retires; an absent observation is simply unknown.
+        inputOrigin: (message) => this.activities.get(view.agent_id)?.inputOrigin?.(message),
+      };
+    });
+  }
+  private live(id: string): ChildActivitySnapshot {
+    const child = this.activities.get(id);
+    if (!child) {
+      this.liveCache.delete(id);
+      return { active_tools: [], tool_uses: 0, preview: "" };
+    }
+    const revision = child.presentationRevision,
+      cached = this.liveCache.get(id);
+    if (revision !== undefined && cached?.child === child && cached.revision === revision)
+      return cached.live;
+    const snapshot = child.snapshot(),
+      live = { ...snapshot, active_tools: snapshot.active_tools.map((tool) => ({ ...tool })) };
+    if (revision !== undefined) this.liveCache.set(id, { child, revision, live });
+    return live;
+  }
+  /**
+   * Any parent tool may have changed the picture; `update` owns the loop and
+   * decides what to do about it. A wake before admission is legitimately a
+   * no-op -- the Run does not exist yet, so there is nothing to animate and the
+   * loop would stop itself on this very call -- which is why the caller wakes
+   * again once the tool has returned, rather than leaving the first paint to
+   * whatever turn happens next.
+   */
+  wake(): void {
+    this.update();
+  }
+  onTurnStart(): void {
+    this.rosterEpoch++;
+    for (const age of this.age.values())
+      age.turns = Math.min(age.turns + 1, SubagentsWidget.LINGER.error);
+    this.update();
+  }
+
+  private lingering(agent_id: string, status: RunView["status"]): boolean {
+    // Keep needs-input Runs inspectable beyond normal linger. Historical status
+    // can outlive a pending question during release; only the current
+    // has_question fact earns the renderer's compact question-slot reservation.
+    if (status === "needs_input") return true;
+    const limit =
+      status === "failed" ? SubagentsWidget.LINGER.error : SubagentsWidget.LINGER.normal;
+    return (this.age.get(agent_id)?.turns ?? 0) < limit;
+  }
+  private project(view: DetailRunView): WidgetRun {
+    const live = this.live(view.agent_id);
+    return {
+      agent_id: view.agent_id,
+      resident: view.resident,
+      name: view.name,
+      role: view.spec.role,
+      difficulty: view.spec.difficulty,
+      model: view.spec.model,
+      effort: view.spec.thinking,
+      description: view.description,
+      status: view.status,
+      finishing: view.finalization_pending,
+      execution_exited: view.execution_exited,
+      turns: view.turns,
+      max_turns: view.max_turns,
+      elapsed_ms: view.elapsed_ms,
+      turn_elapsed_ms: view.turn_elapsed_ms,
+      cost: reported(view.usage, "cost"),
+      cost_partial: view.usage?.partial.includes("cost"),
+      agent_cost: view.agent_cost ? { ...view.agent_cost } : undefined,
+      runtime: view.runtime
+        ? {
+            ...view.runtime,
+            context: view.runtime.context ? { ...view.runtime.context } : undefined,
+          }
+        : undefined,
+      drain: view.drain ? { ...view.drain } : undefined,
+      has_question: view.has_question,
+      reopenedQuestionTask: view.reopenedQuestion?.task,
+      question: !!view.outcome?.question,
+      limit_reached: !!view.outcome?.limit_reached,
+      error: view.outcome?.error,
+      reason: view.outcome?.reason,
+      pending_updates: view.pending_updates,
+      has_run_warnings: view.cleanup_errors.length > 0,
+      ...live,
+    };
+  }
+  private views(): DetailRunView[] {
+    // Always take a fresh Owner read, including for Stop and inspection.
+    // Retire the wake hint even without an Owner revision edge; the same fresh
+    // detached batch becomes the pane's next presentation baseline below.
+    this.detailCache = undefined;
+    this.versionKey = [];
+    const revision = this.controller.presentationRevision;
+    const all = this.controller.listAgents({ include_released: true });
+    const at = performance.now();
+    const known = new Set(all.map((view) => view.agent_id));
+    for (const id of this.age.keys()) if (!known.has(id)) this.age.delete(id);
+    for (const id of this.liveCache.keys()) if (!known.has(id)) this.liveCache.delete(id);
+    for (const view of all) {
+      if (!terminal(view.status)) this.age.delete(view.agent_id);
+      else if (this.age.get(view.agent_id)?.run_id !== view.run_id) {
+        // Even a Run that started AND settled between paints gets a fresh linger.
+        this.age.set(view.agent_id, { run_id: view.run_id, turns: 0 });
+      }
+    }
+    // Preserve the Owner's Agent creation order for stable detail navigation.
+    let byRun: Map<string, HearthRunView> | undefined;
+    const views = all
+      .filter(
+        (view) =>
+          view.resident ||
+          ((view.status === "failed" || view.outcome?.status === "failed") &&
+            this.lingering(view.agent_id, "failed")),
+      )
+      .map((view): DetailRunView => {
+        // Unsettled blockers are still their Agents' latest Runs. Resolve
+        // names and task ordinals in this roster, without extra Reader scans.
+        const dependencyLabels = view.blocked_by?.length
+          ? view.blocked_by.map((id) => {
+              byRun ??= new Map(all.map((run) => [run.run_id, run]));
+              const run = byRun.get(id);
+              return run ? `${run.name} #${run.task}` : id;
+            })
+          : undefined;
+        // A reserved answer that never entered can leave its earlier question
+        // pending. Only a resident Agent with a later settled Run can need
+        // this extra snapshot read; never keep or publish the answer token.
+        const pending =
+          view.resident && view.task > 1 && terminal(view.status) && !view.has_question
+            ? this.controller.pendingQuestion?.(view.agent_id)
+            : undefined;
+        const earlier = pending && this.controller.view?.(pending.run_id);
+        if (pending && earlier && earlier.run_id !== view.run_id)
+          return {
+            ...view,
+            dependencyLabels,
+            reopenedQuestion: { task: earlier.task, text: pending.text },
+          };
+        return dependencyLabels ? { ...view, dependencyLabels } : view;
+      });
+    this.detailCache =
+      revision === undefined ? undefined : { revision, epoch: this.rosterEpoch, at, views };
+    // Report presentation retention without owning observers or SDK sessions.
+    // Released failure transcripts survive only their diagnostic linger.
+    this.onVisibleAgents?.(new Set(views.map((view) => view.agent_id)));
+    return views;
+  }
+  private rows(): WidgetSnapshot {
+    // Only the overview follows recent Runs. Owner admission sequence is exact
+    // even with equal or backward wall clocks; do not reorder the detail cache.
+    const views = this.views().toSorted((a, b) => b.enqueue_sequence - a.enqueue_sequence);
+    const stats = this.controller.stats();
+    const error =
+      stats.parent_error ??
+      stats.internal_error ??
+      (stats.cleanup_uncertain ? "cleanup uncertain" : undefined);
+    return {
+      runs: views.map((view) => this.project(view)),
+      owner: {
+        blocked: !!error,
+        error,
+        resident: stats.resident,
+        // Only a closed Owner reports no limits, and it admits no Agents.
+        resident_limit: stats.limits?.resident ?? 0,
+      },
+    };
+  }
+
+  update(refresh = false): void {
+    if (!this.ui) return;
+    if (this.mount?.phase === "installing") {
+      // Synchronous wakes share the outer setter. A competing nested factory
+      // could otherwise be overwritten by the older one when that setter returns.
+      this.mount.pendingWake = true;
+      return;
+    }
+    let snapshot: WidgetSnapshot;
+    // A closed or failing owner must not take the parent UI down with it.
+    try {
+      snapshot = this.rows();
+    } catch {
+      this.clear();
+      return;
+    }
+    this.revision = this.controller.presentationRevision;
+    this.sampledAt = performance.now();
+    this.sampled = snapshot;
+    this.snapshot = snapshot;
+    if (this.mount?.instance) {
+      this.mount.instance.pending = undefined;
+      this.mount.instance.paint = undefined;
+    }
+    // Best-effort UI coordination uses this projection, including hidden idle
+    // residents and lingering released failures, before any show/clear decision.
+    try {
+      this.rosterUpdate?.(snapshot.runs.length);
+    } catch {
+      /* Optional subscriber cannot break widget updates. */
+    }
+    const { runs, owner } = snapshot;
+    const running = runs.filter((run) => !terminal(run.status) && run.status !== "queued").length;
+    const queued = runs.filter((run) => run.status === "queued").length;
+    // Keep the cached component available for renderer discovery/inspection.
+    // Only fullscreen paints an ordinary idle heading; other modes retain
+    // capacity/attention facts, not a mouse entry they cannot activate.
+    const showing =
+      running + queued > 0 ||
+      owner.blocked ||
+      owner.resident > 0 ||
+      runs.some((run) => terminal(run.status) && this.lingering(run.agent_id, run.status));
+    if (!showing) {
+      this.clear();
+      return;
+    }
+    // Only active work animates; a static idle or lingering roster has no loop.
+    if (running || queued) this.timer ??= setInterval(() => this.updateFromTimer(), 80);
+    else this.stopTimer();
+
+    this.frame++;
+    // RPC/print hosts can omit the widget and inspect /alehouse-delegation settings instead.
+    const ui = this.ui;
+    if (typeof ui.setWidget !== "function") return;
+    const mount = this.mount;
+    if (mount?.phase === "ready" && !refresh) {
+      try {
+        mount.instance?.tui.requestRender();
+      } catch (error) {
+        this.retryMount(mount);
+        throw error;
+      }
+      return;
+    }
+    this.install(ui);
+  }
+
+  private install(ui: WidgetUi): void {
+    // Publish possible host ownership before a partially applying setter. The
+    // token stays on failure for one eventual removal, but old callbacks die.
+    const mount: WidgetMount = { phase: "installing", pendingWake: false };
+    this.mount = mount;
+    try {
+      ui.setWidget!("alehouse-agents", (tui, theme) => this.createComponent(mount, tui, theme), {
+        placement: "aboveEditor",
+      });
+      if (this.mount !== mount) return; // A setter may dispose/rebind synchronously.
+      const pendingWake = mount.pendingWake;
+      mount.phase = "ready";
+      mount.pendingWake = false;
+      if (pendingWake) this.update(); // One ordinary projection, never a second factory.
+    } catch (error) {
+      this.retryMount(mount);
+      throw error;
+    }
+  }
+
+  private createComponent(mount: WidgetMount, tui: WidgetTui, theme: Theme): WidgetComponent {
+    if (this.mount !== mount || mount.phase === "retry")
+      return { render: () => [], invalidate() {} };
+    const instance: WidgetInstance = { tui, page: 0 };
+    mount.instance = instance;
+    const current = () => this.mount === mount && mount.instance === instance;
+    type Hit =
+      { kind: "heading" } | { kind: "prev" | "next"; page: number } | { kind: "agent"; id: string };
+    type Paint = NonNullable<WidgetInstance["paint"]>;
+    // undefined: click-only host may use the paint; null: observed or cancelled
+    // press without a target. Keep the gesture local to this renderer instance.
+    let pressed:
+      { event: WidgetMouseEvent; paint: Paint; hit: Hit; released: boolean } | null | undefined;
+    const hitAt = (paint: Paint, { x, y }: WidgetMouseEvent): Hit | undefined => {
+      const { frame } = paint;
+      if (!Number.isInteger(y) || !Number.isFinite(x) || x < 0) return;
+      if (y === 0 && x < (frame.headingWidth ?? 0)) return { kind: "heading" };
+      const nav = frame.pagination;
+      if (nav && y === nav.row) {
+        const inside = (range?: [number, number]) => range && x >= range[0] && x < range[1];
+        if (inside(nav.prev)) return { kind: "prev", page: nav.page };
+        if (inside(nav.next)) return { kind: "next", page: nav.page };
+        return;
+      }
+      const id = frame.hits[y];
+      if (id && this.open && x < visibleWidth(frame.lines[y]!)) return { kind: "agent", id };
+    };
+    const sameHit = (expected: Hit, hit: Hit | undefined) =>
+      hit?.kind === expected.kind &&
+      (!("id" in expected) || ("id" in hit && expected.id === hit.id)) &&
+      (!("page" in expected) || ("page" in hit && expected.page === hit.page));
+    return {
+      render: (width: number) => {
+        if (!current() || !this.snapshot) return [];
+        const frame = this.renderFrame(
+          instance,
+          this.snapshot,
+          width || tui.terminal.columns,
+          theme,
+        );
+        instance.pending = undefined;
+        instance.page = frame.pagination?.page ?? 0;
+        const paint: Paint = {
+          frame,
+          columns: tui.terminal.columns,
+          rows: tui.terminal.rows,
+          width: width || tui.terminal.columns,
+          theme,
+        };
+        if (pressed) {
+          const { paint: before, event, hit } = pressed;
+          // Pi can dispatch a captured click at the old local origin after a
+          // dock reflow. Cancel across any painted row-layout change, even if
+          // the original geometry returns before release. Content can repaint.
+          if (
+            before.columns !== paint.columns ||
+            before.rows !== paint.rows ||
+            before.width !== paint.width ||
+            before.frame.lines.length !== frame.lines.length ||
+            before.frame.hits.some((id, y) => id !== frame.hits[y]) ||
+            !sameHit(hit, hitAt(paint, event))
+          )
+            pressed = null;
+        }
+        instance.paint = paint;
+        return frame.lines;
+      },
+      // Pi normalizes `y` to this component. Regular mode leaves the mouse to
+      // the terminal; its keyboard inspection entry is Alt+A.
+      handleMouse: (event) => {
+        if (!current() || mount.phase !== "ready") return;
+        if (event.type !== "press" && event.type !== "release" && event.type !== "click") {
+          if (pressed && (event.type === "drag" || event.type === "wheel")) pressed = null;
+          return;
+        }
+        const paint = instance.paint;
+        const hit =
+          paint &&
+          tui.mode === "fullscreen" &&
+          paint.columns === tui.terminal.columns &&
+          paint.rows === tui.terminal.rows
+            ? hitAt(paint, event)
+            : undefined;
+        const matchesPress = () => {
+          if (!pressed || !paint || !hit) return false;
+          const { event: first, hit: expected } = pressed;
+          return (
+            first.x === event.x &&
+            first.y === event.y &&
+            first.screenX === event.screenX &&
+            first.screenY === event.screenY &&
+            sameHit(expected, hit)
+          );
+        };
+        if (event.type === "press") {
+          pressed =
+            event.button === "left" && hit && paint
+              ? { event: { ...event }, hit, paint, released: false }
+              : null;
+          // Claim controls, not blank/text-only rows, and leave the roster
+          // unchanged on a press. Pi will deliver the release and counted click.
+          return pressed ? { handled: true, render: false } : undefined;
+        }
+        if (event.type === "release") {
+          if (pressed && (event.button === "left" || event.button === "none") && matchesPress())
+            pressed.released = true;
+          else if (pressed) pressed = null;
+          return;
+        }
+        // Pi's stable reference forwards the native gesture capability; full
+        // screen coordinates alone also occur on structural widget hosts.
+        const native =
+          "mousePressTarget" in tui && (event.screenX !== undefined || event.screenY !== undefined);
+        const accepted = pressed
+          ? matchesPress() && (!native || pressed.released)
+          : pressed === undefined && !native;
+        pressed = undefined;
+        if (!accepted || !hit || event.button !== "left") return;
+        if (hit.kind === "heading") {
+          // Explicit inspection refreshes presentation, never model-facing ACKs.
+          try {
+            this.snapshot = this.rows();
+            this.sampled = this.snapshot;
+            this.sampledAt = performance.now();
+            this.revision = this.controller.presentationRevision;
+          } catch {
+            this.clear();
+            return undefined;
+          }
+          if (
+            !this.snapshot.runs.length &&
+            !this.snapshot.owner.blocked &&
+            !this.snapshot.owner.resident
+          ) {
+            this.clear();
+            return undefined;
+          }
+          this.expanded = !this.expanded;
+          instance.page = 0;
+          instance.pending = undefined;
+          instance.paint = undefined;
+          tui.requestRender();
+          return { handled: true, render: true };
+        }
+        if (hit.kind !== "agent") {
+          instance.page += hit.kind === "prev" ? -1 : 1;
+          instance.pending = undefined;
+          instance.paint = undefined;
+          tui.requestRender();
+          return { handled: true, render: true };
+        }
+        // An Agent row is navigation, not a Run command, but a retained paint
+        // alone cannot authorize opening or toggling a vanished Agent.
+        const open = this.open;
+        try {
+          if (!open || !this.views().some((view) => view.agent_id === hit.id)) return;
+        } catch {
+          return;
+        }
+        if (!current() || instance.paint !== paint || this.open !== open) return;
+        open(hit.id);
+        return { handled: true };
+      },
+      invalidate: () => {
+        if (!current()) return;
+        mount.instance = undefined;
+        // Theme replacement must leave pi-tui's invalidation walk first. Idle
+        // widgets have no animation tick to perform this refresh for them.
+        if (this.repaint) clearTimeout(this.repaint);
+        this.repaint = setTimeout(() => {
+          this.repaint = undefined;
+          if (this.mount === mount) this.updateFromTimer(true);
+        }, 0);
+      },
+    };
+  }
+
+  /** Share pure timer comparison work with the ensuing paint only while every
+   * presentation input still matches. Commands/inspection never read this cache. */
+  private renderFrame(
+    instance: WidgetInstance,
+    snapshot: WidgetSnapshot,
+    width: number,
+    theme: Theme,
+  ): WidgetFrame {
+    const { tui } = instance;
+    const key: unknown[] = [
+      snapshot,
+      this.frame,
+      this.controller.presentationRevision,
+      width,
+      theme,
+      this.beerMugs,
+      this.expanded,
+      instance.page,
+      tui.terminal.columns,
+      tui.terminal.rows,
+      tui.mode,
+      this.rosterEpoch,
+    ];
+    const pending = instance.pending;
+    if (pending && key.every((part, i) => part === pending.key[i])) return pending.frame;
+    const frame = renderWidget({
+      ...snapshot,
+      spinnerFrame: this.frame,
+      expanded: this.expanded && tui.mode === "fullscreen",
+      maxLines: lineBudget(tui.terminal.rows),
+      page: instance.page,
+      disclosure: tui.mode === "fullscreen",
+      beerMugs: this.beerMugs,
+      width,
+      theme,
+      shouldShowFinished: (id, status) => this.lingering(id, status),
+    });
+    instance.pending = { key, frame };
+    return frame;
+  }
+
+  /** Failure retains removal ownership and cached content, but no live instance
+   * or autonomous retry. A later external wake installs a new identity. */
+  private retryMount(mount: WidgetMount): void {
+    if (this.mount !== mount) return;
+    mount.phase = "retry";
+    mount.pendingWake = false;
+    mount.instance = undefined;
+    this.pausePainting();
+  }
+
+  private updateFromTimer(refresh = false): void {
+    try {
+      if (
+        refresh ||
+        !this.sampled ||
+        this.controller.presentationRevision === undefined ||
+        this.controller.presentationRevision !== this.revision
+      ) {
+        this.update(refresh);
+        return;
+      }
+      // No list/stats/clones on an animation tick. Clocks and activity have
+      // independent invalidation; an unchanged Owner revision cannot hide them.
+      const delta = Math.max(0, performance.now() - this.sampledAt);
+      this.snapshot = {
+        owner: this.sampled.owner,
+        runs: this.sampled.runs.map((run) => {
+          const live = this.live(run.agent_id);
+          return {
+            ...run,
+            ...live,
+            // Omitted live fields mean cleared, not inherited from the sampled row.
+            thinking: live.thinking,
+            channel: live.channel,
+            preparing_tool: live.preparing_tool,
+            elapsed_ms: run.elapsed_ms + (active(run) ? delta : 0),
+            ...(run.turn_elapsed_ms === undefined
+              ? {}
+              : { turn_elapsed_ms: run.turn_elapsed_ms + delta }),
+            ...(run.drain
+              ? { drain: { ...run.drain, elapsed_ms: run.drain.elapsed_ms + delta } }
+              : {}),
+          };
+        }),
+      };
+      this.frame++;
+      const mount = this.mount,
+        instance = mount?.instance;
+      if (!mount || !instance || mount.phase !== "ready") return;
+      const paint = instance.paint;
+      if (paint) {
+        const next = this.renderFrame(instance, this.snapshot, paint.width, paint.theme);
+        if (
+          next.lines.length === paint.frame.lines.length &&
+          next.lines.every((line, i) => line === paint.frame.lines[i])
+        )
+          return;
+      }
+      instance.paint = undefined;
+      try {
+        instance.tui.requestRender();
+      } catch (error) {
+        this.retryMount(mount);
+        throw error;
+      }
+    } catch {
+      /* The failing setter/render request retired its own mount before throwing. */
+    }
+  }
+
+  /** Retire before host removal/rebinding, including when that host throws. */
+  private detachMount(): WidgetMount | undefined {
+    const mount = this.mount;
+    this.mount = undefined;
+    this.pausePainting();
+    return mount;
+  }
+  private pausePainting(): void {
+    this.stopTimer();
+    if (this.repaint) {
+      clearTimeout(this.repaint);
+      this.repaint = undefined;
+    }
+  }
+  /** Empty or unavailable: drop the widget and timer, but keep the binding. */
+  private clear(): void {
+    const mount = this.detachMount();
+    this.snapshot = undefined;
+    this.sampled = undefined;
+    this.expanded = false;
+    if (mount) this.ui?.setWidget?.("alehouse-agents", undefined);
+  }
+  private stopTimer(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+  dispose(): void {
+    try {
+      this.clear();
+    } finally {
+      this.ui = undefined;
+      this.open = undefined;
+      this.rosterUpdate = undefined;
+      this.age.clear();
+      this.liveCache.clear();
+      this.detailCache = undefined;
+      this.detailIds = [];
+      this.versionKey = [];
+    }
+  }
+}

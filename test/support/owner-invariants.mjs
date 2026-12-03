@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { terminal } from "../../dist/orchestration/core/contracts.js";
+import { COMMUNICATION_LIMITS } from "../../dist/packages/hearth/core/communication-envelope.js";
+import { terminal } from "../../dist/packages/hearth/core/contracts.js";
 import {
   DELIVERY_LOG_LIMIT,
   INBOX_CHARS,
   INBOX_LIMIT,
-} from "../../dist/orchestration/core/owner-controller.js";
+} from "../../dist/packages/hearth/core/owner-controller.js";
 
 // Test-only invariant pass over the OwnerController's private graph. The
 // shared fixture runs it on the live schedulable graph and again after
@@ -18,7 +19,8 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   const violations = [];
   const bad = (label) => violations.push(label);
   const { runs, agents, requests, deliveries, queue } = controller;
-  const { limits } = controller;
+  const { limits, concurrencyByProvider } = controller;
+  const providerLimit = (provider) => concurrencyByProvider.get(provider) ?? limits.concurrency;
 
   // I1: requests <-> runs bijection (both grow only in admit).
   if (requests.size !== runs.size) bad(`requests size ${requests.size} != runs ${runs.size}`);
@@ -73,21 +75,21 @@ export function assertOwnerInvariants(controller, where = "teardown") {
     bad(`retained ${controller.retainedOutputChars} != ${retainedSum}`);
 
   // I6: active counter pairs with flags. Legal scheduled occupancy is an
-  // active running or cancelling Run, including initializing and unconfirmed
-  // cancellation. Fold run.active here. Do not read stats().providers or any
+  // active running or stopping Run, including initializing and unconfirmed
+  // stop. Fold run.active here. Do not read stats().providers or any
   // production occupancy helper; concurrency tests check that projection.
   let activeCount = 0;
   const activeByProvider = new Map();
   for (const run of runs.values()) {
     if (run.active) {
       activeCount++;
-      if (run.record.execution_exited || !["running", "cancelling"].includes(run.record.status))
+      if (run.record.execution_exited || !["running", "stopping"].includes(run.record.status))
         bad(`active ${run.record.run_id}`);
-      const provider = run.record.settings.provider;
+      const provider = run.record.spec.provider;
       activeByProvider.set(provider, (activeByProvider.get(provider) ?? 0) + 1);
     }
     if (
-      ["running", "cancelling"].includes(run.record.status) &&
+      ["running", "stopping"].includes(run.record.status) &&
       !run.active &&
       !run.record.execution_exited
     ) {
@@ -96,8 +98,8 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   }
   if (controller.active !== activeCount) bad(`active ${controller.active} != ${activeCount}`);
   for (const [provider, count] of activeByProvider) {
-    if (count > limits.concurrency)
-      bad(`provider ${provider} active ${count} > ${limits.concurrency}`);
+    const limit = providerLimit(provider);
+    if (count > limit) bad(`provider ${provider} active ${count} > ${limit}`);
   }
 
   // I7: queue membership iff queued and not yet exited; no duplicates.
@@ -120,7 +122,7 @@ export function assertOwnerInvariants(controller, where = "teardown") {
     }
   }
   // A schedulable Owner must not leave a dependency-ready Run queued while its
-  // admitted provider still has capacity. Active cancelling holds that slot
+  // admitted provider still has capacity. Active stopping holds that slot
   // (I6). Only the fault flags that actually suspend pump skip this check;
   // closing is one of them, so it is observed before shutdown, not weakened.
   if (
@@ -137,8 +139,8 @@ export function assertOwnerInvariants(controller, where = "teardown") {
         (dep) => !terminal(runs.get(dep)?.record.status),
       );
       if (blocked) continue;
-      const provider = run.record.settings.provider;
-      if ((activeByProvider.get(provider) ?? 0) < limits.concurrency)
+      const provider = run.record.spec.provider;
+      if ((activeByProvider.get(provider) ?? 0) < providerLimit(provider))
         bad(`ready ${id} queued under ${provider} with capacity`);
     }
   }
@@ -164,14 +166,30 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   if (controller.settledSeq !== settledSequences.length)
     bad(`settledSeq ${controller.settledSeq} != ${settledSequences.length}`);
 
-  // Pending alerts retain original Run identity; quotas are derived from the FIFO.
-  if (controller.alerts.length > 64) bad("Owner alert quota");
-  for (const alert of controller.alerts) {
-    if (runs.get(alert.run.record.run_id) !== alert.run) bad("alert names a dead Run");
+  // Pending updates retain original Run identity; quotas are derived from the FIFO.
+  const { updates } = controller;
+  const childUpdates = updates.filter((u) => !u.source);
+  const feedbackUpdates = updates.filter((u) => u.source === "host");
+  if (updates.length > COMMUNICATION_LIMITS.pending_updates) bad("Owner pending update quota");
+  if (childUpdates.length > COMMUNICATION_LIMITS.owner_updates) bad("Owner update quota");
+  if (feedbackUpdates.length > COMMUNICATION_LIMITS.owner_feedback_updates)
+    bad("Owner feedback update quota");
+  for (const update of updates) {
+    if (update.source !== undefined && update.source !== "host")
+      bad(`update source ${String(update.source)}`);
+    if (runs.get(update.run.record.run_id) !== update.run) bad("update names a dead Run");
   }
   for (const agent of agents.values()) {
-    if (controller.alerts.filter((alert) => alert.run.record.agent_id === agent.id).length > 16)
-      bad(`Agent alert quota ${agent.id}`);
+    if (
+      childUpdates.filter((u) => u.run.record.agent_id === agent.id).length >
+      COMMUNICATION_LIMITS.agent_updates
+    )
+      bad(`Agent update quota ${agent.id}`);
+    if (
+      feedbackUpdates.filter((u) => u.run.record.agent_id === agent.id).length >
+      COMMUNICATION_LIMITS.agent_feedback_updates
+    )
+      bad(`Agent feedback update quota ${agent.id}`);
   }
 
   // I13/I14: release bookkeeping and closed implications.

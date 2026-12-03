@@ -1,0 +1,49 @@
+{
+  "name": "@pi-alehouse/hearth",
+  "version": "0.1.0-preview.0",
+  "private": true,
+  "description": "Pi subagent runtime: Owner lifecycle, plain and host-bound child sessions, and the parent tools.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/czrocklee/pi-alehouse.git",
+    "directory": "packages/hearth"
+  },
+  "pi": {
+    "extensions": []
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/packages/hearth/index.d.ts",
+      "import": "./lib/packages/hearth/index.js"
+    },
+    "./core": {
+      "types": "./lib/packages/hearth/core/index.d.ts",
+      "import": "./lib/packages/hearth/core/index.js"
+    }
+  },
+  "files": [
+    "lib",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "typebox": "1.3.27"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24"
+  }
+}

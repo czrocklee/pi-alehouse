@@ -1,0 +1,1050 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import test from "node:test";
+import { createEventBus, initTheme, InteractiveMode } from "@earendil-works/pi-coding-agent";
+import {
+  Container,
+  TuiAltScreen,
+  encodeITerm2,
+  encodeKitty,
+  sliceByColumn,
+  stripTerminalSequences,
+} from "@earendil-works/pi-tui";
+import { createJiti } from "jiti";
+import { detailView, plainTheme } from "../../support/detail-fixture.mjs";
+import { closeApproval, parentSession, showApproval } from "../../support/approval-ui.mjs";
+
+const { createInteractiveTuiReference } = await import(
+  new URL(
+    "modes/interactive/tui-renderer.js",
+    import.meta.resolve("@earendil-works/pi-coding-agent"),
+  ).href
+);
+const jiti = createJiti(import.meta.url, { fsCache: false });
+const { PanelCoordinator } = await jiti.import("../../../packages/steward/ui/panel-coordinator.ts");
+const { SessionRouting } = await jiti.import(
+  "../../../packages/steward/runtime/session-routing.ts",
+);
+const { resolveDelegationSettings } = await jiti.import(
+  "../../../packages/steward/settings/delegation.ts",
+);
+const { parseSettingsLayers } = await jiti.import("../../../src/settings/layers.ts");
+const { packagedModes } = await jiti.import("../../../packages/steward/runtime/packaged-modes.ts");
+initTheme(undefined, false);
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+const routing = () =>
+  new SessionRouting(
+    resolveDelegationSettings(
+      parseSettingsLayers({
+        user: `version: 1
+delegation:
+  enabled: true
+  mode: lead
+  models:
+    defaultPreset: team
+    presets:
+      team:
+        version: "1"
+        slots:
+${[1, 2, 3, 4, 5].map((n) => `          d${n}: { model: local/d${n} }`).join("\n")}
+`,
+        workspace: undefined,
+      }),
+      packagedModes(),
+    ),
+    ["worker"],
+  );
+
+// Pi's own dialog stack and overlays on the real pinned TUI. A Pi dialog
+// takes the keyboard in the editor slot; an overlay above it can still cover
+// it and show its own key hints. No approval span announces these dialogs.
+function fixture(
+  t,
+  { lag = 0, peer = false, earlyApproval, manualPaint = false, save, firstTranscriptRow } = {},
+) {
+  const writes = [];
+  const terminal = {
+    columns: 100,
+    rows: 30,
+    write: (data) => writes.push(data),
+    hideCursor() {},
+    showCursor() {},
+  };
+  const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false, openUrl() {} });
+  tui.requestRender = () => {};
+  tui.requestViewRender = () => {};
+  if (manualPaint) tui.requestImmediateRender = () => {};
+  const editorContainer = new Container();
+  const editorInputs = [];
+  const editor = {
+    render: () => ["> editor"],
+    handleInput: (data) => editorInputs.push(data),
+    invalidate() {},
+    getText: () => "",
+    setText() {},
+  };
+  editorContainer.addChild(editor);
+  tui.setLayoutRoot({
+    render: (width) => {
+      const bottom = editorContainer.render(width);
+      return [
+        ...Array.from({ length: terminal.rows - bottom.length }, (_, row) =>
+          row === 0 ? (firstTranscriptRow?.() ?? "transcript") : "transcript",
+        ),
+        ...bottom,
+      ];
+    },
+    invalidate() {},
+  });
+  tui.setFocus(editor);
+  tui.beforeTerminalStart();
+  // Record the real SDK handles; Pi still owns focus, bounds and composition.
+  let paneHandle;
+  const overlays = [];
+  const showOverlay = tui.showOverlay.bind(tui);
+  tui.showOverlay = (component, options) => {
+    const handle = showOverlay(component, options);
+    overlays.push({ component, handle });
+    if (typeof component.attachBackdrop === "function") paneHandle = handle;
+    return handle;
+  };
+  const ref = createInteractiveTuiReference(() => tui);
+  const mode = Object.assign(Object.create(InteractiveMode.prototype), {
+    ui: ref,
+    editor,
+    editorContainer,
+    extensionDialogs: [],
+    extensionOverlays: new Map(),
+    keybindings: {},
+    programStatus: { setBlocked() {} },
+    disposeActiveSelector() {},
+    toggleToolOutputExpansion() {},
+  });
+  // Pi's runner reports the outermost prompt span to `pi.on` handlers, from
+  // a microtask, after awaiting each earlier extension's handler (`lag`).
+  const runner = new EventEmitter();
+  const report = (name) =>
+    queueMicrotask(async () => {
+      for (let handler = 0; handler < lag; handler++) await undefined;
+      runner.emit(name);
+    });
+  let depth = 0;
+  const prompt = (show) => {
+    if (depth++ === 0) report("ui_prompt_start");
+    return show().finally(() => {
+      if (--depth === 0) report("ui_prompt_end");
+    });
+  };
+  const bus = createEventBus();
+  const shortcuts = new Map();
+  const sent = [];
+  let rowClick;
+  const agents = [
+    {
+      agent_id: "fixture-agent",
+      cwd: "/workspace",
+      view: detailView("fixture-agent", {
+        status: "running",
+        phase: "executing",
+        execution_exited: false,
+      }),
+      live: { active_tools: [], tool_uses: 0, preview: "" },
+      entries: () => undefined,
+      inFlight: () => undefined,
+    },
+  ];
+  if (peer)
+    agents.push({
+      ...agents[0],
+      agent_id: "fixture-peer",
+      view: detailView("fixture-peer", {
+        status: "running",
+        phase: "executing",
+        execution_exited: false,
+      }),
+    });
+  const panels = new PanelCoordinator({
+    pi: {
+      events: bus,
+      on: (name, handler) => {
+        runner.on(name, handler);
+        return () => runner.off(name, handler);
+      },
+      registerShortcut: (name, spec) => shortcuts.set(name, spec),
+    },
+    widget: {
+      agents: () => agents,
+      onOpen(handler) {
+        rowClick = handler;
+      },
+      onRosterUpdate() {},
+      wake() {},
+    },
+    ready: () => true,
+    steerRun(run_id, message) {
+      sent.push([run_id, message]);
+      return { accepted: true };
+    },
+  });
+  const notices = [];
+  const noticeLevels = [];
+  const ctx = {
+    mode: "tui",
+    ui: {
+      theme: plainTheme,
+      notify(message, level) {
+        notices.push(message);
+        noticeLevels.push(level);
+      },
+      setWidget: (_key, factory) => factory?.(ref),
+      custom: (factory, options) => prompt(() => mode.showExtensionCustom(factory, options)),
+    },
+    sessionManager: parentSession,
+  };
+  // As an earlier extension's session_start handler would, before Steward binds.
+  if (earlyApproval) showApproval(bus, earlyApproval);
+  panels.attachHost(ctx, bus);
+  panels.attachDelegation({ routing: routing(), models: () => [], unfinished: () => 0 }, save);
+  t.after(() => {
+    panels.dispose();
+    tui.beforeTerminalStop({});
+    tui.afterTerminalStop({ preserveScreen: true });
+  });
+  const paint = () => {
+    if (manualPaint) tui.renderNow();
+    else tui.doRender();
+    return tui.getScreenLines().map(stripTerminalSequences);
+  };
+  const shows = (text) => paint().some((line) => line.includes(text));
+  const confirm = (title = "Allow fixture?", opts) =>
+    prompt(() => mode.showExtensionConfirm(title, "A tool asks to run.", opts));
+  const select = (title, opts) =>
+    prompt(() => mode.showExtensionSelector(title, ["First", "Second"], opts));
+  return {
+    tui,
+    terminal,
+    writes,
+    overlays,
+    editorInputs,
+    bus,
+    mode,
+    panels,
+    ctx,
+    notices,
+    noticeLevels,
+    sent,
+    paint,
+    shows,
+    confirm,
+    select,
+    input: (data) => tui.handleTerminalInput(data),
+    focus: () => tui.getFocusedComponent(),
+    openDetail: () => shortcuts.get("alt+a").handler(),
+    toggleDelegation: () => shortcuts.get("alt+s").handler(ctx),
+    clickRow: (id = "fixture-agent") => rowClick(id),
+    pane: () => paneHandle,
+    detailOpen: () => paneHandle !== undefined && tui.hasOverlay() && !paneHandle.isHidden(),
+  };
+}
+
+test("the Delegation panel docks at the bottom right, in sections, over the mode's guideline", (t) => {
+  const f = fixture(t);
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  const screen = f.paint();
+  const top = screen.findIndex((line) => line.includes("╭─ Delegation "));
+  const bottom = screen.findIndex((line) => line.includes("╰─ Esc close"));
+  assert(top >= 0 && bottom > top, "one framed panel");
+  assert.equal(screen[bottom + 1], "> editor", "it sits right above the editor");
+  for (const line of screen.slice(top, bottom + 1)) {
+    assert.equal(line.length, 100, "flush with the right edge");
+    assert.match(line, /^transcript {14}\S/, "the conversation stays in view on its left");
+  }
+  const body = screen.slice(top + 1, bottom).map((line) => line.slice(24));
+  assert.match(body[0], /^│ Mode {4}○ Off ╌+ ○ Manual ─+ ● Lead ─+ ○ Supervisor │$/);
+  assert.match(body[1], /^│ {9}Lead the work: /);
+  assert.match(
+    body.find((line) => line.startsWith("├")),
+    /^├─+┤$/,
+    "a divider joins the frame",
+  );
+  f.input("\x1b[C"); // the dock took the keyboard when it opened
+  const after = f.paint();
+  assert.match(after[top + 1], /│ Mode {4}○ Off ╌+ ○ Manual ─+ ○ Lead ─+ ● Supervisor │$/);
+  assert.match(after[top + 2], /│ {9}Supervise the work: /);
+  assert.equal(after.indexOf(screen[top]), top, "the dock keeps its height across modes");
+  // Pi runs Alt+S from its editor only; the focused dock closes on it itself.
+  f.input("\x1bs");
+  assert.equal(f.shows("╭─ Delegation "), false);
+  assert.equal(f.panels.openDelegation(f.ctx), true, "and it opens again");
+});
+
+test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
+  const f = fixture(t);
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  const at = (text) => {
+    const screen = f.paint();
+    const y = screen.findIndex((line) => line.includes(text));
+    assert(y >= 0, `${text} is on screen`);
+    return [screen[y].indexOf(text), y];
+  };
+  const mouse = ([x, y], action, button = 0) =>
+    f.input(`\x1b[<${button};${x + 1};${y + 1}${action}`);
+  // Press on Supervisor, drag out of the panel past Off, back to Manual, then release.
+  mouse(at("○ Supervisor"), "M");
+  assert(f.shows("◉ Supervisor"), "the press previews Supervisor");
+  assert(f.shows("Supervise the work: "));
+  const [x, y] = at("○ Manual");
+  mouse([2, y + 3], "M", 32);
+  assert(f.shows("◉ Off"), "the drag follows the nearest stop");
+  assert(f.shows("The parent model gets no agent_* tools"), "and previews what it means");
+  mouse([x, y + 3], "M", 32);
+  assert(f.shows("◉ Manual"));
+  assert(f.shows("Start or assign Agent work"), "a mode previews its guideline");
+  mouse([x, y + 3], "m");
+  assert(f.shows("● Manual ─"), "the release chooses it");
+  assert.equal(f.tui.hasActiveSelection(), false, "the drag selected no text");
+
+  const off = at("O off");
+  mouse(off, "M");
+  mouse(off, "m");
+  assert(f.shows("● Off ╌"), "the O hint turns delegation off");
+  assert(f.shows("Off: the agent_* tools are hidden until you choose a mode or press O."));
+  const lead = at("○ Lead");
+  mouse(lead, "M");
+  mouse(lead, "m");
+  assert(f.shows("● Lead ─"), "a mode turns it on again");
+  assert(f.shows("On: new Agents can start in this session."));
+});
+
+test("a Pi dialog takes the Delegation panel's place, and the panel returns when it is answered", async (t) => {
+  const f = fixture(t);
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  assert(f.shows("Enter use"));
+  const answer = f.confirm();
+  await tick();
+  assert.equal(f.shows("Enter use"), false, "the panel and its key hints are out of the way");
+  assert(f.shows("Allow fixture?"), "the dialog is on screen");
+  f.input("\x1b");
+  assert.equal(await answer, false);
+  await tick();
+  assert(f.shows("Enter use"), "the panel comes back by itself");
+  f.input("\x1b"); // Escape reaches the panel again and closes it.
+  assert.equal(f.shows("Enter use"), false);
+});
+
+test("a Pi dialog takes the Delegation panel's place at once, even while Pi has not reported it", async (t) => {
+  // An earlier extension's handler holds back Pi's report of the dialog.
+  const f = fixture(t, { lag: 10_000 });
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  const rows = f.paint();
+  const y = rows.findIndex((row) => row.includes("O off"));
+  const off = [rows[y].indexOf("O off"), y];
+  assert(f.shows("● Lead ─"));
+  let answered = false;
+  const answer = f.confirm();
+  answer.then(() => (answered = true));
+  // Pi gave the dialog the keyboard but has not painted it: the screen still
+  // shows the panel. A click on it does nothing, and its Enter is dropped
+  // rather than answering the dialog.
+  f.input(`\x1b[<0;${off[0] + 1};${off[1] + 1}M`);
+  f.input(`\x1b[<0;${off[0] + 1};${off[1] + 1}m`);
+  f.input("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answered, false, "the unseen dialog was not answered");
+  // The next frame shows the dialog, with the panel out of its way.
+  assert.equal(f.shows("Enter use"), false);
+  assert(f.shows("Allow fixture?"));
+  f.input("\x1b");
+  assert.equal(await answer, false);
+  await tick();
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  assert(f.shows("● Lead ─"), "the click did not turn delegation off");
+});
+
+test("an approval dialog that opened before Steward bound its session still holds both panels", async (t) => {
+  const f = fixture(t, { earlyApproval: "early" });
+  assert.equal(f.panels.openDelegation(f.ctx), false);
+  assert.match(f.notices.at(-1), /Answer the open dialog first/);
+  f.openDetail();
+  await tick();
+  assert.equal(f.detailOpen(), false, "Agent Detail waits for the dialog");
+  closeApproval(f.bus, "early");
+  await tick();
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+});
+
+test("Agent Detail callbacks cannot open over a focused Pi confirm before its prompt report", async (t) => {
+  const f = fixture(t, { lag: 10_000 });
+  const answer = f.confirm();
+  const dialog = f.focus();
+  assert.notEqual(dialog, f.mode.editor, "Pi has already focused the confirm");
+  const screen = f.paint();
+  assert(screen.some((line) => line.includes("Allow fixture?")));
+  const dialogStaysInFront = () => {
+    assert.equal(f.tui.hasOverlayEntries, false, "no Agent Detail overlay was mounted");
+    assert.equal(f.focus(), dialog, "the confirm keeps the keyboard");
+    assert.deepEqual(f.paint(), screen, "the foreground does not change");
+  };
+
+  // Call the entry points directly: the editor does not dispatch shortcuts
+  // while a confirm holds focus. No await lets ui_prompt_start reach Steward.
+  f.clickRow();
+  dialogStaysInFront();
+  const shortcut = f.openDetail();
+  dialogStaysInFront();
+  f.input("\x1b");
+  assert.equal(await answer, false, "Esc still answers the confirm");
+  await shortcut;
+});
+
+test("Delegation open requests cannot open over a focused Pi confirm before its prompt report", async (t) => {
+  const f = fixture(t, { lag: 10_000 });
+  const answer = f.confirm();
+  const dialog = f.focus();
+  assert.notEqual(dialog, f.mode.editor, "Pi has already focused the confirm");
+  const screen = f.paint();
+  assert(screen.some((line) => line.includes("Allow fixture?")));
+
+  assert.equal(f.panels.openDelegation(f.ctx), false, "the direct open is refused");
+  f.toggleDelegation(); // The registered shortcut callback, not terminal input.
+  assert.deepEqual(f.notices, ["Answer the open dialog first.", "Answer the open dialog first."]);
+  assert.equal(f.tui.hasOverlayEntries, false, "no Delegation overlay was mounted");
+  assert.equal(f.focus(), dialog, "the confirm keeps the keyboard");
+  assert.deepEqual(f.paint(), screen, "the foreground does not change");
+  f.input("\x1b");
+  assert.equal(await answer, false, "Esc still answers the confirm");
+});
+
+test("neither panel opens over a pending Pi dialog; Agent Detail opens once it is answered", async (t) => {
+  const f = fixture(t);
+  const answer = f.confirm();
+  await tick();
+  const dialog = f.focus();
+  assert.equal(f.panels.openDelegation(f.ctx), false);
+  assert.deepEqual(f.notices, ["Answer the open dialog first."]);
+  await f.clickRow();
+  await tick();
+  assert.equal(f.detailOpen(), false, "a Subagents click opens nothing over the dialog");
+  assert.equal(f.focus(), dialog, "the dialog keeps the keyboard");
+  assert(f.shows("Allow fixture?"));
+  f.input("\x1b");
+  assert.equal(await answer, false);
+  await tick();
+
+  const opened = f.openDetail();
+  await tick();
+  assert.equal(f.detailOpen(), true);
+  assert.equal(f.mode.extensionOverlays.size, 0, "Agent Detail is no Pi prompt span");
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  f.panels.toggleDelegation(f.ctx);
+  f.input("\x1b");
+  await opened;
+  await tick();
+  assert.equal(f.detailOpen(), false);
+  assert.equal(f.panels.openDelegation(f.ctx, true), true);
+});
+
+test("a Pi dialog over Agent Detail steps it aside with its draft; the pane returns when answered", async (t) => {
+  const f = fixture(t);
+  const opened = f.openDetail();
+  await tick();
+  const pane = f.focus();
+  assert(f.shows("fixture-agent"));
+  f.input("m");
+  f.input("unsent draft");
+  assert(f.shows("unsent draft"));
+
+  // Pi reports this dialog: Agent Detail holds no prompt span.
+  const answer = f.confirm();
+  await tick();
+  assert.equal(f.pane().isHidden(), false, "the pane stays mounted");
+  assert.equal(f.shows("unsent draft"), false, "the pane and its draft step aside");
+  assert(f.shows("Allow fixture?"));
+  assert.notEqual(f.focus(), pane, "the dialog has the keyboard");
+  f.input("\x1b");
+  assert.equal(await answer, false, "Esc answered the dialog, not the pane");
+  await tick();
+  assert(f.shows("unsent draft"), "the pane comes back in place");
+  await tick();
+  assert.equal(f.focus(), pane, "with the keyboard");
+  assert.deepEqual(f.sent, [], "nothing was sent");
+
+  f.input("\x1b"); // Leave message mode.
+  f.input("\x1b"); // Close the pane.
+  await opened;
+  assert.equal(f.detailOpen(), false);
+});
+
+test("back-to-back Pi dialogs: the second keeps the keyboard, and Agent Detail returns after it", async (t) => {
+  // Other extensions' span handlers run first, so Pi reports the first
+  // dialog's end after the extension has already shown the second.
+  const f = fixture(t, { lag: 4 });
+  const opened = f.openDetail();
+  await tick();
+  const pane = f.focus();
+  assert(f.shows("fixture-agent"), "painted before composing");
+  f.input("m");
+  f.input("unsent draft");
+  assert(f.shows("unsent draft"));
+  // One extension asks twice in a row, as a permission guard can.
+  const answers = (async () => [await f.confirm("First?"), await f.confirm("Second?")])();
+  await tick();
+  assert.equal(f.shows("unsent draft"), false);
+  f.input("\x1b");
+  await tick();
+  assert(f.shows("Second?"));
+  assert.equal(f.shows("unsent draft"), false, "hidden again for the second dialog");
+  const dialog = f.focus();
+  assert.notEqual(dialog, pane);
+  assert.notEqual(dialog, f.mode.editor, "the second dialog has the keyboard");
+  f.input("\x1b");
+  assert.deepEqual(await answers, [false, false], "Esc answered the second dialog");
+  await tick();
+  assert(f.shows("unsent draft"));
+  await tick();
+  assert.equal(f.focus(), pane, "the pane takes the keyboard back from the editor");
+  assert.deepEqual(f.sent, []);
+  f.input("\x1b");
+  f.input("\x1b");
+  await opened;
+});
+
+test("a roster click while Agent Detail steps aside neither closes it nor switches its Agent", async (t) => {
+  const f = fixture(t, { peer: true });
+  const opened = f.openDetail();
+  await tick();
+  const pane = f.focus();
+  assert(f.shows("fixture-agent"), "painted before composing");
+  f.input("m");
+  f.input("unsent draft");
+  assert(f.shows("unsent draft"));
+  const answer = f.confirm();
+  await tick();
+  assert.equal(f.shows("unsent draft"), false, "the pane stepped aside");
+  f.clickRow("fixture-agent"); // The open Agent's row: would close the pane.
+  f.clickRow("fixture-peer"); // Another row: would switch and drop the draft.
+  await tick();
+  f.input("\x1b");
+  assert.equal(await answer, false);
+  await tick();
+  assert(f.shows("unsent draft"), "the same pane comes back with its draft");
+  await tick();
+  assert.equal(f.focus(), pane);
+  // Outside a dialog a row click still acts.
+  f.clickRow("fixture-peer");
+  await tick();
+  assert.equal(f.shows("unsent draft"), false);
+  f.input("\x1b");
+  await opened;
+});
+
+test("a pane mount that throws after Pi inserted it leaves no overlay or focus behind", async (t) => {
+  const f = fixture(t);
+  const fault = new Error("fixture paint failure");
+  const requestRender = f.tui.requestRender;
+  f.tui.requestRender = function () {
+    if (!f.tui.hasOverlayEntries) return requestRender.call(this);
+    f.tui.requestRender = requestRender;
+    assert.notEqual(f.focus(), f.mode.editor, "Pi already focused the inserted pane");
+    throw fault;
+  };
+  await f.openDetail();
+  assert.match(f.notices.at(-1), /could not open: Error: fixture paint failure/);
+  assert.equal(f.tui.hasOverlayEntries, false, "the inserted pane was removed");
+  assert.equal(f.focus(), f.mode.editor);
+  // A new pane opens normally, and closing it returns to the editor.
+  const opened = f.openDetail();
+  await tick();
+  assert.equal(f.detailOpen(), true);
+  f.input("\x1b");
+  await opened;
+  assert.equal(f.tui.hasOverlayEntries, false);
+  assert.equal(f.focus(), f.mode.editor, "not a removed pane");
+});
+
+const SAVE_REVIEW = {
+  scope: "user",
+  path: "/workspace/.pi/alehouse.yaml",
+  lines: [
+    { label: "Mode", from: "manual", to: "lead" },
+    { label: "Default preset", from: "team-old", to: "team-new" },
+  ],
+  overridden: ["delegation.mode"],
+};
+
+async function saveReviewFixture(t) {
+  const { openDelegationSaveReview } = await jiti.import(
+    "../../../packages/steward/ui/delegation-save-review.ts",
+  );
+  const f = fixture(t, { manualPaint: true, lag: 10_000 });
+  f.paint(); // A known editor frame, before the review gets the keyboard.
+  const accepts = [];
+  const cancels = [];
+  const dispose = openDelegationSaveReview(
+    f.tui,
+    SAVE_REVIEW,
+    () => accepts.push(SAVE_REVIEW),
+    (reason) => cancels.push(reason),
+    () => false,
+  );
+  assert.equal(typeof dispose, "function", "a mounted review has a teardown");
+  t.after(dispose);
+  assert.equal(f.overlays.length, 1, "one separate overlay");
+  const review = f.overlays[0];
+  assert.equal(f.focus(), review.component, "the review captures the keyboard");
+  assert.equal(review.handle.getBounds(), undefined, "Pi has not laid out the review yet");
+  return { ...f, review, accepts, cancels };
+}
+
+// Do not call the component's render() directly: its output could exist before
+// Pi composites it, or underneath a covering overlay. Check the terminal frame.
+async function paintedReview(f) {
+  const numWrites = f.writes.length;
+  f.paint();
+  assert.equal(f.writes.length, numWrites + 1, "Pi wrote the composed frame to the terminal");
+  const bounds = f.review.handle.getBounds();
+  assert(bounds && bounds.height > 0, "Pi reports the painted overlay rectangle");
+  const frame = f.tui.getScreenLines();
+  const rows = frame.slice(bounds.row, bounds.row + bounds.height);
+  const body = rows.map((row) => sliceByColumn(row, bounds.col, bounds.width, true));
+  const text = body.map(stripTerminalSequences);
+  const footerIndex = text.findIndex((line) => /\bCancel\b/i.test(line) && /\bSave\b/i.test(line));
+  assert(footerIndex >= 0, "the choices are visible inside the overlay bounds");
+  await tick(); // Allow post-paint work after Pi publishes getScreenLines().
+  return { bounds, text, footer: body[footerIndex], screenFooter: rows[footerIndex] };
+}
+
+async function selectPaintedSave(f) {
+  const initial = await paintedReview(f);
+  f.input("\t");
+  const selected = await paintedReview(f);
+  assert.notEqual(selected.footer, initial.footer, "the footer visibly changed its selection");
+  assert(f.writes.at(-1).includes(selected.screenFooter), "Pi wrote the selected footer itself");
+  return selected;
+}
+
+test("Delegation save review swallows Enter before the first frame", async (t) => {
+  const f = await saveReviewFixture(t);
+  const frame = f.tui.getScreenLines();
+  const writes = f.writes.length;
+  assert(!frame.some((line) => line.includes(SAVE_REVIEW.path)), "the review is not visible");
+  f.input("\r");
+  assert.equal(f.writes.length, writes, "no review frame arrived before Enter");
+  assert.deepEqual(f.editorInputs, [], "the editor did not get the queued Enter either");
+  await tick();
+  assert.deepEqual(f.accepts, []);
+});
+
+test("Delegation save review defaults to Cancel even after it is painted", async (t) => {
+  const f = await saveReviewFixture(t);
+  await paintedReview(f);
+  f.input("\r");
+  await tick();
+  assert.deepEqual(f.accepts, []);
+  assert.equal(f.cancels.length, 1);
+  assert.equal(f.review.handle.getBounds(), undefined);
+});
+
+test("Delegation save review does not accept Tab and Enter against the old footer", async (t) => {
+  const f = await saveReviewFixture(t);
+  await paintedReview(f);
+  const frame = f.tui.getScreenLines();
+  const writes = f.writes.length;
+  f.input("\t");
+  f.input("\r");
+  assert.equal(f.writes.length, writes, "neither input painted the selected footer");
+  assert.deepEqual(f.tui.getScreenLines(), frame, "the screen still shows the default choice");
+  assert.deepEqual(f.editorInputs, [], "neither key leaked to the editor");
+  f.paint();
+  await tick();
+  assert.deepEqual(f.accepts, [], "painting later cannot replay the early Enter");
+});
+
+test("Delegation save review cannot accept a composed footer before the terminal write completes", async (t) => {
+  const f = await saveReviewFixture(t);
+  await paintedReview(f);
+  const frame = f.tui.getScreenLines();
+  f.input("\t");
+  const write = f.terminal.write;
+  f.terminal.write = (data) => {
+    f.terminal.write = write;
+    assert.match(stripTerminalSequences(data), /Enter:\s*save/i, "Pi composed the selected footer");
+    assert.deepEqual(f.tui.getScreenLines(), frame, "Pi has not yet published the new frame");
+    f.input("\r");
+    assert.deepEqual(f.accepts, [], "the composed frame is not committed proof yet");
+    write(data);
+  };
+  f.paint();
+  assert.equal(f.terminal.write, write, "the new frame reached the terminal's write method");
+  await tick();
+  assert.deepEqual(f.accepts, [], "finishing the terminal write does not replay Enter");
+});
+
+test("Delegation save review rejects Enter before a new frame's post-paint check", async (t) => {
+  const f = await saveReviewFixture(t);
+  const { screenFooter } = await selectPaintedSave(f);
+  f.paint(); // The same selected footer, but the new frame's proof has not run.
+  assert(f.tui.getScreenLines().includes(screenFooter));
+  f.input("\r");
+  await tick();
+  assert.deepEqual(f.accepts, []);
+  assert.match(f.cancels[0], /whole review was not on screen/);
+});
+
+test("Delegation save review accepts once only after the selected footer is painted", async (t) => {
+  const f = await saveReviewFixture(t);
+  const { bounds, text } = await selectPaintedSave(f);
+  assert.equal(bounds.col, Math.floor((f.terminal.columns - bounds.width) / 2));
+  assert.equal(bounds.row, Math.floor((f.terminal.rows - bounds.height) / 2));
+  const review = text.join("\n");
+  for (const value of [
+    SAVE_REVIEW.path,
+    "manual",
+    "lead",
+    "team-old",
+    "team-new",
+    "delegation.mode",
+  ])
+    assert(review.includes(value), `the review actually showed ${value}`);
+  assert.equal(f.focus(), f.review.component);
+  assert.deepEqual(f.accepts, [], "Tab alone cannot accept");
+  f.input("\r");
+  f.input("\r");
+  await tick();
+  assert.deepEqual(f.accepts, [SAVE_REVIEW]);
+  assert.deepEqual(f.cancels, []);
+  assert.equal(f.focus(), f.mode.editor, "accept restores the editor");
+  assert.equal(f.review.handle.getBounds(), undefined, "the accepted review is gone");
+});
+
+test("Delegation save review Escape cancels a painted Save selection", async (t) => {
+  const f = await saveReviewFixture(t);
+  await selectPaintedSave(f);
+  f.input("\x1b");
+  f.input("\r");
+  await tick();
+  assert.deepEqual(f.accepts, []);
+  assert.equal(f.cancels.length, 1);
+  assert.equal(f.focus(), f.mode.editor);
+});
+
+for (const sameTurn of [false, true]) {
+  test(`Delegation save review cannot survive a noncapturing cover removed ${sameTurn ? "in the same turn" : "after a turn"}`, async (t) => {
+    const f = await saveReviewFixture(t);
+    const { bounds } = await selectPaintedSave(f);
+    const text = "Covering Pi overlay";
+    const cover = f.tui.showOverlay(
+      { render: () => Array(bounds.height).fill(text.padEnd(bounds.width)), invalidate() {} },
+      { row: bounds.row, col: bounds.col, width: bounds.width, nonCapturing: true },
+    );
+    t.after(() => cover.hide());
+    assert.equal(f.focus(), f.review.component, "the cover did not steal the keyboard");
+    const writes = f.writes.length;
+    const covered = f.paint();
+    assert.deepEqual(cover.getBounds(), bounds);
+    assert(covered[bounds.row].includes(text), "frame A shows the cover at the review bounds");
+    assert(!covered.some((line) => line.includes(SAVE_REVIEW.path)), "the review is obscured");
+    if (!sameTurn) await tick();
+
+    // Frame B is a second real renderNow and terminal write, not a replacement
+    // for A. In the same-turn case, neither frame yields to a microtask yet.
+    cover.hide();
+    assert(!f.paint().some((line) => line.includes(text)), "frame B no longer shows the cover");
+    assert.equal(f.writes.length, writes + 2, "Pi wrote both frames to the terminal");
+    await tick();
+    assert.equal(f.cancels.length, 1, "the obscured frame canceled without keyboard input");
+    assert.match(f.cancels[0], /whole review was not on screen/);
+    f.input("\r");
+    assert.deepEqual(f.accepts, [], "removing the cover cannot revive Save");
+    assert.equal(f.review.handle.getBounds(), undefined);
+  });
+}
+
+test("Delegation save review rejects a cover that conceals identical text", async (t) => {
+  const f = await saveReviewFixture(t);
+  const { bounds, text } = await selectPaintedSave(f);
+  const cover = f.tui.showOverlay(
+    { render: () => text.map((line) => `\x1b[8m${line}\x1b[28m`), invalidate() {} },
+    { row: bounds.row, col: bounds.col, width: bounds.width, nonCapturing: true },
+  );
+  t.after(() => cover.hide());
+  assert.equal(f.focus(), f.review.component);
+  f.paint();
+  const covered = f.tui
+    .getScreenLines()
+    .slice(bounds.row, bounds.row + bounds.height)
+    .map((line) => sliceByColumn(line, bounds.col, bounds.width, true));
+  assert.deepEqual(covered.map(stripTerminalSequences), text, "all plain text still matches");
+  assert(
+    covered.every((line) => line.includes("\x1b[8m")),
+    "but Pi painted it with conceal active",
+  );
+  await tick();
+  assert.equal(f.cancels.length, 1, "matching plain text is not proof that Save was visible");
+  cover.hide();
+  f.paint();
+  f.input("\r");
+  assert.deepEqual(f.accepts, []);
+});
+
+for (const [dialogKind, canceled] of [
+  ["confirm", false],
+  ["select", undefined],
+]) {
+  test(`Delegation save review latches native Pi ${dialogKind} focus loss before prompt reports`, async (t) => {
+    const f = await saveReviewFixture(t);
+    await selectPaintedSave(f);
+    const frame = f.tui.getScreenLines();
+    const abort = new AbortController();
+    t.after(() => abort.abort());
+    const answer = f[dialogKind]("An earlier extension asks", { signal: abort.signal });
+    assert.notEqual(f.focus(), f.review.component, "Pi focused the dialog synchronously");
+    assert.notEqual(f.focus(), f.mode.editor, "that focus belongs to the dialog");
+    abort.abort(); // The dialog opens and closes before its first paint or UI prompt report.
+    assert.deepEqual(f.tui.getScreenLines(), frame, "the terminal still shows the selected Save");
+    f.input("\r");
+    assert.deepEqual(f.accepts, [], "even stale pixels and restored focus cannot authorize Save");
+    assert.equal(await answer, canceled);
+    f.paint();
+    await tick();
+    assert.deepEqual(f.accepts, []);
+    assert.equal(f.cancels.length, 1);
+    assert.equal(f.review.handle.getBounds(), undefined);
+  });
+}
+
+test("Delegation save review cannot revive after resize before the next paint", async (t) => {
+  const f = await saveReviewFixture(t);
+  await selectPaintedSave(f);
+  const frame = f.tui.getScreenLines();
+  const columns = f.terminal.columns;
+  f.terminal.columns = columns - 1; // Still plenty of room; only the painted viewport is stale.
+  assert.deepEqual(f.tui.getScreenLines(), frame);
+  f.input("\r");
+  assert.deepEqual(f.accepts, [], "the old frame cannot authorize Save at the new size");
+  f.terminal.columns = columns;
+  f.paint();
+  await tick();
+  f.input("\r");
+  await tick();
+  assert.deepEqual(f.accepts, [], "restoring the old size cannot revive Save");
+  assert.equal(f.cancels.length, 1);
+  assert.match(f.cancels[0], /terminal resized.*press G or W/i);
+});
+
+test("Delegation save review latches a terminal resize event even when size returns before paint", async (t) => {
+  const f = await saveReviewFixture(t);
+  await selectPaintedSave(f);
+  const frame = f.tui.getScreenLines();
+  const writes = f.writes.length;
+  const columns = f.terminal.columns;
+  f.terminal.columns = columns - 1;
+  process.stdout.emit("resize"); // The event used by Pi's ProcessTerminal.
+  f.terminal.columns = columns;
+  process.stdout.emit("resize");
+  assert.equal(f.writes.length, writes, "the review never rendered while the terminal was smaller");
+  assert.deepEqual(f.tui.getScreenLines(), frame, "the old selected footer is still on screen");
+  f.input("\r");
+  await tick();
+  assert.deepEqual(f.accepts, [], "the delivered resize revoked the otherwise matching frame");
+  assert.equal(f.cancels.length, 1, "both resize events cancel the review only once");
+});
+
+test("a review too tall for the terminal does not block a later save review", async (t) => {
+  let oversized = true;
+  const f = fixture(t, {
+    manualPaint: true,
+    save: {
+      plan() {
+        return oversized
+          ? { ...SAVE_REVIEW, lines: Array(f.terminal.rows).fill(SAVE_REVIEW.lines[0]) }
+          : SAVE_REVIEW;
+      },
+      write: () => assert.fail("neither request confirms a save"),
+    },
+  });
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  assert.equal(f.overlays.length, 1);
+  f.input("g");
+  assert.match(f.notices.at(-1), /whole review was not on screen/);
+  assert.deepEqual(f.noticeLevels, ["warning"]);
+  assert.equal(f.overlays.length, 1, "no teardown to register for a refused mount");
+  oversized = false;
+  f.input("g");
+  assert.equal(f.overlays.length, 2, "the next request can mount immediately");
+});
+
+function startDockedReview(f, key) {
+  assert.equal(f.panels.openDelegation(f.ctx), true);
+  f.paint();
+  const previousOverlays = f.overlays.length;
+  const previousFrame = f.tui.getScreenLines();
+  f.input(key);
+  assert.equal(f.overlays.length, previousOverlays + 1, "the dock opens a separate review");
+  const review = f.overlays.at(-1);
+  assert.equal(f.focus(), review.component);
+  assert.equal(review.handle.getBounds(), undefined);
+  assert.deepEqual(f.tui.getScreenLines(), previousFrame, "the compositor has not drawn it yet");
+  return { ...f, review };
+}
+
+const PIXEL_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8yoAAAAASUVORK5CYII=";
+for (const [protocol, image, immediate] of [
+  ["Kitty", encodeKitty(PIXEL_PNG, { columns: 1, rows: 1 }), true],
+  ["iTerm2", encodeITerm2(PIXEL_PNG, { width: 1, height: 1 }), false],
+]) {
+  test(`Delegation save review refuses ${protocol} images even outside its rectangle`, async (t) => {
+    const saved = [];
+    let firstRow;
+    const f = fixture(t, {
+      manualPaint: true,
+      firstTranscriptRow: () => firstRow,
+      save: {
+        plan: () => SAVE_REVIEW,
+        write(plan) {
+          saved.push(plan);
+          return plan.path;
+        },
+      },
+    });
+    const view = startDockedReview(f, "g");
+    const { bounds } = await selectPaintedSave(view);
+    assert(bounds.row > 0, "the image anchor is above the review");
+    const rowsOfReview = () => f.tui.getScreenLines().slice(bounds.row, bounds.row + bounds.height);
+    const clean = rowsOfReview();
+    firstRow = image;
+    const writes = f.writes.length;
+    f.paint();
+    assert.equal(f.writes.length, writes + 1, "Pi wrote a new frame to the terminal");
+    assert(f.writes.at(-1).includes(image), "Pi emitted the inline image to the terminal");
+    assert(f.tui.getScreenLines()[0].includes(image), "Pi's committed screen contains the image");
+    assert.deepEqual(rowsOfReview(), clean, "the selected review text is still identical");
+
+    if (immediate) {
+      assert.deepEqual(f.notices, [], "the post-paint check has not yet run");
+      f.input("\r");
+    } else await tick();
+    assert.deepEqual(f.notices, [
+      "Not saved: Inline images are on screen. Scroll them out of view, then press G or W again.",
+    ]);
+    assert.deepEqual(f.noticeLevels, ["warning"]);
+    assert.deepEqual(saved, [], "the image frame did not authorize any write");
+    firstRow = undefined;
+    f.paint();
+    f.input("\r");
+    await tick();
+    assert.deepEqual(saved, [], "a clean frame does not re-arm the refused review");
+    assert.deepEqual(f.noticeLevels, ["warning"], "the warning appeared just once");
+  });
+}
+
+test("Delegation save review through the dock writes only the reviewed plan", async (t) => {
+  const plans = [];
+  const saved = [];
+  const f = fixture(t, {
+    manualPaint: true,
+    save: {
+      plan(scope) {
+        const plan = {
+          ...SAVE_REVIEW,
+          scope,
+          overridden: scope === "user" ? ["mode", "default preset"] : [],
+        };
+        plans.push(plan);
+        return plan;
+      },
+      write(plan) {
+        saved.push(plan);
+        return plan.path;
+      },
+    },
+  });
+  startDockedReview(f, "g");
+  f.input("\r");
+  await tick();
+  assert.deepEqual(
+    plans.map(({ scope }) => scope),
+    ["user"],
+  );
+  assert.deepEqual(saved, [], "the dock must not forward early Enter to write");
+
+  assert.deepEqual(f.noticeLevels, ["warning"]);
+
+  const second = startDockedReview(f, "w");
+  await selectPaintedSave(second);
+  assert.deepEqual(
+    plans.map(({ scope }) => scope),
+    ["user", "workspace"],
+  );
+  assert.deepEqual(saved, [], "a visible selection is still not confirmation");
+  f.input("\r");
+  f.input("\r");
+  await tick();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0], plans[1], "the writer received the exact workspace plan that was shown");
+  assert.equal(f.notices.at(-1), `Saved to ${SAVE_REVIEW.path}.`);
+  assert.deepEqual(f.noticeLevels, ["warning", "info"]);
+
+  const third = startDockedReview(f, "g");
+  const { text } = await selectPaintedSave(third);
+  assert(
+    text.some((row) => row.includes("Workspace settings still decide: mode, default preset.")),
+  );
+  f.input("\r");
+  assert.equal(saved[1], plans[2], "the writer received the exact user plan that was shown");
+  assert.equal(
+    f.notices.at(-1),
+    `Saved to ${SAVE_REVIEW.path}. Workspace settings still decide: mode, default preset.`,
+  );
+  assert.deepEqual(f.noticeLevels, ["warning", "info", "info"]);
+});
+
+test("Delegation saves use warnings for failures and interruption, info for nothing, and no notice for Cancel", async (t) => {
+  let outcome = "planning failure";
+  const f = fixture(t, {
+    manualPaint: true,
+    save: {
+      plan() {
+        if (outcome === "planning failure") throw new Error("Cannot read settings.");
+        return outcome === "nothing" ? { ...SAVE_REVIEW, lines: [] } : SAVE_REVIEW;
+      },
+      write() {
+        assert.equal(outcome, "write failure", "canceled reviews must never write");
+        throw new Error("The settings changed; review again.");
+      },
+    },
+  });
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  f.input("g");
+  outcome = "nothing";
+  f.input("g");
+  assert.deepEqual(f.noticeLevels, ["warning", "info"]);
+  assert.deepEqual(f.notices, [
+    "Not saved: Cannot read settings.",
+    `Nothing to save: ${SAVE_REVIEW.path} already starts sessions with these choices.`,
+  ]);
+
+  outcome = "cancel";
+  const cancel = startDockedReview(f, "g");
+  await paintedReview(cancel);
+  f.input("\r");
+  assert.deepEqual(f.noticeLevels, ["warning", "info"], "default Cancel is quiet");
+
+  const interrupted = startDockedReview(f, "g");
+  await selectPaintedSave(interrupted);
+  showApproval(f.bus, "save-interruption");
+  assert.match(f.notices.at(-1), /review was interrupted.*press G or W/i);
+  assert.deepEqual(f.noticeLevels, ["warning", "info", "warning"]);
+  closeApproval(f.bus, "save-interruption");
+
+  outcome = "write failure";
+  const refused = startDockedReview(f, "g");
+  await selectPaintedSave(refused);
+  f.input("\r");
+  assert.equal(f.notices.at(-1), "Not saved: The settings changed; review again.");
+  assert.deepEqual(f.noticeLevels, ["warning", "info", "warning", "warning"]);
+});

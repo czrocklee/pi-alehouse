@@ -1,13 +1,17 @@
 /** Existing session-file attribution contract, not an additional charge.
  * Unknown/foreign records must still be validated even when writer and reader
  * share these helpers. No wire-format/version change is made by extraction. */
-export const SPEND_FIELDS = Object.freeze(
+export const USAGE_FIELDS = Object.freeze(
   /** @type {const} */ (["input", "output", "cacheRead", "cacheWrite", "cost"]),
 );
+/** Model key prefix for a child's compaction usage: `compaction/<provider>/<id>`,
+ * or `compaction/unknown` when the child model could not be read. */
+export const COMPACTION_MODEL_PREFIX = "compaction/";
 const COST_EPSILON = 1e-9;
 const empty = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
 /** @param {unknown} value */
-const figure = (value) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+const figure = (value) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
 /** Unknown components contribute no invented amount; this is display data,
  * not evidence that a missing cost is free or that billing is complete.
@@ -28,7 +32,7 @@ export function usageTotals(usage) {
 }
 
 /** Honour only finite, nonnegative shares bounded by the usage they ride on.
- * Shares may cover only part of the flat totals; the remainder is tool spend.
+ * Shares may cover only part of the flat totals; the remainder is tool usage.
  * This reader intentionally leaves completeness annotations to consumers that
  * display them. It does not turn partial flags into complete billing evidence.
  * @param {unknown} usage
@@ -43,7 +47,7 @@ export function readUsageAttribution(usage) {
     if (!row || typeof row !== "object" || typeof row.model !== "string" || row.model === "")
       return [];
     const totals = empty();
-    for (const field of SPEND_FIELDS) {
+    for (const field of USAGE_FIELDS) {
       const value = row[field];
       if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return [];
       totals[field] = value;
@@ -51,11 +55,12 @@ export function readUsageAttribution(usage) {
     }
     rows.push({ model: row.model, ...totals });
   }
-  // Compare usable figures, not raw ones: `claimed > undefined` is false and
-  // would otherwise accept arbitrary shares for a missing parent component.
+  // Missing or invalid components have no budget, just like explicit zero.
+  // They cannot back a positive claim or erase valid shares of other fields.
   const reported = usageTotals(usage);
-  for (const field of SPEND_FIELDS) {
-    if (claimed[field] > reported[field] + COST_EPSILON) return [];
+  for (const field of USAGE_FIELDS) {
+    const budget = reported[field];
+    if (claimed[field] > (budget > 0 ? budget + COST_EPSILON : budget)) return [];
   }
   return rows;
 }

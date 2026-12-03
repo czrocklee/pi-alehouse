@@ -1,28 +1,38 @@
 # Pi Alehouse documentation
 
-**First session?** [Build, install and start Alehouse](getting-started.md), then [configure a preset](routing.md#preset-configuration). Without an active preset, new delegation is off.
+**[Install the prebuilt previews](products.md#pack-and-install-locally)** in Pi: use `/stats`, `/context` and `/cost` for session monitoring (**Lantern**), or `/alehouse-delegation` and configured plugin YAML delegation (**Steward**). Trusted Pi host code can also embed Steward through [`@pi-alehouse/steward/host`](contract-steward.md#explicit-host-integration) or use Hearth's Pi runtime or SDK-free Owner core directly through [`@pi-alehouse/hearth`](contract-hearth.md). `/alehouse` [lists the available commands](commands.md) from the plugins you loaded; use the direct commands if another plugin owns that name.
 
 ## Use Alehouse
 
-| I want to…                                                         | Read                                                                             |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| Understand what persists when I reuse, stop or release an Agent    | [Agents, tasks and sessions](orchestration.md)                                   |
-| Choose models, thinking effort and delegation mode                 | [Routing and presets](routing.md)                                                |
-| Follow a task, steer a worker, answer an approval or inspect usage | [Panel and command guide](interface.md)                                          |
-| Know what can access files, the network or credentials             | [Security and data handling](security.md) · [Git permissions](git-read-proof.md) |
-| Decide whether this preview supports my workflow                   | [Limits and support](limitations.md)                                             |
+| I want to…                                                       | Read                                                              |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Install the four private local preview tarballs in Pi            | [Product direction and local installation](products.md)           |
+| Configure the one-row footer in `alehouse.yaml`                  | [One-row footer recipe and fitting](joinery-footer.md)            |
+| Understand what persists when I reuse, stop or release an Agent  | [Agents, tasks and sessions](orchestration.md)                    |
+| Choose models, thinking effort, roles and Owner capacity         | [Routing, presets, roles and capacity](routing.md)                |
+| Inspect an Agent, steer a task or read Stats, Context and Cost   | [Panel and command guide](interface.md) · [Commands](commands.md) |
+| Know what can access files, the network, settings or credentials | [Security and authority boundaries](security.md)                  |
+| Decide whether these previews support my workflow                | [Limits and support](limitations.md)                              |
 
 ## Delegate a task
 
-Start with the [agent tools quickstart](agent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). [Task dispatch](task-dispatch.md) explains how to coordinate paths, dependencies and checks; [runtime feedback](runtime-feedback.md) explains what a managed-block alert means.
-
-## Operate and troubleshoot
-
-- **Upgrading an installation:** [reconcile a matched package and resources](development.md#matched-resource-migration) before restarting Pi. `init` is not an updater.
-- **Investigating spend or a past Run:** [analyze explicit local journals](session-analysis.md). History cannot resume a worker.
-- **Jev cannot write its audit:** follow the [offline recovery procedure](jev-audit-recovery.md); do not remove a lock to make approvals proceed.
-- **Declarative installation:** [Build with Nix or configure Home Manager](nix.md).
+Start with the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
 
 ## Develop and verify
 
-[Architecture](architecture.md) maps each responsibility to its source. [Development](development.md) covers builds, tests and package maintenance. Use [performance](performance.md) for offline benchmarks, and [validation scope](validation-evidence.md) to choose the right check. Consult [third-party integrations](third-party-integrations.md) for upstream dependencies and [README image provenance](assets/README.md) when updating the screenshots.
+Start with the **[product contracts](contracts.md)** to decide which plugin or library owns a feature, which effects it must refuse, and what evidence is needed to change that boundary:
+
+- [Hearth contract](contract-hearth.md) · [Steward contract](contract-steward.md) · [Lantern contract](contract-lantern.md) · [Joinery contract](contract-joinery.md)
+
+The [glossary](glossary.md) fixes one word per concept for code, docs and messages.
+
+Edit `alehouse.yaml` directly, or use Steward's [fullscreen save review](interface.md#save-startup-defaults) to save mode, default preset and changed slots as startup defaults. Steward reads fresh YAML on demand for [`/alehouse-delegation settings`](commands.md#alehouse-delegation), one startup snapshot per Owner for [plugin delegation](contract-steward.md#plugin-installation-target), and one snapshot per open for [`@pi-alehouse/steward/host`](contract-steward.md#explicit-host-integration). Lantern reads YAML on interactive session start for the [user footer recipe](joinery-footer.md) and panel label placement, and on demand for `/stats footer`. YAML also controls user-only [Owner capacity](routing.md#owner-capacity), [Agent roles](routing.md#agent-roles) and [role presets](routing.md#role-presets). Approval policy and site permission assembly live outside `alehouse.yaml` and outside this repository.
+
+[Product scope](products.md) describes the four local previews—Hearth, Steward, Lantern and Joinery—how to pack and install them offline, and what belongs in a site deployment instead. [Architecture](architecture.md) maps each responsibility to its source. [Development](development.md) covers builds, tests and preview packaging. Use [performance](performance.md) for cache boundaries and offline benchmarks, and [validation scope](validation-evidence.md) to choose the right check. Consult [third-party integrations](third-party-integrations.md) for upstream boundaries and [README image provenance](assets/README.md) when reviewing the screenshots.
+
+## Settings design notes (source only)
+
+These notes live in `docs/design/settings/` in the source checkout:
+
+- [`docs/design/settings/README.md`](design/settings/README.md) covers the `alehouse.yaml` format and trusted workspace overlay. It points to the [annotated example](design/settings/alehouse.example.yaml), [offline editor schema](design/settings/alehouse.schema.json) and overlay tests.
+- [`docs/design/settings/panel-ownership.md`](design/settings/panel-ownership.md) covers the division of settings responsibilities across Steward and Lantern, including [the gated writer](design/settings/README.md#gated-writer-source).
