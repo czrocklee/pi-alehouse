@@ -2,7 +2,6 @@ import {
   decodeKittyPrintable,
   matchesKey,
   sliceByColumn,
-  truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { PanelPointerEvent, PanelRow, PanelSpan } from "../../joinery/index.ts";
@@ -417,7 +416,7 @@ export class DelegationPanel {
       stripe
         ? new Row().add("▎", barStyle).add(" ").add(words, textStyle).spans
         : new Row().pad(prefixWidth).add(words, textStyle).spans;
-    const cut = (words: string) => line(truncateToWidth(`${words} …`, room, "…"));
+    const cut = (words: string) => line(clip(`${words} …`, room));
     for (let index = 0; index < height; index++) {
       const words = text[index];
       const rank = focus !== "presets" ? 45 + index : index < GUIDELINE_FIRST ? 2 : 60 + index;

@@ -346,7 +346,7 @@ test("the slider sits over the shown mode's guideline, which keeps its height", 
   const short = panel.render(80, 5).map(flat);
   assert.equal(short.length, 5);
   assert.match(short[1], /^▎ Supervise the work: /);
-  assert.match(short[2], /^▎ \S.* …$/);
+  assert.match(short[2], /^▎ \S.*…$/);
   assert(short[2].length <= 80);
 
   // Off fills its own stop, and what it does takes the guideline's rows.
