@@ -5,6 +5,7 @@ import {
   communicationTextUnits,
   isModelAgentName as validName,
   DELEGATION_OFF,
+  NEXT_WAIT_REMINDER,
   isOutcomeReason,
   isQueueWait,
   type CommunicationAction,
@@ -59,7 +60,7 @@ export function packIndependentCommunication(
   const rows = Array.isArray(value.agents) ? (value.agents as Record<string, unknown>[]) : [value];
   optionalFields: for (const field of [
     "error",
-    "owner_error",
+    "host_error",
     "unavailable_reason",
     "label",
   ] as const) {
@@ -80,12 +81,12 @@ export function packIndependentCommunication(
 
 const flags = [
   "has_question",
-  "limit_reached",
+  "turn_budget_reached",
   "unavailable",
   "question_truncated",
   "result_truncated",
 ] as const;
-const diagnostics = ["error", "owner_error", "unavailable_reason"] as const;
+const diagnostics = ["error", "host_error", "unavailable_reason"] as const;
 /** Private captured summary fields -> fixed public output keys. The private
  * core-domain vocabulary (stop_source) is validated as captured and
  * never emitted. */
@@ -109,8 +110,9 @@ const statuses: Readonly<Record<TaskStatus, true>> = {
 };
 const reasons: Readonly<Record<CommunicationReason, true>> = {
   snapshot: true,
+  not_waited: true,
   aborted: true,
-  owner_blocked: true,
+  delegation_unavailable: true,
   question: true,
   task_issue: true,
   done: true,
@@ -194,7 +196,11 @@ function copyAction(action: CommunicationAction | undefined): CommunicationActio
     case "agent_answer":
       return { type: action.type, agent: action.agent, task: action.task };
     case "agent_send":
-      if (!["joined", "steered", "not_delivered"].includes(action.delivery))
+      if (
+        !["added_to_brief", "steered", "input_closed", "refused_unread_updates"].includes(
+          action.delivery,
+        )
+      )
         invalid("Invalid send delivery fact");
       return {
         type: action.type,
@@ -257,7 +263,7 @@ function replaceRow(
  * measuring/serializing so optional omission cannot follow publication commit. */
 function withCount(
   envelope: CommunicationEnvelope,
-  field: "updates_pending" | "finished_pending",
+  field: "updates_pending" | "also_finished_pending",
   count: number,
 ): CommunicationEnvelope {
   const result: { -readonly [K in keyof CommunicationEnvelope]: CommunicationEnvelope[K] } = {
@@ -319,15 +325,14 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
     invalid("Invalid communication snapshot shape or model capacity");
   if (snapshot.delegation_off !== undefined && snapshot.delegation_off !== true)
     invalid("Invalid delegation_off flag");
-  if (snapshot.sent !== undefined && (snapshot.sent !== false || snapshot.action !== undefined))
-    invalid("An unsent reply requires sent:false and no action");
+  if (snapshot.next !== undefined && snapshot.next !== true) invalid("Invalid next reminder flag");
   if (snapshot.reason === "update" && snapshot.updates.length === 0)
     invalid("Update reason requires a complete pending update");
   if (
-    snapshot.reason === "owner_blocked" &&
+    snapshot.reason === "delegation_unavailable" &&
     (snapshot.blocked === undefined || !nonblank(snapshot.blocked))
   )
-    invalid("Owner-blocked publication requires its fault reference");
+    invalid("Delegation-unavailable publication requires its fault reference");
 
   const action = copyAction(snapshot.action);
   const taskKeys = new Set<string>();
@@ -449,19 +454,25 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
   let envelope: CommunicationEnvelope = {
     reason: snapshot.reason,
     ...(action ? { action } : {}),
-    ...(snapshot.sent === false ? { sent: false } : {}),
+    ...(snapshot.next ? { next: NEXT_WAIT_REMINDER } : {}),
     ...(snapshot.delegation_off ? { delegation_off: DELEGATION_OFF } : {}),
     tasks,
     ...(updates.length ? { updates_pending: updates.length } : {}),
     ...(finished.length > presented.size
-      ? { finished_pending: finished.length - presented.size }
+      ? { also_finished_pending: finished.length - presented.size }
       : {}),
     response_limit_reached: true,
   };
   let limited = false;
   // Waits must advance the scoped FIFO even when a repeating question wins
-  // readiness. Snapshots keep question text first so a named read can recover it.
-  if (!suppressPresentation && snapshot.reason !== "snapshot" && updates.length > 0) {
+  // readiness. Snapshots and non-waiting actions keep question text first so a
+  // named read can recover it.
+  if (
+    !suppressPresentation &&
+    snapshot.reason !== "snapshot" &&
+    snapshot.reason !== "not_waited" &&
+    updates.length > 0
+  ) {
     envelope = withCount(
       { ...envelope, updates: [updates[0]!] },
       "updates_pending",
@@ -593,8 +604,8 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
         break;
       }
       const candidate = withCount(
-        { ...envelope, finished: [...listed, finished[index]!] },
-        "finished_pending",
+        { ...envelope, also_finished: [...listed, finished[index]!] },
+        "also_finished_pending",
         finished.length - presented.size - 1,
       );
       if (!communicationBudget(candidate).fits) {
@@ -609,7 +620,7 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
         const value = snapshot.finished[index]![field.captured];
         if (value === undefined) continue;
         const attributed = { ...row, [field.shown]: value };
-        const withMetadata = { ...envelope, finished: [...listed, attributed] };
+        const withMetadata = { ...envelope, also_finished: [...listed, attributed] };
         if (communicationBudget(withMetadata).fits) {
           envelope = withMetadata;
           row = attributed;
@@ -630,7 +641,7 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
     result: toolResult(envelope),
     references: {
       finished: [...presented].sort((left, right) => left - right),
-      ...(snapshot.reason === "owner_blocked" && snapshot.blocked !== undefined
+      ...(snapshot.reason === "delegation_unavailable" && snapshot.blocked !== undefined
         ? { blocked: snapshot.blocked }
         : {}),
     },

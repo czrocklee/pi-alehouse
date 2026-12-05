@@ -36,7 +36,7 @@ Every child can send a non-blocking update with `tell_parent` and ask a blocking
 
 An executing task holds a slot for its admitted provider; different models on that provider share the limit (four by default). An idle Agent still holds a resident reservation. The defaults are sixteen resident Agents and sixteen queued Runs; see [Owner capacity](routing.md#owner-capacity) for YAML overrides. A queued task may be waiting for a dependency or a provider slot. A finishing task has exited execution but may still be draining inputs, or releasing resources. Do not assume it is reusable.
 
-Check for an unanswered question before waiting again. A Run has a soft turn budget but no wall-clock execution deadline. A partial result can still be useful even if the task failed; a `completed` task with `limit_reached` is not proof that all requested work was done.
+Check for an unanswered question before waiting again. A Run has a soft turn budget but no wall-clock execution deadline. A partial result can still be useful even if the task failed; a `completed` task with `turn_budget_reached` is not proof that all requested work was done.
 
 With plugin delegation, each new Agent copies the **live parent session's** `compaction`, `retry`, `transport`, `thinkingBudgets` and `images` settings, including in-memory overrides, into an in-memory child settings manager; it never writes either settings file. An existing child keeps its settings across follow-up tasks. A transient error retries the model request within the same Run, not the whole task; a stop or the Run's turn budget can end retries sooner. In an explicit host, the host's `prepare` supplies each child's settings.
 

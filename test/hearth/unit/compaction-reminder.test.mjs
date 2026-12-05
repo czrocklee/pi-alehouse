@@ -47,9 +47,9 @@ test("compaction appends one fixed, non-triggering reminder and consumes nothing
   f.ports[0].finish();
   await settle(f, "orca");
   // The finished notice is still owed to the model: the reminder presented nothing.
-  const waited = await call("agent_wait", { wait_ms: 0 });
+  const waited = await call("agent_wait", { timeout_sec: 0 });
   assert.deepEqual(
-    waited.finished.map((row) => [row.agent, row.status]),
+    waited.also_finished.map((row) => [row.agent, row.status]),
     [["orca", "completed"]],
   );
   // Idle, resident and fully presented: nothing is owed, so nothing is appended.
@@ -68,14 +68,14 @@ test("an unpresented finished notice or an answerable question keeps the reminde
   f.ports[0].finish();
   await settle(f, "orca");
   assert.equal(remind(f, pi), true, "finished, never presented");
-  await call("agent_wait", { wait_ms: 0 });
+  await call("agent_wait", { timeout_sec: 0 });
   assert.equal(remind(f, pi), false);
   await call("agent_run", run("orca", { prompt: "ask first" }));
   await until(() => f.ports[0].calls.length === 2 && f.ports[0].streaming);
   assert.equal(f.ports[0].callbacks.question("which one?"), "recorded");
   f.ports[0].finish("please choose");
   await until(() => f.controller.listAgents().some((view) => view.has_question));
-  await call("agent_wait", { wait_ms: 0 });
+  await call("agent_wait", { timeout_sec: 0 });
   assert.equal(remind(f, pi), true, "a presented but unanswered question is still owed");
   // agent_wait's Owner scope drops a question agent_answer could not accept;
   // the reminder follows the same predicate instead of the raw reservation.
@@ -98,9 +98,9 @@ test("a killed Agent's unpresented result is still owed, as agent_wait delivers 
   await killing;
   assert.equal((await call("agent_list", {})).agents.length, 0, "no longer resident");
   assert.equal(remind(f, pi), true);
-  const waited = await call("agent_wait", { wait_ms: 0 });
+  const waited = await call("agent_wait", { timeout_sec: 0 });
   assert.deepEqual(
-    waited.finished.map((row) => row.agent),
+    waited.also_finished.map((row) => row.agent),
     ["orca"],
   );
   assert.equal(remind(f, pi), false);

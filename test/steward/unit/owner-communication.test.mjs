@@ -11,7 +11,10 @@ import {
   decodeResultCursor,
   encodeResultCursor,
 } from "../../../dist/packages/hearth/core/result-cursor.js";
-import { communicationEnvelopeBytes } from "../../../dist/packages/hearth/core/communication-envelope.js";
+import {
+  communicationEnvelopeBytes,
+  NEXT_WAIT_REMINDER,
+} from "../../../dist/packages/hearth/core/communication-envelope.js";
 import { emptyLedger } from "../../../dist/packages/hearth/core/usage-ledger.js";
 import { memoryLease } from "../../support/memory-lease.mjs";
 import { FakePort, deferred, task, tick, until } from "../../support/controller-fixture.mjs";
@@ -198,7 +201,7 @@ test("sixteen original result payloads commit notifications atomically", async (
     ports.map((_port, index) => `fact-${index}`),
   );
   assert.equal(published.updates_pending, undefined);
-  assert.equal(published.finished_pending, undefined);
+  assert.equal(published.also_finished_pending, undefined);
   assert.equal(pendingCount(c, runs), 0);
   assert(runs.every((run) => finishedBit(c, run)));
   assert.equal(published.response_limit_reached, undefined);
@@ -447,10 +450,10 @@ for (const stage of ["ENTRY", "READY"])
       assert.equal(c.stats().internal_error, undefined);
       assert.equal(
         (await wait(publisher, [run.agent_id])).reason,
-        "owner_blocked",
+        "delegation_unavailable",
         "failed validation cannot acknowledge the edge",
       );
-      assert.notEqual((await wait(publisher, [run.agent_id])).reason, "owner_blocked");
+      assert.notEqual((await wait(publisher, [run.agent_id])).reason, "delegation_unavailable");
       await tick();
     });
 
@@ -572,7 +575,7 @@ test("same-update A/B contention consumes once while B stays registered; abort n
   const aborted = await trackedB;
   assert.equal(aborted.reason, "aborted");
   assert.equal(aborted.updates, undefined);
-  assert.equal(aborted.finished, undefined);
+  assert.equal(aborted.also_finished, undefined);
   port.callbacks.update("after detached B");
   assert.equal(c.view(run.run_id).pending_updates, 1);
   assert.equal(port.stopped, 0);
@@ -769,7 +772,8 @@ test("action snapshots/waits bind exactly the new Run while cursor read keeps or
   });
   await until(() => port.calls.length === 2 && port.streaming);
   const immediate = await inline(publisher, current);
-  assert.equal(immediate.reason, "snapshot");
+  assert.equal(immediate.reason, "not_waited");
+  assert.equal(immediate.next, NEXT_WAIT_REMINDER);
   assert.deepEqual(immediate.action, { type: "agent_run", agent: "otter", task: 2 });
   assert.equal(immediate.updates, undefined);
   assert.equal(Object.hasOwn(immediate, "updates_pending"), false);
@@ -1060,7 +1064,7 @@ for (const [budget, aText] of [
     assert.equal(coreEnd.next_cursor, undefined);
   });
 
-for (const wait_ms of [0, 300000])
+for (const wait_ms of [0, 240000])
   test(`default empty wait returns nothing_pending without arming a timer (${wait_ms})`, async (t) => {
     const { publisher } = await modelFixture(t);
     const native = globalThis.setTimeout;
@@ -1178,6 +1182,19 @@ test("atomic question reference: pre-settlement/foreign/stale answers do not all
   });
   assert.equal(sendBody.tasks[0].question_id, token);
   assert.equal(sendBody.action.task, 1);
+  assert.equal(sendBody.action.delivery, "input_closed");
+  for (const bogus of ["bogus", "input_closed", "refused_unread_updates", undefined]) {
+    await assert.rejects(
+      observe(publisher, {
+        kind: "action",
+        run_id: notDelivered.view.run_id,
+        action: { type: "agent_send", delivery: bogus },
+      }),
+      (error) =>
+        error?.code === "INVALID_COMMUNICATION_SNAPSHOT" &&
+        error?.details?.error === "Invalid send delivery fact",
+    );
+  }
   assert.equal(c.stats().runs, before + 1);
   await assert.rejects(
     c.submit("run-not-answer", { resume: run.agent_id, prompt: "unrelated" }),
@@ -1571,7 +1588,7 @@ test("failed context and pre-aborted action preserve queued update and finished 
   assert.equal(aborted.reason, "aborted");
   assert.deepEqual(aborted.action, { type: "agent_spawn", agent: "otter", task: 1 });
   assert.equal(aborted.updates, undefined);
-  assert.equal(aborted.finished, undefined);
+  assert.equal(aborted.also_finished, undefined);
   assert.equal(c.view(run.run_id).pending_updates, 1);
   assert.equal(finishedBit(c, run), false);
   const real = await read(publisher, run);
@@ -1610,12 +1627,12 @@ test("finished is original task identity: current running task 3 plus old task u
   assert.equal(publication.tasks[0].status, "running");
   assert.equal(Object.hasOwn(publication, "pending"), false);
   assert.equal(publication.updates[0].task, 1);
-  assert.equal(publication.finished.length, 8);
-  assert(publication.finished.every(({ agent }) => agent !== "otter"));
+  assert.equal(publication.also_finished.length, 8);
+  assert(publication.also_finished.every(({ agent }) => agent !== "otter"));
   assert(otherRuns.every((run) => finishedBit(c, run)));
   assert.equal(finishedBit(c, first), false);
   assert.equal(finishedBit(c, second), false);
-  assert.equal(publication.finished_pending, 2);
+  assert.equal(publication.also_finished_pending, 2);
   assert.equal(finishedBit(c, current), false);
   const explicitOriginal = await read(publisher, first, { cursor, max_chars: 2 });
   assert.equal(explicitOriginal.tasks[0].task, 1);
@@ -1638,7 +1655,7 @@ for (const [space, aText] of [
     const firstA = await read(publisher, a.run);
     assert.equal(firstA.tasks[0].task, 1);
     assert.equal(finishedBit(c, a.run), true);
-    assert.equal(Object.hasOwn(firstA, "finished_pending"), false);
+    assert.equal(Object.hasOwn(firstA, "also_finished_pending"), false);
     assert(communicationEnvelopeBytes(firstA) <= 65536);
     if (space === "byte pressure") {
       assert(firstA.tasks[0].result.length > 0 && firstA.tasks[0].result.length < aText.length);
@@ -1669,15 +1686,15 @@ for (const [space, aText] of [
     if (space === "ample") {
       assert.equal(secondA.tasks[0].result, aText);
       assert.deepEqual(
-        secondA.finished,
+        secondA.also_finished,
         [{ agent: "stoat", task: 1, status: "completed", label: "original-b" }],
         "B is the only unpresented candidate: it needs its own explicit finished row, not an implicit link to A",
       );
       assert.equal(finishedBit(c, b.run), true);
-      assert.equal(Object.hasOwn(secondA, "finished_pending"), false);
+      assert.equal(Object.hasOwn(secondA, "also_finished_pending"), false);
     } else {
       assert.equal(secondA.response_limit_reached, true);
-      assert.equal(secondA.finished, undefined);
+      assert.equal(secondA.also_finished, undefined);
       const row = secondA.tasks[0];
       assert(row.result.length > 0 && row.result.length < aText.length);
       assert.equal(
@@ -1695,15 +1712,15 @@ for (const [space, aText] of [
         false,
         "A's matching task number and status must not commit undisplayed B",
       );
-      assert.equal(secondA.finished_pending, 1);
+      assert.equal(secondA.also_finished_pending, 1);
     }
     const actualB = await read(publisher, b.run);
     assert.equal(actualB.tasks.length, 1);
     assert.equal(actualB.tasks[0].result, bText);
     assert.equal(actualB.tasks[0].task, 1);
     assert.equal(actualB.tasks[0].status, "completed");
-    assert.equal(actualB.finished, undefined);
-    assert.equal(Object.hasOwn(actualB, "finished_pending"), false);
+    assert.equal(actualB.also_finished, undefined);
+    assert.equal(Object.hasOwn(actualB, "also_finished_pending"), false);
     assert.equal(finishedBit(c, b.run), true);
     assert.equal(finishedBit(c, a.run), true);
     assert.equal(c.getResult(a.run.run_id).text, aText.slice(0, 4096));
@@ -1719,7 +1736,7 @@ test("Owner fault broadcasts to A/B captured before edge; later waits do not rep
   c.latchParentHistoryFailure(new ParentHistoryError("controlled shared parent write failure"));
   assert.deepEqual(
     (await Promise.all([beforeA, beforeB])).map(({ reason }) => reason),
-    ["owner_blocked", "owner_blocked"],
+    ["delegation_unavailable", "delegation_unavailable"],
   );
   const later = await wait(publisher, [a.run.agent_id, b.run.agent_id]);
   assert.equal(later.reason, "timeout");
@@ -1743,7 +1760,7 @@ test("snapshot read does not consume waiting-only fault edge; failure to validat
       ),
     hasCode("STALE_CONTEXT"),
   );
-  assert.equal((await wait(publisher, [run.agent_id])).reason, "owner_blocked");
+  assert.equal((await wait(publisher, [run.agent_id])).reason, "delegation_unavailable");
   assert.equal((await wait(publisher, [run.agent_id])).reason, "timeout");
 });
 
@@ -1846,7 +1863,7 @@ test("terminal outcome reasons are original settled facts on finished and bound 
   const doneOnly = await wait(publisher, [done.run.agent_id]);
   assert.equal(doneOnly.reason, "done");
   assert.deepEqual(
-    doneOnly.finished.map((row) => [row.agent, row.status, row.outcome_reason]),
+    doneOnly.also_finished.map((row) => [row.agent, row.status, row.outcome_reason]),
     [
       ["otter", "failed", "execution_error"],
       ["seal", "failed", "unexpected_abort"],
@@ -1865,10 +1882,10 @@ test("terminal outcome reasons are original settled facts on finished and bound 
   assert.equal(byAgent.seal.outcome_reason, "unexpected_abort");
   assert.equal(byAgent.heron.outcome_reason, "turn_limit");
   assert.equal(Object.hasOwn(byAgent.orca, "outcome_reason"), false);
-  assert.equal(bound.finished, undefined);
+  assert.equal(bound.also_finished, undefined);
   const page = await read(publisher, failed.run);
   assert.equal(page.tasks[0].status, "failed");
   assert.equal(page.tasks[0].outcome_reason, "execution_error");
   // The finished bits were consumed by the first publication; nothing repeats.
-  assert.equal((await wait(publisher, [done.run.agent_id])).finished, undefined);
+  assert.equal((await wait(publisher, [done.run.agent_id])).also_finished, undefined);
 });

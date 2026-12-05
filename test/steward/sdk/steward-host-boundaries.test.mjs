@@ -343,7 +343,7 @@ const toolError = (code) => (error) => {
   assert.equal(JSON.parse(error.message).error.code, code);
   return true;
 };
-const waitFor = (call, agent = "finch") => call("agent_wait", { agents: [agent], wait_ms: 1_000 });
+const waitFor = (call, agent = "finch") => call("agent_wait", { agents: [agent], timeout_sec: 1 });
 
 // Cases are sequential: PI_CODING_AGENT_DIR and the fetch tripwire are per process.
 test("open ignores child bindings and takes no lease with no roles, Off, or invalid trusted YAML", async (t) => {
@@ -769,7 +769,10 @@ test("losing the lease while an earlier input hook waits blocks the initial Run 
     release.resolve();
   }
   const result = await waitFor(call);
-  assert.ok(["owner_blocked", "task_issue"].includes(result.reason), JSON.stringify(result));
+  assert.ok(
+    ["delegation_unavailable", "task_issue"].includes(result.reason),
+    JSON.stringify(result),
+  );
   held = true;
   await assert.rejects(call("agent_spawn", spawn("tern")), toolError("OWNER_INTERNAL_ERROR"));
   assert.equal(f.state.requests.length, 1);

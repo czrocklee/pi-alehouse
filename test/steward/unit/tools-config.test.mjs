@@ -245,7 +245,7 @@ test("Off keeps pending question identity inspectable but hides and rejects new 
   assert.deepEqual(defaults.tasks, []);
   for (const [name, args] of [
     ["agent_read", { agent: "orca" }],
-    ["agent_wait", { agents: ["orca"], wait_ms: 0 }],
+    ["agent_wait", { agents: ["orca"], timeout_sec: 0 }],
   ]) {
     const observed = await call(name, args);
     assert.match(observed.delegation_off, /^Delegation is off: do the work yourself/);
@@ -278,7 +278,7 @@ test("spawn returns a whole question and explicit answer continues it", async (t
   const f = await fixture(t);
   const { call } = toolsFor(f);
   let returned = false;
-  const first = call("agent_spawn", create({ wait_ms: 300000 }), "question").then((reply) => {
+  const first = call("agent_spawn", create({ wait: true }), "question").then((reply) => {
     returned = true;
     return reply;
   });
@@ -315,11 +315,11 @@ test("spawn returns a whole question and explicit answer continues it", async (t
     type: "agent_send",
     agent: "orca",
     task: 1,
-    delivery: "not_delivered",
+    delivery: "input_closed",
   });
   assert.equal(unsent.tasks[0].question_id, question_id);
   assert.equal(f.controller.stats().runs, 1);
-  const args = { agent: "orca", question_id, answer: "answer", wait_ms: 300000 };
+  const args = { agent: "orca", question_id, answer: "answer", wait: true };
   const next = call("agent_answer", args, "answer");
   await until(() => f.ports[0].calls.length === 2);
   f.ports[0].finish("accepted answer");
@@ -331,7 +331,7 @@ test("spawn returns a whole question and explicit answer continues it", async (t
     ],
   });
   assert.equal(
-    (await call("agent_answer", { ...args, wait_ms: 1 }, "answer")).tasks[0].result,
+    (await call("agent_answer", { ...args, wait: false }, "answer")).tasks[0].result,
     "accepted answer",
   );
   assert.equal(f.ports[0].calls.length, 2);

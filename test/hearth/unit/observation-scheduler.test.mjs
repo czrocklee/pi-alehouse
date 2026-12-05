@@ -131,7 +131,7 @@ function fixture(t) {
     const defaults = {
       ready() {
         if (state.blocked !== undefined && state.blocked !== reportedBlockAtStart)
-          return "owner_blocked";
+          return "delegation_unavailable";
         if (state.question) return "question";
         if (state.issue) return "task_issue";
         if (bound && state.done) return "done";
@@ -172,7 +172,7 @@ function fixture(t) {
           references: {
             updates: snapshot.updates.map((entry) => entry.ref),
             finished: snapshot.finished.map((entry) => entry.ref),
-            blocked: snapshot.reason === "owner_blocked" ? snapshot.blocked : undefined,
+            blocked: snapshot.reason === "delegation_unavailable" ? snapshot.blocked : undefined,
           },
         };
       },
@@ -208,7 +208,7 @@ function fixture(t) {
           );
         }
         if (references.blocked !== undefined) {
-          assert.equal(candidate.reason, "owner_blocked");
+          assert.equal(candidate.reason, "delegation_unavailable");
           assert.equal(references.blocked, candidate.blocked);
           assert.equal(
             state.blocked,
@@ -465,7 +465,7 @@ for (const elapsed of [13, 50, 51])
   });
 
 for (const reason of [
-  "owner_blocked",
+  "delegation_unavailable",
   "question",
   "task_issue",
   "done",
@@ -623,7 +623,7 @@ for (const stage of ["ready", "validate", "snapshot", "publish", "validateCommit
     );
     await rejection;
     const value = await goodResult;
-    assert.equal(value.reason, "owner_blocked");
+    assert.equal(value.reason, "delegation_unavailable");
     assert.deepEqual(value.updates, ["message-accepted"]);
     assert.deepEqual(f.state.inbox, []);
     assert.equal(settled.finished_presented, true);
@@ -699,7 +699,7 @@ for (const corruption of [
     f.scheduler.requestDrain();
     assert.equal(bad.calls.validateCommit, 1, "no automatic retry after invalid refs");
     const healthy = f.model();
-    assert.equal((await f.scheduler.observe(healthy.options)).reason, "owner_blocked");
+    assert.equal((await f.scheduler.observe(healthy.options)).reason, "delegation_unavailable");
     assert.deepEqual(f.state.inbox, []);
     assert.equal(finished.finished_presented, true);
     assert.equal(f.state.reportedBlock, "edge");
@@ -743,8 +743,8 @@ test("fault edge broadcasts to both pre-edge waiters; snapshot and later waits d
   const snapshot = f.model({ policy: { kind: "snapshot" } });
   // Registering a snapshot wakes the shared drain, including existing waiters.
   const snapshotResult = f.scheduler.observe(snapshot.options);
-  assert.equal((await resultA).reason, "owner_blocked");
-  assert.equal((await resultB).reason, "owner_blocked");
+  assert.equal((await resultA).reason, "delegation_unavailable");
+  assert.equal((await resultB).reason, "delegation_unavailable");
   assert.equal(a.calls.commit, 1);
   assert.equal(b.calls.commit, 1);
   assert.equal(f.state.reportedBlock, "edge-1");
@@ -931,7 +931,7 @@ for (const stage of ["validate", "snapshot", "publish"])
     assert.deepEqual(value.finished, []);
     assert.deepEqual(
       model.snapshots.map((snapshot) => snapshot.reason),
-      stage === "validate" ? ["aborted"] : ["owner_blocked", "aborted"],
+      stage === "validate" ? ["aborted"] : ["delegation_unavailable", "aborted"],
     );
     noPresentation(model);
     assert.deepEqual(f.state.inbox, [pending]);
@@ -940,7 +940,7 @@ for (const stage of ["validate", "snapshot", "publish"])
     assert.equal(abort.listeners.size, 0);
     assert.deepEqual(f.clock.cleared, [id]);
     const healthy = f.model();
-    assert.equal((await f.scheduler.observe(healthy.options)).reason, "owner_blocked");
+    assert.equal((await f.scheduler.observe(healthy.options)).reason, "delegation_unavailable");
     assert.deepEqual(f.state.inbox, []);
     assert.equal(finished.finished_presented, true);
   });
@@ -966,7 +966,7 @@ test("abort after synchronous commit but before Promise delivery never undoes th
   abort.abort();
   const value = await result;
   assert.equal(value, model.publications[0].result);
-  assert.equal(value.reason, "owner_blocked");
+  assert.equal(value.reason, "delegation_unavailable");
   assert.deepEqual(value.updates, ["message-published"]);
   assert.equal(model.calls.commit, 1);
   assert.equal(model.calls.snapshot, 1);
@@ -1390,7 +1390,7 @@ test("publication fields are captured under the guard; final Promise value retai
   assert.deepEqual(f.state.inbox, []);
 });
 
-for (const wait_ms of [-1, 0.5, 300001, NaN, Infinity])
+for (const wait_ms of [-1, 0.5, 240001, 300001, NaN, Infinity])
   test(`invalid model wait ${wait_ms} fails synchronously before registration`, (t) => {
     const f = fixture(t),
       model = f.model({ policy: { kind: "waiting", wait_ms } });

@@ -3,6 +3,7 @@ import { Check } from "typebox/value";
 import {
   isModelAgentName,
   MODEL_AGENT_NAME_PATTERN,
+  MODEL_WAIT_MAX_MS,
   QUESTION_ID_PATTERN,
 } from "../core/model-tools.ts";
 import { OrchestrationError } from "../core/ports.ts";
@@ -35,8 +36,9 @@ const agentNames = (maxItems: number, description: string, unique = false) =>
     description,
     ...(unique ? { uniqueItems: true } : {}),
   });
-const waitMs = (description: string, defaultValue = 0) =>
-  Type.Integer({ minimum: 0, maximum: 300000, default: defaultValue, description });
+const MODEL_WAIT_MAX_SEC = MODEL_WAIT_MAX_MS / 1000;
+const timeoutSec = (description: string, defaultValue = MODEL_WAIT_MAX_SEC) =>
+  Type.Integer({ minimum: 0, maximum: MODEL_WAIT_MAX_SEC, default: defaultValue, description });
 
 const labelField = text(
   MODEL_TASK_TITLE_UNITS,
@@ -45,12 +47,15 @@ const labelField = text(
 const afterField = optional(
   agentNames(
     4,
-    "Bind each Agent's current or latest task now; wait for completed and pass its result as reference. Other final statuses fail; completed with limit_reached still passes. Later tasks/answers are not followed: wait until agent_answer returns before naming that Agent.",
+    "Start only after each named Agent's current or latest task completes, with its result attached; fails if any ends otherwise (turn_budget_reached still counts). For a pending question, wait until agent_answer returns before naming that Agent.",
     true,
   ),
 );
 const waitField = optional(
-  waitMs("Wait for events; default 0 returns now. Timeout/abort never stops work."),
+  Type.Boolean({
+    default: false,
+    description: `Default false (returns at once). True waits up to ${MODEL_WAIT_MAX_SEC} s for this single task; for several tasks, submit all then call one agent_wait. Timeout/abort never stops work.`,
+  }),
 );
 type RoleChoices = Readonly<Record<string, { description: string; tools: readonly string[] }>>;
 
@@ -73,7 +78,7 @@ const reservedSpawnFields = new Set([
   "role",
   "inherit_context",
   "after",
-  "wait_ms",
+  "wait",
   "max_turns",
   // Error and roster reply keys.
   "error",
@@ -146,7 +151,7 @@ const spawnShape = (roles: RoleChoices) =>
       ),
       prompt: text(
         PARENT_TEXT_LIMITS.prompt,
-        "Task instructions: deliverable, scope, stopping conditions, needed context, cwd-relative or absolute paths; source/version/date constraints and output format as relevant.",
+        "Task instructions: deliverable, scope, stopping conditions, needed context, cwd-relative or absolute paths, and output format as relevant. Agents share your cwd and Git state: assign disjoint files and avoid branch/stash/reset changes while they work.",
       ),
       label: labelField,
       role: roleChoice(roles),
@@ -158,7 +163,7 @@ const spawnShape = (roles: RoleChoices) =>
         }),
       ),
       after: afterField,
-      wait_ms: waitField,
+      wait: waitField,
       max_turns: optional(
         Type.Integer({
           minimum: 1,
@@ -186,11 +191,11 @@ export const runSchema = Type.Object(
     ),
     prompt: text(
       PARENT_TEXT_LIMITS.prompt,
-      "Follow-up instructions: deliverable, scope, stopping conditions, cwd-relative or absolute paths; source/version/date constraints and output format as relevant; earlier conversation is retained.",
+      "Follow-up instructions: deliverable, scope, stopping conditions, cwd-relative or absolute paths, and output format as relevant; earlier conversation is retained.",
     ),
     label: labelField,
     after: afterField,
-    wait_ms: waitField,
+    wait: waitField,
     max_turns: optional(
       Type.Integer({
         minimum: 1,
@@ -211,7 +216,7 @@ export const sendSchema = Type.Object(
       PARENT_TEXT_LIMITS.message,
       "A correction or extra instruction for the current task. Never an answer (use agent_answer) or another task.",
     ),
-    wait_ms: waitField,
+    wait: waitField,
   },
   { additionalProperties: false },
 );
@@ -225,7 +230,7 @@ export const answerSchema = Type.Object(
       description: "Copy the pending question_id exactly from wait/read.",
     }),
     answer: text(PARENT_TEXT_LIMITS.answer, "Answer to this pending question."),
-    wait_ms: waitField,
+    wait: waitField,
   },
   { additionalProperties: false },
 );
@@ -248,7 +253,9 @@ export const waitSchema = Type.Object(
           "all (default): every selected task ends; any: one ends. Other events may return earlier.",
       }),
     ),
-    wait_ms: optional(waitMs("Wait duration; default 300000 ms. 0 checks once.", 300000)),
+    timeout_sec: optional(
+      timeoutSec(`Wait limit in seconds; default and max ${MODEL_WAIT_MAX_SEC} (0 checks once).`),
+    ),
   },
   { additionalProperties: false },
 );
@@ -286,21 +293,24 @@ export const readSchema = Type.Object(
 export const listSchema = Type.Object({}, { additionalProperties: false });
 
 export const agentSpawnDescription =
-  "Create an Agent and submit its first task: the default for any new work or independent review. Execution may queue. Model, role and context stay fixed; no nested delegation. If acceptance is unclear, check agent_list before repeating. Queued work is accepted; wait, do not respawn.";
+  "Create an Agent and submit its first task (default for new work or independent review). Model, role and inherited context stay fixed; Agents can't delegate. Returns at once unless wait is true; collect later results with agent_wait or agent_read, never respawn. If the call errored or was aborted, check agent_list before retrying.";
 export const agentRunDescriptionFor = (routeFields: readonly string[] = []) =>
-  `Continue or iterate on an idle Agent's own earlier work; each turn re-reads its retained conversation. New work (even on a related topic or role), a reasoning impasse, or different ${["role", ...routeFields, "context"].join("/")}: agent_spawn. max_turns overrides this task only. Busy: agent_send/agent_wait; pending question: agent_answer.`;
+  `Give an idle Agent a follow-up that builds on its own earlier work (its conversation is kept). New work, even if related, a reasoning impasse, or a different ${["role", ...routeFields, "context"].join("/")}: agent_spawn. Busy: agent_send or agent_wait; pending question: agent_answer.`;
 export const agentRunDescription = agentRunDescriptionFor();
 export const agentSendDescription =
-  "Add instructions to the current task, fixed at this call; not an answer or new task. If a send depends on a report, wait/read first; do not batch them. sent:false=blocked by queued updates; review before a new send. joined=queued for the brief, steered=accepted asynchronously, not_delivered=nothing sent. Delivery does not prove action.";
-export const agentAnswerDescription = `Answer the exact pending question_id and submit a continuation. First wait for status="needs_input" and a current question_id from agent_wait or agent_read; historical text alone cannot be answered. Keeps the Agent's fixed spec and the asking task's label. Soft turn budget: Agent default, not the asking task's override.`;
-export const agentWaitDescription = `Wait for selected tasks; questions, issues or updates return early. Prefer long waits. Questions stay pending; name other Agents to defer one. Wait fits a whole update; read for the full question. Returns immediately if nothing is pending; timeout/abort never stops work. Consumes only updates and Owner-wide completion notices shown.`;
-export const agentReadDescription = `Read a task's result/question and this Agent's updates, including after reuse or kill. Prioritizes the full question. next_cursor means more of that result remains: pass it back to continue the original task. Consumes only this Agent's updates and Owner-wide completion notices shown in this reply.`;
+  "Send instructions to an Agent's active task (not an answer or new task). added_to_brief=queued before start; steered=accepted mid-run. Never batch with agent_wait or agent_read. On refused_unread_updates, review shown updates first; on input_closed, use agent_run or agent_answer (agent_wait if active). Delivery does not prove action.";
+export const agentAnswerDescription =
+  "Answer an Agent's pending question (status needs_input) with the exact question_id from agent_wait or agent_read. The Agent idles until answered; this starts a continuation task—collect it with agent_wait or wait:true.";
+export const agentWaitDescription =
+  "Wait for Agent tasks to finish, ask or report; returns results, questions and updates (updates are shown once). Agents never notify you, so repeat while work remains. A pending question makes every wait without agents return at once: answer it, or name other Agents. Timeout/abort never stops work.";
+export const agentReadDescription =
+  "Read an Agent's task result, full question or updates (shown once; works after reuse or kill). Use when agent_wait truncated a question/result (pass next_cursor to page), for tasks listed only under also_finished, or to read an earlier task number.";
 export const agentStopDescription =
-  "Request a stop; the task has stopped only once wait/read shows a final status. An already ending task keeps its outcome. Retrying the same call ID reads its original task without another stop; it cannot target a different Agent. Keeps the conversation for follow-ups; consumes no updates or completion notices.";
+  "Request a cooperative stop on an Agent's active task while keeping its conversation for follow-ups. It has stopped only once agent_wait or agent_read shows a final status.";
 export const agentKillDescription =
-  "Permanently end an Agent (stops active work) to free its slot when no further follow-up is planned; may precede agent_spawn in the same batch. exiting or cleanup_uncertain does not confirm release; released does. Check residency with agent_list. Name stays taken, results stay readable; consumes no updates or completion notices.";
+  "Stop and permanently release an Agent to free its slot when no follow-up is planned (may precede agent_spawn in the same batch). Name stays taken; past results remain readable.";
 export const agentListDescription =
-  "Read-only roster of Agents still occupying slots, with current/latest task labels. released lists up to 32 newest-created released Agents, not release order. Get pending questions through wait/read. Consumes no updates or completion notices.";
+  "Read-only roster of resident Agents and their latest task status, plus recently released names. Not a progress check: shows no results, questions or updates; use agent_wait.";
 
 /** Schema and name checks shared by prepare and execute. Hooks can mutate
  * arguments, so execution repeats this rather than trusting preparation. */

@@ -36,14 +36,14 @@ decides to delegate and how much hands-on work the parent keeps. Each mode is a
 name and a one-line guideline for the parent model. Steward ships three, least
 to most handed off, in its packaged `defaults.yaml`:
 
-| Mode       | Guidance for the parent model                                                                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Manual     | Assign work only when you ask; suggest delegation when useful and collect existing work.                                                                                                   |
-| Lead       | Own key decisions and core hands-on work; delegate separable diagnosis, implementation, verification and review.                                                                           |
-| Supervisor | Delegate discovery, diagnosis, design, implementation, verification and review; run parallel tasks, answer questions, iterate with the same Agent while its context helps, and synthesize. |
+| Mode       | Guidance for the parent model                                                                                                                                         |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Manual     | Assign work only when you ask; suggest delegation when useful and collect existing work.                                                                              |
+| Lead       | Own key decisions and core hands-on work while Agents run; hand off independent pieces that take longer to do than to explain, then check and integrate results.      |
+| Supervisor | Delegate hands-on work rather than doing it yourself; delegate discovery when scope is unclear, run parallel tasks, iterate when context helps, check and synthesize. |
 
-Lead (the default) also hands off independent pieces that would take longer to
-do than to explain.
+Lead (the default) keeps working on its own part while Agents run, then checks
+and integrates their results.
 
 To use your own modes, define the user-only `delegation.modes` map. It replaces
 the packaged modes whole, in your order; copy any packaged mode you want to

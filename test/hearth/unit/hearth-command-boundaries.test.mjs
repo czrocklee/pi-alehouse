@@ -71,7 +71,7 @@ test("invalid JS wait scopes cannot consume reports or finished notices; omitted
     ["alpha report", "beta report"],
   );
   assert.deepEqual(
-    result.finished.map(({ agent, task }) => [agent, task]),
+    result.also_finished.map(({ agent, task }) => [agent, task]),
     [
       ["alpha", 1],
       ["beta", 1],

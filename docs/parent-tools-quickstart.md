@@ -28,7 +28,7 @@ issue. Read both results and follow any `next_cursor` with its Agent.
 [
   {"tool":"agent_spawn","arguments":{"agent":"alpha","role":"local-task","reasoning_difficulty":3,"label":"Review parser source risks","prompt":"Review src/parser.ts without edits. Return findings, evidence and gaps."}},
   {"tool":"agent_spawn","arguments":{"agent":"beta","role":"local-task","reasoning_difficulty":2,"label":"Review parser documentation risks","prompt":"Review docs/parser.md without edits. Return findings, evidence and gaps."}},
-  {"tool":"agent_wait","arguments":{"agents":["alpha","beta"],"mode":"all","wait_ms":300000}},
+  {"tool":"agent_wait","arguments":{"agents":["alpha","beta"],"mode":"all","timeout_sec":240}},
   {"tool":"agent_read","arguments":{"agent":"alpha"}},
   {"tool":"agent_read","arguments":{"agent":"beta"}}
 ]
@@ -47,10 +47,10 @@ call returns** so `after` binds to the continuation, not the asking task.
 ```json
 [
   {"tool":"agent_spawn","arguments":{"agent":"alpha","role":"local-task","reasoning_difficulty":3,"label":"Implement agreed parser format","prompt":"If the format is undecided, ask_parent for the required choice. Otherwise implement the agreed parser format."}},
-  {"tool":"agent_wait","arguments":{"agents":["alpha"],"wait_ms":300000}},
+  {"tool":"agent_wait","arguments":{"agents":["alpha"],"timeout_sec":240}},
   {"tool":"agent_answer","arguments":{"agent":"alpha","question_id":"<INVALID_QUESTION_ID>","answer":"Use the existing format; preserve compatibility."}},
   {"tool":"agent_spawn","arguments":{"agent":"beta","role":"local-task","reasoning_difficulty":3,"label":"Review completed parser changes","prompt":"Review the completed parser work and report remaining risks; do not edit.","after":["alpha"]}},
-  {"tool":"agent_wait","arguments":{"agents":["alpha","beta"],"wait_ms":300000}}
+  {"tool":"agent_wait","arguments":{"agents":["alpha","beta"],"timeout_sec":240}}
 ]
 ```
 
@@ -64,9 +64,9 @@ If there is no `next_cursor`, omit the final call; otherwise copy it without
 ```json
 [
   {"tool":"agent_spawn","arguments":{"agent":"alpha","role":"local-task","reasoning_difficulty":3,"label":"Investigate parser edge cases","prompt":"Investigate parser edge cases. Return detailed findings and evidence."}},
-  {"tool":"agent_wait","arguments":{"agents":["alpha"],"wait_ms":300000}},
+  {"tool":"agent_wait","arguments":{"agents":["alpha"],"timeout_sec":240}},
   {"tool":"agent_run","arguments":{"agent":"alpha","continues":"Parser edge-case findings in this conversation","label":"Prioritize remaining parser issue","prompt":"Continue that investigation: summarize the highest-priority remaining issue.","max_turns":32}},
-  {"tool":"agent_wait","arguments":{"agents":["alpha"],"wait_ms":300000}},
+  {"tool":"agent_wait","arguments":{"agents":["alpha"],"timeout_sec":240}},
   {"tool":"agent_read","arguments":{"agent":"alpha","task":1,"max_chars":32}},
   {"tool":"agent_read","arguments":{"agent":"alpha","cursor":"<INVALID_RESULT_CURSOR>"}}
 ]
@@ -81,7 +81,7 @@ not evidence that the check passed.
 ```json
 [
   {"tool":"agent_spawn","arguments":{"agent":"alpha","role":"local-task","reasoning_difficulty":2,"label":"Fix and verify parser","prompt":"Fix src/parser.ts and run only the assigned parser unit check. Report the exact command, result, platform/tool versions and any unrun checks. Do not install dependencies; if unavailable, report the blocker."}},
-  {"tool":"agent_wait","arguments":{"agents":["alpha"],"wait_ms":300000}},
+  {"tool":"agent_wait","arguments":{"agents":["alpha"],"timeout_sec":240}},
   {"tool":"agent_read","arguments":{"agent":"alpha"}}
 ]
 ```

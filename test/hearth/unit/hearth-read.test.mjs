@@ -209,13 +209,13 @@ test("getResult detaches allowlisted refs without changing cursors or consuming 
     { kind: "wait", wait_ms: 0 },
     { validate() {} },
   );
-  const { updates, finished } = JSON.parse(observation.content[0].text);
+  const { updates, also_finished } = JSON.parse(observation.content[0].text);
   assert.deepEqual(
     updates.map(({ message }) => message),
     ["pending update"],
   );
   assert.deepEqual(
-    finished.map(({ agent, task }) => [agent, task]),
+    also_finished.map(({ agent, task }) => [agent, task]),
     [["otter", 1]],
   );
 });

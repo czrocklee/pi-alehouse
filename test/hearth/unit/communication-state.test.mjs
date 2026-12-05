@@ -179,14 +179,14 @@ function body(
     ...(snapshot.updates.length > updateCount
       ? { updates_pending: snapshot.updates.length - updateCount }
       : {}),
-    ...(finishedRows.length ? { finished: finishedRows } : {}),
+    ...(finishedRows.length ? { also_finished: finishedRows } : {}),
     ...(snapshot.finished.length > finishedRefs.length
-      ? { finished_pending: snapshot.finished.length - finishedRefs.length }
+      ? { also_finished_pending: snapshot.finished.length - finishedRefs.length }
       : {}),
   };
   const references = {
     finished: finishedRefs,
-    ...(envelope.reason === "owner_blocked" ? { blocked: snapshot.data.blocked } : {}),
+    ...(envelope.reason === "delegation_unavailable" ? { blocked: snapshot.data.blocked } : {}),
   };
   return { envelope, references };
 }
@@ -856,7 +856,7 @@ test("waiting readiness priority is fault > actionable question > issue > done >
     currentBlocked: "fault",
     reportedBlockAtStart: undefined,
   };
-  assert.equal(communicationReadiness(options), "owner_blocked");
+  assert.equal(communicationReadiness(options), "delegation_unavailable");
   options.reportedBlockAtStart = "fault";
   assert.equal(communicationReadiness(options), "question");
   delete asking.question;
@@ -998,11 +998,11 @@ test("commit accepts scope-filtered prefix at nonadjacent Owner indices; pending
   assert.deepEqual(plan.update_indices, [3, 1]);
   assert.deepEqual(state.pending, before, "validation alone is pure");
   assert.equal(publication.envelope.updates_pending, 1);
-  assert.equal(publication.envelope.finished_pending, 1);
+  assert.equal(publication.envelope.also_finished_pending, 1);
   commit(state, snapshot, publication, scope);
   assert.deepEqual(state.pending, [outsideA, outsideB, third]);
   assert.equal(scopedUpdates(state.pending, scope).length, publication.envelope.updates_pending);
-  assert.equal(finishedCandidates(state.runs).length, publication.envelope.finished_pending);
+  assert.equal(finishedCandidates(state.runs).length, publication.envelope.also_finished_pending);
   assert.equal(old.finished_presented, false);
   assert.equal(current.finished_presented, false);
   assert.equal(first.run, old);
@@ -1061,19 +1061,19 @@ test("same Agent's current task and older update must not mark an unshown finish
   assert.equal(old.finished_presented, false);
   assert.equal(middle.finished_presented, false);
   assert.equal(current.finished_presented, false);
-  assert.equal(publication.envelope.finished_pending, 2);
+  assert.equal(publication.envelope.also_finished_pending, 2);
   const next = capture(state, { targets: [middle] }),
     explicit = body(next);
   assert.deepEqual(explicit.references.finished, [1]);
   commit(state, next, explicit);
   assert.equal(middle.finished_presented, true);
   assert.equal(old.finished_presented, false);
-  assert.equal(explicit.envelope.finished_pending, 1);
+  assert.equal(explicit.envelope.also_finished_pending, 1);
   const last = capture(state),
     finishedBody = body(last, { finishedRows: [last.data.finished[0].row] });
   commit(state, last, finishedBody);
   assert.equal(old.finished_presented, true);
-  assert.equal(finishedBody.envelope.finished_pending, undefined);
+  assert.equal(finishedBody.envelope.also_finished_pending, undefined);
 });
 
 function validCommitFixture() {
@@ -1088,7 +1088,7 @@ function validCommitFixture() {
     };
   enqueueUpdate(state.pending, old, "first");
   enqueueUpdate(state.pending, current, "second");
-  const snapshot = capture(state, { targets: [current], reason: "owner_blocked" });
+  const snapshot = capture(state, { targets: [current], reason: "delegation_unavailable" });
   const publication = body(snapshot, {
     updateCount: 1,
     finishedRows: [snapshot.data.finished[0].row],
@@ -1167,7 +1167,7 @@ for (const [description, corrupt] of [
     "duplicate finished",
     ({ publication }) => {
       publication.references.finished = [0, 0];
-      publication.envelope.finished_pending = 0;
+      publication.envelope.also_finished_pending = 0;
     },
   ],
   [
@@ -1191,14 +1191,14 @@ for (const [description, corrupt] of [
   [
     "old finished reference with only current same-name running row",
     ({ publication }) => {
-      delete publication.envelope.finished;
+      delete publication.envelope.also_finished;
     },
   ],
   [
     "explicit finished body without its commit reference",
     ({ publication }) => {
       publication.references.finished = [];
-      publication.envelope.finished_pending = 2;
+      publication.envelope.also_finished_pending = 2;
     },
   ],
   [
@@ -1222,7 +1222,7 @@ for (const [description, corrupt] of [
   [
     "finished row has wrong terminal status",
     ({ publication }) => {
-      publication.envelope.finished[0] = { agent: "otter", task: 1, status: "failed" };
+      publication.envelope.also_finished[0] = { agent: "otter", task: 1, status: "failed" };
     },
   ],
   [
@@ -1248,7 +1248,7 @@ for (const [description, corrupt] of [
   [
     "finished count reports historical rather than actual remaining",
     ({ publication }) => {
-      publication.envelope.finished_pending = 12;
+      publication.envelope.also_finished_pending = 12;
     },
   ],
   [
@@ -1377,7 +1377,7 @@ function sameDisplayFixture() {
     reportedBlock: undefined,
   };
   enqueueUpdate(state.pending, unshown, "accepted fact must survive a bad finished reference");
-  const snapshot = capture(state, { targets: [shown], reason: "owner_blocked" });
+  const snapshot = capture(state, { targets: [shown], reason: "delegation_unavailable" });
   assert.deepEqual(snapshot.data.tasks[0].row, snapshot.data.finished[0].row);
   assert.notEqual(shown.record.agent_id, unshown.record.agent_id);
   return { state, snapshot, shown, unshown };
@@ -1395,10 +1395,10 @@ for (const forgedLink of [false, true])
     } else {
       publication = body(snapshot, { updateCount: 1 });
       publication.references.finished = [0];
-      publication.envelope.finished_pending = 0;
+      publication.envelope.also_finished_pending = 0;
     }
     assert.deepEqual(publication.references.finished, [0]);
-    assert.equal(publication.envelope.finished, undefined);
+    assert.equal(publication.envelope.also_finished, undefined);
     unchanged(state, () => commit(state, snapshot, publication), "INVALID_COMMUNICATION_COMMIT");
     assert.equal(shown.finished_presented, true);
     assert.equal(unshown.finished_presented, false);
@@ -1409,7 +1409,7 @@ for (const forgedLink of [false, true])
 test("same display fields commit the other original only through its separately emitted finished row", () => {
   const { state, snapshot, shown, unshown } = sameDisplayFixture(),
     packed = packCommunication(snapshot.data);
-  assert.deepEqual(packed.envelope.finished, [snapshot.data.finished[0].row]);
+  assert.deepEqual(packed.envelope.also_finished, [snapshot.data.finished[0].row]);
   const plan = commit(state, snapshot, packed);
   assert.deepEqual(plan.finished, [unshown]);
   assert.equal(plan.finished[0], unshown);
@@ -1432,7 +1432,7 @@ test("a single convenience row cannot commit two distinct original Runs with equ
   // Deliberately malformed candidate/body data, tested independently of the
   // packer's duplicate-display validation: one row is not two original facts.
   publication.references.finished = [0, 1];
-  publication.envelope.finished_pending = 0;
+  publication.envelope.also_finished_pending = 0;
   unchanged(state, () => commit(state, snapshot, publication), "INVALID_COMMUNICATION_COMMIT");
 });
 
@@ -1464,7 +1464,7 @@ test("duplicated actual PendingUpdate object at distinct FIFO/snapshot indices c
   // Deliberately malformed authoritative/provenance arrays, not an enqueue path:
   // both shown prefix positions match but denote the SAME event object.
   state.pending[1] = update;
-  const snapshot = capture(state, { reason: "owner_blocked", targets: [fixture.current] }),
+  const snapshot = capture(state, { reason: "delegation_unavailable", targets: [fixture.current] }),
     publication = body(snapshot, {
       updateCount: 2,
       finishedRows: [snapshot.data.finished[0].row],
@@ -1483,7 +1483,7 @@ test("duplicated original finished Run in malicious provenance cannot commit thr
     finishedRows: [snapshot.data.finished[0].row],
   });
   publication.references.finished = [0, 1];
-  publication.envelope.finished_pending = 0;
+  publication.envelope.also_finished_pending = 0;
   assert.equal(snapshot.finished[0], snapshot.finished[1]);
   assert.equal(current.finished_presented, false);
   unchanged(state, () => commit(state, snapshot, publication), "INVALID_COMMUNICATION_COMMIT");
@@ -1529,7 +1529,7 @@ for (const [originalStatus, projectedStatus] of [
     snapshot.data.finished[0].row.status = projectedStatus;
     const publication = body(snapshot, { finishedRows: [{ ...snapshot.data.finished[0].row }] });
     assert.equal(
-      publication.envelope.finished[0].status,
+      publication.envelope.also_finished[0].status,
       snapshot.data.finished[0].row.status,
       "forged source and body agree",
     );
@@ -1559,13 +1559,14 @@ test("a settled terminal Run's outcome reason is a required original fact on its
     ["execution_error", "execution_error"],
     ["dependency_not_completed", "dependency_not_completed"],
     ["finalization_failed", "finalization_failed"],
+    ["owner_blocked", "delegation_unavailable"],
     ["unknown fault", "other"],
   ]) {
     const { run, state, snapshot } = outcomeReasonFixture(reason);
     assert.equal(snapshot.data.tasks[0].row.outcome_reason, projected);
     const packed = packCommunication(snapshot.data);
     assert.equal(packed.envelope.tasks[0].outcome_reason, projected);
-    assert.equal(packed.envelope.finished, undefined, "the bound row presents it");
+    assert.equal(packed.envelope.also_finished, undefined, "the bound row presents it");
     commit(state, snapshot, packed);
     assert.equal(run.finished_presented, true);
   }
@@ -1706,8 +1707,8 @@ test("mixed bound states commit each row's own terminal and scheduling facts", (
 test("currentBlocked vs snapshot validates broadcast A/B; another successful reporter is not a stale-ref failure", () => {
   const live = originalRun("otter", 1),
     state = { pending: [], runs: [live], blocked: "edge", reportedBlock: undefined };
-  const snapshotA = capture(state, { reason: "owner_blocked", targets: [live] }),
-    snapshotB = capture(state, { reason: "owner_blocked", targets: [live] });
+  const snapshotA = capture(state, { reason: "delegation_unavailable", targets: [live] }),
+    snapshotB = capture(state, { reason: "delegation_unavailable", targets: [live] });
   commit(state, snapshotA, body(snapshotA));
   assert.equal(state.reportedBlock, "edge");
   commit(state, snapshotB, body(snapshotB));
@@ -1729,7 +1730,10 @@ test("currentBlocked vs snapshot validates broadcast A/B; another successful rep
     }),
     undefined,
   );
-  const stale = capture(state, { reason: "owner_blocked", reportedBlockAtStart: undefined }),
+  const stale = capture(state, {
+      reason: "delegation_unavailable",
+      reportedBlockAtStart: undefined,
+    }),
     staleBody = body(stale);
   state.blocked = "new-edge";
   unchanged(state, () => commit(state, stale, staleBody), "INVALID_COMMUNICATION_COMMIT");
@@ -1953,9 +1957,9 @@ test("real scheduler+state+packer: concurrent A/B consumes once; B keeps its tim
   assert.equal(f.clock.now(), 107, "an early native callback still latches timeout");
   assert.equal(bodyB.reason, "timeout");
   assert(!Object.hasOwn(bodyB, "updates"));
-  assert.equal(bodyB.finished, undefined);
+  assert.equal(bodyB.also_finished, undefined);
   assert(!Object.hasOwn(bodyB, "updates_pending"));
-  assert.equal(bodyB.finished_pending, 1);
+  assert.equal(bodyB.also_finished_pending, 1);
   assert.equal(b.calls.validateCommit, 0);
   assert.equal(b.calls.commit, 0);
   assert.deepEqual(f.state.pending, [historical]);
@@ -1980,7 +1984,7 @@ test("real scheduler+state+packer: abort after packing consumes no update/finish
     envelope = finalBody(result);
   assert.deepEqual(
     observation.publications.map(({ envelope: value }) => value.reason),
-    ["owner_blocked", "aborted"],
+    ["delegation_unavailable", "aborted"],
   );
   assert.deepEqual(observation.publications[0].envelope.updates, [
     { agent: "otter", task: 2, label: "same label", message: "must stay pending" },
@@ -1992,9 +1996,9 @@ test("real scheduler+state+packer: abort after packing consumes no update/finish
   assert.equal(envelope.reason, "aborted");
   assert.deepEqual(envelope.action, action);
   assert(!Object.hasOwn(envelope, "updates"));
-  assert.equal(envelope.finished, undefined);
+  assert.equal(envelope.also_finished, undefined);
   assert.equal(envelope.updates_pending, 1);
-  assert.equal(envelope.finished_pending, 1);
+  assert.equal(envelope.also_finished_pending, 1);
   assert.deepEqual(f.state.pending, [accepted]);
   assert.equal(old.finished_presented, false);
   assert.equal(live.finished_presented, false);
@@ -2013,8 +2017,8 @@ test("real scheduler+state+packer: timeout never consumes global finished conven
   f.clock.fire(timer);
   const envelope = finalBody(await observation.promise);
   assert.equal(envelope.reason, "timeout");
-  assert.equal(envelope.finished, undefined);
-  assert.equal(envelope.finished_pending, 1);
+  assert.equal(envelope.also_finished, undefined);
+  assert.equal(envelope.also_finished_pending, 1);
   assert(!Object.hasOwn(envelope, "updates"));
   assert(!Object.hasOwn(envelope, "updates_pending"));
   assert.deepEqual(f.state.pending, [retained]);
@@ -2041,13 +2045,13 @@ test("real scheduler+state+packer: finished cap leaves same-name old task untouc
   assert.deepEqual(envelope.tasks, [{ agent: "otter", task: 2, status: "running" }]);
   assert(!Object.hasOwn(envelope, "pending"));
   assert.equal(envelope.updates[0].task, 1);
-  assert.equal(envelope.finished.length, 8);
-  assert(envelope.finished.every(({ agent }) => agent !== "otter"));
+  assert.equal(envelope.also_finished.length, 8);
+  assert(envelope.also_finished.every(({ agent }) => agent !== "otter"));
   assert(earlierFinished.every((run) => run.finished_presented));
   assert.equal(old.finished_presented, false);
   assert.equal(live.finished_presented, false);
-  assert.equal(envelope.finished_pending, finishedCandidates(f.state.runs).length);
-  assert.equal(envelope.finished_pending, 1);
+  assert.equal(envelope.also_finished_pending, finishedCandidates(f.state.runs).length);
+  assert.equal(envelope.also_finished_pending, 1);
   assert.equal(
     envelope.updates_pending ?? 0,
     scopedUpdates(f.state.pending, agentScope(live)).length,
@@ -2057,13 +2061,13 @@ test("real scheduler+state+packer: finished cap leaves same-name old task untouc
   assert.deepEqual(readBody.tasks, [{ agent: "otter", task: 1, status: "completed" }]);
   assert.deepEqual(read.publications[0].references.finished, [0]);
   assert.equal(
-    readBody.finished,
+    readBody.also_finished,
     undefined,
     "bound original Run needs no duplicate convenience row",
   );
   assert.equal(old.finished_presented, true);
   assert.equal(live.finished_presented, false);
-  assert.equal(readBody.finished_pending, undefined);
+  assert.equal(readBody.also_finished_pending, undefined);
 });
 
 test("real scheduler+state+packer: A/B fault broadcast uses registration marker; later wait retains timer", async (t) => {
@@ -2074,8 +2078,8 @@ test("real scheduler+state+packer: A/B fault broadcast uses registration marker;
   f.state.blocked = "edge-1";
   f.state.ownerHealthy = false;
   f.scheduler.requestDrain();
-  assert.equal(finalBody(await a.promise).reason, "owner_blocked");
-  assert.equal(finalBody(await b.promise).reason, "owner_blocked");
+  assert.equal(finalBody(await a.promise).reason, "delegation_unavailable");
+  assert.equal(finalBody(await b.promise).reason, "delegation_unavailable");
   assert.equal(a.calls.commit, 1);
   assert.equal(b.calls.commit, 1);
   assert.equal(f.state.reportedBlock, "edge-1");
@@ -2089,7 +2093,7 @@ test("real scheduler+state+packer: A/B fault broadcast uses registration marker;
 
 for (const policy of [
   { kind: "waiting", wait_ms: 0 },
-  { kind: "waiting", wait_ms: 300000 },
+  { kind: "waiting", wait_ms: 240000 },
 ])
   test(`real scheduler+state+packer: empty targets/inbox returns nothing before timer (${policy.wait_ms})`, async (t) => {
     const f = stateFixture(t, []),
@@ -2098,7 +2102,7 @@ for (const policy of [
     assert.equal(envelope.reason, "nothing_pending");
     assert.deepEqual(envelope.tasks, []);
     assert(!Object.hasOwn(envelope, "updates_pending"));
-    assert.equal(envelope.finished_pending, undefined);
+    assert.equal(envelope.also_finished_pending, undefined);
     assert.equal(f.clock.scheduled.length, 0);
   });
 
@@ -2123,7 +2127,7 @@ test("task summaries and optional finished labels validate against retained orig
   Object.assign(snapshot.data.tasks[0], metadataOf(live));
   snapshot.data.finished[0].label = metadataOf(old).label;
   const packed = packCommunication(snapshot.data);
-  assert.equal(packed.envelope.finished[0].label, "a".repeat(119));
+  assert.equal(packed.envelope.also_finished[0].label, "a".repeat(119));
   assert.equal(packed.envelope.tasks[0].label, metadataOf(live).label);
   commit(state, snapshot, packed);
   assert.equal(old.finished_presented, true);
@@ -2137,11 +2141,11 @@ for (const both of [false, true])
       snapshot = capture(state);
     snapshot.data.finished[0].label = both ? "forged" : run.record.description;
     const packed = packCommunication(snapshot.data);
-    if (!both) packed.envelope.finished[0].label = "forged";
+    if (!both) packed.envelope.also_finished[0].label = "forged";
     unchanged(state, () => commit(state, snapshot, packed), "INVALID_COMMUNICATION_COMMIT");
   });
 
-for (const reason of ["snapshot", "done"])
+for (const reason of ["snapshot", "not_waited", "done"])
   test(`${reason} commits its public reason exactly, including absent zero reminders`, () => {
     const run = settledRun("otter", 1),
       state = { pending: [], runs: [run] },
@@ -2149,8 +2153,8 @@ for (const reason of ["snapshot", "done"])
     const packed = packCommunication(snapshot.data);
     assert.equal(packed.envelope.reason, reason);
     assert(!Object.hasOwn(packed.envelope, "updates_pending"));
-    assert(!Object.hasOwn(packed.envelope, "finished_pending"));
-    for (const forged of ["snapshot", "done", "question", undefined].filter(
+    assert(!Object.hasOwn(packed.envelope, "also_finished_pending"));
+    for (const forged of ["snapshot", "not_waited", "done", "question", undefined].filter(
       (value) => value !== reason,
     )) {
       unchanged(
@@ -2162,7 +2166,7 @@ for (const reason of ["snapshot", "done"])
     }
     const explicitZeros = {
       ...packed,
-      envelope: { ...packed.envelope, updates_pending: 0, finished_pending: 0 },
+      envelope: { ...packed.envelope, updates_pending: 0, also_finished_pending: 0 },
     };
     assert.deepEqual(
       validate(state, snapshot, explicitZeros).finished,

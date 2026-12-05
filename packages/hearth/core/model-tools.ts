@@ -4,11 +4,15 @@ export {
   AGENT_EXISTS_RESOLUTION,
   COMMUNICATION_LIMITS,
   MODEL_AGENT_NAME_PATTERN,
+  MODEL_WAIT_MAX_MS,
+  NEXT_WAIT_REMINDER,
   isModelAgentName,
   modelOutcomeReason,
   modelQueueWait,
+  modelUnavailableReason,
   type OutcomeReason,
   type QueueWait,
+  type SendDelivery,
   type TaskStatus,
 } from "./communication-envelope.ts";
 export { packIndependentCommunication } from "./communication-packer.ts";

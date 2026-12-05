@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { modelOutcomeReason } from "../../../dist/packages/hearth/core/communication-envelope.js";
+import {
+  modelOutcomeReason,
+  modelUnavailableReason,
+} from "../../../dist/packages/hearth/core/communication-envelope.js";
 import { communicationRow } from "../../../dist/packages/hearth/core/owner-projection.js";
 
 // Focused source of the bounded terminal outcome-reason projection: the shared
@@ -17,11 +20,12 @@ const knownReasons = [
   "execution_error",
   "finalization_failed",
   "input_not_observed",
-  "owner_blocked",
+  "delegation_unavailable",
 ];
 
-test("every current core outcome reason projects to itself, never to a decoder or a rename", () => {
+test("every current model outcome reason projects to itself, while internal owner_blocked projects to delegation_unavailable", () => {
   for (const reason of knownReasons) assert.equal(modelOutcomeReason(reason), reason);
+  assert.equal(modelOutcomeReason("owner_blocked"), "delegation_unavailable");
   // The projected vocabulary is closed: "other" stays "other" instead of
   // being mapped twice.
   assert.equal(modelOutcomeReason("other"), "other");
@@ -43,8 +47,23 @@ test("any other nonempty reason projects to other; no raw string passes through"
 });
 
 test("absent, empty and non-string reasons project to no fact", () => {
-  for (const absent of [undefined, "", null, false, 0, 42, {}, [], Symbol("reason")])
+  for (const absent of [undefined, "", null, false, 0, 42, {}, [], Symbol("reason")]) {
     assert.equal(modelOutcomeReason(absent), undefined);
+    assert.equal(modelUnavailableReason(absent), undefined);
+  }
+});
+
+test("every Owner-level unavailable reason projects to delegation_unavailable while Agent reasons pass through", () => {
+  for (const reason of [
+    "owner_closed",
+    "owner_cleanup_uncertain",
+    "owner_internal_error",
+    "owner_parent_unavailable",
+    "owner_lease_lost",
+  ])
+    assert.equal(modelUnavailableReason(reason), "delegation_unavailable");
+  for (const reason of ["exiting", "released", "quarantined", "owner_custom"])
+    assert.equal(modelUnavailableReason(reason), reason);
 });
 
 const source = (record = {}) => ({
@@ -68,6 +87,7 @@ const agent = { id: "agent", resident: true };
 test("the shared row projection carries a reason only on true settled terminal rows", () => {
   for (const [reason, projected] of [
     ...knownReasons.map((reason) => [reason, reason]),
+    ["owner_blocked", "delegation_unavailable"],
     ["unknown fault", "other"],
   ]) {
     const row = communicationRow(

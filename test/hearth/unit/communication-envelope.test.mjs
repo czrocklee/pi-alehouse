@@ -8,18 +8,19 @@ import {
   communicationTextUnits,
   retainedEnvelopeFixture,
   DELEGATION_OFF,
+  NEXT_WAIT_REMINDER,
 } from "../../../dist/packages/hearth/core/communication-envelope.js";
 
 // Independent transcription of the conservative source proof, not a packer or
 // production observation. No pending-name duplication is part of this shape.
 function expectedRetainedShape(message) {
   return {
-    reason: "nothing_pending",
+    reason: "delegation_unavailable",
     action: {
       type: "agent_answer",
       agent: "a".repeat(24),
       task: Number.MAX_SAFE_INTEGER,
-      delivery: "not_delivered",
+      delivery: "refused_unread_updates",
     },
     tasks: Array.from({ length: 16 }, () => ({
       agent: "a".repeat(24),
@@ -30,7 +31,7 @@ function expectedRetainedShape(message) {
       // byte proofs together, never silently under-reserve the envelope.
       outcome_reason: "dependency_not_completed",
       has_question: true,
-      limit_reached: true,
+      turn_budget_reached: true,
       unavailable: true,
       question_truncated: true,
       result_truncated: true,
@@ -44,10 +45,11 @@ function expectedRetainedShape(message) {
         source: "host",
       },
     ],
+    next: NEXT_WAIT_REMINDER,
     delegation_off:
       "Delegation is off: do the work yourself, without new Agents, tasks, steering or answers. Accepted work continues.",
     updates_pending: Number.MAX_SAFE_INTEGER,
-    finished_pending: Number.MAX_SAFE_INTEGER,
+    also_finished_pending: Number.MAX_SAFE_INTEGER,
     response_limit_reached: true,
   };
 }
@@ -97,7 +99,7 @@ test("retained proof fixes every control key and 16 complete rows without a pend
     assert.equal(row.queued_for, undefined);
     for (const flag of [
       "has_question",
-      "limit_reached",
+      "turn_budget_reached",
       "unavailable",
       "question_truncated",
       "result_truncated",
@@ -106,7 +108,7 @@ test("retained proof fixes every control key and 16 complete rows without a pend
   }
   assert.equal(value.updates[0].label.length, 120);
   assert.equal(value.updates_pending, Number.MAX_SAFE_INTEGER);
-  assert.equal(value.finished_pending, Number.MAX_SAFE_INTEGER);
+  assert.equal(value.also_finished_pending, Number.MAX_SAFE_INTEGER);
   for (const field of ["pending", "agents_omitted", "pending_omitted"])
     assert(!Object.hasOwn(value, field));
 });
@@ -244,14 +246,15 @@ test("UTF-16 body accounting includes only questions, results, and update messag
         next_cursor: "opaque cursor",
         lost_chars: 99,
         error: "diagnostic",
-        owner_error: "owner diagnostic",
+        host_error: "host diagnostic",
         unavailable_reason: "not reusable",
         label: "\0".repeat(120),
       },
     ],
     updates: [{ agent: "otter", task: 1, label: "\u0000".repeat(120), message: "ab" }],
-    finished: [{ agent: "otter", task: 1, status: "completed" }],
-    finished_pending: 99,
+    also_finished: [{ agent: "otter", task: 1, status: "completed" }],
+    also_finished_pending: 99,
+    next: NEXT_WAIT_REMINDER,
   };
   assert.equal(communicationTextUnits(value), 8);
   assert.deepEqual(communicationBudget(value), {
@@ -296,13 +299,13 @@ test("a complete worst-case question plus update cannot both be promised in ever
 test("fat diagnostics spend bytes but not body units and must yield to retained controls", () => {
   const value = actualEnvelope("\u0000".repeat(8192));
   value.tasks[0].error = "\u0000".repeat(512);
-  value.tasks[1].owner_error = "\udfff".repeat(512);
+  value.tasks[1].host_error = "\udfff".repeat(512);
   const before = structuredClone(value);
   assert.equal(communicationTextUnits(value), 8192);
   assert.equal(communicationBudget(value).fits, false);
   assert.deepEqual(value, before);
   delete value.tasks[0].error;
-  delete value.tasks[1].owner_error;
+  delete value.tasks[1].host_error;
   assert(communicationBudget(value).fits);
 });
 
@@ -325,7 +328,7 @@ test("envelope byte ceiling is inclusive and measures both JSON layers", () => {
 
 for (const [field, limit] of [
   ["tasks", 16],
-  ["finished", 8],
+  ["also_finished", 8],
   ["updates", 80],
 ])
   test(`${field} cap rejects overflow without silently trimming rows`, () => {

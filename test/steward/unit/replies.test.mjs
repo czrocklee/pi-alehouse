@@ -36,7 +36,7 @@ test("wait/read share the envelope, original task ordinal and result without exp
     { agent: "orca", task: 1, status: "completed", label: "orca", result: "answer" },
   ]);
   assert.equal(Object.hasOwn(reply, "updates_pending"), false);
-  assert.equal(Object.hasOwn(reply, "finished_pending"), false);
+  assert.equal(Object.hasOwn(reply, "also_finished_pending"), false);
   const page = await read(publisher, a);
   compact(page);
   assert.equal(page.reason, "snapshot");
@@ -175,7 +175,7 @@ test("a turn-capped completed task retains limit control and returns task_issue"
   await until(() => ports[0]?.streaming);
   ports[0].finish("exact");
   await ended(c, a);
-  assert.equal((await wait(publisher, [a])).tasks[0].limit_reached, undefined);
+  assert.equal((await wait(publisher, [a])).tasks[0].turn_budget_reached, undefined);
   const b = await c.submit("b", { resume: a.agent_id, prompt: "b", max_turns: 1 });
   await until(() => ports[0].calls.length === 2);
   ports[0].callbacks.turnEnd(true);
@@ -185,8 +185,8 @@ test("a turn-capped completed task retains limit control and returns task_issue"
   const reply = await wait(publisher, [b]);
   assert.equal(reply.reason, "task_issue");
   assert.equal(reply.tasks[0].status, "completed");
-  assert.equal(reply.tasks[0].limit_reached, true);
-  assert.equal(taskReply(c.view(b.run_id), namesOf(c)).limit_reached, true);
+  assert.equal(reply.tasks[0].turn_budget_reached, true);
+  assert.equal(taskReply(c.view(b.run_id), namesOf(c)).turn_budget_reached, true);
 });
 
 test("sixteen real question rows retain all controls and bounded bodies without a compact row-dropping fallback", async (t) => {
@@ -276,7 +276,7 @@ test("diagnostic and abstract error prefixes never split a surrogate pair", asyn
         namesOf(c),
       );
     assert.equal(reply.error, expected);
-    assert.equal(reply.owner_error, expected);
+    assert.equal(reply.host_error, expected);
   }
 });
 
@@ -389,7 +389,7 @@ test("independent task/roster replies hide live and final time telemetry", () =>
   const final = taskReply(terminalView, () => "otter");
   assert.equal(Object.hasOwn(final, "model_stop_reason"), false);
   assert.equal(terminalView.outcome.model_stop_reason, "stop");
-  assert.equal(final.limit_reached, undefined);
+  assert.equal(final.turn_budget_reached, undefined);
   assert.equal(final.next_cursor, undefined);
   // Usage, idle time and the run count stay host-side even when known.
   const roster = agentRow(terminalView, () => "otter", stewardSpawnFields.row);
@@ -450,7 +450,7 @@ test("Esc abort is not a task stop, and neither consumes finished presentation",
     AbortSignal.abort(),
   );
   assert.equal(aborted.reason, "aborted");
-  assert.equal(aborted.finished, undefined);
+  assert.equal(aborted.also_finished, undefined);
   ports[0].finish("partial", "aborted");
   await ended(c, run);
   const reply = await wait(publisher, [run]);

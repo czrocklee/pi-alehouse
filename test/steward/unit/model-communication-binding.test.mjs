@@ -269,14 +269,14 @@ test("bound tools keep read/wait, timeout/abort and accepted child communication
     c = f.controller;
   const { call } = assemble(f),
     { run, port } = await started(f, "ongoing", "otter");
-  const timeout = await call("agent_wait", { agents: ["otter"], wait_ms: 0 });
+  const timeout = await call("agent_wait", { agents: ["otter"], timeout_sec: 0 });
   assert.equal(timeout.reason, "timeout");
   assert.equal(port.stopped, 0);
   admission = { enabled: false, revision: 1 };
   port.callbacks.update("accepted while Off");
   const aborted = await call(
     "agent_wait",
-    { agents: ["otter"], wait_ms: 300000 },
+    { agents: ["otter"], timeout_sec: 240 },
     AbortSignal.abort(),
   );
   assert.equal(aborted.reason, "aborted");
@@ -289,17 +289,17 @@ test("bound tools keep read/wait, timeout/abort and accepted child communication
   assert.match(snapshot.delegation_off, /^Delegation is off: do the work yourself/);
   assert.equal(snapshot.updates[0].message, "accepted while Off");
   assert.equal(port.stopped, 0);
-  const offTimeout = await call("agent_wait", { agents: ["otter"], wait_ms: 0 });
+  const offTimeout = await call("agent_wait", { agents: ["otter"], timeout_sec: 0 });
   assert.equal(offTimeout.reason, "timeout");
   assert.match(offTimeout.delegation_off, /^Delegation is off: do the work yourself/);
   port.callbacks.question("Accepted task may still ask while Off?");
   port.finish("needs input");
   await settle(c, run);
-  const asking = await call("agent_wait", { agents: ["otter"], wait_ms: 0 });
+  const asking = await call("agent_wait", { agents: ["otter"], timeout_sec: 0 });
   assert.equal(asking.reason, "question");
   assert.match(asking.delegation_off, /^Delegation is off: do the work yourself/);
   assert.match(asking.tasks[0].question_id, /^q_[0-9a-f]{32}$/);
-  assert.equal((await call("agent_wait", { wait_ms: 0 })).reason, "nothing_pending");
+  assert.equal((await call("agent_wait", { timeout_sec: 0 })).reason, "nothing_pending");
   const before = facts(f, [run]);
   assemble(f); // Idempotent reassembly also consumes nothing.
   assert.deepEqual(facts(f, [run]), before);

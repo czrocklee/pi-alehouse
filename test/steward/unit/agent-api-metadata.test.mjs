@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createStewardOwnerTools, fixtureRoles } from "../../support/owner-tools-fixture.mjs";
-import { communicationEnvelopeBytes } from "../../../dist/packages/hearth/core/communication-envelope.js";
+import {
+  communicationEnvelopeBytes,
+  NEXT_WAIT_REMINDER,
+} from "../../../dist/packages/hearth/core/communication-envelope.js";
 import { SessionInitializationError } from "../../../dist/packages/hearth/core/ports.js";
 import { ended, fixture, task, until } from "../../support/controller-fixture.mjs";
 
@@ -55,7 +58,8 @@ test("lifecycle retains the original cwd, lean replies and historical task reads
   const first = await call("agent_spawn", spawn());
   assert.deepEqual(first, {
     action: { type: "agent_spawn", agent: "pine", task: 1 },
-    reason: "snapshot",
+    reason: "not_waited",
+    next: NEXT_WAIT_REMINDER,
     tasks: [{ agent: "pine", task: 1, status: "running", label: "Inspect first" }],
   });
   await until(() => f.ports[0]?.streaming);

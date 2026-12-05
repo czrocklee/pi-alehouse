@@ -184,7 +184,7 @@ export function communicationRow(
     status: record.execution_exited && !terminal(record.status) ? "finishing" : record.status,
     ...(outcome_reason ? { outcome_reason } : {}),
     ...(agent.question?.run_id === record.run_id ? { has_question: true } : {}),
-    ...(record.limit_reached ? { limit_reached: true } : {}),
+    ...(record.limit_reached ? { turn_budget_reached: true } : {}),
     ...(unavailable ? { unavailable: true } : {}),
   };
 }

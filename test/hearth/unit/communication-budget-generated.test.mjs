@@ -99,7 +99,7 @@ test("budget contribution ledger reconstructs the conservative envelope from act
   });
   for (const field of [
     "has_question",
-    "limit_reached",
+    "turn_budget_reached",
     "unavailable",
     "question_truncated",
     "result_truncated",
@@ -116,9 +116,10 @@ test("budget contribution ledger reconstructs the conservative envelope from act
   for (const field of [
     "reason",
     "action",
+    "next",
     "delegation_off",
     "updates_pending",
-    "finished_pending",
+    "also_finished_pending",
     "response_limit_reached",
   ])
     add(field, () => {
@@ -155,7 +156,7 @@ const outcomeReasons = [
   "execution_error",
   "finalization_failed",
   "input_not_observed",
-  "owner_blocked",
+  "delegation_unavailable",
   "other",
 ];
 function generatedSnapshot(seed, scenario) {
@@ -175,7 +176,7 @@ function generatedSnapshot(seed, scenario) {
       task: Number.MAX_SAFE_INTEGER - index,
       status,
       has_question: true,
-      limit_reached: true,
+      turn_budget_reached: true,
       unavailable: true,
       ...(pending ? { queued_for: index % 8 ? "provider_capacity" : "dependencies" } : {}),
       ...(status === "failed"
@@ -230,12 +231,13 @@ function generatedSnapshot(seed, scenario) {
     tasks,
     updates,
     finished,
+    next: true,
     delegation_off: true,
     action: {
       type: "agent_send",
       agent: name(0),
       task: tasks[0].row.task,
-      delivery: "not_delivered",
+      delivery: "refused_unread_updates",
     },
   };
 }
@@ -320,7 +322,7 @@ for (const seed of seeds)
             assert.equal(envelope.tasks[candidate.task_index][field], value);
         } else
           assert(
-            (envelope.finished ?? []).some(
+            (envelope.also_finished ?? []).some(
               (row) =>
                 row.agent === candidate.row.agent &&
                 row.task === candidate.row.task &&
@@ -340,10 +342,10 @@ for (const seed of seeds)
         "unlinked finished originals also form a FIFO prefix",
       );
       assert.equal(
-        envelope.finished_pending ?? 0,
+        envelope.also_finished_pending ?? 0,
         input.finished.length - references.finished.length,
       );
-      assert((envelope.finished?.length ?? 0) <= 8);
+      assert((envelope.also_finished?.length ?? 0) <= 8);
     });
 
 for (const seed of seeds)

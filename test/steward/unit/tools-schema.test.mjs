@@ -21,7 +21,10 @@ import {
   MODEL_TASK_TITLE_UNITS,
   PARENT_TEXT_LIMITS,
 } from "../../../dist/packages/hearth/tools/argument-limits.js";
-import { COMMUNICATION_LIMITS } from "../../../dist/packages/hearth/core/communication-envelope.js";
+import {
+  COMMUNICATION_LIMITS,
+  NEXT_WAIT_REMINDER,
+} from "../../../dist/packages/hearth/core/communication-envelope.js";
 import { userSteerLead } from "../../../dist/packages/hearth/presentation/user-steer-text.js";
 
 test("each Owner offers only its captured public roles", async (t) => {
@@ -116,9 +119,9 @@ test("serialized tool schemas explain task fields and independent capability/rou
   assertCallerTools(tools);
   assert.match(
     tool("agent_send").description,
-    /sent:false=blocked by queued updates; review before a new send/,
+    /On refused_unread_updates, review shown updates first/,
   );
-  assert.match(tool("agent_wait").description, /whole update; read for the full question/);
+  assert.match(tool("agent_wait").description, /Agents never notify you/);
   assert.deepEqual(f.controller.listAgents(), [], "description checks must not start work");
 });
 
@@ -192,7 +195,8 @@ test("only prompt carries the assignment; labels, names and default-disabled con
     reply,
     {
       action: { type: "agent_spawn", agent: "label-agent", task: 1 },
-      reason: "snapshot",
+      reason: "not_waited",
+      next: NEXT_WAIT_REMINDER,
       tasks: [
         { agent: "label-agent", task: 1, status: "running", label: "TASK_LABEL_NOT_INSTRUCTIONS" },
       ],
@@ -516,13 +520,15 @@ test("closed schemas reject unknown, mutated and malformed inputs before admissi
       code("INVALID_PARAMETERS"),
     );
   }
-  for (const wait_ms of [-1, 300001, 1.5]) {
+  for (const wait of ["true", 1, 0, null]) {
     assert.throws(
-      () => tool("agent_spawn").prepareArguments(create({ wait_ms })),
+      () => tool("agent_spawn").prepareArguments(create({ wait })),
       code("INVALID_PARAMETERS"),
     );
+  }
+  for (const timeout_sec of [-1, 241, 1.5]) {
     assert.throws(
-      () => tool("agent_wait").prepareArguments({ wait_ms }),
+      () => tool("agent_wait").prepareArguments({ timeout_sec }),
       code("INVALID_PARAMETERS"),
     );
   }

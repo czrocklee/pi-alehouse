@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { packCommunication } from "../../../dist/packages/hearth/core/communication-packer.js";
-import { DELEGATION_OFF } from "../../../dist/packages/hearth/core/communication-envelope.js";
+import {
+  DELEGATION_OFF,
+  NEXT_WAIT_REMINDER,
+} from "../../../dist/packages/hearth/core/communication-envelope.js";
 import {
   decodeResultCursor,
   resultCursorKey,
@@ -18,7 +21,7 @@ const cursorIdentity = Object.freeze({
 });
 const controls = Object.freeze({
   has_question: true,
-  limit_reached: true,
+  turn_budget_reached: true,
   unavailable: true,
   question_truncated: true,
   result_truncated: true,
@@ -84,13 +87,11 @@ function pack(input) {
   assert.equal(new TextEncoder().encode(JSON.stringify(result)).byteLength, bytes(envelope));
   assert(bytes(envelope) <= 65536);
   assert(bodyUnits(envelope) <= 16384);
-  assert((envelope.finished?.length ?? 0) <= 8);
+  assert((envelope.also_finished?.length ?? 0) <= 8);
   const wire = JSON.parse(result.content[0].text);
-  assert.equal(Object.hasOwn(wire, "sent"), input.sent === false);
-  if (input.sent === false) {
-    assert.equal(wire.sent, false);
-    assert(!Object.hasOwn(wire, "action"));
-  }
+  assert.equal(Object.hasOwn(wire, "next"), input.next === true);
+  if (input.next === true) assert.equal(wire.next, NEXT_WAIT_REMINDER);
+  assert(!Object.hasOwn(wire, "sent"));
   for (const entry of envelope.tasks) {
     if (entry.result !== undefined) assert(entry.result.length > 0, "no empty result scaffold");
   }
@@ -113,15 +114,20 @@ function pack(input) {
       link !== undefined &&
       input.tasks[link].settled &&
       key(envelope.tasks[link]) === key(candidate.row);
-    const listed = (envelope.finished ?? []).some((entry) => key(entry) === key(candidate.row));
+    const listed = (envelope.also_finished ?? []).some(
+      (entry) => key(entry) === key(candidate.row),
+    );
     assert(bound || listed, "a reference needs its exact original row shown");
   }
-  assert.equal(envelope.finished_pending ?? 0, input.finished.length - references.finished.length);
   assert.equal(
-    Object.hasOwn(envelope, "finished_pending"),
+    envelope.also_finished_pending ?? 0,
+    input.finished.length - references.finished.length,
+  );
+  assert.equal(
+    Object.hasOwn(envelope, "also_finished_pending"),
     input.finished.length > references.finished.length,
   );
-  if (input.reason !== "owner_blocked") assert.equal(references.blocked, undefined);
+  if (input.reason !== "delegation_unavailable") assert.equal(references.blocked, undefined);
   return packed;
 }
 function decodeCursor(encoded, identity = cursorIdentity) {
@@ -151,7 +157,7 @@ function maximalSnapshot(message) {
       type: "agent_send",
       agent: tasks[0].row.agent,
       task: Number.MAX_SAFE_INTEGER,
-      delivery: "not_delivered",
+      delivery: "refused_unread_updates",
     },
     updates: [
       {
@@ -178,19 +184,21 @@ function byteSaturatedSnapshot() {
   return { input: full, complete };
 }
 
-test("ordinary snapshot/done name their reason and omit zero counts, without losing action acceptance/delivery facts", () => {
+test("ordinary snapshot/not_waited/done name their reason and omit zero counts, without losing action acceptance/delivery facts", () => {
   assert.deepEqual(pack(snapshot()).envelope, { reason: "snapshot", tasks: [] });
-  for (const reason of ["snapshot", "done"])
+  for (const reason of ["snapshot", "not_waited", "done"])
     for (const action of [
       { type: "agent_spawn", agent: "otter", task: 1 },
       { type: "agent_run", agent: "otter", task: 1 },
       { type: "agent_answer", agent: "otter", task: 1 },
-      ...["joined", "steered", "not_delivered"].map((delivery) => ({
-        type: "agent_send",
-        agent: "otter",
-        task: 1,
-        delivery,
-      })),
+      ...["added_to_brief", "steered", "input_closed", "refused_unread_updates"].map(
+        (delivery) => ({
+          type: "agent_send",
+          agent: "otter",
+          task: 1,
+          delivery,
+        }),
+      ),
     ]) {
       const original = row("otter", 1, "completed");
       const { envelope, references } = pack(
@@ -214,11 +222,12 @@ test("unsent reserves a whole worst-byte first update before the bound task's qu
     first = {
       ...update("\ud800".repeat(8192), ordinal, agent, "\0".repeat(120)),
       source: "host",
-    };
+    },
+    action = { type: "agent_send", agent, task: ordinal, delivery: "refused_unread_updates" };
   const { envelope, references } = pack(
     snapshot({
       reason: "update",
-      sent: false,
+      action,
       delegation_off: true,
       tasks: [
         task(entry, {
@@ -236,7 +245,7 @@ test("unsent reserves a whole worst-byte first update before the bound task's qu
     }),
   );
   const bound = envelope.tasks[0];
-  assert.equal(envelope.sent, false);
+  assert.deepEqual(envelope.action, action);
   assert.deepEqual(envelope.updates, [first]);
   assert.equal(envelope.updates_pending, 1);
   assert.deepEqual(references, { finished: [] });
@@ -248,14 +257,15 @@ test("unsent reserves a whole worst-byte first update before the bound task's qu
   assert(bytes(envelope) > 65536 - 7, "the retained marker is budgeted at saturation");
 });
 
-test("unsent keeps the refusal on a drained snapshot or an aborted, nonconsuming reply", () => {
-  const entry = row("otter", 1, "completed");
-  for (const reason of ["snapshot", "aborted"]) {
+test("unsent keeps the refusal on a drained not_waited reply or an aborted, nonconsuming reply", () => {
+  const entry = row("otter", 1, "completed"),
+    action = { type: "agent_send", agent: "otter", task: 1, delivery: "refused_unread_updates" };
+  for (const reason of ["not_waited", "aborted"]) {
     const aborted = reason === "aborted";
     const { envelope, references } = pack(
       snapshot({
         reason,
-        sent: false,
+        action,
         tasks: [task(entry)],
         updates: aborted ? [update("still pending")] : [],
         finished: [{ row: entry, task_index: 0 }],
@@ -263,9 +273,9 @@ test("unsent keeps the refusal on a drained snapshot or an aborted, nonconsuming
     );
     assert.deepEqual(envelope, {
       reason,
-      sent: false,
+      action,
       tasks: [entry],
-      ...(aborted ? { updates_pending: 1, finished_pending: 1 } : {}),
+      ...(aborted ? { updates_pending: 1, also_finished_pending: 1 } : {}),
     });
     assert.deepEqual(references, { finished: aborted ? [] : [0] });
   }
@@ -286,7 +296,7 @@ test("serialized update preserves literal child text and omits zero reminders", 
 test("positive pending reminders and exceptional events remain visible", () => {
   for (const reason of [
     "aborted",
-    "owner_blocked",
+    "delegation_unavailable",
     "question",
     "task_issue",
     "update",
@@ -305,8 +315,8 @@ test("positive pending reminders and exceptional events remain visible", () => {
     assert.equal(envelope.reason, reason);
     const suppressed = ["aborted", "timeout"].includes(reason);
     assert.equal(envelope.updates_pending, suppressed ? 1 : undefined);
-    assert.equal(envelope.finished_pending, suppressed ? 10 : 2);
-    if (reason === "owner_blocked") assert.equal(references.blocked, "fault-edge");
+    assert.equal(envelope.also_finished_pending, suppressed ? 10 : 2);
+    if (reason === "delegation_unavailable") assert.equal(references.blocked, "fault-edge");
   }
 });
 
@@ -331,7 +341,7 @@ for (const message of ["\0".repeat(8192), "\ud800".repeat(8192), "\udfff".repeat
     assert.equal(JSON.parse(result.content[0].text).updates[0].message, message);
   });
 
-for (const field of ["error", "owner_error", "unavailable_reason"])
+for (const field of ["error", "host_error", "unavailable_reason"])
   for (const length of [512, 513, 2048])
     test(`${field} ${length}-unit diagnostic has a fixed, nonpageable 512-unit projection`, () => {
       const text = `${field}:`.padEnd(length, "x"),
@@ -357,7 +367,7 @@ test("diagnostic truncation preserves pairs; only actual byte pressure sets resp
   assert.equal(envelope.response_limit_reached, undefined);
   const { input, complete } = byteSaturatedSnapshot(),
     pressured = structuredClone(input);
-  pressured.tasks[1].diagnostics = { owner_error: "bounded", unavailable_reason: "bounded" };
+  pressured.tasks[1].diagnostics = { host_error: "bounded", unavailable_reason: "bounded" };
   const packed = pack(pressured);
   assert.deepEqual(packed.envelope.tasks, complete.envelope.tasks);
   assert.equal(packed.envelope.response_limit_reached, true);
@@ -380,7 +390,7 @@ test("ready wait reasons reserve a whole FIFO head even when question text must 
     ],
     updates: [update("\ud800".repeat(8192))],
   });
-  for (const reason of ["question", "done", "task_issue", "owner_blocked", "update"]) {
+  for (const reason of ["question", "done", "task_issue", "delegation_unavailable", "update"]) {
     const { envelope } = pack({ ...input, reason, blocked: "fault-edge" }),
       entry = envelope.tasks[0];
     assert.deepEqual(envelope.updates, input.updates);
@@ -465,12 +475,13 @@ test("all question identities and controls remain when multiple worst-byte quest
 
 test("abort/timeout preserve action/control facts but no update/finished bodies or consumption references", () => {
   for (const reason of ["aborted", "timeout"]) {
-    const original = row("otter", 3, "completed", { limit_reached: true }),
+    const original = row("otter", 3, "completed", { turn_budget_reached: true }),
       action = { type: "agent_answer", agent: "otter", task: 3 };
     const { envelope, references } = pack(
       snapshot({
         reason,
         action,
+        ...(reason === "timeout" ? { next: true } : {}),
         delegation_off: true,
         blocked: "edge",
         tasks: [task(original)],
@@ -481,9 +492,9 @@ test("abort/timeout preserve action/control facts but no update/finished bodies 
     assert.deepEqual(envelope.action, action);
     assert.deepEqual(envelope.tasks, [original]);
     assert(!Object.hasOwn(envelope, "updates"));
-    assert.equal(envelope.finished, undefined);
+    assert.equal(envelope.also_finished, undefined);
     assert.equal(envelope.updates_pending, 1);
-    assert.equal(envelope.finished_pending, 2);
+    assert.equal(envelope.also_finished_pending, 2);
     assert.deepEqual(references, { finished: [] });
   }
 });
@@ -506,12 +517,12 @@ test("bound terminal rows link original indices; other same-Agent tasks get sepa
     }),
   );
   assert.deepEqual(envelope.tasks, [otter, orca]);
-  assert.deepEqual(envelope.finished, [old, middle]);
+  assert.deepEqual(envelope.also_finished, [old, middle]);
   assert.deepEqual(references.finished, [0, 1, 2, 3]);
-  assert.equal(envelope.finished_pending, undefined);
+  assert.equal(envelope.also_finished_pending, undefined);
   const unlinked = pack(snapshot({ tasks: [task(otter)], finished: [{ row: { ...otter } }] }));
   assert.deepEqual(
-    unlinked.envelope.finished,
+    unlinked.envelope.also_finished,
     [otter],
     "display equality cannot invent an original-Run link",
   );
@@ -536,9 +547,9 @@ test("a current row or older task's update never consumes an unshown finished or
   );
   assert.deepEqual(envelope.tasks[0], current);
   assert.equal(envelope.updates[0].task, 1);
-  assert.equal(envelope.finished, undefined);
+  assert.equal(envelope.also_finished, undefined);
   assert.deepEqual(references.finished, []);
-  assert.equal(envelope.finished_pending, 1);
+  assert.equal(envelope.also_finished_pending, 1);
 });
 
 test("eight-row finished prefix is independent of bound presentation, including label omission", () => {
@@ -555,14 +566,14 @@ test("eight-row finished prefix is independent of bound presentation, including 
     });
   const { envelope, references } = pack(input);
   assert.deepEqual(
-    envelope.finished,
+    envelope.also_finished,
     input.finished.slice(1, 9).map((entry) => entry.row),
   );
   assert.deepEqual(
     references.finished,
     Array.from({ length: 9 }, (_, index) => index),
   );
-  assert.equal(envelope.finished_pending, 3);
+  assert.equal(envelope.also_finished_pending, 3);
   const reminder = pack(
     snapshot({
       reason: "nothing_pending",
@@ -577,11 +588,11 @@ test("eight-row finished prefix is independent of bound presentation, including 
   );
   assert.equal(reminder.envelope.reason, "nothing_pending");
   assert.deepEqual(reminder.envelope.tasks, []);
-  assert.equal(reminder.envelope.finished[0].label, "finished task");
-  assert.equal(reminder.envelope.finished[0].stopped_by, "user");
-  assert.equal(Object.hasOwn(reminder.envelope.finished[0], "stop_source"), false);
+  assert.equal(reminder.envelope.also_finished[0].label, "finished task");
+  assert.equal(reminder.envelope.also_finished[0].stopped_by, "user");
+  assert.equal(Object.hasOwn(reminder.envelope.also_finished[0], "stop_source"), false);
   assert.deepEqual(reminder.references.finished, [0]);
-  assert.equal(reminder.envelope.finished_pending, undefined);
+  assert.equal(reminder.envelope.also_finished_pending, undefined);
   const { input: full } = byteSaturatedSnapshot(),
     pressured = structuredClone(full);
   pressured.tasks[0].question = pressured.tasks[0].question.slice(0, -220);
@@ -591,7 +602,7 @@ test("eight-row finished prefix is independent of bound presentation, including 
   ];
   const omitted = pack(pressured);
   assert.deepEqual(
-    omitted.envelope.finished,
+    omitted.envelope.also_finished,
     pressured.finished.map((candidate) => candidate.row),
   );
   assert.deepEqual(omitted.references.finished, [0, 1]);
@@ -855,8 +866,8 @@ for (const [name, glyph, byteLimited] of [
     } else assert.equal(entry.result.length, 16384);
   });
 
-test("fault references are emitted only with the actual exceptional owner_blocked reason", () => {
-  const fault = pack(snapshot({ reason: "owner_blocked", blocked: "fault-edge" }));
+test("fault references are emitted only with the actual exceptional delegation_unavailable reason", () => {
+  const fault = pack(snapshot({ reason: "delegation_unavailable", blocked: "fault-edge" }));
   assert.equal(fault.references.blocked, "fault-edge");
   assert.equal(pack(snapshot({ blocked: "fault-edge" })).references.blocked, undefined);
 });
@@ -874,12 +885,10 @@ test("malformed controls, action facts, window identities and update provenance 
     snapshot({ tasks: [task(row("otter", 1, "running", { unavailable: false }))] }),
     snapshot({ tasks: [task(row("otter", 1, "running", { error: "not thin" }))] }),
     snapshot({ tasks: [task(row(), { question_id: "q_bad" })] }),
-    snapshot({ action: { type: "agent_send", agent: "otter", task: 1, delivery: "answered" } }),
-    ...[true, null, 0, "false"].map((sent) => snapshot({ sent })),
-    snapshot({
-      sent: false,
-      action: { type: "agent_send", agent: "otter", task: 1, delivery: "steered" },
-    }),
+    ...["answered", "joined", "not_delivered"].map((delivery) =>
+      snapshot({ action: { type: "agent_send", agent: "otter", task: 1, delivery } }),
+    ),
+    ...[false, null, 0, "true"].map((next) => snapshot({ next })),
     snapshot({ delegation_off: false }),
     snapshot({ reason: "update" }),
     snapshot({ reason: "notice", updates: [update("otherwise valid pending entry")] }),
@@ -889,7 +898,7 @@ test("malformed controls, action facts, window identities and update provenance 
       notices: [update("otherwise valid pending entry")],
       finished: [],
     },
-    snapshot({ reason: "owner_blocked" }),
+    snapshot({ reason: "delegation_unavailable" }),
     snapshot({
       tasks: [task(row("otter", 1, "completed"), { result: window("stable without identity") })],
     }),
@@ -1007,7 +1016,7 @@ const allOutcomeReasons = [
   "execution_error",
   "finalization_failed",
   "input_not_observed",
-  "owner_blocked",
+  "delegation_unavailable",
   "other",
 ];
 
@@ -1018,7 +1027,7 @@ test("terminal outcome reasons are reserved thin controls on task and finished r
       const packed = pack(snapshot({ tasks: [task(entry)] }));
       assert.equal(packed.envelope.tasks[0].outcome_reason, reason);
       const listed = pack(snapshot({ finished: [{ row: entry }] }));
-      assert.equal(listed.envelope.finished[0].outcome_reason, reason);
+      assert.equal(listed.envelope.also_finished[0].outcome_reason, reason);
     }
   // Mixed states keep each row's own controls without cross-state bleed.
   const queued = row("heron", 1, "queued", { queued_for: "dependencies" }),
@@ -1088,6 +1097,7 @@ for (const status of ["queued", "running", "stopping", "finishing"])
     });
 
 for (const value of [
+  "owner_blocked",
   "deadline",
   "length",
   "EXECUTION_ERROR",

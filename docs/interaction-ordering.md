@@ -12,8 +12,9 @@ host feedback from that Run; updates from another Run, even of the same Agent,
 do not block it. The send binds its Run at invocation, so waiting or Agent reuse
 cannot redirect it.
 
-The reply has `sent: false`, `tasks` and no `action`. Its `reason` is `update`
-with the original update text that fits, `snapshot` if another reply already
+The reply has `action: {type: "agent_send", agent, task, delivery: "refused_unread_updates"}`
+and `tasks`. Its `reason` is `update`
+with the original update text that fits, `not_waited` if another reply already
 published the updates, or `aborted` if interrupted before publication. An
 aborted reply consumes nothing. A refusal neither admits child input nor
 spends child input quota. Its reply can still publish notifications. A
@@ -47,7 +48,7 @@ sequence field.
 
 Wait, read and all spawn/run/send/answer replies use the same bounded FIFO and
 [local publication rules](tool-contract.md#budget-and-local-publication).
-Read `action` or `sent: false` for what happened to the instruction, and
+Read `action` for what happened to the instruction, and
 `updates` for the reports shown. Even a `steered` action can carry an update.
 Each reply publishes the original, whole update messages that fit, in FIFO
 order within its scope. Only that displayed prefix is consumed on successful

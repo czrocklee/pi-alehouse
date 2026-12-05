@@ -297,7 +297,7 @@ test("pinned SDK exposes Owner64 before Agent16, denies a fifth Agent without re
     "all sixty-four original events survive both rejected admissions in FIFO order",
   );
   assert.equal(Object.hasOwn(observed, "pending"), false);
-  assert.equal(Object.hasOwn(observed, "finished_pending"), false);
+  assert.equal(Object.hasOwn(observed, "also_finished_pending"), false);
   for (const row of observed.tasks)
     assert.equal(Object.hasOwn(row, "result"), false, "live empty results are omitted");
   assert.equal(Object.hasOwn(observed, "updates_pending"), false);

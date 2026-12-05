@@ -367,10 +367,11 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
         reasoning_difficulty: 1,
         prompt,
         label,
-        wait_ms: 0,
+        wait: false,
       });
       assert.deepEqual(spawn.action, { type: "agent_spawn", agent, task: 1 });
-      const wait = () => callParent("agent_wait", { agents: [agent], wait_ms: 5_000 });
+      assert.equal(spawn.reason, "not_waited");
+      const wait = () => callParent("agent_wait", { agents: [agent], timeout_sec: 5 });
       const firstWait = await wait();
       const settled = firstWait.reason === "update" ? await wait() : firstWait;
       assert.equal(settled.reason, "done", JSON.stringify(settled));

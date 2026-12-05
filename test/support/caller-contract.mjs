@@ -65,7 +65,7 @@ export function assertCallerTools(tools) {
     "prompt",
     "reasoning_difficulty",
     "role",
-    "wait_ms",
+    "wait",
   ]);
   assert.equal(fields.agent.pattern, "^[a-z][a-z0-9-]{0,23}$");
   assert.match(fields.agent.description, /[Uu]nique/);
@@ -82,9 +82,9 @@ export function assertCallerTools(tools) {
     /stopping/,
     /needed context/,
     /cwd-relative or absolute paths/,
-    /source\/version\/date/,
     /output format/,
     /as relevant/,
+    /share your cwd and Git state/,
   ])
     assert.match(fields.prompt.description, fact);
   assert.equal(fields.label.minLength, 1);
@@ -135,13 +135,15 @@ export function assertCallerTools(tools) {
     assert.match(fields.max_turns.description, fact);
   assert.doesNotMatch(fields.max_turns.description, /fixed for follow-ups/);
   assert.match(spawn.description, /submit its first task/);
-  assert.match(spawn.description, /Execution may queue/);
-  assert.match(spawn.description, /default for any new work or independent review/);
-  assert.match(spawn.description, /Model, role and context stay fixed/);
+  assert.match(spawn.description, /default for new work or independent review/);
+  assert.match(spawn.description, /Model, role and inherited context stay fixed/);
   assert.doesNotMatch(spawn.description, /turn limit/);
-  assert.match(spawn.description, /no nested delegation/);
+  assert.match(spawn.description, /Agents can't delegate/);
   assert.match(spawn.description, /agent_list/);
-  assert.match(spawn.description, /Queued work is accepted.*do not respawn/);
+  assert.match(
+    spawn.description,
+    /collect later results with agent_wait or agent_read, never respawn/,
+  );
 
   const run = byName.get("agent_run"),
     runFields = run.parameters.properties;
@@ -153,7 +155,7 @@ export function assertCallerTools(tools) {
     "label",
     "max_turns",
     "prompt",
-    "wait_ms",
+    "wait",
   ]);
   assert.equal(Object.keys(runFields).at(-1), "max_turns");
   assert.deepEqual(Object.keys(runFields).slice(0, 3), ["agent", "continues", "prompt"]);
@@ -185,7 +187,6 @@ export function assertCallerTools(tools) {
     /scope/,
     /stopping/,
     /cwd-relative or absolute paths/,
-    /source\/version\/date/,
     /output format/,
     /as relevant/,
     /earlier conversation is retained/,
@@ -193,12 +194,11 @@ export function assertCallerTools(tools) {
     assert.match(runFields.prompt.description, fact);
   assert.deepEqual(runFields.label, fields.label);
   for (const fact of [
-    /Continue or iterate on an idle Agent's own earlier work/,
-    /re-reads its retained conversation/,
-    /even on a related topic or role.*agent_spawn/,
+    /Give an idle Agent a follow-up that builds on its own earlier work/,
+    /conversation is kept/,
+    /even if related.*agent_spawn/,
     /a reasoning impasse[^.]*agent_spawn/,
     /different role\/reasoning_difficulty\/context/,
-    /max_turns overrides this task only/,
     /pending question: agent_answer/,
   ])
     assert.match(run.description, fact);
@@ -208,11 +208,10 @@ export function assertCallerTools(tools) {
     assert.equal(after.maxItems, 4);
     assert.equal(after.items.pattern, fields.agent.pattern);
     for (const fact of [
-      /current or latest task/,
-      /Bind each Agent's.*now/,
-      /wait for completed/,
-      /Other final statuses fail/,
-      /result as reference/,
+      /current or latest task completes/,
+      /result attached/,
+      /fails if any ends otherwise/,
+      /turn_budget_reached still counts/,
       /until agent_answer returns/,
     ])
       assert.match(after.description, fact);
@@ -220,24 +219,23 @@ export function assertCallerTools(tools) {
   const send = byName.get("agent_send"),
     sendFields = send.parameters.properties;
   assert.deepEqual(send.parameters.required.toSorted(), ["agent", "message"]);
-  assert.deepEqual(Object.keys(sendFields).sort(), ["agent", "message", "wait_ms"]);
+  assert.deepEqual(Object.keys(sendFields).sort(), ["agent", "message", "wait"]);
   assert.equal(sendFields.message.minLength, 1);
   assert.equal(sendFields.message.maxLength, 16384);
   assert.match(sendFields.message.description, /Never an answer/);
   for (const fact of [
-    /current task, fixed at this call/,
-    /not an answer or new task/,
-    /wait\/read first; do not batch/,
-    /joined=queued for the brief/,
-    /steered=/,
-    /not_delivered=/,
+    /active task \(not an answer or new task\)/,
+    /added_to_brief=queued before start; steered=accepted mid-run/,
+    /Never batch with agent_wait or agent_read/,
+    /refused_unread_updates, review shown updates first/,
+    /input_closed, use agent_run or agent_answer \(agent_wait if active\)/,
     /does not prove action/,
   ])
     assert.match(send.description, fact);
   const answer = byName.get("agent_answer"),
     answerFields = answer.parameters.properties;
   assert.deepEqual(answer.parameters.required.toSorted(), ["agent", "answer", "question_id"]);
-  assert.deepEqual(Object.keys(answerFields).sort(), ["agent", "answer", "question_id", "wait_ms"]);
+  assert.deepEqual(Object.keys(answerFields).sort(), ["agent", "answer", "question_id", "wait"]);
   assert.equal(answerFields.question_id.pattern, "^q_[0-9a-f]{32}$");
   assert.equal(answerFields.question_id.minLength, 34);
   assert.equal(answerFields.question_id.maxLength, 34);
@@ -246,38 +244,35 @@ export function assertCallerTools(tools) {
   assert.match(answerFields.question_id.description, /Copy.*exactly/);
   assert.match(answerFields.answer.description, /pending question/i);
   for (const fact of [
-    /exact pending question_id/,
+    /exact question_id from agent_wait or agent_read/,
     /continuation/,
-    /status="needs_input"/,
-    /current question_id from agent_wait or agent_read/,
-    /historical text alone cannot be answered/,
-    /fixed spec/,
-    /the asking task's label\./,
-    /Soft turn budget: Agent default, not the asking task's override/,
+    /status needs_input/,
+    /idles until answered/,
+    /collect it with agent_wait/,
   ])
     assert.match(answer.description, fact);
   // A delegation_off reply carries its own guidance; descriptions do not repeat it.
   for (const tool of [byName.get("agent_wait"), byName.get("agent_read"), answer])
     assert.doesNotMatch(tool.description, /delegation_off|workers_disabled/);
   for (const tool of [spawn, run, send, answer]) {
-    const wait = tool.parameters.properties.wait_ms;
-    assert.equal(wait.type, "integer");
-    assert.equal(wait.minimum, 0);
-    assert.equal(wait.maximum, 300000);
-    assert.match(wait.description, /default 0/);
+    const wait = tool.parameters.properties.wait;
+    assert.equal(wait.type, "boolean");
+    assert.equal(wait.default, false);
+    assert.match(wait.description, /Default false/);
     assert.match(wait.description, /never stops work/);
   }
   const wait = byName.get("agent_wait"),
     waitFields = wait.parameters.properties;
-  assert.deepEqual(Object.keys(waitFields).sort(), ["agents", "mode", "wait_ms"]);
+  assert.deepEqual(Object.keys(waitFields).sort(), ["agents", "mode", "timeout_sec"]);
   assert.equal(waitFields.agents.minItems, 1);
   assert.equal(waitFields.agents.maxItems, 16);
   assert.equal(waitFields.agents.items.pattern, fields.agent.pattern);
   assert.deepEqual(waitFields.mode.enum, ["all", "any"]);
   assert.equal(waitFields.mode.default, "all");
-  assert.equal(waitFields.wait_ms.minimum, 0);
-  assert.equal(waitFields.wait_ms.maximum, 300000);
-  assert.match(waitFields.wait_ms.description, /default 300000/);
+  assert.equal(waitFields.timeout_sec.minimum, 0);
+  assert.equal(waitFields.timeout_sec.maximum, 240);
+  assert.equal(waitFields.timeout_sec.default, 240);
+  assert.match(waitFields.timeout_sec.description, /default and max 240/);
   for (const fact of [
     /active \(running\/queued\) task, else pending question, else latest finished task/,
     /Bind now/,
@@ -288,14 +283,15 @@ export function assertCallerTools(tools) {
   // queued_for names its own reason in the reply; the parameter does not explain it.
   assert.doesNotMatch(waitFields.agents.description, /capacity|provider slot/);
   for (const fact of [
-    /questions, issues or updates return early/,
-    /long waits/,
-    /Questions stay pending/,
-    /defer one/,
-    /Returns immediately if nothing is pending/,
+    /Agents never notify you/,
+    /results, questions and updates/,
+    /updates are shown once/,
+    /pending question makes every wait without agents return at once/,
+    /name other Agents/,
     /never stops work/,
   ])
     assert.match(wait.description, fact);
+  assert.equal(wait.promptGuidelines, undefined);
   const read = byName.get("agent_read"),
     readFields = read.parameters.properties;
   assert.deepEqual(read.parameters.required, ["agent"]);
@@ -314,11 +310,10 @@ export function assertCallerTools(tools) {
   assert.equal(readFields.max_chars.maximum, 16384);
   assert.match(readFields.max_chars.description, /default\/max 16384/);
   for (const fact of [
-    /result\/question/,
-    /Agent's updates/,
-    /after reuse or kill/,
-    /full question/,
-    /original task/,
+    /task result, full question or updates \(shown once; works after reuse or kill\)/,
+    /next_cursor/,
+    /also_finished/,
+    /earlier task number/,
   ])
     assert.match(read.description, fact);
   assert.match(
@@ -333,23 +328,17 @@ export function assertCallerTools(tools) {
     );
   assert.match(
     byName.get("agent_stop").description,
-    /Request a stop; the task has stopped only once wait\/read shows a final status/,
+    /It has stopped only once agent_wait or agent_read shows a final status/,
   );
-  assert.match(byName.get("agent_stop").description, /Keeps the conversation/);
-  assert.match(byName.get("agent_kill").description, /Permanently end/);
-  assert.match(
-    byName.get("agent_kill").description,
-    /free its slot when no further follow-up is planned/,
-  );
+  assert.match(byName.get("agent_stop").description, /keeping its conversation/);
+  assert.match(byName.get("agent_kill").description, /permanently release/);
+  assert.match(byName.get("agent_kill").description, /free its slot when no follow-up is planned/);
   assert.match(byName.get("agent_kill").description, /precede agent_spawn in the same batch/);
-  assert.match(byName.get("agent_kill").description, /Name stays taken, results stay readable/);
   assert.match(
     byName.get("agent_kill").description,
-    /exiting or cleanup_uncertain does not confirm release/,
+    /Name stays taken; past results remain readable/,
   );
-  for (const name of ["agent_stop", "agent_kill", "agent_list"])
-    assert.match(byName.get(name).description, /[Cc]onsumes no updates/);
   assert.deepEqual(Object.keys(byName.get("agent_list").parameters.properties), []);
   assert.match(byName.get("agent_list").description, /Read-only roster/);
-  assert.match(byName.get("agent_list").description, /task labels/);
+  assert.match(byName.get("agent_list").description, /Not a progress check/);
 }

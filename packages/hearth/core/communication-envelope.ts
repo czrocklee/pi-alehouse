@@ -50,24 +50,32 @@ export const isQueueWait = (value: unknown): value is QueueWait =>
 /** The reply explains the gate itself; fixed text, so its bytes are bounded. */
 export const DELEGATION_OFF =
   "Delegation is off: do the work yourself, without new Agents, tasks, steering or answers. Accepted work continues.";
-/** Single runtime source of the current core outcome-reason vocabulary. The
- * projected type, the admission predicate, the mapper and the conservative
- * fixture's longest value all derive from this one tuple, so a new reason can
- * never silently invalidate the proved byte bound. */
-const CORE_OUTCOME_REASONS = [
+/** Fixed reminder for non-waiting or timed-out observations with unfinished work
+ * or an answerable question; appended to the tool reply so the prompt prefix stays cached. */
+export const NEXT_WAIT_REMINDER =
+  "Agents never notify you: call agent_wait to collect results and questions before you reply.";
+/** Maximum model-facing wait (4 minutes, inside Anthropic's 5-minute prompt cache TTL). */
+export const MODEL_WAIT_MAX_MS = 240_000;
+/** Single runtime source of the known projected model-facing outcome-reason
+ * vocabulary. The projected type, the admission predicate and the conservative
+ * fixture's longest value all derive from this one tuple, so a new projected
+ * reason can never silently invalidate the proved byte bound. Core's internal
+ * `owner_blocked` maps explicitly to `delegation_unavailable` in
+ * `modelOutcomeReason`; other unknown nonempty strings map to `other`. */
+const PROJECTED_OUTCOME_REASONS = [
   "turn_limit",
   "output_limit",
   "context_change_failed",
-  "owner_blocked",
+  "delegation_unavailable",
   "dependency_not_completed",
   "unexpected_abort",
   "execution_error",
   "finalization_failed",
   "input_not_observed",
 ] as const;
-export type OutcomeReason = (typeof CORE_OUTCOME_REASONS)[number] | "other";
+export type OutcomeReason = (typeof PROJECTED_OUTCOME_REASONS)[number] | "other";
 const MODEL_OUTCOME_REASONS: ReadonlySet<string> = new Set<string>([
-  ...CORE_OUTCOME_REASONS,
+  ...PROJECTED_OUTCOME_REASONS,
   "other",
 ]);
 /** Bounded admission predicate for the projected vocabulary, including the
@@ -75,21 +83,44 @@ const MODEL_OUTCOME_REASONS: ReadonlySet<string> = new Set<string>([
 export const isOutcomeReason = (value: unknown): value is OutcomeReason =>
   typeof value === "string" && MODEL_OUTCOME_REASONS.has(value);
 /** Shared projection/admission rule for terminal outcome reasons, reused by
- * parent list/stop projections. Any other nonempty reason projects to
- * `other`, and absent/empty/non-string
- * values project to no fact. */
+ * parent list/stop projections. Core's internal `owner_blocked` projects to
+ * `delegation_unavailable`, any other nonempty reason projects to `other`, and
+ * absent/empty/non-string values project to no fact. */
 export const modelOutcomeReason = (value: unknown): OutcomeReason | undefined =>
-  typeof value !== "string" || !value ? undefined : isOutcomeReason(value) ? value : "other";
+  typeof value !== "string" || !value
+    ? undefined
+    : value === "owner_blocked"
+      ? "delegation_unavailable"
+      : isOutcomeReason(value)
+        ? value
+        : "other";
+/** Core Owner-level unavailability reasons that project to `delegation_unavailable`
+ * on model-facing task rows (`agent_list` / `agent_stop`), matching `agent_wait`
+ * and `agent_read`. */
+const OWNER_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
+  "owner_closed",
+  "owner_cleanup_uncertain",
+  "owner_internal_error",
+  "owner_parent_unavailable",
+  "owner_lease_lost",
+]);
+export const modelUnavailableReason = (value: unknown): string | undefined =>
+  typeof value !== "string" || !value
+    ? undefined
+    : OWNER_UNAVAILABLE_REASONS.has(value)
+      ? "delegation_unavailable"
+      : value;
 /** Longest current vocabulary value, derived so a longer future reason grows
  * the conservative proof and fails its exact byte assertions instead of
  * silently under-reserving the envelope. */
-const LONGEST_OUTCOME_REASON = CORE_OUTCOME_REASONS.reduce((longest, reason) =>
+const LONGEST_OUTCOME_REASON = PROJECTED_OUTCOME_REASONS.reduce((longest, reason) =>
   reason.length > longest.length ? reason : longest,
 );
 export type CommunicationReason =
   | "snapshot"
+  | "not_waited"
   | "aborted"
-  | "owner_blocked"
+  | "delegation_unavailable"
   | "question"
   | "task_issue"
   | "done"
@@ -110,7 +141,7 @@ export interface ThinTaskEntry {
    * outcome reason; packing reserves it and can never yield it. */
   readonly outcome_reason?: OutcomeReason;
   readonly has_question?: true;
-  readonly limit_reached?: true;
+  readonly turn_budget_reached?: true;
   readonly unavailable?: true;
   readonly question_truncated?: true;
   /** The shown result is incomplete and has no cursor: a live preview. A final
@@ -135,9 +166,11 @@ export interface TaskEntry extends ThinTaskEntry, Partial<TaskMetadata> {
   readonly next_cursor?: string;
   readonly lost_chars?: number; // Text never retained, not text displaced by packing.
   readonly error?: string;
-  readonly owner_error?: string;
+  readonly host_error?: string;
   readonly unavailable_reason?: string;
 }
+
+export type SendDelivery = "added_to_brief" | "steered" | "input_closed" | "refused_unread_updates";
 
 export type CommunicationAction =
   | {
@@ -149,7 +182,7 @@ export type CommunicationAction =
       readonly type: "agent_send";
       readonly agent: string;
       readonly task: number;
-      readonly delivery: "joined" | "steered" | "not_delivered";
+      readonly delivery: SendDelivery;
     };
 
 /** A nonblocking report for the parent. Completion reminders and blocking
@@ -175,20 +208,19 @@ export interface FinishedEntry extends ThinTaskEntry {
  * Counts are safe integers, emitted only when positive. Arrays are bounded by COMMUNICATION_LIMITS. */
 export interface RetainedEnvelope {
   readonly action?: CommunicationAction;
-  /** A send refused due to pending updates; never accompanies an action. */
-  readonly sent?: false;
   readonly reason: CommunicationReason;
+  readonly next?: typeof NEXT_WAIT_REMINDER;
   readonly delegation_off?: typeof DELEGATION_OFF;
   readonly tasks: readonly ThinTaskEntry[];
   readonly updates?: readonly UpdateEntry[];
   readonly updates_pending?: number;
-  readonly finished_pending?: number;
+  readonly also_finished_pending?: number;
   readonly response_limit_reached?: true;
 }
 
 export interface CommunicationEnvelope extends RetainedEnvelope {
   readonly tasks: readonly TaskEntry[];
-  readonly finished?: readonly FinishedEntry[];
+  readonly also_finished?: readonly FinishedEntry[];
 }
 
 /** Exact UTF-8 size of {content:[{type:"text",text:JSON.stringify(value)}]}.
@@ -230,7 +262,7 @@ export function communicationBudget(value: CommunicationEnvelope): Communication
       text_units <= COMMUNICATION_LIMITS.text_units &&
       envelope_bytes <= COMMUNICATION_LIMITS.envelope_bytes &&
       value.tasks.length <= COMMUNICATION_LIMITS.agents &&
-      (value.finished?.length ?? 0) <= COMMUNICATION_LIMITS.finished &&
+      (value.also_finished?.length ?? 0) <= COMMUNICATION_LIMITS.finished &&
       (value.updates?.length ?? 0) <= COMMUNICATION_LIMITS.pending_updates,
   };
 }
@@ -243,7 +275,7 @@ export interface RetainedEnvelopeBound extends Omit<RetainedEnvelope, "action" |
     readonly type: "agent_answer";
     readonly agent: string;
     readonly task: number;
-    readonly delivery: "not_delivered";
+    readonly delivery: "refused_unread_updates";
   };
   readonly tasks: readonly (ThinTaskEntry & {
     readonly outcome_reason: OutcomeReason;
@@ -264,10 +296,9 @@ export interface RetainedEnvelopeBound extends Omit<RetainedEnvelope, "action" |
  * bytes) exceeds its queued_for (37), and every nonterminal status is shorter
  * than needs_input, so queued_for never coexists here with a terminal cause. No stored Owner/Run state.
  * The bound excludes any redundant pending-name array. Every reply
- * carries a reason; this fixture reserves the longest one. Including
- * all question IDs/cursors/empty question fields and an 8192-NUL update, it
- * stays within envelope_bytes. For a refused send, sent:false
- * replaces the more expensive action, so the same bound covers it.
+ * carries a reason; this fixture reserves the longest one (`delegation_unavailable`). Including
+ * all question IDs/cursors/empty question fields, fixed `next` and `delegation_off`
+ * notices, and an 8192-NUL update, it stays within envelope_bytes.
  * The proof depends on these exact keys and bounds, not arbitrary JSON data. */
 export function retainedEnvelopeFixture(
   message: string,
@@ -277,15 +308,15 @@ export function retainedEnvelopeFixture(
   const name = "a".repeat(COMMUNICATION_LIMITS.agent_name_units);
   const max = Number.MAX_SAFE_INTEGER;
   return {
-    reason: "nothing_pending",
-    action: { type: "agent_answer", agent: name, task: max, delivery: "not_delivered" },
+    reason: "delegation_unavailable",
+    action: { type: "agent_answer", agent: name, task: max, delivery: "refused_unread_updates" },
     tasks: Array.from({ length: COMMUNICATION_LIMITS.agents }, () => ({
       agent: name,
       task: max,
       status: "needs_input",
       outcome_reason: LONGEST_OUTCOME_REASON,
       has_question: true,
-      limit_reached: true,
+      turn_budget_reached: true,
       unavailable: true,
       question_truncated: true,
       result_truncated: true,
@@ -309,9 +340,10 @@ export function retainedEnvelopeFixture(
         source: "host",
       },
     ],
+    next: NEXT_WAIT_REMINDER,
     delegation_off: DELEGATION_OFF,
     updates_pending: max,
-    finished_pending: max,
+    also_finished_pending: max,
     response_limit_reached: true,
   };
 }

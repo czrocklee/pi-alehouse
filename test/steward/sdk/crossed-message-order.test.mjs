@@ -203,21 +203,28 @@ for (const steerFirst of [false, true]) {
       beforeReport.release();
       await afterReport.reached;
 
-      // An accepted send replay snapshots the live FIFO (default wait_ms=0).
+      // An accepted send replay snapshots the live FIFO (default wait=false).
       // A fresh refusal with queued updates reports reason "update" instead.
       const published = await sendInstruction();
-      assert.equal(published.reason, steerFirst ? "snapshot" : "update");
+      assert.equal(published.reason, steerFirst ? "not_waited" : "update");
       assert.deepEqual(published.updates, [update(report)]);
       const replay = await sendInstruction();
-      assert.equal(replay.reason, "snapshot");
+      assert.equal(replay.reason, "not_waited");
       assert.equal(replay.updates, undefined);
-      assert.equal((await call("agent_wait", { agents: [agent], wait_ms: 0 })).updates, undefined);
+      assert.equal(
+        (await call("agent_wait", { agents: [agent], timeout_sec: 0 })).updates,
+        undefined,
+      );
       for (const reply of [published, replay]) {
+        assert.equal(Object.hasOwn(reply, "sent"), false);
         if (steerFirst) assert.deepEqual(reply.action, initial.action);
-        else {
-          assert.equal(reply.sent, false);
-          assert.equal(Object.hasOwn(reply, "action"), false);
-        }
+        else
+          assert.deepEqual(reply.action, {
+            type: "agent_send",
+            agent,
+            task: 1,
+            delivery: "refused_unread_updates",
+          });
       }
       if (steerFirst) {
         beforeSteer.release();

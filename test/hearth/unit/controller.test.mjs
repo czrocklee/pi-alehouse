@@ -238,7 +238,7 @@ test("all model waits continue past normal completion but prioritize questions a
     ).content[0].text,
   );
   assert.equal(value.reason, "task_issue");
-  assert.equal(value.tasks[0].limit_reached, true);
+  assert.equal(value.tasks[0].turn_budget_reached, true);
   assert.equal(Object.hasOwn(value, "pending"), false);
   assert.equal(value.tasks.find(({ agent }) => agent === "peer").status, "running");
   // Task issues outrank done even for any and already-terminal targets.

@@ -301,7 +301,7 @@ test("the bound publisher consumes updates only after validation; reader calls d
     ["publish me once"],
   );
   assert.deepEqual(
-    published.finished.map(({ agent, task }) => [agent, task]),
+    published.also_finished.map(({ agent, task }) => [agent, task]),
     [["reporter", 1]],
   );
   assert.deepEqual(reader.pendingUpdates(run.run_id), []);

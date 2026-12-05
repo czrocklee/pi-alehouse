@@ -26,16 +26,16 @@ fields or none. The
 `role` choices list only roles the router can route and the child binding
 can supply.
 
-| Tool                       | Arguments                                                                                          |
-| -------------------------- | -------------------------------------------------------------------------------------------------- |
-| `agent_spawn`              | `agent, prompt, label, role, reasoning_difficulty, inherit_context?, after?, wait_ms?, max_turns?` |
-| `agent_run`                | `agent, continues, prompt, label, after?, wait_ms?, max_turns?`                                    |
-| `agent_send`               | `agent, message, wait_ms?`                                                                         |
-| `agent_answer`             | `agent, question_id, answer, wait_ms?`                                                             |
-| `agent_wait`               | `agents?, mode?, wait_ms?`                                                                         |
-| `agent_read`               | `agent, task?, cursor?, max_chars?`                                                                |
-| `agent_stop`, `agent_kill` | `agent`                                                                                            |
-| `agent_list`               | Empty object                                                                                       |
+| Tool                       | Arguments                                                                                       |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `agent_spawn`              | `agent, prompt, label, role, reasoning_difficulty, inherit_context?, after?, wait?, max_turns?` |
+| `agent_run`                | `agent, continues, prompt, label, after?, wait?, max_turns?`                                    |
+| `agent_send`               | `agent, message, wait?`                                                                         |
+| `agent_answer`             | `agent, question_id, answer, wait?`                                                             |
+| `agent_wait`               | `agents?, mode?, timeout_sec?`                                                                  |
+| `agent_read`               | `agent, task?, cursor?, max_chars?`                                                             |
+| `agent_stop`, `agent_kill` | `agent`                                                                                         |
+| `agent_list`               | Empty object                                                                                    |
 
 Text maxima: `prompt` 131072; `label` 72; `continues` 512; `message` and
 `answer` 16384 each; `cursor` 1024. `label` is a concise, verbatim title in
@@ -101,27 +101,29 @@ spawn default, not the last task's budget. Run/send may wait up to 30 s for a
 finishing/stopping task to settle. Run rejects active work with `AGENT_BUSY`
 and an unanswered question with `PENDING_QUESTION`.
 
-**Send** binds the addressed task at the call, never a later task. `joined` queues
+**Send** binds the addressed task at the call, never a later task. `added_to_brief` queues
 input in the task's inbox before prompt composition (at most 8 messages and 32768 units, `UPDATE_LIMIT`);
 `steered` accepts input for asynchronous delivery (up to 64 steers per task,
 `INPUT_LIMIT`), not confirmation that it reached the Agent;
-`not_delivered` means nothing was sent, including ended or still-stopping tasks
+`input_closed` means nothing was sent, including ended or still-stopping tasks
 or a task that has recorded a question, even before it settles. Wait for its
 `question_id` and answer explicitly. `RUN_INPUT_NOT_READY`
 means the SDK input boundary has not opened; `AGENT_UNAVAILABLE` means the Agent
-cannot take input. The brief includes joined messages in order. If the task
+cannot take input. The brief includes messages added to it, in order. If the task
 exits before the executor confirms input entry, it discards those messages;
 no later task receives them. Even confirmed delivery would not
 prove the Agent acted on the message.
 
 A fresh send that would otherwise join or steer is refused if its exact target
 Run has any queued update at admission. Updates on other Runs, even under the same
-name, do not block it. The observation returns `sent: false`, `tasks` for the
-bound Run and no `action`. Its `reason` is `update` if the Run still has queued
-updates to publish, `snapshot` if another reply already published them, or
+name, do not block it. The observation returns `action: {type: "agent_send", agent, task, delivery: "refused_unread_updates"}`
+and `tasks` for the bound Run. Its `reason` is `update` if the Run still has queued
+updates to publish, `not_waited` if another reply already published them, or
 `aborted` if interrupted before publication (nothing consumed). No instruction
-is joined or steered. If the instruction depends on a report, wait for the
-read/wait result **before** deciding what to send; do not batch the calls. A recognized replay of the refused call stays unsent; use a new
+is added to the brief or steered. Do not batch `agent_send` with `agent_wait` or
+`agent_read` (an observation in the same batch can consume the queued update
+first and bypass the unread-updates guard); wait for the read/wait result
+**before** deciding what to send. A recognized replay of the refused call stays unsent; use a new
 call ID for a new send. The guard does not apply to user steering or answers.
 
 **Answer** requires the exact `question_id` from wait/read (`q_` plus 32 lowercase
@@ -150,7 +152,7 @@ current or latest task, not future work. To depend on an answer, submit after
 `needs_input`, `failed` or `stopped` dependencies reject with
 `DEPENDENCY_NOT_COMPLETED` (Agent and status). If one settles that way later,
 its queued successor fails with `dependency_not_completed` without waiting for
-other dependencies or a provider slot. `completed` with `limit_reached` still
+other dependencies or a provider slot. `completed` with `turn_budget_reached` still
 satisfies `after`; verify completeness. Retained result prefixes share 16384
 units, divided evenly, with task labels, status and omitted-unit counts (including
 text never retained). A warning identifies a predecessor whose full result may
@@ -169,9 +171,9 @@ your answer, and use `agent_kill` when the researcher is no longer needed.
 Within one Owner, tool-call IDs replay recorded facts: spawn/run/answer return
 the original task, and send replays its original disposition. The Owner keeps a
 FIFO of the last 512 distinct IDs with recorded send dispositions, including
-`not_delivered` and update refusals. Replay does not refresh the entry; an
+`input_closed` and `refused_unread_updates`. Replay does not refresh the entry; an
 evicted ID can act as a new send, including on a later task. Changed arguments
-for a recorded ID fail `REQUEST_CONFLICT`; observation-only `wait_ms` is not
+for a recorded ID fail `REQUEST_CONFLICT`; observation-only `wait` is not
 command identity. Replay observes afresh without re-admission, steering or
 restoration of consumed notifications. Stop has a separate
 binding described below. Check `agent_list` if acceptance is uncertain. New admissions recheck context, abort, admission and
@@ -194,8 +196,7 @@ actual termination, finalization and necessary cleanup; a stop request is not
 proof. Live admission/Owner gates precede resident capacity; a later kill is
 not anticipated. Timeout or uncertain cleanup returns the rejection.
 
-`wait_ms` is an integer 0–300000. Spawn/run/send/answer default to 0; wait defaults
-to 300000. Wait `mode` defaults to `all`; `any` needs one selected task to end.
+Spawn/run/send/answer take an optional boolean `wait` (default `false`; `true` waits up to 240 s — 4 minutes, inside a typical 5-minute prompt cache TTL — for that single task). `agent_wait` takes an optional integer `timeout_sec` 0–240 (default `240`; `0` checks once) and `mode` (default `all`; `any` needs one selected task to end).
 The timer starts after preparation, acceptance and any lifecycle settle. Prefer
 long waits to polling. Esc/abort or timeout does not stop accepted work.
 
@@ -212,15 +213,15 @@ tools stay offered, explicit wait/read can still show pending tokens with
 `delegation_off`; a task already bound can also ask after that. Unanswered questions repeat independently of completion
 notices. To defer a question, explicitly wait for other Agents (also narrows updates).
 
-Reads and zero-wait commands use `snapshot` (unless aborted), without reporting
+Reads use `snapshot` and non-waiting commands use `not_waited` (unless aborted), without reporting
 a waiting-only Owner fault edge. The guarded-send reply is also immediate,
-regardless of `wait_ms`: `aborted` if interrupted, otherwise `update` if its Run
-still has queued updates, or `snapshot` if drained. Every wait, even zero, and
-positive waits on other command replies use this priority: **aborted →
-owner_blocked → question → task_issue → done → update → nothing_pending → timeout**. `owner_blocked` reports a new Owner fault edge:
+regardless of `wait`: `aborted` if interrupted, otherwise `update` if its Run
+still has queued updates, or `not_waited` if drained. Every wait, even zero, and
+waiting command replies (`wait: true`) use this priority: **aborted →
+delegation_unavailable → question → task_issue → done → update → nothing_pending → timeout**. `delegation_unavailable` reports a new Owner fault edge:
 concurrent pre-edge observers may report it, later waits don't repeat a reported
 edge. `question` is a selected answerable question; `task_issue` a settled failure,
-stop or reached limit. `done` requires a nonempty terminal selection meeting
+stop or reached turn budget. `done` requires a nonempty terminal selection meeting
 all/any, not an empty inbox. `update` needs a complete scoped update. No bound task
 or scoped update returns `nothing_pending` immediately. Readiness wins over the
 latched timer; otherwise the same waiter keeps its original time budget.
@@ -228,16 +229,17 @@ latched timer; otherwise the same waiter keeps its original time budget.
 ## Unified observation envelope
 
 Spawn/run/send/answer/wait/read return JSON text with `tasks` and `reason` (always,
-including `snapshot`/`done`). Optional fields:
+including `snapshot`/`not_waited`/`done`). Optional fields:
 
-- `action: {type, agent, task, delivery?}`: the accepted command fact; `type`
-  is the tool name, and only send has `delivery`. Wait/read and an update-guarded
-  send have no action.
-- `sent: false`: an update-guarded send; not an accepted delivery.
+- `action: {type, agent, task, delivery?}`: the command disposition; `type`
+  is the tool name, and only `agent_send` has `delivery` (`added_to_brief`, `steered`,
+  `input_closed`, or `refused_unread_updates`; the last is a refused send, not an
+  accepted delivery). Wait and read have no action.
+- `next`: fixed reminder `"Agents never notify you: call agent_wait to collect results and questions before you reply."`, included on `not_waited` and `timeout` replies when a bound task is still unfinished or has an answerable question.
 - `delegation_off`: delegation is off; do the work yourself, without new Agents, tasks, steering or answers. Accepted work continues.
-- `updates: [{agent, task, label, message, source?}]`, `finished`: shown updates and
+- `updates: [{agent, task, label, message, source?}]`, `also_finished`: shown updates and
   completion notices. Both are non-blocking notifications, separate from questions.
-  `updates_pending` (scoped) and `finished_pending` (Owner-wide) are remaining counts
+  `updates_pending` (scoped) and `also_finished_pending` (Owner-wide) are remaining counts
   after publication, absent at zero, not loss counters.
 - `response_limit_reached: true`: material yielded during packing.
 
@@ -249,28 +251,28 @@ Owner-wide completion notice:
   "reason": "update",
   "tasks": [{ "agent": "alpha", "task": 1, "label": "Check parser", "status": "running" }],
   "updates": [{ "agent": "alpha", "task": 1, "label": "Check parser", "message": "CSV input uses the same parser." }],
-  "finished": [{ "agent": "beta", "task": 1, "label": "Check docs", "status": "completed" }]
+  "also_finished": [{ "agent": "beta", "task": 1, "label": "Check docs", "status": "completed" }]
 }
 ```
 
 Replies use only `updates`, `updates_pending` and `reason: "update"` for these
 facts, with no duplicate aliases.
 
-Rows retain `{agent, task, status}` and applicable `has_question`, `limit_reached`,
+Rows retain `{agent, task, status}` and applicable `has_question`, `turn_budget_reached`,
 `unavailable`. Statuses: `queued`, `running`, `stopping`, `finishing`,
 `needs_input`, `completed`, `failed`, `stopped`. Queued rows reserve
 `queued_for: "dependencies" | "provider_capacity"` when applicable. Settled rows
 reserve `outcome_reason` when present (distinct from the observation's `reason`
 and a tool error's `error.reason`): `turn_limit`, `output_limit`,
 `context_change_failed`, `dependency_not_completed`, `unexpected_abort`,
-`execution_error`, `finalization_failed`, `input_not_observed`, `owner_blocked`
-or `other` for unknown reasons. The terminal `outcome_reason: "owner_blocked"` marks a queued
+`execution_error`, `finalization_failed`, `input_not_observed`, `delegation_unavailable`
+or `other` for unknown reasons. The terminal `outcome_reason: "delegation_unavailable"` marks a queued
 task failed before start by a permanent Owner fault. Its `error` diagnostic,
 when shown, gives the Owner error code; this confirms neither execution nor
 resource release. Finishing is not settled. Optional metadata includes whole `label`,
 `stopped_by: "user"` (first accepted explicit Stop, not proof of stop), and
 `user_steered: true` (direct user message admitted, not its text or delivery).
-Diagnostics are `error`, `owner_error` and `unavailable_reason`; live usage,
+Diagnostics are `error`, `host_error` and `unavailable_reason`; live usage,
 context and elapsed time belong in UI, not routine replies.
 
 ### Result cursors
@@ -316,7 +318,7 @@ task rather than blindly repeating a command.
 Publication constructs final local content from the original update text and
 validates original references before an all-or-none commit. This applies to
 wait, read and all spawn/run/send/answer replies, not just a guarded send:
-only the displayed scoped FIFO prefix is removed. Check `action` or `sent` for
+only the displayed scoped FIFO prefix is removed. Check `action` for
 the command disposition and `updates` independently for the reports shown. Aborted, timed-out or rejected observations consume nothing.
 Validation/packing failure rejects only that observer, without retry; reentrant
 effects are rejected before mutation. Commit proves neither persistence nor model
@@ -326,8 +328,8 @@ requeue anything.
 ### Finished presentation
 
 Every observation considers truly settled, unpresented tasks Owner-wide. Showing
-the original terminal row in `tasks` or `finished` marks it presented once; a
-same-name running row, update, UI, list or count never does. The optional `finished`
+the original terminal row in `tasks` or `also_finished` marks it presented once; a
+same-name running row, update, UI, list or count never does. The optional `also_finished`
 array shows up to eight additional rows in oldest-settled order, excluding bound
 originals. Omitted labels do not defer presentation. Results remain readable;
 questions can repeat or reopen without resetting the presentation bit.

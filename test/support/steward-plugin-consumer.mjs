@@ -25,8 +25,11 @@ const childPrompt = "Read the supplied fixture file and report its exact text.";
 const readId = "plain-child-read";
 const marker = "Steward plugin fixture finished.";
 const parentCalls = [
-  ["agent_spawn", { agent, role, label, prompt: childPrompt, reasoning_difficulty: 1, wait_ms: 0 }],
-  ["agent_wait", { agents: [agent], wait_ms: 10_000 }],
+  [
+    "agent_spawn",
+    { agent, role, label, prompt: childPrompt, reasoning_difficulty: 1, wait: false },
+  ],
+  ["agent_wait", { agents: [agent], timeout_sec: 10 }],
   ["agent_read", { agent, task: 1 }],
   ["agent_kill", { agent }],
   ["agent_list", {}],
@@ -138,6 +141,7 @@ export function registerPluginFixtureProvider(pi, { mode, readPath, evidencePath
       switch (name) {
         case "agent_spawn":
           assert.deepEqual(result.action, { type: "agent_spawn", agent, task: 1 });
+          assert.equal(result.reason, "not_waited");
           break;
         case "agent_wait":
         case "agent_read":

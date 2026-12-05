@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   communicationEnvelopeBytes,
   communicationTextUnits,
+  NEXT_WAIT_REMINDER,
 } from "../../../dist/packages/hearth/core/communication-envelope.js";
 import { requestUserStop } from "../../../dist/packages/steward/runtime/user-stop.js";
 import { deferred, ended, fixture, task, until } from "../../support/controller-fixture.mjs";
@@ -24,8 +25,13 @@ const update = (message, agent = "orca", task = 1, label = "task") => ({
   message,
 });
 const refused = (reply, task = 1) => {
-  assert.equal(reply.sent, false);
-  assert.equal(Object.hasOwn(reply, "action"), false);
+  assert.equal(Object.hasOwn(reply, "sent"), false);
+  assert.deepEqual(reply.action, {
+    type: "agent_send",
+    agent: "orca",
+    task,
+    delivery: "refused_unread_updates",
+  });
   if (reply.updates?.length) assert.equal(reply.reason, "update");
   assert.deepEqual(
     reply.tasks.map((row) => [row.agent, row.task]),
@@ -33,7 +39,7 @@ const refused = (reply, task = 1) => {
   );
 };
 const accepted = (reply, agent = "orca", task = 1) => {
-  assert.notEqual(reply.sent, false);
+  assert.equal(Object.hasOwn(reply, "sent"), false);
   assert.deepEqual(reply.action, { type: "agent_send", agent, task, delivery: "steered" });
 };
 
@@ -96,7 +102,7 @@ for (const observer of ["agent_read", "agent_wait"])
     const message = '\n  Use B instead 🚀\r\nLinks: \\"original\\"  ';
     let observing;
     if (observer === "agent_wait") {
-      observing = call(observer, { agents: ["orca"], wait_ms: 3000 }, "observe");
+      observing = call(observer, { agents: ["orca"], timeout_sec: 3 }, "observe");
       port.callbacks.update(message);
     } else {
       port.callbacks.update(message);
@@ -111,6 +117,33 @@ for (const observer of ["agent_read", "agent_wait"])
     assert.equal(sent.updates, undefined);
     assert.deepEqual(port.inputs, [args.message]);
   });
+
+test("a send to a task still queued for a dependency joins the brief, not a steer", async (t) => {
+  const f = await fixture(t, { controller: { concurrency: 2 } }),
+    { call } = toolsFor(f);
+  await call("agent_spawn", create({ agent: "birch", label: "Find sources" }), "source");
+  await until(() => f.ports[0]?.streaming);
+  await call(
+    "agent_spawn",
+    create({ agent: "reviewer", prompt: "Review the findings.", after: ["birch"] }),
+    "queued",
+  );
+  const joined = await call(
+    "agent_send",
+    send("reviewer", { message: "also cite the appendix" }),
+    "join-brief",
+  );
+  assert.deepEqual(joined, {
+    action: { type: "agent_send", agent: "reviewer", task: 1, delivery: "added_to_brief" },
+    reason: "not_waited",
+    next: NEXT_WAIT_REMINDER,
+    tasks: [
+      { agent: "reviewer", task: 1, status: "queued", label: "task", queued_for: "dependencies" },
+    ],
+  });
+  assert.equal(f.ports.length, 1, "the queued Agent never started; nothing was steered");
+  assert.deepEqual(f.ports[0].inputs, [], "the running Agent received no input");
+});
 
 test("an update accepted during preparation blocks both copies of the same send ID; a new ID can send", async (t) => {
   const f = await fixture(t),
@@ -129,7 +162,7 @@ test("an update accepted during preparation blocks both copies of the same send 
     }),
   );
   const replies = await Promise.all([
-    call("agent_send", { ...args, wait_ms: 1000 }, "same-id"),
+    call("agent_send", { ...args, wait: true }, "same-id"),
     call("agent_send", args, "same-id"),
   ]);
   for (const reply of replies) refused(reply);
@@ -422,6 +455,7 @@ test("a refusal aborted before publication keeps its report for one replay", asy
   assert.deepEqual(f.controller.pendingUpdates(id), []);
   const drained = await call("agent_send", args, "blocked");
   refused(drained);
+  assert.equal(drained.reason, "not_waited");
   assert.equal(drained.updates, undefined);
   assert.deepEqual(port.inputs, []);
   assert.equal(
@@ -441,7 +475,7 @@ test("a refused send stays refused if wait publishes first and the Agent is reus
   try {
     await held.reached(blocked);
     assert.deepEqual(port.inputs, []);
-    const waited = await call("agent_wait", { agents: ["orca"], wait_ms: 0 });
+    const waited = await call("agent_wait", { agents: ["orca"], timeout_sec: 0 });
     assert.deepEqual(waited.updates, [update("accepted before either send")]);
     accepted(await call("agent_send", args, "after-wait"));
     assert.deepEqual(port.inputs, [args.message]);
@@ -534,7 +568,7 @@ test("send admission and refusal publication are scoped to the exact Run, not an
   assert.deepEqual(port.inputs, [args.message]);
   assert.equal(f.controller.view(original).pending_updates, 1);
   assert.equal(f.controller.view(runOf(f, "other")).pending_updates, 1);
-  assert.deepEqual((await call("agent_wait", { wait_ms: 0 })).updates, [
+  assert.deepEqual((await call("agent_wait", { timeout_sec: 0 })).updates, [
     update("peer report", "other"),
     update("old same-Agent report", "orca", 1, "Original"),
   ]);
@@ -572,12 +606,12 @@ test("host feedback alone defers send; user Stop remains available with feedback
   assert.deepEqual(f.controller.pendingUpdates(id), pending, "Stop is not publication");
 
   const ended = await call("agent_send", args, "already-stopped");
-  assert.equal(ended.sent, undefined, "an already stopped task is not a guarded refusal");
+  assert.equal(Object.hasOwn(ended, "sent"), false);
   assert.deepEqual(ended.action, {
     type: "agent_send",
     agent: "orca",
     task: 1,
-    delivery: "not_delivered",
+    delivery: "input_closed",
   });
   assert.deepEqual(ended.updates, [{ ...update(pending[0].message), source: "host" }]);
 });

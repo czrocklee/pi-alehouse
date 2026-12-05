@@ -190,7 +190,7 @@ test("new owner fault broadcasts to registered observers without requiring an un
   const replies = await Promise.all([one, two]);
   assert.deepEqual(
     replies.map((reply) => reply.reason),
-    ["owner_blocked", "owner_blocked"],
+    ["delegation_unavailable", "delegation_unavailable"],
   );
   assert(replies.every((reply) => reply.tasks[0].unavailable === true));
   assert.equal((await wait(publisher, [a, b], { wait_ms: 0 })).reason, "timeout");

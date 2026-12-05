@@ -16,13 +16,13 @@ delegation:
         from Agents already at work, and wait for and collect their results.
     lead:
       guideline: >-
-        Lead the work: own key decisions and core hands-on work; delegate
-        separable diagnosis, implementation, verification and review. Hand off
-        independent pieces that would take you longer to do than to explain.
+        Lead the work: own key decisions and the core hands-on work, and keep
+        doing your part while Agents run. Hand off independent pieces that
+        would take you longer to do than to explain, then check and integrate
+        their results.
     supervisor:
       guideline: >-
-        Supervise the work: delegate diagnosis, design, implementation,
-        verification and review rather than doing them yourself. When scope is
-        unclear, delegate discovery first; run independent tasks in parallel,
-        answer Agents' questions, iterate with the same Agent while its context
-        helps, and synthesize results.
+        Supervise the work: delegate hands-on work rather than doing it
+        yourself. When scope is unclear, delegate discovery first; run
+        independent tasks in parallel, iterate with the same Agent while its
+        context helps, and check and synthesize results.

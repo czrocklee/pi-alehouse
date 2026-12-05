@@ -1,4 +1,4 @@
-import type { CommunicationReason } from "./communication-envelope.ts";
+import { MODEL_WAIT_MAX_MS, type CommunicationReason } from "./communication-envelope.ts";
 import { discardNativePromise } from "./discard-async-result.ts";
 import { OrchestrationError } from "./ports.ts";
 
@@ -12,9 +12,14 @@ import { OrchestrationError } from "./ports.ts";
  * Real execution/cleanup promises, not this collection, prove Owner shutdown.
  */
 export type ObservationReason = CommunicationReason;
-export type CoreObservationReason = Exclude<ObservationReason, "snapshot" | "aborted" | "timeout">;
+export type CoreObservationReason = Exclude<
+  ObservationReason,
+  "snapshot" | "not_waited" | "aborted" | "timeout"
+>;
 export type ObservationPolicy =
-  { readonly kind: "snapshot" } | { readonly kind: "waiting"; readonly wait_ms: number };
+  | { readonly kind: "snapshot" }
+  | { readonly kind: "not_waited" }
+  | { readonly kind: "waiting"; readonly wait_ms: number };
 export interface ObservationPublication<Result, References> {
   /** Already serialized/final tool result; never processed after commit. */
   readonly result: Result;
@@ -180,7 +185,9 @@ export class ObservationScheduler {
           ? "aborted"
           : policy === "snapshot"
             ? "snapshot"
-            : (options.ready() ?? (signals.deadlineReached ? "timeout" : undefined));
+            : policy === "not_waited"
+              ? "not_waited"
+              : (options.ready() ?? (signals.deadlineReached ? "timeout" : undefined));
       // Do not touch guarded SDK getters on every wake while still waiting.
       if (reason() === undefined) return undefined;
       const validation = this.inPhase("validation", options.validate);
@@ -234,7 +241,10 @@ export class ObservationScheduler {
   }
 
   private checkWait(wait_ms: number | undefined): void {
-    if (wait_ms !== undefined && (!Number.isInteger(wait_ms) || wait_ms < 0 || wait_ms > 300000)) {
+    if (
+      wait_ms !== undefined &&
+      (!Number.isInteger(wait_ms) || wait_ms < 0 || wait_ms > MODEL_WAIT_MAX_MS)
+    ) {
       throw new OrchestrationError("INVALID_OBSERVATION_WAIT");
     }
   }

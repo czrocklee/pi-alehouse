@@ -67,10 +67,12 @@ import { packCommunication } from "./communication-packer.ts";
 import {
   AGENT_EXISTS_RESOLUTION,
   COMMUNICATION_LIMITS,
+  MODEL_WAIT_MAX_MS,
   isModelAgentName,
   modelQueueWait,
   type CommunicationAction,
   type CommunicationEnvelope,
+  type SendDelivery,
   type ThinTaskEntry,
 } from "./communication-envelope.ts";
 import type {
@@ -321,6 +323,14 @@ export type ModelPublicationRequest =
         | { type: "agent_spawn" | "agent_run" | "agent_answer" }
         | { type: "agent_send"; delivery: Delivery };
     };
+function modelSendDelivery(delivery: Delivery): SendDelivery {
+  if (delivery === "joined") return "added_to_brief";
+  if (delivery === "steered") return "steered";
+  if (delivery === "not_delivered") return "input_closed";
+  throw new OrchestrationError("INVALID_COMMUNICATION_SNAPSHOT", {
+    error: "Invalid send delivery fact",
+  });
+}
 // Capture a fresh command's hook now, but surface a failed lookup only if the
 // command still needs preparation after checking for same-batch replay.
 function capturePrepare(options: { prepare?: () => void }): (() => void) | undefined {
@@ -3008,18 +3018,35 @@ export class OwnerController<Extra extends object = object> {
       const run = this.requireRun(request.run_id);
       targets = [run];
       scope = { kind: "run", run };
-      if (request.kind === "action")
+      const task = taskOrdinal(run, [...this.runs.values()]);
+      if (request.kind === "unsent") {
         action = {
-          ...request.action,
+          type: "agent_send",
           agent: run.record.name,
-          task: taskOrdinal(run, [...this.runs.values()]),
+          task,
+          delivery: "refused_unread_updates",
         };
+      } else if (request.kind === "action") {
+        action =
+          request.action.type === "agent_send"
+            ? {
+                type: "agent_send",
+                agent: run.record.name,
+                task,
+                delivery: modelSendDelivery(request.action.delivery),
+              }
+            : {
+                type: request.action.type,
+                agent: run.record.name,
+                task,
+              };
+      }
     }
     const wait_ms =
       request.kind === "read" || request.kind === "unsent"
         ? 0
-        : (request.wait_ms ?? (request.kind === "wait" ? 300000 : 0));
-    if (!Number.isInteger(wait_ms) || wait_ms < 0 || wait_ms > 300000)
+        : (request.wait_ms ?? (request.kind === "wait" ? MODEL_WAIT_MAX_MS : 0));
+    if (!Number.isInteger(wait_ms) || wait_ms < 0 || wait_ms > MODEL_WAIT_MAX_MS)
       throw new OrchestrationError("INVALID_WAIT");
     const limit = request.kind === "read" ? (request.max_chars ?? 16384) : 16384;
     if (!positive(limit) || limit > 16384) throw new OrchestrationError("INVALID_LIMIT");
@@ -3029,11 +3056,11 @@ export class OwnerController<Extra extends object = object> {
       plan: CommunicationCommitPlan<LiveRun>;
     return this.observations.observe({
       policy:
-        request.kind === "read" ||
-        request.kind === "unsent" ||
-        (request.kind === "action" && wait_ms === 0)
+        request.kind === "read"
           ? { kind: "snapshot" }
-          : { kind: "waiting", wait_ms },
+          : request.kind === "unsent" || (request.kind === "action" && wait_ms === 0)
+            ? { kind: "not_waited" }
+            : { kind: "waiting", wait_ms },
       signal,
       ready: () =>
         communicationReadiness({
@@ -3060,11 +3087,19 @@ export class OwnerController<Extra extends object = object> {
         const healthy = this.communicationHealthy() && leaseHeld,
           providers = this.projectionActivity(targets);
         const unsent = request.kind === "unsent";
+        // A concurrent successful publication may already have returned them.
+        const finalReason = unsent && reason === "not_waited" && updates.length ? "update" : reason;
+        const needsNext =
+          (finalReason === "not_waited" || finalReason === "timeout") &&
+          targets.some((run) => {
+            if (!isCommunicationSettled(run)) return true;
+            const agent = this.agents.get(run.record.agent_id);
+            return agent !== undefined && canAnswerQuestion(agent, run, healthy);
+          });
         const data: CommunicationSnapshot = {
-          // A concurrent successful publication may already have returned them.
-          reason: unsent && reason === "snapshot" && updates.length ? "update" : reason,
-          ...(unsent ? { sent: false as const } : {}),
+          reason: finalReason,
           ...(action ? { action } : {}),
+          ...(needsNext ? { next: true } : {}),
           ...(!enabled ? { delegation_off: true } : {}),
           tasks: targets.map((run) =>
             this.communicationTask(
@@ -3169,9 +3204,9 @@ export class OwnerController<Extra extends object = object> {
       result: this.communicationWindow(run, limit, cursor),
       diagnostics: {
         error: run.record.outcome?.error,
-        owner_error: this.parentError ?? this.internalError,
+        host_error: this.parentError ?? this.internalError,
         unavailable_reason: !healthy
-          ? "owner_unavailable"
+          ? "delegation_unavailable"
           : unavailableReason(
               agent,
               agent.unavailable ?? (agent.exiting ? "exiting" : run.quarantine),

@@ -338,7 +338,7 @@ export function communicationReadiness<Run extends CommunicationRun>(options: {
     options.currentBlocked !== undefined &&
     options.currentBlocked !== options.reportedBlockAtStart
   )
-    return "owner_blocked";
+    return "delegation_unavailable";
   const agents = new Map(options.agents.map((agent) => [agent.id, agent]));
   if (
     options.targets.some((run) => {
@@ -451,7 +451,6 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
   const data = snapshot.data;
   if (
     data.reason !== envelope.reason ||
-    data.sent !== envelope.sent ||
     data.updates.length !== snapshot.updates.length ||
     data.finished.length !== snapshot.finished.length ||
     snapshot.targets.length !== data.tasks.length ||
@@ -465,7 +464,7 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
       shownUpdates.length ||
       references.finished.length ||
       references.blocked !== undefined ||
-      envelope.finished?.length
+      envelope.also_finished?.length
     )
       invalidCommit();
     return { update_indices: [], finished: [] };
@@ -535,7 +534,7 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
     seen.add(reference);
   }
   const finished: Run[] = [],
-    rows = envelope.finished ?? [];
+    rows = envelope.also_finished ?? [];
   if (rows.length > COMMUNICATION_LIMITS.finished) invalidCommit();
   const seenRuns = new Set<Run>();
   let nextRow = 0;
@@ -572,9 +571,9 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
     finished.push(run);
   }
   if (nextRow !== rows.length) invalidCommit();
-  if ((envelope.finished_pending ?? 0) !== snapshot.finished.length - finished.length)
+  if ((envelope.also_finished_pending ?? 0) !== snapshot.finished.length - finished.length)
     invalidCommit();
-  if (data.reason === "owner_blocked") {
+  if (data.reason === "delegation_unavailable") {
     if (
       data.blocked === undefined ||
       data.blocked === snapshot.reportedBlockAtStart ||

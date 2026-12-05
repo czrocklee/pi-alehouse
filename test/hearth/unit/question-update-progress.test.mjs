@@ -29,7 +29,7 @@ test("wait drains whole FIFO heads; read recovers the full question while a head
     assert.equal(read.updates_pending, messages.length - index);
 
     // The wait selects question, not update; the token need not be answered to drain.
-    const reply = await call("agent_wait", { wait_ms: 0 });
+    const reply = await call("agent_wait", { timeout_sec: 0 });
     assert.equal(reply.reason, "question");
     assert.equal(reply.updates?.length, 1);
     assert(reply.updates[0].message === message, "expected the exact FIFO head");

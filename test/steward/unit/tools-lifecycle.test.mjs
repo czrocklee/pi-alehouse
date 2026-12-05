@@ -13,6 +13,7 @@ import {
 } from "../../support/owner-tools-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { NEXT_WAIT_REMINDER } from "../../../dist/packages/hearth/core/communication-envelope.js";
 import { ParentHistoryError } from "../../../dist/packages/hearth/core/ports.js";
 import { taskReply } from "../../../dist/packages/hearth/tools/replies.js";
 import { deferred, fixture, task, tick, until } from "../../support/controller-fixture.mjs";
@@ -45,7 +46,8 @@ test("the same host call ID replays accepted work; a fresh call cannot duplicate
     await call("agent_send", send("orca", { message: "also check docs" }), "host-call-3"),
     {
       action: { type: "agent_send", agent: "orca", task: 1, delivery: "steered" },
-      reason: "snapshot",
+      reason: "not_waited",
+      next: NEXT_WAIT_REMINDER,
       tasks: [{ agent: "orca", task: 1, status: "running", label: "Recoverable task label" }],
     },
     "a busy Agent's task takes the message",
@@ -306,7 +308,7 @@ test("a scout's standalone result remains available to the parent through wait a
   const text = "CITED_SCOUT_RESULT".repeat(1100);
   f.ports[0].finish(text);
   await settle(f, "birch");
-  const settled = await call("agent_wait", { agents: ["birch"], wait_ms: 0 });
+  const settled = await call("agent_wait", { agents: ["birch"], timeout_sec: 0 });
   assert.equal(settled.tasks.length, 1);
   const [first] = settled.tasks;
   assert.deepEqual([first.agent, first.task, first.status], ["birch", 1, "completed"]);
@@ -448,7 +450,7 @@ for (const variant of [
             : name === "agent_answer"
               ? { agent: "orca", question_id: viewOf(f, "orca").question_id, answer: "yes" }
               : name === "agent_wait"
-                ? { agents: ["orca"], wait_ms: 0 }
+                ? { agents: ["orca"], timeout_sec: 0 }
                 : { agent: "orca" };
     }
     check = true;
@@ -459,10 +461,11 @@ for (const variant of [
     assert.equal(envelope.tasks.length, 1);
     assert.equal(
       envelope.action?.type,
-      unsent || ["agent_wait", "agent_read"].includes(name) ? undefined : name,
+      ["agent_wait", "agent_read"].includes(name) ? undefined : name,
     );
     if (unsent) {
-      assert.equal(envelope.sent, false);
+      assert.equal(Object.hasOwn(envelope, "sent"), false);
+      assert.equal(envelope.action.delivery, "refused_unread_updates");
       assert.equal(envelope.updates[0].message, "Only consume this report on publication");
       assert.equal(viewOf(f, "orca").pending_updates, 0);
       assert.deepEqual(f.ports[0].inputs, []);
@@ -621,7 +624,8 @@ test("an aborted wait is not a stop; kill ends a busy Agent and frees its capaci
   assert.equal(f.ports[0].stopped, 0);
   assert.deepEqual(await call("agent_send", send("one", { message: "continue" })), {
     action: { type: "agent_send", agent: "one", task: 1, delivery: "steered" },
-    reason: "snapshot",
+    reason: "not_waited",
+    next: NEXT_WAIT_REMINDER,
     tasks: [{ agent: "one", task: 1, status: "running", label: "task" }],
   });
   assert.deepEqual(await call("agent_stop", { agent: "one" }), {
@@ -715,7 +719,7 @@ for (const off of [false, true])
       const { value, error } = await settling;
       if (off) assert(code("DELEGATION_OFF")(error));
       else {
-        assert.equal(value.action.delivery, "not_delivered");
+        assert.equal(value.action.delivery, "input_closed");
         assert.equal(value.tasks[0].result, port === f.ports[1] ? "stopped" : "done");
       }
       assert.deepEqual(port.inputs, [], "the ended task never received the message");
@@ -791,11 +795,30 @@ test("uncertain release remains an explicit negative receipt through the tool ad
   });
   assert.equal(f.controller.stats().resident, 1);
   assert.equal(f.controller.stats().closed, false);
+  assert.equal(viewOf(f, "orca").unavailable_reason, "owner_cleanup_uncertain");
   const listed = await call("agent_list", {});
   assert.deepEqual(
     listed.agents.map((row) => [row.agent, row.unavailable, row.unavailable_reason]),
-    [["orca", true, "owner_cleanup_uncertain"]],
+    [["orca", true, "delegation_unavailable"]],
   );
+});
+
+test("agent_list projects unlatched owner lease loss to delegation_unavailable", async (t) => {
+  const f = await fixture(t),
+    { call } = toolsFor(f);
+  await call("agent_spawn", create(), "lease-loss-list");
+  await until(() => f.ports[0]?.streaming);
+  f.ports[0].finish("done");
+  await settle(f, "orca");
+  f.owner.close();
+  assert.equal(viewOf(f, "orca").owner_blocked, false);
+  assert.equal(viewOf(f, "orca").unavailable_reason, "owner_lease_lost");
+  const listed = await call("agent_list", {});
+  assert.deepEqual(
+    listed.agents.map((row) => [row.agent, row.unavailable, row.unavailable_reason]),
+    [["orca", true, "delegation_unavailable"]],
+  );
+  assert.equal(f.controller.stats().internal_error, undefined);
 });
 
 test("the roster lists resident busy, queued, idle and question Agents and only names released ones", async (t) => {
@@ -981,12 +1004,12 @@ test("whole wait replies bound questions, results, updates and diagnostics witho
   await until(() => viewOf(f, "damaged").phase === "settled");
   const raw = await tool("agent_wait").execute("bulk", { agents }, undefined, undefined, ctx);
   const reply = JSON.parse(raw.content[0].text);
-  assert.equal(reply.reason, "owner_blocked");
+  assert.equal(reply.reason, "delegation_unavailable");
   assert.equal(reply.tasks.length, 16);
   assert.equal(reply.progress_omitted, undefined);
   assert.equal(reply.agents_omitted, undefined);
   assert(reply.tasks.some((entry) => entry.question_truncated));
-  assert(reply.tasks.every((entry) => !entry.owner_error || entry.owner_error.length <= 512));
+  assert(reply.tasks.every((entry) => !entry.host_error || entry.host_error.length <= 512));
   assert(reply.response_limit_reached);
   assert.equal(
     (reply.updates_pending ?? 0) + (reply.updates?.length ?? 0),
@@ -1058,29 +1081,32 @@ test("wait defaults are tool-local; inline waiting does not alter accepted task 
     reason: "nothing_pending",
     tasks: [],
   });
-  const receipt = await call("agent_spawn", create({ wait_ms: 0 }), "background");
-  assert.equal(receipt.reason, "snapshot");
+  const receipt = await call("agent_spawn", create({ wait: false }), "background");
+  assert.equal(receipt.reason, "not_waited");
+  assert.equal(receipt.next, NEXT_WAIT_REMINDER);
   assert.deepEqual(receipt.action, { type: "agent_spawn", agent: "orca", task: 1 });
   track = true;
   await call("agent_wait", { agents: ["orca"] }, "w1");
-  await call("agent_wait", { agents: ["orca"], mode: "any", wait_ms: 0 }, "w2");
-  await call("agent_wait", { agents: ["orca"], wait_ms: 1000 }, "w3");
+  await call("agent_wait", { agents: ["orca"], mode: "any", timeout_sec: 0 }, "w2");
+  await call("agent_wait", { agents: ["orca"], timeout_sec: 1 }, "w3");
   const all = await call("agent_wait", {}, "w4");
   assert.deepEqual(all, {
     reason: "timeout",
+    next: NEXT_WAIT_REMINDER,
     tasks: [{ agent: "orca", task: 1, status: "running", label: "task" }],
   });
-  const replay = await call("agent_spawn", create({ wait_ms: 300000 }), "background");
+  const replay = await call("agent_spawn", create({ wait: true }), "background");
   assert.equal(replay.reason, "timeout");
+  assert.equal(replay.next, NEXT_WAIT_REMINDER);
   assert.deepEqual(replay.action, receipt.action);
   assert.deepEqual(
     seen.map(({ kind, agent_ids, mode, wait_ms }) => [kind, agent_ids?.length, mode, wait_ms]),
     [
-      ["wait", 1, "all", 300000],
+      ["wait", 1, "all", 240000],
       ["wait", 1, "any", 0],
       ["wait", 1, "all", 1000],
-      ["wait", undefined, "all", 300000],
-      ["action", undefined, undefined, 300000],
+      ["wait", undefined, "all", 240000],
+      ["action", undefined, undefined, 240000],
     ],
   );
   assert.equal(seen[4].run_id, runOf(f, "orca"));
@@ -1113,12 +1139,12 @@ test("accepted waits neither hold admission nor stop Agents on timeout or a pare
   const before = new AbortController();
   before.abort();
   await assert.rejects(
-    call("agent_spawn", create({ wait_ms: 300000 }), "pre-abort", undefined, before.signal),
+    call("agent_spawn", create({ wait: true }), "pre-abort", undefined, before.signal),
     code("TOOL_INTERRUPTED"),
   );
   assert.equal(f.controller.listAgents().length, 0);
   const abort = new AbortController();
-  const first = call("agent_spawn", create({ wait_ms: 300000 }), "held", undefined, abort.signal);
+  const first = call("agent_spawn", create({ wait: true }), "held", undefined, abort.signal);
   await until(() => f.ports[0]?.streaming);
   await call("agent_spawn", create({ agent: "peer" }), "peer");
   await until(() => f.ports[1]?.streaming);
@@ -1135,17 +1161,24 @@ test("accepted waits neither hold admission nor stop Agents on timeout or a pare
   });
   assert.equal(f.ports[0].stopped, 0);
   assert.equal(viewOf(f, "peer").status, "running");
-  assert.deepEqual(await call("agent_spawn", create({ wait_ms: 1 }), "held"), {
-    action: { type: "agent_spawn", agent: "orca", task: 1 },
+  assert.deepEqual(await call("agent_wait", { agents: ["orca"], timeout_sec: 0 }), {
     reason: "timeout",
+    next: NEXT_WAIT_REMINDER,
     tasks: [{ agent: "orca", task: 1, status: "running", label: "task" }],
   });
+  assert.deepEqual(await call("agent_spawn", create(), "held"), {
+    action: { type: "agent_spawn", agent: "orca", task: 1 },
+    reason: "not_waited",
+    next: NEXT_WAIT_REMINDER,
+    tasks: [{ agent: "orca", task: 1, status: "running", label: "task" }],
+  });
+  assert.equal(f.ports[0].stopped, 0);
   f.ports[0].finish("first done");
   await settle(f, "orca");
   const reuseAbort = new AbortController();
   const reused = call(
     "agent_run",
-    run("orca", { prompt: "next", wait_ms: 300000 }),
+    run("orca", { prompt: "next", wait: true }),
     "next",
     undefined,
     reuseAbort.signal,
@@ -1171,7 +1204,7 @@ test("abort immediately after admission keeps the task; stale contexts still sup
   };
   const accepted = await call(
     "agent_spawn",
-    create({ wait_ms: 300000 }),
+    create({ wait: true }),
     "accepted-abort",
     undefined,
     abort.signal,
@@ -1179,7 +1212,7 @@ test("abort immediately after admission keeps the task; stale contexts still sup
   assert.equal(accepted.reason, "aborted");
   assert.equal(accepted.tasks[0].status, "running");
   assert.equal(f.controller.listAgents().length, 1);
-  const pending = call("agent_spawn", create({ wait_ms: 300000 }), "accepted-abort");
+  const pending = call("agent_spawn", create({ wait: true }), "accepted-abort");
   await until(() => f.ports[0]?.streaming);
   state.active = false;
   f.ports[0].finish("kept");
@@ -1297,7 +1330,7 @@ test("model reads omit context_tokens across reuse, history and kill while core 
   );
   f.ports[0].finish("first");
   await settle(f, "orca");
-  const done = row(await call("agent_wait", { agents: ["orca"], wait_ms: 0 }));
+  const done = row(await call("agent_wait", { agents: ["orca"], timeout_sec: 0 }));
   assert.equal(done.status, "completed");
   assert.equal(Object.hasOwn(done, "context_tokens"), false);
   assert.equal(viewOf(f, "orca").runtime.context.tokens, 50_000);
@@ -1341,16 +1374,18 @@ test("only observation replies present finished tasks; roster, stop and kill lea
   const sent = await call("agent_send", send("b", { message: "hurry" }));
   assert.deepEqual(sent.action, { type: "agent_send", agent: "b", task: 1, delivery: "steered" });
   assert.deepEqual(sent.tasks, [{ agent: "b", task: 1, status: "running", label: "task" }]);
-  assert.deepEqual(sent.finished, [{ agent: "a", task: 1, status: "completed", label: "task" }]);
+  assert.deepEqual(sent.also_finished, [
+    { agent: "a", task: 1, status: "completed", label: "task" },
+  ]);
   assert.equal(
-    (await call("agent_send", send("b", { message: "again" }), "m2")).finished,
+    (await call("agent_send", send("b", { message: "again" }), "m2")).also_finished,
     undefined,
     "reported once",
   );
   f.ports[1].finish("B done");
   await settle(f, "b");
   assert.equal(
-    (await call("agent_wait", { agents: ["b"] })).finished,
+    (await call("agent_wait", { agents: ["b"] })).also_finished,
     undefined,
     "a bound terminal task is not repeated as a reminder",
   );
@@ -1358,13 +1393,13 @@ test("only observation replies present finished tasks; roster, stop and kill lea
   f.ports[2].finish();
   await settle(f, "c");
   const original = f.controller.runs.get(runOf(f, "c"));
-  assert.equal((await call("agent_list", {})).finished, undefined);
-  assert.equal((await call("agent_stop", { agent: "c" })).finished, undefined);
-  assert.equal((await call("agent_kill", { agent: "c" })).finished, undefined);
+  assert.equal((await call("agent_list", {})).also_finished, undefined);
+  assert.equal((await call("agent_stop", { agent: "c" })).also_finished, undefined);
+  assert.equal((await call("agent_kill", { agent: "c" })).also_finished, undefined);
   assert.equal(original.finished_presented, false);
   assert.equal(viewOf(f, "c").pending_updates, 1);
   const read = await call("agent_read", { agent: "a" });
-  assert.deepEqual(read.finished, [
+  assert.deepEqual(read.also_finished, [
     { agent: "c", task: 1, status: "completed", unavailable: true, label: "task" },
   ]);
   assert.equal(original.finished_presented, true);
@@ -1372,7 +1407,7 @@ test("only observation replies present finished tasks; roster, stop and kill lea
   const observed = await call("agent_wait", {});
   assert.equal(observed.reason, "update");
   assert.equal(observed.updates[0].agent, "c");
-  assert.equal(observed.finished, undefined);
+  assert.equal(observed.also_finished, undefined);
 });
 
 test("required task titles are used verbatim, not derived from the instructions", async (t) => {
@@ -1422,7 +1457,8 @@ test("after queues a worker for an earlier scout result even if a completed scou
   );
   assert.deepEqual(reviewer, {
     action: { type: "agent_spawn", agent: "reviewer", task: 1 },
-    reason: "snapshot",
+    reason: "not_waited",
+    next: NEXT_WAIT_REMINDER,
     tasks: [
       { agent: "reviewer", task: 1, status: "queued", label: "task", queued_for: "dependencies" },
     ],
@@ -1453,7 +1489,7 @@ test("after queues a worker for an earlier scout result even if a completed scou
     tasks: [source],
   } = await call("agent_read", { agent: "birch" });
   assert.equal(source.status, "completed");
-  assert.equal(source.limit_reached, true);
+  assert.equal(source.turn_budget_reached, true);
   assert.equal(source.result, "Cited evidence");
   assert.equal(f.controller.stats().resident, 2, "after did not release its source");
   assert.equal(f.ports[0].disposed, 0);
@@ -1890,7 +1926,7 @@ test("failed model errors retain diagnostics without extra publication state", a
     1,
     "independent projections consume neither updates nor finished reminders",
   );
-  const waiting = await call("agent_wait", { agents: ["orca"], wait_ms: 0 });
+  const waiting = await call("agent_wait", { agents: ["orca"], timeout_sec: 0 });
   assert.equal(waiting.reason, "task_issue");
   assert.equal(waiting.updates[0].message, "retain this artifact pointer");
   assert.equal(original.finished_presented, true);
@@ -1925,7 +1961,10 @@ test("repeated roster and wait observations of failed tasks stay unpacked and or
   for (let attempt = 0; attempt < 2; attempt++) {
     const roster = await call("agent_list", {});
     assert.equal(roster.response_limit_reached, undefined);
-    const waiting = await call("agent_wait", { agents: ["plain", "second", "first"], wait_ms: 0 });
+    const waiting = await call("agent_wait", {
+      agents: ["plain", "second", "first"],
+      timeout_sec: 0,
+    });
     assert.equal(waiting.tasks[1].agent, "second", "explicit bound order remains unchanged");
     assert.equal(
       waiting.response_limit_reached,

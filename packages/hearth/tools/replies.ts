@@ -4,6 +4,7 @@ import {
   isSettledRecord,
   modelOutcomeReason,
   modelQueueWait,
+  modelUnavailableReason,
   taskMetadata,
   type QueueWait,
 } from "../core/model-tools.ts";
@@ -52,6 +53,7 @@ export function taskReply(view: RunView, nameOf: NameOf) {
     view.owner_blocked ||
     (terminal(view.status) && !view.resumable) ||
     !!(view.unavailable_reason && view.unavailable_reason !== "agent_busy");
+  const unavailable_reason = modelUnavailableReason(view.unavailable_reason);
   const queued_for = queueWait(view);
   const outcome_reason = isSettledRecord(view)
     ? modelOutcomeReason(view.outcome?.reason)
@@ -69,14 +71,14 @@ export function taskReply(view: RunView, nameOf: NameOf) {
       : {}),
     ...(view.user_steered ? { user_steered: true as const } : {}),
     // Qualifies `status`: a turn-capped task still settles as "completed".
-    ...(view.outcome?.limit_reached ? { limit_reached: true } : {}),
+    ...(view.outcome?.limit_reached ? { turn_budget_reached: true } : {}),
     ...(view.outcome?.error ? { error: utf16Prefix(view.outcome.error, 512) } : {}),
-    ...(view.owner_error ? { owner_error: utf16Prefix(view.owner_error, 512) } : {}),
+    ...(view.owner_error ? { host_error: utf16Prefix(view.owner_error, 512) } : {}),
     // Dependency names stay; queued_for is only the reason, not a replacement.
     ...(view.blocked_by?.length ? { waiting_for: view.blocked_by.map(nameOf) } : {}),
     ...(unavailable ? { unavailable: true } : {}),
-    ...(unavailable && view.unavailable_reason
-      ? { unavailable_reason: utf16Prefix(view.unavailable_reason, 512) }
+    ...(unavailable && unavailable_reason
+      ? { unavailable_reason: utf16Prefix(unavailable_reason, 512) }
       : {}),
   };
 }

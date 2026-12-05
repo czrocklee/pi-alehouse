@@ -160,7 +160,7 @@ export function toolsFor(f, hooks = {}) {
     ) {
       assert(Array.isArray(reply.tasks));
       assert.equal(typeof reply.reason, "string");
-      for (const key of ["updates_pending", "finished_pending"])
+      for (const key of ["updates_pending", "also_finished_pending"])
         if (Object.hasOwn(reply, key)) assert(reply[key] > 0);
       assert.equal(Object.hasOwn(reply, "pending"), false);
       for (const row of reply.tasks) {

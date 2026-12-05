@@ -58,7 +58,7 @@ test("history failure preserves live outcome; late cleanup uncertainty still ret
     { kind: "wait", agent_ids: [queued.agent_id], mode: "all" },
     { validate() {} },
   );
-  assert.equal(JSON.parse(observed.content[0].text).reason, "owner_blocked");
+  assert.equal(JSON.parse(observed.content[0].text).reason, "delegation_unavailable");
   await assert.rejects(
     c.submit("new", task("new", { name: "new" })),
     errorCode("OWNER_CLEANUP_UNCERTAIN"),

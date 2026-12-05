@@ -227,7 +227,7 @@ test("finished reminders report original Runs once in settlement order without a
     );
   const start = await wait();
   assert.equal(start.reason, "nothing_pending");
-  assert.equal(start.finished, undefined);
+  assert.equal(start.also_finished, undefined);
   const a = await f.controller.submit(
     "a",
     task("work a", { name: "alpha", description: `${"a".repeat(119)}😀` }),
@@ -247,20 +247,20 @@ test("finished reminders report original Runs once in settlement order without a
   );
   const next = await wait();
   assert.deepEqual(
-    next.finished.map(({ agent, task }) => ({ agent, task })),
+    next.also_finished.map(({ agent, task }) => ({ agent, task })),
     [
       { agent: "beta", task: 1 },
       { agent: "alpha", task: 1 },
     ],
   );
   assert.deepEqual(
-    next.finished.map((row) => row.label),
+    next.also_finished.map((row) => row.label),
     ["work b", "a".repeat(119)],
     "original labels retain Unicode-safe bounds",
   );
   assert.equal(f.controller.runs.get(a.run_id).finished_presented, true);
   const again = await wait();
-  assert.equal(again.finished, undefined);
+  assert.equal(again.also_finished, undefined);
   assert.equal(f.controller.getResult(a.run_id).text, "A", "presentation does not consume results");
 });
 

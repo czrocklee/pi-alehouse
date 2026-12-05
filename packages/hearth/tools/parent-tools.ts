@@ -4,6 +4,7 @@ import { terminal, type AgentSpec, type RunView, type SubmitRequest } from "../c
 import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
   AGENT_EXISTS_RESOLUTION,
+  MODEL_WAIT_MAX_MS,
   taskMetadata,
   type CommunicationToolResult,
   type ModelPublicationRequest,
@@ -199,7 +200,8 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
             return { kind: "failed", error } as const;
           }
         });
-        const { wait_ms, ...submission } = args;
+        const { wait, ...submission } = args;
+        const wait_ms = wait ? MODEL_WAIT_MAX_MS : 0;
         const view = await controller.submitPrepared(
           `tool:agent_spawn:${callIdDigest(id)}`,
           submission,
@@ -280,7 +282,8 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       runSchema,
       async (args, ctx, id, signal) => {
         const target = controller.findAgent(args.agent);
-        const { wait_ms, ...submission } = args;
+        const { wait, ...submission } = args;
+        const wait_ms = wait ? MODEL_WAIT_MAX_MS : 0;
         const view = await controller.submitPrepared(
           `tool:agent_run:${callIdDigest(id)}`,
           submission,
@@ -323,7 +326,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       "agent_send",
       agentSendDescription,
       sendSchema,
-      async ({ agent, message, wait_ms }, ctx, id, signal) => {
+      async ({ agent, message, wait }, ctx, id, signal) => {
         const { delivery, view } = await address(agent, (agentId) =>
           controller.send(`tool:agent_send:${callIdDigest(id)}`, agentId, message, {
             signal,
@@ -339,7 +342,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
             kind: "action",
             run_id: view.run_id,
             action: { type: "agent_send", delivery },
-            wait_ms,
+            wait_ms: wait ? MODEL_WAIT_MAX_MS : 0,
           },
           ctx,
           signal,
@@ -350,7 +353,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       "agent_answer",
       agentAnswerDescription,
       answerSchema,
-      async ({ agent, question_id, answer, wait_ms }, ctx, id, signal) => {
+      async ({ agent, question_id, answer, wait }, ctx, id, signal) => {
         const view = await address(agent, (agentId) =>
           controller.answer(`tool:agent_answer:${callIdDigest(id)}`, agentId, question_id, answer, {
             signal,
@@ -359,7 +362,12 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
           }),
         );
         return publish(
-          { kind: "action", run_id: view.run_id, action: { type: "agent_answer" }, wait_ms },
+          {
+            kind: "action",
+            run_id: view.run_id,
+            action: { type: "agent_answer" },
+            wait_ms: wait ? MODEL_WAIT_MAX_MS : 0,
+          },
           ctx,
           signal,
         );
@@ -379,12 +387,12 @@ function registerObservationTools(
       "agent_wait",
       agentWaitDescription,
       waitSchema,
-      ({ agents, mode = "all", wait_ms = 300000 }, ctx, _id, signal) => {
+      ({ agents, mode = "all", timeout_sec = MODEL_WAIT_MAX_MS / 1000 }, ctx, _id, signal) => {
         const agent_ids = agents
           ? [...new Set(agents)].map((name) => find(name, "agents").agent_id)
           : undefined;
         return publish(
-          { kind: "wait", ...(agent_ids ? { agent_ids } : {}), mode, wait_ms },
+          { kind: "wait", ...(agent_ids ? { agent_ids } : {}), mode, wait_ms: timeout_sec * 1000 },
           ctx,
           signal,
         );

@@ -369,8 +369,8 @@ test("list/stop projection and an original finished reminder retain user origin 
   const projected = await read(publisher, next);
   assert.equal(projected.tasks[0].task, 2);
   assert.equal(projected.tasks[0].stopped_by, undefined);
-  assert.equal(projected.finished[0].task, 1);
-  assert.equal(projected.finished[0].stopped_by, "user");
+  assert.equal(projected.also_finished[0].task, 1);
+  assert.equal(projected.also_finished[0].stopped_by, "user");
   assert.equal(c.runs.get(original.run_id).finished_presented, true);
   ports[0].finish("next result");
   await ended(c, next);
@@ -396,7 +396,7 @@ const stableWindow = {
 function saturated() {
   const controls = {
     has_question: true,
-    limit_reached: true,
+    turn_budget_reached: true,
     unavailable: true,
     question_truncated: true,
     result_truncated: true,
@@ -425,7 +425,7 @@ function saturated() {
       type: "agent_send",
       agent: tasks[0].row.agent,
       task: Number.MAX_SAFE_INTEGER,
-      delivery: "not_delivered",
+      delivery: "refused_unread_updates",
     },
     updates: [
       {
@@ -466,8 +466,8 @@ test("provenance is optional bounded task/finished metadata, never a new thin co
   // fixed stopped_by wording.
   assert.equal(packed.envelope.tasks[0].stopped_by, "user");
   assert.equal(Object.hasOwn(packed.envelope.tasks[0], "stop_source"), false);
-  assert.equal(packed.envelope.finished[0].stopped_by, "user");
-  assert.equal(Object.hasOwn(packed.envelope.finished[0], "stop_source"), false);
+  assert.equal(packed.envelope.also_finished[0].stopped_by, "user");
+  assert.equal(Object.hasOwn(packed.envelope.also_finished[0], "stop_source"), false);
   assert.deepEqual(packed.references.finished, [0, 1]);
   const retained = retainedEnvelopeFixture("\0".repeat(8192), true, true);
   assert(
@@ -572,19 +572,19 @@ test("task provenance yields whole at exact byte saturation without changing con
 test("a finished row still presents its original Run when only its provenance cannot fit", () => {
   const { input, packed: baseline } = saturated(),
     extra = row("orca");
-  const withThin = { ...baseline.envelope, response_limit_reached: true, finished: [extra] };
+  const withThin = { ...baseline.envelope, response_limit_reached: true, also_finished: [extra] };
   const cost = communicationEnvelopeBytes(withThin) - 65536;
   assert(cost > 0);
   input.tasks[0].question = input.tasks[0].question.slice(0, -cost);
   input.finished.push({ row: extra, stop_source: "user" });
   const packed = packCommunication(input);
-  assert.deepEqual(packed.envelope.finished, [extra]);
+  assert.deepEqual(packed.envelope.also_finished, [extra]);
   assert.equal(packed.envelope.response_limit_reached, true);
   assert.equal(communicationEnvelopeBytes(packed.envelope), 65536);
   assert.deepEqual(packed.envelope.updates, input.updates);
   assert.deepEqual(packed.references, { finished: [0, 1] });
   assert.equal(
-    Object.hasOwn(packed.envelope, "finished_pending"),
+    Object.hasOwn(packed.envelope, "also_finished_pending"),
     false,
     "metadata omission is not a persistent retry/ACK obligation",
   );

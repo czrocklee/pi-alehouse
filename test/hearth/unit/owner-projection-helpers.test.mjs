@@ -221,7 +221,7 @@ test("thin communication rows preserve finishing, question, limit and availabili
     task: 3,
     status: "finishing",
     has_question: true,
-    limit_reached: true,
+    turn_budget_reached: true,
   });
   for (const unavailable of [
     { healthy: false },
@@ -257,7 +257,7 @@ test("task snapshots keep result windows and retain historical questions", () =>
   const run = source({ stop_source: "user" });
   const row = communicationRow(run, agent(), 2, true, undefined);
   const result = { text: "raw", offset: 0, retained_chars: 3, total_chars: 3 };
-  const diagnostics = { owner_error: "fault" };
+  const diagnostics = { host_error: "fault" };
   const snapshot = communicationTask(run, false, { row, result, diagnostics });
   assert.equal(snapshot.settled, true);
   assert.equal(snapshot.label, "original label");

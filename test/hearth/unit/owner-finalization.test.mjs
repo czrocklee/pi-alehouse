@@ -31,7 +31,7 @@ test("authority loss first observed during admission latches, wakes waiters and 
     /ADMISSION_AUTHORITY_FAILURE/,
   );
   broken.mock.restore();
-  assert.equal(JSON.parse((await waiting).content[0].text).reason, "owner_blocked");
+  assert.equal(JSON.parse((await waiting).content[0].text).reason, "delegation_unavailable");
   assert.match(c.stats().internal_error, /ADMISSION_AUTHORITY_FAILURE/);
   await assert.rejects(
     c.submit("after-recovery", task("after-recovery", { name: "after-recovery" })),

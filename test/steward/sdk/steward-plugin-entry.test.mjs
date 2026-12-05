@@ -243,7 +243,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/child,
       prompt: "Complete the fixture task.",
       label: "Fixture task",
     });
-    const waited = await f.call("agent_wait", { agents: ["finch"], wait_ms: 1_000 });
+    const waited = await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 });
     assert.equal(waited.tasks[0].status, "completed");
     // Nothing was saved: the file still starts sessions Off.
     assert.equal(await readFile(userYaml, "utf8"), off);
@@ -271,7 +271,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/child,
       prompt: "Complete the fixture task.",
       label: "Fixture task",
     });
-    const waited = await f.call("agent_wait", { agents: ["finch"], wait_ms: 1_000 });
+    const waited = await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 });
     assert.equal(waited.tasks[0].status, "completed");
     assert.equal(f.requests.length, 1);
     assert.equal(f.requests[0].model, "child");
@@ -336,7 +336,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
         },
         `spawn-${agent}`,
       );
-    const waited = await f.call("agent_wait", { agents: ["finch", "wren"], wait_ms: 1_000 });
+    const waited = await f.call("agent_wait", { agents: ["finch", "wren"], timeout_sec: 1 });
     assert.deepEqual(
       waited.tasks.map(({ status }) => status),
       ["completed", "completed"],
@@ -412,7 +412,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert(parentTools().includes("agent_spawn"));
     release();
     held = Promise.resolve();
-    const waited = await f.call("agent_wait", { agents: ["finch"], wait_ms: 1_000 }, "wait-finch");
+    const waited = await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 }, "wait-finch");
     assert.equal(waited.tasks[0].status, "completed");
     assert.deepEqual(
       f.requests.map(({ model }) => model),
@@ -435,7 +435,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     ]);
     assert(parentTools().includes("agent_spawn"));
     await spawn("robin");
-    await f.call("agent_wait", { agents: ["robin"], wait_ms: 1_000 }, "wait-robin");
+    await f.call("agent_wait", { agents: ["robin"], timeout_sec: 1 }, "wait-robin");
     assert.deepEqual(
       f.requests.map(({ model }) => model),
       ["scout-child", "child"],

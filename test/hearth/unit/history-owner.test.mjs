@@ -521,7 +521,7 @@ for (const parentFailure of [false, true]) {
         { kind: "wait", agent_ids: [queued.agent_id], mode: "all" },
         { validate() {} },
       );
-      assert.equal(JSON.parse(observed.content[0].text).reason, "owner_blocked");
+      assert.equal(JSON.parse(observed.content[0].text).reason, "delegation_unavailable");
       await assert.rejects(
         c.submit("new", task("new", { name: "new" })),
         errorCode("OWNER_PARENT_UNAVAILABLE"),
@@ -586,7 +586,7 @@ test("external parent audit failure blocks sessions returning from initializatio
     { kind: "wait", agent_ids: [queued.agent_id], mode: "all" },
     { validate() {} },
   );
-  assert.equal(JSON.parse(observed.content[0].text).reason, "owner_blocked");
+  assert.equal(JSON.parse(observed.content[0].text).reason, "delegation_unavailable");
   assert.equal(c.getResult(warm.run_id).text, "inspectable", "result inspection remains available");
   assert.equal(
     (await c.release(warm.agent_id)).released,

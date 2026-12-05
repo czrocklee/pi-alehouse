@@ -40,8 +40,8 @@ const follow = {
 
 test("schema defaults describe actual defaults, not a reused Agent's inherited turn budget", () => {
   for (const schema of [spawnSchema, runSchema, sendSchema, answerSchema])
-    assert.equal(schema.properties.wait_ms.default, 0);
-  assert.equal(waitSchema.properties.wait_ms.default, 300000);
+    assert.equal(schema.properties.wait.default, false);
+  assert.equal(waitSchema.properties.timeout_sec.default, 240);
   assert.equal(readSchema.properties.max_chars.default, 16384);
   assert.equal(spawnSchema.properties.inherit_context.default, false);
   assert.equal(spawnSchema.properties.max_turns.default, 256);
@@ -85,27 +85,23 @@ test("after rejects duplicates in schema while wait keeps its documented name de
 });
 
 test("observation and nonconsuming tools state their distinct communication effects", () => {
-  assert.match(
-    agentReadDescription,
-    /this Agent's updates and Owner-wide completion notices shown/,
-  );
-  assert.match(agentWaitDescription, /Owner-wide completion notices shown/);
-  assert.match(agentWaitDescription, /Returns immediately if nothing is pending/);
-  for (const description of [agentStopDescription, agentKillDescription])
-    assert.match(description, /no updates or completion notices/);
+  assert.match(agentReadDescription, /also_finished/);
+  assert.match(agentWaitDescription, /updates are shown once/);
+  assert.match(agentWaitDescription, /Agents never notify you/);
+  assert.match(agentStopDescription, /shows a final status/);
   for (const schema of [spawnSchema, runSchema])
     assert.match(schema.properties.max_turns.description, /[Ss]oft turn budget/);
   assert.match(spawnSchema.properties.max_turns.description, /asked to wrap up, then stopped/);
-  assert.match(
-    spawnSchema.properties.after.description,
-    /completed with limit_reached still passes/,
-  );
-  assert.match(agentKillDescription, /free its slot when no further follow-up is planned/);
+  assert.match(spawnSchema.properties.after.description, /turn_budget_reached still counts/);
+  assert.match(agentKillDescription, /free its slot when no follow-up is planned/);
   assert.match(agentKillDescription, /precede agent_spawn in the same batch/);
   assert.match(
     runSchema.properties.continues.description,
     /[Ss]pecific earlier work in this Agent's context that this task builds on/,
   );
-  assert.match(agentRunDescription, /Continue or iterate on an idle Agent's own earlier work/);
-  assert.match(agentRunDescription, /New work \(even on a related topic or role\)/);
+  assert.match(
+    agentRunDescription,
+    /Give an idle Agent a follow-up that builds on its own earlier work/,
+  );
+  assert.match(agentRunDescription, /New work, even if related/);
 });

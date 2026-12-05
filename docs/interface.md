@@ -181,9 +181,9 @@ is a separate action.
 ╭─ Delegation ───────────────────────────────────────────────────────────────── ✕ ─╮
 │ ○ Off ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ ○ Manual ────────────── ● Lead ────────────── ○ Supervisor │
 │                                                                                  │
-│ ▎ Lead the work: own key decisions and core hands-on work; delegate separable    │
-│ ▎ diagnosis, implementation, verification and review. Hand off independent       │
-│ ▎ pieces that would take you longer to do than to explain.                       │
+│ ▎ Lead the work: own key decisions and the core hands-on work, and keep doing    │
+│ ▎ your part while Agents run. Hand off independent pieces that would take you    │
+│ ▎ longer to do than to explain, then check and integrate their results.          │
 │                                                                                  │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │ PRESETS           │ SLOTS · team                                settings default │

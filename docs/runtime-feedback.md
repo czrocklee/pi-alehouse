@@ -24,7 +24,7 @@ the child's `Update #N` counter or throwing into the caller.
 
 Host feedback on the target Run still triggers the ordinary
 [pending-update send guard](interaction-ordering.md#when-the-report-comes-first),
-so a fresh `agent_send` to that Run returns `sent: false` until the queued
+so a fresh `agent_send` to that Run returns `delivery: "refused_unread_updates"` until the queued
 update is published. Keep host feedback messages free of raw paths, secrets,
 prompts or provider payloads.
 

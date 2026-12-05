@@ -35,7 +35,7 @@ export interface TaskSnapshot extends Partial<TaskMetadata> {
   readonly question_id?: QuestionId;
   readonly question?: string;
   readonly result?: ResultWindow;
-  readonly diagnostics?: Pick<TaskEntry, "error" | "owner_error" | "unavailable_reason">;
+  readonly diagnostics?: Pick<TaskEntry, "error" | "host_error" | "unavailable_reason">;
   /** Optional bounded attribution, outside the required thin control row. */
   readonly stop_source?: StopSource;
   /** Optional: a user message was admitted to this task. No text, no delivery claim. */
@@ -54,7 +54,7 @@ export interface FinishedSnapshot {
 export interface CommunicationSnapshot {
   readonly reason: CommunicationReason;
   readonly action?: CommunicationAction;
-  readonly sent?: false;
+  readonly next?: true;
   readonly delegation_off?: true;
   /** Every bound task, already ordered at registration; maximum sixteen. */
   readonly tasks: readonly TaskSnapshot[];
@@ -68,7 +68,7 @@ export interface CommunicationReferences {
   /** Snapshot indices shown through explicit task_index links or the ordered
    * finished-row prefix. Display-field equality never establishes provenance. */
   readonly finished: readonly number[];
-  /** Present only when this publication actually reports owner_blocked. */
+  /** Present only when this publication actually reports delegation_unavailable. */
   readonly blocked?: string;
 }
 /** SDK-free structural final result; observe resolves this exact value. */
