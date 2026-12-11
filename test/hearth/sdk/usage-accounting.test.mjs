@@ -12,7 +12,10 @@ import {
 } from "../../../dist/packages/hearth/core/usage-ledger.js";
 import { boundedOutput } from "../../../dist/packages/hearth/core/result-text.js";
 import { SessionUnavailableError } from "../../../dist/packages/hearth/core/ports.js";
-import { hostUsage } from "../../../dist/packages/hearth/runtime/tool-usage.js";
+import {
+  childUsageRecords,
+  recordChildUsage,
+} from "../../../dist/packages/hearth/runtime/usage-delivery.js";
 import { ended, fixture, task, until } from "../../support/controller-fixture.mjs";
 
 const usage = (input, output, cache_read, cache_write, cost) => ({
@@ -68,9 +71,9 @@ test("addToLedger sums what was reported and remembers what was not", () => {
 });
 
 /**
- * A worker's model is the one thing the tool-result seam cannot carry, so the
- * ledger carries it instead -- and it must divide the totals exactly, or a
- * reader that bills the parts and drops the whole would change the bill.
+ * A flat total cannot say which model spent it, so the ledger carries the
+ * per-model split -- and it must divide the totals exactly, or a reader that
+ * bills the parts and drops the whole would change the bill.
  */
 test("the per-model split is a partition of the total, never a second copy of it", () => {
   const sol = "openai-codex/gpt-5.6-sol",
@@ -95,45 +98,60 @@ test("the per-model split is a partition of the total, never a second copy of it
   assert.deepEqual(withUnknown.partial, ["output", "cost"]);
 });
 
-test("a tool result carries the split, so a worker is billed to the model that ran it", () => {
+test("records carry the split, so a Run is billed to the model that ran it", () => {
   const sol = "openai-codex/gpt-5.6-sol",
     astra = "openai-codex/fixture-strong-model";
   const owed = accrue([usage(10, 1, 100, 0, 0.25), sol], [usage(20, 2, 200, 0, 1), astra]);
-  assert.deepEqual(hostUsage(owed).alehouseModels, [
-    // Biggest bill first: the answer to "where did the money go" leads.
-    { model: astra, input: 20, output: 2, cacheRead: 200, cacheWrite: 0, cost: 1 },
-    { model: sol, input: 10, output: 1, cacheRead: 100, cacheWrite: 0, cost: 0.25 },
-  ]);
-  // A second drain onto the same result merges into the rows already there,
-  // so they keep adding up to the flat totals beside them.
-  const again = hostUsage(accrue([usage(5, 0, 0, 0, 0.75), sol]), hostUsage(owed));
-  assert.deepEqual(again.alehouseModels, [
-    // Equal costs retain the deterministic model-id ordering.
-    { model: astra, input: 20, output: 2, cacheRead: 200, cacheWrite: 0, cost: 1 },
-    { model: sol, input: 15, output: 1, cacheRead: 100, cacheWrite: 0, cost: 1 },
-  ]);
-  assert.equal(
-    again.alehouseModels.reduce((sum, row) => sum + row.cost, 0),
-    again.cost.total,
+  const records = childUsageRecords(owed);
+  assert.deepEqual(
+    records.map(({ key }) => key),
+    [sol, astra],
+    "ledger insertion order decides delivery order",
+  );
+  assert.deepEqual(
+    records.map(({ record }) => [record.provider, record.model]),
+    [
+      ["openai-codex", "gpt-5.6-sol"],
+      ["openai-codex", "fixture-strong-model"],
+    ],
+    "the display key provider/model is preserved exactly",
   );
   assert.equal(
-    again.alehouseModels.reduce((sum, row) => sum + row.input, 0),
-    again.input,
+    records.every(({ record }) => record.kind === "subagent"),
+    true,
   );
-  // A tool's own usage is not a worker's: it stays out of the split and is
-  // simply the part of the totals no model claimed.
-  const overTool = hostUsage(accrue([usage(5, 0, 0, 0, 0.5), sol]), {
-    input: 7,
-    output: 0,
-    cacheRead: 0,
+  const astraRow = records[1].record.usage;
+  assert.deepEqual(astraRow, {
+    input: 20,
+    output: 2,
+    cacheRead: 200,
     cacheWrite: 0,
-    totalTokens: 7,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.1 },
+    totalTokens: 222,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
   });
-  assert.deepEqual(overTool.alehouseModels, [
-    { model: sol, input: 5, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0.5 },
-  ]);
-  assert.equal(overTool.input, 12);
+  assert.equal(Object.hasOwn(astraRow, "alehousePartial"), false, "a priced row claims no floor");
+});
+
+test("compaction rows keep their display key and degenerate keys stay on both sides", () => {
+  const owed = accrue([usage(1, 1, 0, 0, 0.5), "compaction/openai-codex/gpt-5.6-sol"]);
+  assert.deepEqual(
+    childUsageRecords(owed).map(({ record }) => [record.provider, record.model]),
+    [["compaction", "openai-codex/gpt-5.6-sol"]],
+  );
+  const unknown = accrue([usage(1, 1, 0, 0, 0.5), "compaction/unknown"]);
+  assert.deepEqual(
+    childUsageRecords(unknown).map(({ record }) => [record.provider, record.model]),
+    [["compaction", "unknown"]],
+  );
+  // Only a custom host's unusual port can produce a key without a separator.
+  const bare = childUsageRecords({
+    ...ledger(1, 1, 0, 0, 0.5),
+    byModel: { degenerate: components(1, 1, 0, 0, 0.5) },
+  });
+  assert.deepEqual(
+    bare.map(({ record }) => [record.provider, record.model]),
+    [["degenerate", "degenerate"]],
+  );
 });
 
 test("unknown model usage is marked as a floor while genuinely free rows survive", () => {
@@ -141,131 +159,72 @@ test("unknown model usage is marked as a floor while genuinely free rows survive
     [usage(20, 10, 0, 0, 2), "p/m"],
     [usage(null, null, null, null, null), "compaction/p/m"],
   );
-  const before = structuredClone(owed),
-    projected = hostUsage(owed);
+  const before = structuredClone(owed);
+  const records = childUsageRecords(owed);
   const all = ["input", "output", "cache_read", "cache_write", "cost"];
-  assert.deepEqual(projected.alehousePartial, all);
-  assert.equal(projected.cost.total, 2);
-  assert.equal(
-    projected.alehouseModels.reduce((sum, row) => sum + row.cost, 0),
-    2,
-  );
-  assert.equal(projected.alehouseModels.find((row) => row.model === "compaction/p/m").cost, 0);
-  for (const row of projected.alehouseModels)
-    assert.deepEqual(
-      row.partial,
-      all,
-      "global source uncertainty is conservatively repeated, not localized",
-    );
-  projected.alehousePartial.pop();
-  projected.alehouseModels[0].partial.pop();
-  assert.deepEqual(
-    projected.alehouseModels[1].partial,
-    all,
-    "projection rows do not share mutable flag arrays",
-  );
-  assert.deepEqual(owed, before, "projection never mutates the ledger marker");
-  const free = hostUsage(accrue([usage(0, 0, 0, 0, 0), "free/model"]));
-  assert.equal(free.alehousePartial, undefined);
-  assert.deepEqual(free.alehouseModels, [
-    { model: "free/model", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
-  ]);
-});
-
-test("host partial metadata survives repeated handoffs and conservatively qualifies every row", () => {
-  const first = hostUsage(accrue([usage(10, 0, 0, 0, null), "p/m"])),
-    before = structuredClone(first);
-  const next = hostUsage(accrue([usage(1, null, 0, 0, 1), "q/m"]), first);
-  assert.deepEqual(first, before);
-  assert.deepEqual(next.alehousePartial, ["output", "cost"]);
-  for (const row of next.alehouseModels) assert.deepEqual(row.partial, next.alehousePartial);
-  const complete = hostUsage(accrue([usage(0, 0, 0, 0, 2), "p/m"]), next);
-  assert.equal(complete.cost.total, 3);
-  assert.deepEqual(complete.alehousePartial, ["output", "cost"]);
-  for (const row of complete.alehouseModels)
-    assert.deepEqual(row.partial, complete.alehousePartial);
-  const { alehousePartial: _removed, ...rowOnly } = next;
-  assert.deepEqual(hostUsage(accrue([usage(0, 0, 0, 0, 0), "free/m"]), rowOnly).alehousePartial, [
-    "output",
-    "cost",
-  ]);
-  const batched = hostUsage(
-    accrue([usage(10, 0, 0, 0, null), "p/m"], [usage(1, null, 0, 0, 1), "q/m"]),
-  );
-  assert.deepEqual(
-    batched,
-    next,
-    "drain batching does not change either amounts or conservative markers",
-  );
-});
-
-test("foreign attribution cannot poison child totals or claim more than the prior usage", () => {
-  const child = ledger(10, 1, 0, 0, 0.5);
-  const row = {
-    model: "foreign/model",
-    input: 5,
-    output: 2,
-    cacheRead: 0,
-    cacheWrite: 0,
-    cost: 0.25,
-  };
-  for (const modelRows of [
-    null,
-    {},
-    "invalid",
-    [null],
-    [42],
-    [{ ...row, model: "" }],
-    [{ ...row, input: 6 }],
-    [{ ...row, output: "2" }],
-    [{ ...row, cost: Infinity }],
-    [{ ...row, cost: -1 }],
-    [row, row],
-  ]) {
-    const prior = {
-      ...hostUsage(ledger(5, 2, 0, 0, 0.25)),
-      alehouseModels: modelRows,
-      alehousePartial: ["cache_read"],
-    };
-    const before = structuredClone(prior);
-    const merged = hostUsage(child, prior);
-    assert.equal(merged.input, 15);
-    assert.equal(merged.output, 3);
-    assert.equal(
-      merged.cost.total,
-      0.75,
-      "rejecting attribution must not discard the tool's actual usage",
-    );
-    assert.deepEqual(merged.alehouseModels, [
-      {
-        model: MODEL,
-        input: 10,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: 0.5,
-        partial: ["cache_read"],
-      },
-    ]);
-    assert.deepEqual(merged.alehousePartial, ["cache_read"]);
-    assert.deepEqual(prior, before);
+  for (const { record } of records) {
+    assert.equal(record.usage.cost.total, record.usage.input ? 2 : 0);
+    assert.deepEqual(record.usage.alehousePartial, all);
   }
+  assert.equal(
+    records.reduce((sum, { record }) => sum + record.usage.cost.total, 0),
+    2,
+    "every reported dollar is delivered exactly once",
+  );
+  // Flag arrays are fresh per record: no shared mutable state between rows.
+  records[0].record.usage.alehousePartial.pop();
+  assert.deepEqual(records[1].record.usage.alehousePartial, all);
+  assert.deepEqual(owed, before, "recording never mutates the ledger marker");
+  const free = childUsageRecords(accrue([usage(0, 0, 0, 0, 0), "free/model"]));
+  assert.equal(free[0].record.usage.alehousePartial, undefined);
+  assert.equal(free[0].record.usage.totalTokens, 0);
 });
 
-test("rejecting a malformed share does not erase its conservative partial markers", () => {
-  const prior = {
-    ...hostUsage(ledger(5, 2, 0, 0, 0.25)),
-    alehouseModels: [
-      { model: "foreign/model", input: "invalid", partial: ["cost", "unknown-field"] },
+test("bill-wide partial markers qualify every record; drain timing sets their reach", () => {
+  const priced = [usage(10, null, 0, 0, null), "p/m"];
+  const later = [usage(1, null, 0, 0, 1), "q/m"];
+  // One drain carries both rows, so each record repeats the whole warning.
+  const batched = childUsageRecords(accrue(priced, later));
+  assert.deepEqual(
+    batched.map(({ record }) => record.usage.alehousePartial),
+    [
+      ["output", "cost"],
+      ["output", "cost"],
     ],
-  };
-  const merged = hostUsage(ledger(10, 1, 0, 0, 0.5), prior);
-  assert.equal(merged.cost.total, 0.75);
-  assert.deepEqual(merged.alehousePartial, ["cost"]);
-  assert.deepEqual(merged.alehouseModels[0].partial, ["cost"]);
+  );
+  // Separate drains warn per drain: the later row never saw the priced row's
+  // unpriced cost. Both orders bill the same money and never claim more.
+  const separate = [...childUsageRecords(accrue(priced)), ...childUsageRecords(accrue(later))];
+  assert.equal(
+    batched.reduce((sum, { record }) => sum + record.usage.cost.total, 0),
+    separate.reduce((sum, { record }) => sum + record.usage.cost.total, 0),
+  );
+  assert.deepEqual(
+    separate.map(({ record }) => record.usage.alehousePartial),
+    [["output", "cost"], ["output"]],
+  );
 });
 
-test("SDK tool-result persistence preserves orchestration unknown-usage metadata", async (t) => {
+test("records carry the reported floor and omit what nobody reported", () => {
+  const owed = addToLedger(undefined, usage(100, null, null, null, null), MODEL);
+  assert.deepEqual(owed.partial, ["output", "cache_read", "cache_write", "cost"]);
+  const [record] = childUsageRecords(owed).map(({ record }) => record);
+  assert.deepEqual(
+    { ...record.usage, alehousePartial: undefined },
+    {
+      input: 100,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 100,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      alehousePartial: undefined,
+    },
+  );
+  assert.deepEqual(record.usage.alehousePartial, ["output", "cache_read", "cache_write", "cost"]);
+});
+
+test("session usage entries preserve the unknown-usage floor marker", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "alehouse-partial-host-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const manager = SessionManager.create(root, root);
@@ -279,24 +238,21 @@ test("SDK tool-result persistence preserves orchestration unknown-usage metadata
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
     timestamp: Date.now(),
   });
-  const projected = hostUsage(accrue([usage(null, null, null, null, null), "compaction/p/m"]));
-  manager.appendMessage({
-    role: "toolResult",
-    toolCallId: "fixture",
-    toolName: "agent_wait",
-    content: [{ type: "text", text: "done" }],
-    isError: false,
-    usage: projected,
-    timestamp: Date.now(),
-  });
+  const [record] = childUsageRecords(
+    accrue([usage(null, null, null, null, null), "compaction/p/m"]),
+  ).map(({ record }) => record);
+  // The exact call Pi's appendUsage action makes, at the layer that persists.
+  manager.appendUsage(record.kind, record.provider, record.model, record.usage);
   const saved = (await readFile(manager.getSessionFile(), "utf8"))
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line))
-    .find((entry) => entry.type === "message" && entry.message.role === "toolResult").message.usage;
-  assert.deepEqual(saved, projected);
-  assert.equal(saved.alehouseModels[0].cost, 0);
-  assert.deepEqual(saved.alehouseModels[0].partial, [
+    .find((entry) => entry.type === "usage");
+  assert.equal(saved.kind, "subagent");
+  assert.equal(saved.provider, "compaction");
+  assert.equal(saved.model, "p/m");
+  assert.deepEqual(saved.usage, record.usage);
+  assert.deepEqual(saved.usage.alehousePartial, [
     "input",
     "output",
     "cache_read",
@@ -361,7 +317,7 @@ test("a Run whose result nobody fetches is still accounted for", async (t) => {
   assert.deepEqual(c.drainUsage(), ledger(9, 1, 0, 0, 0.0007));
 });
 
-test("a Run that reported no usage owes only partial metadata to a tool result", async (t) => {
+test("a Run that reported no usage owes the parent an unattributed floor marker", async (t) => {
   const { controller: c, ports } = await fixture(t);
   const a = await c.submit("a", task("a"));
   await until(() => ports[0]?.streaming);
@@ -371,19 +327,22 @@ test("a Run that reported no usage owes only partial metadata to a tool result",
 
   const owed = c.drainUsage();
   assert.deepEqual(owed, ledger(0, 0, 0, 0, 0, [...USAGE_COMPONENTS], {}));
-  const standalone = hostUsage(owed);
-  assert.equal(standalone.cost.total, 0);
-  assert.equal(standalone.totalTokens, 0);
-  assert.equal(standalone.alehouseModels, undefined, "no phantom model share");
-  assert.deepEqual(standalone.alehousePartial, [...USAGE_COMPONENTS]);
-
-  const prior = hostUsage(spent(usage(10, 2, 3, 0, 0.25)));
-  const merged = hostUsage(owed, prior);
-  assert.deepEqual(flat(merged), flat(prior), "metadata cannot change an earlier charge");
-  assert.deepEqual(merged.alehouseModels, [
-    { ...prior.alehouseModels[0], partial: [...USAGE_COMPONENTS] },
-  ]);
-  assert.deepEqual(merged.alehousePartial, [...USAGE_COMPONENTS]);
+  const records = childUsageRecords(owed);
+  assert.equal(records.length, 1, "one unattributed marker, not silence");
+  assert.deepEqual(records[0].record, {
+    kind: "subagent",
+    provider: "unknown",
+    model: "unknown",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      alehousePartial: [...USAGE_COMPONENTS],
+    },
+  });
   assert.equal(c.drainUsage(), undefined, "the same marker is not handed over twice");
 });
 
@@ -403,42 +362,43 @@ test("an unpriced Run costs the priced ones nothing", async (t) => {
   );
   assert.deepEqual(owed.partial, ["cost"], "and the total is known to be a floor");
   assert.equal(owed.total.input, 30, "tokens both Runs reported are counted as before");
-  assert.equal(hostUsage(owed).cost.total, 0.001, "which is what reaches the host");
+  const records = childUsageRecords(owed);
+  assert.equal(
+    records.reduce((sum, { record }) => sum + record.usage.cost.total, 0),
+    0.001,
+    "which is what reaches the parent session",
+  );
 });
 
 /**
  * The bug this whole shape exists to prevent: with a contagious unknown, the
- * bill depended on where tool results happened to fall between settlements.
+ * bill depended on where usage happened to fall between settlements.
  */
 test("batched and separate drains bill the same, whatever went unreported", async (t) => {
   const amounts = [usage(100, 10, 0, 0, 1.25), usage(20, 2, 0, 0, null), usage(30, 3, 0, 0, 0.75)];
   const drainAfterEach = async (batched) => {
     const { controller: c, ports } = await fixture(t);
-    let host;
+    const records = [];
     for (const [i, amount] of amounts.entries()) {
       const run = await c.submit(`r${i}`, task("r"));
       await until(() => ports[i]?.streaming);
       settle(ports[i], { usage: spent(amount) });
       await ended(c, run);
-      if (!batched) {
-        const owed = c.drainUsage();
-        if (owed) host = hostUsage(owed, host);
-      }
+      if (!batched) records.push(...childUsageRecords(c.drainUsage()));
     }
-    if (batched) host = hostUsage(c.drainUsage());
-    return host;
+    if (batched) records.push(...childUsageRecords(c.drainUsage()));
+    return records;
   };
+  const sum = (records) => records.reduce((sum, { record }) => sum + record.usage.cost.total, 0);
   const batched = await drainAfterEach(true);
   const separate = await drainAfterEach(false);
-  assert.equal(batched.cost.total, 2, "every reported dollar is billed exactly once");
-  assert.equal(batched.cost.total, separate.cost.total, "and drain timing cannot change the bill");
-  assert.equal(batched.input, separate.input);
-  assert.equal(batched.totalTokens, separate.totalTokens);
+  assert.equal(sum(batched), 2, "every reported dollar is billed exactly once");
+  assert.equal(sum(batched), sum(separate), "and drain timing cannot change the bill");
+  assert.equal(
+    batched.reduce((sum, { record }) => sum + record.usage.input, 0),
+    separate.reduce((sum, { record }) => sum + record.usage.input, 0),
+  );
 });
-
-/** The flat totals Pi reads, with the attribution that rides beside them
- * lifted off: the split has its own tests, and Pi never looks at it. */
-const flat = ({ alehouseModels: _split, alehousePartial: _partial, ...totals }) => totals;
 
 /**
  * Adding a component that is not a number silently turned the total into NaN
@@ -484,19 +444,6 @@ test("a ledger from a port is trusted only as far as it is well formed", () => {
 });
 
 /**
- * Pi's own tool usage is always complete, but this merges onto whatever the
- * handlers before us left on the event, and a throw here is swallowed whole.
- */
-test("a prior usage that is missing pieces is merged, not thrown over", () => {
-  const owed = spent(usage(10, 1, 0, 0, 0.5));
-  const merged = hostUsage(owed, { input: 50, output: 10 });
-  assert.equal(merged.input, 60);
-  assert.equal(merged.cost.total, 0.5, "the child's own usage still reaches the host");
-  assert.ok(Number.isFinite(merged.totalTokens));
-  assert.equal(hostUsage(owed, {}).cost.total, 0.5);
-});
-
-/**
  * The throw path returns no facts, so a session that went bad after streaming
  * priced responses used to bill nothing at all -- contrary to the rule that a
  * failed Run still cost money.
@@ -533,207 +480,167 @@ test("usage a caller could not deliver goes back on the books", async (t) => {
   assert.equal(c.drainUsage(), undefined);
 });
 
-test("hostUsage reports child usage to the host without inventing numbers", () => {
-  const fresh = hostUsage(ledger(100, 20, 500, 10, 0.004));
-  assert.deepEqual(flat(fresh), {
-    input: 100,
-    output: 20,
-    cacheRead: 500,
-    cacheWrite: 10,
-    totalTokens: 630,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.004 },
-  });
-  // Pi reads cost.total; a per-component split nobody measured stays zero.
-  assert.equal(
-    fresh.cost.input + fresh.cost.output + fresh.cost.cacheRead + fresh.cost.cacheWrite,
-    0,
-  );
+/** The delivery side: a live binding against a scripted Pi. */
+const bindingOf = (c) => ({
+  drainUsage: () => c.drainUsage(),
+  returnUsage: (l) => c.returnUsage(l),
+});
+const piAccepting = (records) => ({
+  appendUsage: (record) => records.push(record),
 });
 
-test("a partial tool bill cannot erase a measured child price or make its floor exact", async () => {
+test("recordChildUsage delivers each row once and empties the Owner", async (t) => {
+  const { controller: c, ports } = await fixture(t);
+  const a = await c.submit("a", task("a"));
+  await until(() => ports[0]?.streaming);
+  settle(ports[0], { usage: spent(usage(10, 1, 100, 0, 0.5)) });
+  await ended(c, a);
+  const delivered = [];
+  recordChildUsage(piAccepting(delivered), bindingOf(c));
+  assert.equal(delivered.length, 1);
+  assert.deepEqual([delivered[0].provider, delivered[0].model], ["fixture", "controlled"]);
+  assert.equal(delivered[0].usage.cost.total, 0.5);
+  assert.equal(c.drainUsage(), undefined, "delivered usage is the session's now");
+  // A second trigger with nothing settled appends nothing.
+  recordChildUsage(piAccepting(delivered), bindingOf(c));
+  assert.equal(delivered.length, 1);
+});
+
+test("a Pi that stops taking rows gets exactly the undelivered remainder back", async (t) => {
+  const { controller: c, ports } = await fixture(t);
+  const amounts = [
+    [usage(10, 1, 0, 0, 0.5), "fixture/controlled"],
+    [usage(20, 2, 0, 0, 1), "fixture/other"],
+  ];
+  for (const [i, [amount, model]] of amounts.entries()) {
+    const run = await c.submit(`r${i}`, task(`r${i}`));
+    await until(() => ports[i]?.streaming);
+    settle(ports[i], { usage: spent(amount, model) });
+    await ended(c, run);
+  }
+  const appends = [];
+  let accepted = 0;
+  const piRefusing = {
+    appendUsage: (record) => {
+      appends.push(record);
+      if (++accepted === 2) throw new Error("session closed");
+    },
+  };
+  recordChildUsage(piRefusing, bindingOf(c));
+  assert.equal(appends.length, 2, "each row was offered once");
+  // The first row reached the session; only the second is owed again.
+  assert.deepEqual(c.stats().unreported_usage, {
+    total: components(20, 2, 0, 0, 1),
+    partial: [],
+    byModel: { "fixture/other": components(20, 2, 0, 0, 1) },
+  });
+  const retried = [];
+  recordChildUsage(piAccepting(retried), bindingOf(c));
+  assert.deepEqual(
+    retried.map(({ model }) => model),
+    ["other"],
+  );
+  assert.equal(c.stats().unreported_usage, undefined);
+});
+
+test("a hostile ledger row delivers nothing and never reaches the session", async (t) => {
+  const { controller: c } = await fixture(t);
+  const trapped = ledger(1, 1, 0, 0, 0.5);
+  Object.defineProperty(trapped.byModel, MODEL, {
+    get() {
+      throw new Error("hostile getter");
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  const delivered = [];
+  recordChildUsage(piAccepting(delivered), {
+    drainUsage: () => trapped,
+    returnUsage: (value) => c.returnUsage(value),
+  });
+  assert.equal(delivered.length, 0, "nothing is appended from a ledger that cannot be read");
+  // Even the remainder cannot be copied: reading the hostile row throws
+  // before the Owner is asked to take anything back, so the row is lost
+  // rather than invented.
+  assert.equal(c.stats().unreported_usage, undefined);
+  // The failure leaves the drain usable for the next healthy settlement.
+  recordChildUsage(piAccepting(delivered), {
+    drainUsage: () => undefined,
+    returnUsage: (value) => c.returnUsage(value),
+  });
+  assert.equal(delivered.length, 0);
+});
+
+test("a throw after Pi stored the row still delivered it", async (t) => {
+  const { controller: c, ports } = await fixture(t);
+  const a = await c.submit("a", task("a"));
+  await until(() => ports[0]?.streaming);
+  settle(ports[0], { usage: spent(usage(10, 1, 0, 0, 0.5)) });
+  await ended(c, a);
+  // Pi persists the entry, then a listener throws: the row was delivered.
+  const leaf = { id: "leaf", entry: undefined };
+  const storedSession = {
+    getLeafId: () => leaf.id,
+    getLeafEntry: () => leaf.entry,
+  };
+  const throwing = {
+    appendUsage: (record) => {
+      leaf.id = "stored";
+      leaf.entry = {
+        type: "usage",
+        kind: record.kind,
+        provider: record.provider,
+        model: record.model,
+        usage: record.usage,
+      };
+      throw new Error("entry_appended listener fault");
+    },
+  };
+  recordChildUsage(throwing, bindingOf(c), storedSession);
+  // The stored row is not owed again: only nothing would be, and the next
+  // drain must not double-bill it.
+  assert.equal(c.stats().unreported_usage, undefined);
+  // Without a session to read, the same throw is a refusal: the row returns.
+  const b = await c.submit("b", task("b"));
+  await until(() => ports[1]?.streaming);
+  settle(ports[1], { usage: spent(usage(5, 1, 0, 0, 0.25)) });
+  await ended(c, b);
+  recordChildUsage(throwing, bindingOf(c));
+  assert.deepEqual(c.stats().unreported_usage, {
+    total: components(5, 1, 0, 0, 0.25),
+    partial: [],
+    byModel: { [MODEL]: components(5, 1, 0, 0, 0.25) },
+  });
+});
+
+test("Lantern's cost rows read child usage entries with the floor warning intact", async () => {
   const { usageReader, sumUsage } = await createJiti(import.meta.url, { fsCache: false }).import(
     "../../../packages/lantern/session-usage.ts",
   );
-  const child = ledger(10, 2, 0, 0, 0.5);
-  const prior = { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 5 };
-  for (const [bill, partial] of [
-    [prior, true],
-    [{ ...prior, cost: { total: -0.4 } }, true],
-    [{ ...prior, cost: { total: 0 } }, false],
-    [undefined, false],
-  ]) {
-    const usage = hostUsage(child, bill);
-    const rows = usageReader()({
-      manager: { getEntries: () => [{ type: "message", message: { role: "toolResult", usage } }] },
-    });
-    assert.equal(rows.find((row) => row.key === MODEL)?.cost, 0.5);
-    assert.equal(sumUsage(rows).cost, 0.5);
-    assert.equal(Boolean(sumUsage(rows).costPartial), partial);
-    assert.deepEqual(usage.alehousePartial ?? [], partial ? ["cost"] : []);
-  }
-  // An invalid price cannot fund a price claim, but need not discard a
-  // separate, bounded claim against known tool tokens.
-  const share = {
-    model: "fixture/tool",
-    input: 5,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    cost: 0,
-  };
-  const unpriced = { ...prior, cost: { total: -0.4 } };
-  const tokenOnly = hostUsage(child, { ...unpriced, alehouseModels: [share] });
-  assert.deepEqual(
-    tokenOnly.alehouseModels.find((row) => row.model === share.model),
-    { ...share, partial: ["cost"] },
+  const owed = accrue(
+    [usage(10, 2, 0, 0, 0.5), MODEL],
+    [usage(20, 3, 0, 0, null), "fixture/other"],
   );
-  const overclaim = hostUsage(child, { ...unpriced, alehouseModels: [{ ...share, cost: 0.01 }] });
+  const entries = childUsageRecords(owed).map(({ record }) => ({
+    type: "usage",
+    kind: record.kind,
+    provider: record.provider,
+    model: record.model,
+    usage: record.usage,
+  }));
+  const rows = usageReader()({ manager: { getEntries: () => entries } });
   assert.deepEqual(
-    overclaim.alehouseModels.map((row) => row.model),
-    [MODEL],
+    rows.map((row) => row.key),
+    ["fixture/controlled", "fixture/other"],
+    "each ledger row is its own session entry",
   );
-  assert.equal(overclaim.cost.total, 0.5);
-  const incomplete = hostUsage(child, {
-    ...prior,
-    output: -2,
-    totalTokens: NaN,
-    cost: { total: 0 },
-  });
-  assert.equal(incomplete.output, 2);
-  assert.equal(incomplete.totalTokens, 17);
-  assert.deepEqual(incomplete.alehousePartial, ["output"]);
-});
-
-test("observed SDK token subsets survive child accounting without being billed twice", () => {
-  const prior = {
-    input: 1,
-    output: 4,
-    reasoning: 3,
-    imageOutput: 1,
-    cacheRead: 0,
-    cacheWrite: 3,
-    cacheWrite1h: 1,
-    totalTokens: 8,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1, totalFromProvider: true },
-  };
-  const unknown = ledger(0, 0, 0, 0, 0, [...USAGE_COMPONENTS], {});
-  const merged = hostUsage(unknown, prior);
-  assert.deepEqual(merged, {
-    ...prior,
-    cost: { ...prior.cost, totalFromProvider: false },
-    alehousePartial: [...USAGE_COMPONENTS],
-  });
-  const known = hostUsage(ledger(0, 2, 0, 3, 0.25), merged);
-  assert.equal(known.reasoning, 3);
-  assert.equal(known.imageOutput, 1);
-  assert.equal(known.cacheWrite1h, 1);
-  assert.equal(known.totalTokens, 13);
-  assert.equal(known.cost.total, 1.25);
-  const zero = hostUsage(unknown, { ...prior, reasoning: 0, imageOutput: 0, cacheWrite1h: 0 });
-  assert.equal(zero.reasoning, 0);
-  assert.equal(zero.imageOutput, 0);
-  assert.equal(zero.cacheWrite1h, 0);
-  const invalid = hostUsage(unknown, { ...prior, reasoning: 5, imageOutput: 5, cacheWrite1h: -1 });
-  assert.equal(Object.hasOwn(invalid, "reasoning"), false);
-  assert.equal(Object.hasOwn(invalid, "imageOutput"), false);
-  assert.equal(Object.hasOwn(invalid, "cacheWrite1h"), false);
-});
-
-test("hostUsage adds to a tool's own usage instead of replacing it", () => {
-  const prior = {
-    input: 1,
-    output: 2,
-    cacheRead: 3,
-    cacheWrite: 4,
-    totalTokens: 10,
-    cost: { input: 0.1, output: 0.2, cacheRead: 0.3, cacheWrite: 0.4, total: 1 },
-  };
-  const merged = hostUsage(ledger(100, 20, 500, 10, 0.5), prior);
-  assert.deepEqual(flat(merged), {
-    input: 101,
-    output: 22,
-    cacheRead: 503,
-    cacheWrite: 14,
-    totalTokens: 640,
-    cost: { input: 0.1, output: 0.2, cacheRead: 0.3, cacheWrite: 0.4, total: 1.5 },
-  });
-});
-
-test("hostUsage clears provider-reported cost when child ledger usage is combined, without mutating or upgrading it", () => {
-  for (const providerReported of [true, false]) {
-    const prior = {
-      input: 7,
-      output: 2,
-      cacheRead: 3,
-      cacheWrite: 1,
-      totalTokens: 13,
-      cost: {
-        input: 0.1,
-        output: 0.2,
-        cacheRead: 0.3,
-        cacheWrite: 0.4,
-        total: 1,
-        totalFromProvider: providerReported,
-      },
-    };
-    const before = structuredClone(prior);
-    const merged = hostUsage(ledger(100, 20, 500, 10, 0.5), prior);
-    assert.equal(merged.input, 107);
-    assert.equal(merged.output, 22);
-    assert.equal(merged.cacheRead, 503);
-    assert.equal(merged.cacheWrite, 11);
-    assert.equal(merged.totalTokens, 643);
-    assert.deepEqual(
-      merged.cost,
-      {
-        input: 0.1,
-        output: 0.2,
-        cacheRead: 0.3,
-        cacheWrite: 0.4,
-        total: 1.5,
-        totalFromProvider: false,
-      },
-      "all monetary components are preserved while the mixed total is reclassified",
-    );
-    assert.deepEqual(prior, before, "merging never mutates Pi's prior usage");
-
-    const repeated = hostUsage(ledger(2, 1, 0, 0, 0.25), merged);
-    assert.equal(repeated.input, 109);
-    assert.equal(repeated.output, 23);
-    assert.equal(repeated.cacheRead, 503);
-    assert.equal(repeated.cacheWrite, 11);
-    assert.equal(repeated.totalTokens, 646);
-    assert.deepEqual(
-      repeated.cost,
-      {
-        input: 0.1,
-        output: 0.2,
-        cacheRead: 0.3,
-        cacheWrite: 0.4,
-        total: 1.75,
-        totalFromProvider: false,
-      },
-      "later merges cannot upgrade the mixed total",
-    );
-    assert.deepEqual(prior, before);
-  }
-  const unmarked = hostUsage(ledger(1, 1, 0, 0, 0.1), { input: 1, cost: { total: 0.2 } });
+  assert.equal(rows.find((row) => row.key === MODEL).cost, 0.5);
+  assert.equal(rows.find((row) => row.key === "fixture/other").cost, 0);
+  assert.equal(sumUsage(rows).cost, 0.5);
+  assert.equal(Boolean(sumUsage(rows).costPartial), true, "the bill is a floor");
   assert.equal(
-    Object.hasOwn(unmarked.cost, "totalFromProvider"),
+    rows.some((row) => row.key === "tools"),
     false,
-    "unmarked prior usage stays unmarked",
+    "child usage no longer rides the unattributed tool bucket",
   );
-});
-
-test("hostUsage carries the reported floor and simply omits what nobody reported", () => {
-  const owed = addToLedger(undefined, usage(100, null, null, null, null), MODEL);
-  assert.deepEqual(owed.partial, ["output", "cache_read", "cache_write", "cost"]);
-  assert.deepEqual(flat(hostUsage(owed)), {
-    input: 100,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 100,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  });
 });

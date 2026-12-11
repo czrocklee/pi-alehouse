@@ -20,8 +20,9 @@
   session, not just the active branch. Do not add overlapping source observations to that total or
   present either view as a bill. For the same Run, [Steward's Agent Detail Info](interface.md#agent-detail-and-transcript)
   owns task-specific diagnostics and observed usage, independently of Lantern. Child usage
-  [settlement](architecture.md#accounting) belongs to execution; only usage carried on a later
-  parent tool result reaches Pi's totals through that path. Unreported residue is not zero.
+  [settlement](architecture.md#accounting) belongs to execution; child usage reaches Pi's
+  totals as `kind: "subagent"` usage entries the execution binding records, and Lantern's
+  Cost rows group them by model. Unreported child usage is not zero.
 - Lantern must not create an Owner, register model tools, take lifecycle or permission decisions,
   consume Run communications, write journals or settings, call models, poll accounts or send telemetry.
 

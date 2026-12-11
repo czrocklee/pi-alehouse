@@ -30,10 +30,10 @@ const version = "0.1.0-preview.0";
 const yamlVersion = "2.9.0";
 const pi = "@earendil-works/pi-coding-agent";
 const hostPins = {
-  [pi]: "1.7.0",
-  "@earendil-works/pi-ai": "1.7.0",
-  "@earendil-works/pi-agent-core": "1.7.0",
-  "@earendil-works/pi-tui": "1.7.0",
+  [pi]: "1.9.1",
+  "@earendil-works/pi-ai": "1.9.1",
+  "@earendil-works/pi-agent-core": "1.9.1",
+  "@earendil-works/pi-tui": "1.9.1",
   typebox: "1.3.27",
 };
 const products = {

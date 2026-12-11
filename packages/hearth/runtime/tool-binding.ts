@@ -1,10 +1,9 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { UsageLedger } from "../core/usage-ledger.ts";
 import { registerCompactionReminder } from "./compaction-reminder.ts";
 import { isParentClaimed, isParentHostReserved, whenParentReleased } from "./parent-claims.ts";
 import { readSessionBinding, type SessionRuntimeBinding } from "./session-binding.ts";
 import type { HearthPolicy, HearthSession, OpenHearthSession } from "./session.ts";
-import { hostUsage } from "./tool-usage.ts";
+import { recordChildUsage } from "./usage-delivery.ts";
 
 type ParentTool = OpenHearthSession["tools"][number];
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
@@ -106,15 +105,24 @@ export function bindAgentTools(
         withdraw();
         await opening;
         if (!owner) return true;
+        const current = binding;
+        let closed = false;
         try {
-          if ((await owner.shutdown()).closed === true) {
-            owner = undefined;
-            binding = undefined;
-            boundParentId = undefined;
-            return true;
-          }
+          closed = (await owner.shutdown()).closed === true;
         } catch {
           // An exception, like a timed-out observation, is not evidence of closure.
+        }
+        // Shutdown stops every Run, and a stopped Run still settles onto the
+        // ledger after the drain points, so deliver what it cost here: this is
+        // the last hand-off while the session can still take usage entries,
+        // including on quit and reload, which have no earlier boundary. A
+        // closed Owner can be drained; one that cannot keeps its ledger.
+        if (current) recordChildUsage(pi, current, ctx.sessionManager);
+        if (closed) {
+          owner = undefined;
+          binding = undefined;
+          boundParentId = undefined;
+          return true;
         }
         notify(ctx, unconfirmed);
         return false;
@@ -361,58 +369,23 @@ export function bindAgentTools(
     }
   });
 
-  // Pi adds the usage of calls a tool made through ctx.executeTool() to that
-  // tool's own result with a sum that keeps only the standard fields. Child
-  // usage on either result would lose its per-model rows and partial markers,
-  // so it waits for a result Pi stores as returned.
-  /** Nested call → the model-issued call it runs under. */
-  const issuedBy = new Map<string, string>();
-  /** Model-issued calls whose results Pi will add nested usage to. */
-  const summed = new Set<string>();
-  pi.on("tool_execution_start", (event) => {
-    const { parentToolCallId: parent } = event;
-    if (parent !== undefined) issuedBy.set(event.toolCallId, issuedBy.get(parent) ?? parent);
-  });
-  pi.on("tool_execution_end", (event) => {
-    const { parentToolCallId: parent } = event;
-    if (parent === undefined) return;
-    const issued = issuedBy.get(event.toolCallId) ?? issuedBy.get(parent) ?? parent;
-    issuedBy.delete(event.toolCallId);
-    // The result after every tool_result handler: what Pi will add.
-    if ((event.result as { usage?: unknown } | undefined)?.usage) summed.add(issued);
-  });
-  pi.on("agent_end", () => {
-    issuedBy.clear();
-    summed.clear();
-  });
-
-  // A tool result's usage is Pi's only seam for usage from sessions it cannot
-  // see, so settled child usage rides out on the next tool result Pi stores
-  // as returned. Returning usage alone is safe: Pi merges it into a copy of
-  // the event.
-  pi.on("tool_result", (event) => {
-    if (event.parentToolCallId !== undefined) return undefined;
-    if (summed.delete(event.toolCallId)) return undefined;
+  /** Drain the live Owner's settled child usage onto the parent session.
+   * Delivery appends session entries and modifies no tool result, so nested
+   * `ctx.executeTool()` calls need no special handling. */
+  const drainUsage = (ctx: ExtensionContext) => {
     const current = binding;
-    if (!current) return undefined;
-    let child: UsageLedger | undefined;
-    try {
-      child = current.drainUsage();
-    } catch {
-      return undefined;
-    }
-    if (!child) return undefined;
-    try {
-      return { usage: hostUsage(child, event.usage) };
-    } catch {
-      try {
-        current.returnUsage(child);
-      } catch {
-        // A closed Owner cannot take the ledger back; it was never reported.
-      }
-      return undefined;
-    }
-  });
+    if (current) recordChildUsage(pi, current, ctx.sessionManager);
+  };
+
+  // Settled child usage is recorded as session usage entries through Pi's
+  // appendUsage: at each tool result, at each turn end so a Run settling
+  // under the final assistant message still reaches the parent totals, and
+  // at session shutdown before the Owner closes. The tool-result placement is
+  // deliberate: usage entries produce no context messages, so nothing can
+  // land between a tool call and its result in what the model or compaction
+  // sees, and the footer stays fresh inside long turns.
+  pi.on("tool_result", (_event, ctx) => drainUsage(ctx));
+  pi.on("turn_end", (_event, ctx) => drainUsage(ctx));
 
   registerCompactionReminder(pi, (ctx) =>
     !sealed &&
@@ -500,7 +473,8 @@ export function bindAgentTools(
   pi.on("session_before_switch", beforeReplacement);
   pi.on("session_before_fork", beforeReplacement);
   pi.on("session_shutdown", async (_event, ctx) => {
-    // Pi waits for the handler, but shutdown itself is not a veto.
+    // Pi waits for the handler, but shutdown itself is not a veto. Closing
+    // delivers what stopped Runs cost while the session is still saved.
     await close(ctx);
   });
 }

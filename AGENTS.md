@@ -32,7 +32,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
 - `packages/hearth`: Pi subagent runtime (`@pi-alehouse/hearth`: plain and
   host-bound child sessions, parent claims, tool group binding, the parent tools and the
   communication tools) and its SDK-free Owner core in `core/`
-  (`@pi-alehouse/hearth/core`). Optional peers on Pi 1.7.0 and `typebox`; no
+  (`@pi-alehouse/hearth/core`). Optional peers on Pi 1.9.1 and `typebox`; no
   sibling Alehouse package.
 - `packages/steward`: saved roles, per-role preset routing (`router.ts`) and
   work guidance for Hearth, as a Pi plugin (`@pi-alehouse/steward`) with the
@@ -146,7 +146,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
   group. The explicit host entry has no session choices. There is
   no JSON settings store or cold Run history. Approval is
   host/deployment-only. Only the Steward plugin's Delegation panel in
-  fullscreen Pi 1.7.0 can save a mode, default preset or changed slots via `G` (user) or `W`
+  fullscreen Pi 1.9.1 can save a mode, default preset or changed slots via `G` (user) or `W`
   (trusted workspace), never On/Off. Require a separate review with target,
   complete changes and workspace overrides; `Esc` or default `Enter`
   cancels, and `Tab` then `Enter` accepts only after the entire selected

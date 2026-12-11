@@ -12,7 +12,7 @@ It has two entries; internal files are not package entry points.
 - **`@pi-alehouse/hearth`** (the root) runs subagents in Pi. It opens Pi child
   sessions for an Owner, builds the parent tools and the
   `tell_parent` and `ask_parent` communication tools, and binds them to a Pi session. It
-  needs the host's Pi 1.7.0 (`@earendil-works/pi-ai`,
+  needs the host's Pi 1.9.1 (`@earendil-works/pi-ai`,
   `@earendil-works/pi-coding-agent`) and `typebox`, declared as optional peers.
 - **`@pi-alehouse/hearth/core`** is the SDK-free Owner itself, for a host with
   its own executor. It needs none of those peers.
@@ -97,8 +97,9 @@ of the stop, cancels the switch. If work stops but child cleanup is still
 unconfirmed, the session stays. Retry the same session action to decide whether
 to leave anyway; declining or being unable to answer keeps the session. A confirmed
 stop keeps the Owner open until `session_shutdown`. Settled child usage is
-reported to Pi with the next model-issued tool result whose usage Pi does not
-sum with nested calls' usage, and `session_compact` appends one
+recorded on the parent session as Pi `kind: "subagent"` usage entries at each
+tool result and turn end, and again when the binding closes the Owner, and
+`session_compact` appends one
 fixed, non-triggering reminder (`pi-alehouse:hearth:compaction-reminder:v1`)
 while an Owner-scope `agent_wait` would still present something, without
 consuming anything. Pi does not let `session_shutdown` veto `/reload` or exit:

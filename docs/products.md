@@ -139,7 +139,7 @@ The package root, `@pi-alehouse/hearth`, is the Pi runtime: it opens plain or
 host-bound Pi children for an Owner (`openPluginSession`, `openHearthSession`),
 builds the parent tools and the communication tools, and binds them to a Pi session as one
 group (`bindAgentTools`). It takes roles and an optional router from its
-caller; without a router new Agents use the parent's model. It needs Pi 1.7.0
+caller; without a router new Agents use the parent's model. It needs Pi 1.9.1
 and `typebox` from the host, declared as optional peers. Hearth has no npm
 dependencies. Importing either entry starts nothing, registers nothing with Pi
 and provides no permission policy or OS sandbox. See [`packages/hearth/README.md`](../packages/hearth/README.md) for
@@ -166,7 +166,7 @@ the plugin shows the [Subagents widget and Agent Detail](interface.md#subagents-
 for it, and the [Delegation panel](interface.md#delegation-panel) changes
 this session's routing for new Agents without writing YAML. To change defaults
 for future Owners, edit YAML directly or use the panel's separate
-[`G`/`W` save review](interface.md#save-startup-defaults) in fullscreen Pi 1.7.0.
+[`G`/`W` save review](interface.md#save-startup-defaults) in fullscreen Pi 1.9.1.
 Plain children load the extensions Pi loads for every session in that directory,
 without Alehouse's own plugins, and get the role's tools from the parent's
 active ones plus the communication tools. No permission plugin is required; an
@@ -220,7 +220,7 @@ edit. Lantern registers no model tools, account poller, routing policy or Owner.
 ### Joinery preview
 
 Import `@pi-alehouse/joinery` from an ESM consumer with access to its
-host-provided Pi TUI 1.7.0 peer. Joinery has no dependency on Hearth, Steward or
+host-provided Pi TUI 1.9.1 peer. Joinery has no dependency on Hearth, Steward or
 Lantern, registers no Pi extension and requires no personal
 settings or install-time behavior. Its `@pi-alehouse/joinery/controls`
 entry supplies frame chrome, resize, selection and dock controls to

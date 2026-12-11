@@ -16,10 +16,12 @@ export type ModelUsage = UsageSum & { key: string };
 
 /** Usage no assistant message of this session claims. `tools` is what an
  * extension put on a tool result -- Pi fills that for no built-in tool, so it
- * means a delegated run billing its parent through a bare Usage with no model
- * on it; a backend that names its models (see `attribution`) gets rows instead
- * and only the remainder lands here. Pi's `/session` lumps these two together
- * as "Tools/summaries"; they answer different questions, so they stay apart. */
+ * means a third-party extension (or a session persisted before delegated
+ * child usage became session usage entries) billing its parent through a bare
+ * Usage with no model on it; a backend that names its models (see
+ * `attribution`) gets rows instead and only the remainder lands here. Pi's
+ * `/session` lumps these two together as "Tools/summaries"; they answer
+ * different questions, so they stay apart. */
 export const TOOL_USAGE_KEY = "tools";
 export const SUMMARY_USAGE_KEY = "main · compact/summaries";
 
@@ -106,8 +108,9 @@ function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEn
       }
       if (!claims.length || hasAmount(rest)) addTotals(bucket(TOOL_USAGE_KEY), rest);
     } else if (entry.type === "usage") {
-      // SDK cache warming (and future kinds) is independently billed usage,
-      // not a conversation message or a second copy of tool/summary usage.
+      // SDK cache warming and Hearth's child usage (and future kinds) are
+      // independently billed usage, not a conversation message or a second
+      // copy of tool/summary usage.
       addUsage(`${entry.provider}/${entry.model}`, entry.usage);
     } else if (entry.type === "compaction" || entry.type === "branch_summary") {
       addUsage(SUMMARY_USAGE_KEY, entry.usage);

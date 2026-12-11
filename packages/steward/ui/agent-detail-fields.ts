@@ -258,8 +258,9 @@ export function renderDetailFields(
           `cache r ${count("cache_read")} · w ${count("cache_write")}`
       : "not reported",
   );
-  // Observed usage reaches the host through a later tool_result usage hook.
-  // Rendering neither drains that accounting nor acknowledges communication.
+  // Observed usage reaches the host as session usage entries at the binding's
+  // drain points. Rendering neither drains that accounting nor acknowledges
+  // communication.
   field(
     "cost",
     widgetCostPair(reported(u, "cost"), u?.partial.includes("cost"), view.agent_cost, formatCost) ||

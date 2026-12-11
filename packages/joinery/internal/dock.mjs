@@ -82,7 +82,7 @@ export function inLastFrame(host, component) {
   );
 }
 
-/** Pi 1.7.0's chat viewport is a primary transcript followed by a vertical
+/** Pi 1.9.1's chat viewport is a primary transcript followed by a vertical
  * input dock. Its last child is the footer slot, even when a plugin owns it.
  * Other layout roots have no such contract.
  * @typedef {{ layoutType?: string, primary?: boolean, children?: ChatComponent[] }} ChatComponent
@@ -323,7 +323,7 @@ export function joinDock(host) {
       if (width() !== before) renderer.requestRender();
     },
     available,
-    // Pi 1.7.0 clears bounds before each pass, then places overlays in focus
+    // Pi 1.9.1 clears bounds before each pass, then places overlays in focus
     // order, not column order. Siblings already placed bound both ends of our
     // interval: a middle dock can still be at its old row after a lower shrink.
     paintBounds() {

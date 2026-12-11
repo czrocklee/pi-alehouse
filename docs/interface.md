@@ -256,7 +256,7 @@ fullscreen panel.
 
 ### Save startup defaults
 
-In the Steward plugin's Delegation panel on fullscreen Pi 1.7.0, press `G` to
+In the Steward plugin's Delegation panel on fullscreen Pi 1.9.1, press `G` to
 review a save to the user's `<Pi agent directory>/alehouse.yaml`, or `W` for
 `<cwd>/.pi/alehouse.yaml` when Pi trusts the workspace. Leave the model filter
 first if it's open. The separate review shows the file and every proposed
@@ -348,8 +348,10 @@ reliable, elapsed time as a percentage of estimated duration (which can exceed
 100% until compaction ends), cycling `⣿ → ⣶ → ⣤ → ⣀ → ⣿` at 250 ms per frame
 and pausing redraws while fully covered in fullscreen.
 
-Cost groups responses by answering provider/model and separates summaries and
-unattributed tool usage (`↑` input tokens with cache share, `↓` output tokens).
+Cost groups responses, child usage entries and summaries by answering
+provider/model, and separates unattributed tool usage left by third-party
+extensions or older sessions (`↑` input tokens with cache share, `↓` output
+tokens).
 `≥` marks a **partial observed cost**, and `?` indicates no positive amount was
 reported; see [accounting](architecture.md#accounting). Extension statuses (`ctx.ui.setStatus`) appear in the footer according to the
 [recipe rules](joinery-footer.md#compose-a-row).

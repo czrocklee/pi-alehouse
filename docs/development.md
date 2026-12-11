@@ -30,7 +30,7 @@ boundaries. Keep model-visible details in the [tool contract](tool-contract.md)
 and routing in [routing](routing.md).
 
 Development pins `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` at
-`1.7.0` and `typebox` at `1.3.27` as devDependencies for local builds and
+`1.9.1` and `typebox` at `1.3.27` as devDependencies for local builds and
 tests; `yaml@2.9.0` is the sole runtime third-party dependency across Steward
 and Lantern. Treat Pi components' `render()` results as read-only: Pi can
 reuse the same array across frames. Copy before changing rows, and return a new
@@ -154,7 +154,7 @@ each gate establishes.
   plus shared helpers in `test/support`.
 - **`unit`:** SDK-free or mock-adapted logic, boundaries, projections and UI
   layout invariants.
-- **`sdk`:** Pinned Pi 1.7.0 SDK/TUI session, child opener, fullscreen overlay,
+- **`sdk`:** Pinned Pi 1.9.1 SDK/TUI session, child opener, fullscreen overlay,
   mouse and selection behavior with synthetic inputs. See the evidence scope for
   [Steward's save review](validation-evidence.md#stewards-fullscreen-save-review).
 - **`packaging`:** Installed-tarball consumer fixtures per product plus
@@ -171,7 +171,11 @@ point tests at real auth, live providers or personal session journals.
   Pi's bus, session message and record types, and `Symbol.for` keys) is
   `pi-alehouse:<owner>:<name>:v<N>`. The owner is the package that defines the
   shape, `shared` for a neutral protocol in `src/shared`, or `commands` for the
-  shared command entry. A shape change takes a new version. The one exception
+  shared command entry. A shape change takes a new version. Two values are
+  not new names: `kind: "subagent"` is Pi's documented `appendUsage` example
+  for child usage, and usage records may carry the existing session-file
+  `alehousePartial` annotation from `src/shared/usage-attribution`. The one
+  exception
   is a compatibility alias: Hearth repeats each child lifecycle event under
   pi-subagents' `subagents:child:*` name, so a permission plugin that links a
   child to its parent by that convention recognizes Hearth's children. New

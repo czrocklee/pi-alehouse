@@ -6,7 +6,7 @@ handoff. For a complete plugin, see `examples/joinery-panel.ts` in the source
 checkout. No launcher, Agent, model, footer or permission service is required.
 This is a **private local preview**, not a published package or a Pi extension.
 Use `@pi-alehouse/joinery` as a library dependency of your own plugin, not as
-something users must enable separately. The tested host peer is Pi TUI 1.7.0.
+something users must enable separately. The tested host peer is Pi TUI 1.9.1.
 
 ## Open a panel
 
@@ -226,7 +226,7 @@ fresh tarball; it does not inspect the archive in `$scratch`. Use a staged or
 packed artifact, not the uncompiled source directory. Only the package root and `./controls` are
 public imports; do not import internal files directly. Pi provides the
 runtime; the private renderer hooks behind footer measurement, selection,
-backdrop handling and failed overlay insertion recovery are not a public API. Before Pi 1.7.0 returns
+backdrop handling and failed overlay insertion recovery are not a public API. Before Pi 1.9.1 returns
 an overlay handle, a throwing `showOverlay` can be rolled back only if Joinery
 can identify its exact entry on the original renderer. Joinery never pops the
 renderer stack as a fallback. Use matching Joinery builds when multiple plugins

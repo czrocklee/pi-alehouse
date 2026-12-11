@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Marked } from "marked";
+import { Lexer } from "marked";
 import { Markdown, MouseRegion, stripTerminalSequences } from "@earendil-works/pi-tui";
 import {
   AssistantMessageComponent,
@@ -683,7 +683,10 @@ test("ordinary pane invalidation keeps assistant Markdown/parse caches; real pal
     "invalidate",
     MouseRegion.prototype.invalidate,
   );
-  const lexer = t.mock.method(Marked.prototype, "lexer", Marked.prototype.lexer);
+  // pi-tui 1.9.1 lexes blocks through Lexer.prototype.blockTokens (an
+  // incremental pass with a CJK-friendly tokenizer) instead of
+  // Marked.prototype.lexer, so count real parses at that seam.
+  const lexer = t.mock.method(Lexer.prototype, "blockTokens", Lexer.prototype.blockTokens);
   const replacements = t.mock.method(
     TranscriptContent.prototype,
     "setTheme",

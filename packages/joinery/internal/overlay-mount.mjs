@@ -1,6 +1,6 @@
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
-/** Pi 1.7.0 inserts before it focuses, hides the cursor and schedules paint.
+/** Pi 1.9.1 inserts before it focuses, hides the cursor and schedules paint.
  * There is no public by-entry removal until it returns a handle. Do not use
  * hideOverlay(): a host callback may have inserted a foreign overlay above us.
  * @param {object} renderer @param {object} view @param {object | undefined} placement

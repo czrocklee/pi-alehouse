@@ -99,7 +99,7 @@ test("supervision registers Alt+A, Alt+S and its observers at load, inert until 
   assert.deepEqual(h.fire("tool_result", { toolName: "agent_spawn" }), [undefined]);
 });
 
-test("supervision attaches once and leaves tool_result usage to Hearth", () => {
+test("supervision attaches once and leaves child usage delivery to Hearth", () => {
   const h = host();
   const supervision = new StewardSupervision(h.pi);
   const open = session();

@@ -226,7 +226,7 @@ function checkPluginDelegation() {
   const modules = join(consumer, "node_modules");
   const host = join(modules, "@earendil-works/pi-coding-agent");
   const manifest = JSON.parse(readFileSync(join(host, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.7.0");
+  assert.equal(manifest.version, "1.9.1");
   const cliPath = join(host, manifest.bin.pi);
   assert(isAbsolute(cwd) && isAbsolute(agentDir) && cwd !== agentDir);
   const guard = join(consumer, "product-offline-guard.mjs");

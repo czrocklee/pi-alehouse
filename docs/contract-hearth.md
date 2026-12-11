@@ -81,11 +81,17 @@ any trusted host without Pi.
   continues), `offered` (keeping the group hidden across tool registry refreshes
   without closing the Owner),
   `guideline` (re-registering `agent_spawn` with the same parameters when it
-  changes) and `subscribe`. Settled child usage rides out as Pi usage on the
-  next tool result Pi stores as returned, and is returned to the Owner if that
-  fails. A call another tool made through `ctx.executeTool()`, and a
-  model-issued call whose nested calls reported usage, never carry it: Pi sums
-  their usage and drops the per-model rows.
+  changes) and `subscribe`. Settled child usage is recorded on the parent
+  session as `kind: "subagent"` usage entries through Pi's `appendUsage`:
+  one per ledger row, whether a responding model, a child compaction bucket,
+  or one unattributed marker when a Run attempted but the whole bill
+  reported nothing.
+  Rows drain at each tool result and turn end, and again when the binding
+  closes the Owner, session shutdown included, so Runs stopped by that close
+  are billed too; usage entries never reach the model. A Pi that refuses
+  mid-delivery takes back only what it did not store, and the Owner holds the
+  rest for its next drain; usage still undelivered when the session closes is
+  lost with it.
   When Pi compacts the parent session while communication is still owed,
   `bindAgentTools` queues one fixed, non-triggering
   `pi-alehouse:hearth:compaction-reminder:v1` reminder without consuming any
@@ -127,7 +133,7 @@ any trusted host without Pi.
 
 Hearth is a non-autoloading ESM package, not a Pi plugin: its manifest lists no
 extensions. The root entry needs the host's Pi (`@earendil-works/pi-ai` and
-`@earendil-works/pi-coding-agent` 1.7.0) and `typebox`, declared as optional
+`@earendil-works/pi-coding-agent` 1.9.1) and `typebox`, declared as optional
 peers so a core-only consumer installs none of them. It ships one shared
 protocol helper (`src/shared/usage-attribution`) and no npm dependencies.
 [Steward](contract-steward.md) supplies the roles, router and plugin entry for

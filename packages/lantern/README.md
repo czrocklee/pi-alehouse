@@ -4,7 +4,7 @@ Lantern leaves Pi’s footer in place by default. It adds a health indicator and
 
 - `/stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
 - `/context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
-- `/cost` shows cost and tokens by model from the session journal, including recorded summary and tool usage. These are Pi’s accounted amounts, not an invoice; attached-source observations are not added again.
+- `/cost` shows cost and tokens by model from the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. These are Pi’s accounted amounts, not an invoice; attached-source observations are not added again.
 
 `/alehouse` lists these as `stats`, `context` and `cost` without opening a view. For example, `/alehouse stats footer` calls the same handler as `/stats footer`.
 

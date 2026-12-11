@@ -59,7 +59,7 @@
 
 Editing a session choice never writes a file. Only the Steward plugin can
 save from the [Delegation panel](interface.md#save-startup-defaults) in
-fullscreen Pi 1.7.0. `G` targets `<Pi agent directory>/alehouse.yaml`; `W`
+fullscreen Pi 1.9.1. `G` targets `<Pi agent directory>/alehouse.yaml`; `W`
 targets `<cwd>/.pi/alehouse.yaml` and requires current Pi project trust.
 The explicit host entry and Lantern do not write settings.
 
@@ -133,7 +133,7 @@ await (handoff ? handoff.newSession(ctx, options) : ctx.newSession(options));
 ## Plugin installation target
 
 The plugin path uses the prebuilt Steward plugin (`@pi-alehouse/steward`) in
-clean Pi 1.7.0, with user roles and an enabled route in
+clean Pi 1.9.1, with user roles and an enabled route in
 `alehouse.yaml`. It needs no Pi patch, permission plugin, approval setting or
 custom `openChild` code.
 
@@ -288,7 +288,7 @@ consults neither binding. Pi's autoload context does not supply `sdk`.
   stale tool use and shutdown seals new calls and drains the Owner. Only
   `{ closed: true }` confirms child cleanup and lease release; a timeout only
   ends the wait. After confirmed close the host can open again, but must use
-  the new tools, not the old definitions. In Pi 1.7.0 a `session_shutdown`
+  the new tools, not the old definitions. In Pi 1.9.1 a `session_shutdown`
   handler cannot veto reload, switch or quit: confirm Owner closure before
   tearing down any host permission authority. Do not dismantle guards needed
   for drain or open a replacement when closure is unconfirmed. The host entry

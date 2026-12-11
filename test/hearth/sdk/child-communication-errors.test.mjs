@@ -44,8 +44,8 @@ const usage = {
 };
 
 async function ownerFixture(t, concurrency) {
-  assert.equal(sdkVersion, "1.7.0");
-  assert.equal(coreVersion, "1.7.0");
+  assert.equal(sdkVersion, "1.9.1");
+  assert.equal(coreVersion, "1.9.1");
   t.mock.method(globalThis, "fetch", () => {
     assert.fail("child communication fixture attempted network IO");
   });

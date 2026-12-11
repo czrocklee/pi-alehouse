@@ -21,8 +21,8 @@ const packageName = "@pi-alehouse/hearth";
 const version = "0.1.0-preview.0";
 const entryStems = ["packages/hearth/index", "packages/hearth/core/index"];
 const hostPeers = {
-  "@earendil-works/pi-ai": "1.7.0",
-  "@earendil-works/pi-coding-agent": "1.7.0",
+  "@earendil-works/pi-ai": "1.9.1",
+  "@earendil-works/pi-coding-agent": "1.9.1",
   typebox: "1.3.27",
 };
 

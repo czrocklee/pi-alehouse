@@ -16,7 +16,7 @@ type Entry = {
   hidden: boolean;
   options?: OverlayOptions;
 };
-// Optional Pi 1.7.0 renderer details, not part of Joinery's host API.
+// Optional Pi 1.9.1 renderer details, not part of Joinery's host API.
 type FocusRestore =
   | { status: "inactive" }
   | { status: "eligible"; overlay: Entry }

@@ -640,7 +640,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
     assert.match(f.notices.at(-1)[0], /Delegation is available/);
   });
 
-  test("settled child usage rides on the next tool result and is returned if projection fails", async (t) => {
+  test("settled child usage is recorded as session usage entries, not tool-result usage", async (t) => {
     const ledger = {
       total: { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
       byModel: {
@@ -667,26 +667,106 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
       isError: false,
       ...(usage ? { usage } : {}),
     });
+    // A tool result the model sees carries no projected child usage.
     const result = await f.session.extensionRunner.emitToolResult(event());
-    assert.equal(result.usage.input, 10);
-    assert.equal(result.usage.output, 5);
-    assert.equal(result.usage.cost.total, 0.25);
-    assert.equal((await f.session.extensionRunner.emitToolResult(event()))?.usage, undefined);
-    pending.push(ledger);
-    // A prior usage that cannot be projected hands the ledger back.
-    await f.session.extensionRunner.emitToolResult(
-      event({
-        cost: {
-          get total() {
-            throw new Error();
-          },
-        },
-      }),
+    assert.equal(result?.usage, undefined);
+    const entries = () =>
+      f.session.sessionManager.getEntries().filter((entry) => entry.type === "usage");
+    assert.deepEqual(
+      entries().map((entry) => [entry.kind, entry.provider, entry.model]),
+      [["subagent", "fixture", "child"]],
+      "the drain landed as one session usage entry",
     );
-    assert.deepEqual(returned, [ledger]);
+    assert.deepEqual(entries()[0].usage, {
+      input: 10,
+      output: 5,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 15,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 },
+    });
+    assert.equal((await f.session.extensionRunner.emitToolResult(event()))?.usage, undefined);
+    assert.equal(entries().length, 1, "an empty drain appends nothing");
+    pending.push(ledger);
+    // The drain ignores the event payload, so a minimal turn boundary is
+    // enough to prove the second trigger point.
+    await f.session.extensionRunner.emit({
+      type: "turn_end",
+      turnIndex: 0,
+      message: { role: "assistant" },
+      toolResults: [],
+      messageEntryId: "fixture",
+      toolResultEntryIds: [],
+    });
+    assert.equal(entries().length, 2, "turn end drains the same way");
+    assert.deepEqual(returned, [], "a successful delivery hands nothing back");
   });
 
-  test("child usage skips results Pi sums with nested usage and waits for a stored one", async (t) => {
+  test("a refused delivery hands the undelivered ledger back and retries at the next drain", async (t) => {
+    const ledger = {
+      total: { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
+      byModel: {
+        "fixture/child": { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
+      },
+      partial: [],
+    };
+    const pending = [ledger];
+    const returned = [];
+    let pi;
+    const f = await fixture(
+      t,
+      async () =>
+        openHandle(undefined, undefined, {
+          drainUsage: () => pending.shift(),
+          // A refused handover goes back on the Owner's queue.
+          returnUsage: (value) => {
+            returned.push(value);
+            pending.push(value);
+          },
+        }),
+      {
+        bind(api) {
+          pi = api;
+        },
+      },
+    );
+    await f.start();
+    const event = () => ({
+      type: "tool_result",
+      toolName: "read",
+      toolCallId: "fixture",
+      input: {},
+      content: [{ type: "text", text: "ok" }],
+      details: undefined,
+      isError: false,
+    });
+    // A session that refuses usage entries (for example, while closing):
+    // the ledger must not be lost with it.
+    const original = pi.appendUsage;
+    pi.appendUsage = () => {
+      throw new Error("session closed");
+    };
+    try {
+      await f.session.extensionRunner.emitToolResult(event());
+    } finally {
+      pi.appendUsage = original;
+    }
+    assert.equal(
+      f.session.sessionManager.getEntries().filter((entry) => entry.type === "usage").length,
+      0,
+      "nothing was appended",
+    );
+    assert.deepEqual(returned, [ledger], "the refused ledger goes back to the Owner");
+    // The next trigger delivers it.
+    await f.session.extensionRunner.emitToolResult(event());
+    assert.equal(
+      f.session.sessionManager.getEntries().filter((entry) => entry.type === "usage").length,
+      1,
+      "the retry lands once Pi takes entries again",
+    );
+  });
+
+  test("a nested tool result drains the same way: delivery is independent of the call tree", async (t) => {
     const ledger = {
       total: { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
       byModel: {
@@ -699,61 +779,147 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
       openHandle(undefined, undefined, { drainUsage: () => pending.shift() }),
     );
     await f.start();
-    const runner = f.session.extensionRunner;
-    const result = (toolCallId, parentToolCallId) =>
-      runner.emitToolResult({
-        type: "tool_result",
-        toolName: "read",
-        toolCallId,
-        ...(parentToolCallId ? { parentToolCallId } : {}),
-        input: {},
-        content: [{ type: "text", text: "ok" }],
-        details: undefined,
-        isError: false,
-      });
-    const nested = async (toolCallId, parentToolCallId, usage, inner) => {
-      await runner.emit({
-        type: "tool_execution_start",
-        toolCallId,
-        toolName: "read",
-        args: {},
-        parentToolCallId,
-      });
-      await inner?.();
-      assert.equal((await result(toolCallId, parentToolCallId))?.usage, undefined);
-      await runner.emit({
-        type: "tool_execution_end",
-        toolCallId,
-        toolName: "read",
-        result: { content: [], details: undefined, ...(usage ? { usage } : {}) },
-        isError: false,
-        parentToolCallId,
-      });
-    };
-    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: {} };
-
-    // A nested result is summed into its caller's result: never a carrier.
-    await nested("script/1", "script");
-    // A nested call two levels down that reported usage: its model-issued
-    // call's result is summed too.
-    await nested("script/2", "script", undefined, () => nested("script/2/1", "script/2", usage));
-    assert.equal((await result("script"))?.usage, undefined);
-    assert.equal(pending.length, 1, "the ledger stays for a later result");
-
-    // A caller whose nested calls reported nothing is stored as returned.
-    await nested("other/1", "other");
-    const carried = await result("other");
-    assert.deepEqual(
-      carried.usage.alehouseModels.map(({ model }) => model),
-      ["fixture/child"],
+    const nested = await f.session.extensionRunner.emitToolResult({
+      type: "tool_result",
+      toolName: "read",
+      toolCallId: "script/1",
+      parentToolCallId: "script",
+      input: {},
+      content: [{ type: "text", text: "ok" }],
+      details: undefined,
+      isError: false,
+    });
+    assert.equal(nested?.usage, undefined, "the nested result itself stays untouched");
+    assert.equal(
+      f.session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "usage" && entry.kind === "subagent").length,
+      1,
+      "a nested call's result delivers settled child usage too",
     );
     assert.equal(pending.length, 0);
+  });
 
-    // The record of summed results does not outlive the agent run.
-    pending.push(ledger);
-    await nested("next/1", "next", usage);
-    await runner.emit({ type: "agent_end", messages: [] });
-    assert.equal((await result("next"))?.usage.input, 10);
+  test("session shutdown delivers settled child usage before closing the Owner", async (t) => {
+    const ledger = {
+      total: { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
+      byModel: {
+        "fixture/child": { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
+      },
+      partial: [],
+    };
+    const pending = [ledger];
+    const shutdown = t.mock.fn(async () => closed);
+    const f = await fixture(t, async () =>
+      openHandle(undefined, shutdown, { drainUsage: () => pending.shift() }),
+    );
+    await f.start();
+    await f.session.extensionRunner.emit({ type: "session_shutdown" });
+    assert.deepEqual(
+      f.session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "usage")
+        .map((entry) => [entry.kind, entry.provider, entry.model]),
+      [["subagent", "fixture", "child"]],
+      "the final drain lands while the session is still the one being saved",
+    );
+    assert.equal(shutdown.mock.callCount(), 1);
+    assert.equal(pending.length, 0);
+  });
+
+  test("usage settled by the shutdown stop is delivered after the Owner drains, not lost", async (t) => {
+    const stopped = {
+      total: { input: 7, output: 2, cache_read: 0, cache_write: 0, cost: 0.125 },
+      byModel: {
+        "fixture/child": { input: 7, output: 2, cache_read: 0, cache_write: 0, cost: 0.125 },
+      },
+      partial: [],
+    };
+    const pending = [];
+    const order = [];
+    const shutdown = t.mock.fn(async () => {
+      order.push("shutdown");
+      // Shutdown stops every Run: its usage settles only now.
+      pending.push(stopped);
+      return closed;
+    });
+    let pi;
+    const f = await fixture(
+      t,
+      async () =>
+        openHandle(undefined, shutdown, {
+          drainUsage: () => pending.shift(),
+          returnUsage: () => {},
+        }),
+      {
+        bind(api) {
+          pi = api;
+        },
+      },
+    );
+    await f.start();
+    const original = pi.appendUsage;
+    pi.appendUsage = (record) => {
+      order.push("append");
+      return original(record);
+    };
+    await f.session.extensionRunner.emit({ type: "session_shutdown" });
+    assert.deepEqual(order, ["shutdown", "append"], "the close hand-off drains after the stop");
+    assert.deepEqual(
+      f.session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "usage")
+        .map((entry) => entry.usage.cost.total),
+      [0.125],
+      "what stopped Runs cost still reaches the session, including on quit and reload",
+    );
+    assert.equal(shutdown.mock.callCount(), 1);
+  });
+
+  test("a shutdown delivery Pi refuses is handed back and lost with the Owner", async (t) => {
+    const ledger = {
+      total: { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
+      byModel: {
+        "fixture/child": { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
+      },
+      partial: [],
+    };
+    const pending = [ledger];
+    const returned = [];
+    const shutdown = t.mock.fn(async () => closed);
+    let pi;
+    const f = await fixture(
+      t,
+      async () =>
+        openHandle(undefined, shutdown, {
+          drainUsage: () => pending.shift(),
+          returnUsage: (value) => returned.push(value),
+        }),
+      {
+        bind(api) {
+          pi = api;
+        },
+      },
+    );
+    await f.start();
+    const original = pi.appendUsage;
+    pi.appendUsage = () => {
+      throw new Error("session closing");
+    };
+    try {
+      await f.session.extensionRunner.emit({ type: "session_shutdown" });
+    } finally {
+      pi.appendUsage = original;
+    }
+    assert.equal(
+      f.session.sessionManager.getEntries().filter((entry) => entry.type === "usage").length,
+      0,
+      "nothing was appended",
+    );
+    assert.deepEqual(returned, [ledger], "the refused remainder goes back to the closing Owner");
+    assert.equal(shutdown.mock.callCount(), 1);
+    // The Owner is discarded with the session, so the remainder dies with it:
+    // the documented limit, not a retry, because nothing can still deliver.
   });
 
   test("compaction appends one fixed reminder while an open bound session owes communication", async (t) => {

@@ -749,7 +749,7 @@ if (process.argv[2] === fixtureMode) {
       assert.equal(Object.hasOwn(manifest, key), false, `unexpected manifest field ${key}`);
     assert.deepEqual(
       manifest.peerDependencies,
-      Object.fromEntries(hostPeers.map((name) => [name, "1.7.0"])),
+      Object.fromEntries(hostPeers.map((name) => [name, "1.9.1"])),
     );
     // Its settings reader checks opened files through /proc/self/fd.
     assert.deepEqual(manifest.os, ["linux"]);

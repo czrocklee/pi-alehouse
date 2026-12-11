@@ -14,7 +14,7 @@ are private local tarballs, not npm registry releases. Repository checks
 [validation scope](validation-evidence.md); none implies npm publication, live
 provider acceptance, human terminal acceptance or a hosted service.
 
-- **[Pi 1.7.0 plugin delegation](contract-steward.md#plugin-installation-target):**
+- **[Pi 1.9.1 plugin delegation](contract-steward.md#plugin-installation-target):**
   requires `npm run check:plugin-delegation -- "$previews"` on the exact
   tarballs. Children load the extensions Pi loads for every session in that
   directory, without Alehouse's own plugins. Extensions passed with `-e` or by
@@ -37,7 +37,7 @@ provider acceptance, human terminal acceptance or a hosted service.
 - **Settings scope:** `/alehouse-delegation settings` and `/stats footer`
   inspect YAML on demand and never write it. Users can edit `alehouse.yaml`
   directly. Only the Steward plugin offers a [gated save](interface.md#save-startup-defaults)
-  in fullscreen Pi 1.7.0, for mode, default preset and changed slots, never
+  in fullscreen Pi 1.9.1, for mode, default preset and changed slots, never
   On/Off. No writer in the explicit host entry or Lantern; no watcher or live
   apply. If an interrupted write leaves an `alehouse.yaml.saving` marker
   beside the file, the reader refuses the settings. The marker holds the
@@ -103,7 +103,7 @@ safely be replayed.
 ## Host SDK and runtime scope
 
 The development SDK baseline is `@earendil-works/pi-ai`, `pi-coding-agent` and
-`pi-tui` `1.7.0` with `typebox` `1.3.27` on Linux (`node ^22.19.0 || >=24`).
+`pi-tui` `1.9.1` with `typebox` `1.3.27` on Linux (`node ^22.19.0 || >=24`).
 The installed host supplies the runtime; missing required API shapes block the
 affected boundary. Steward plugin's model bridge checks the parent registry's
 runtime shape rather than relying on an upstream stability guarantee. Portable
@@ -140,8 +140,11 @@ selection does not verify remote availability or account entitlement.
   requests.
 - **Cost is an observation, not a bill.** The SDK does not expose all
   failed, stopped or retried work, or the physical model behind compaction.
-  Child usage reaches Pi's parent totals only when bridged onto a later parent
-  tool result; residue after the final tool call remains `unreported_usage`.
+  Child usage reaches Pi's parent totals as `kind: "subagent"` usage entries
+  recorded at each tool result and turn end, and again when the binding
+  closes the Owner; a delivery failure returns what Pi did not store to the
+  Owner as `unreported_usage`, and usage still undelivered when the session
+  closes is lost with it.
 
 ## Shared working directory and validation scope
 
@@ -172,6 +175,6 @@ a click on Agent Detail or Stats can still act on the view the screen shows
 (keys are dropped). A host that keeps no record of painted frames gets no
 dropped keys.
 
-After rapid consecutive manual `/compact` calls, Pi 1.7.0 can omit an end
+After rapid consecutive manual `/compact` calls, Pi 1.9.1 can omit an end
 notification; Lantern's compaction display clears on the next observed
 confirmed idle.

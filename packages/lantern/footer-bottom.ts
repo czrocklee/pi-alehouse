@@ -7,7 +7,7 @@ const hasBottomHook = Symbol.for("pi-alehouse:lantern:bottom-footer:v1");
 type Frame = { row?: string };
 type Hook = { renderer?: TUI; frame?: Frame };
 
-/** Pi 1.7.0's stable TUI reference forwards Object.valueOf() with the live
+/** Pi 1.9.1's stable TUI reference forwards Object.valueOf() with the live
  * renderer as `this`. Private hooks must modify that renderer, not the proxy. */
 function resolveTuiRenderer(host: object | undefined): TUI | undefined {
   if (typeof host !== "object" || host === null) return undefined;

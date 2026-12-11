@@ -15,7 +15,7 @@ The map below locates the implementation in this repository.
 | Area                                                      | Responsibility                                                                                                  |
 | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `packages/hearth/core/`                                   | SDK-free Owner lifecycle, scheduling, retention, paging and accounting.                                         |
-| `packages/hearth/runtime/`                                | Pi child sessions, parent claims, tool group binding and the child opener.                                      |
+| `packages/hearth/runtime/`                                | Pi child sessions, parent claims, tool group binding, child-usage delivery and the child opener.                |
 | `packages/hearth/tools/`                                  | Parent tool schemas/executors and the `tell_parent`/`ask_parent` communication tools.                           |
 | `packages/steward/index.ts`, `host.ts`                    | Pi delegation plugin (`.`) and explicit host entry.                                                             |
 | `packages/steward/router.ts`, `runtime/`, `settings/`     | Per-role preset routing, YAML snapshots and reports, plugin save planning and commit, child activity and Stats. |
@@ -134,6 +134,10 @@ Child usage is an observed floor, attributed where the SDK provides the facts.
 Totals derive from model shares. If an executor was called but reported no
 usage, the Owner marks its roll-up incomplete without inventing a model share
 or charge. A Run that never reached the executor does not create this marker.
-When bridged by a host history adapter, the next parent tool result can carry
-settled usage as normal Pi usage; settlement after the last result leaves
-`unreported_usage`. A UI total does not prove complete billing.
+When the root tool binding is live, settled usage is recorded on the parent
+session as Pi usage entries at each tool result and turn end, and again when
+the binding closes the Owner, session shutdown included, so Runs stopped by
+that close are billed too; a delivery failure returns what Pi did not store
+to the Owner as `unreported_usage` for its next drain, and usage still
+undelivered when the session closes is lost with it. A UI total does not
+prove complete billing.

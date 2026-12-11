@@ -44,7 +44,7 @@ for offline packaging and install commands.
 
 ## Delegation on Pi
 
-On clean Pi 1.7.0, Steward reads one `alehouse.yaml` snapshot per Owner
+On clean Pi 1.9.1, Steward reads one `alehouse.yaml` snapshot per Owner
 and asks Hearth to open a plugin Owner. Hearth registers the parent tools in
 `resources_discover` after `session_start`, so explicitly installed Owners can
 open first. Configure `delegation.roles` in user YAML and select a named
@@ -68,7 +68,7 @@ const handoff = globalThis[Symbol.for("pi-alehouse:steward:session-handoff:v1")]
 await (handoff ? handoff.newSession(ctx) : ctx.newSession());
 ```
 
-To save startup defaults from the plugin's fullscreen Pi 1.7.0 Delegation
+To save startup defaults from the plugin's fullscreen Pi 1.9.1 Delegation
 panel, press `G` for user YAML or `W` for trusted workspace YAML. A separate
 review shows the target, all changes to mode, default preset and changed slots,
 and any user values the workspace still overrides. It never saves On/Off.
