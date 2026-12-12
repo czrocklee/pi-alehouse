@@ -37,13 +37,16 @@ const manifest = (path) => join(path, "package.json");
 // @earendil-works packages move together, and test/repo/packaging holds
 // every other version label to this baseline.
 const devPin = (name) => readJson(join(repo, "package.json")).devDependencies[name];
+// pi-agent-core is not a root devDependency; it is a dependency of the
+// pinned Pi, read from the committed lockfile so the script loads without
+// node_modules.
+const lockedPi = readJson(join(repo, "package-lock.json")).packages[`node_modules/${pi}`];
+const agentCorePin = lockedPi?.dependencies?.["@earendil-works/pi-agent-core"];
+assert(agentCorePin, "pi-agent-core is missing from the locked Pi dependencies");
 const hostPins = {
   [pi]: devPin(pi),
   "@earendil-works/pi-ai": devPin("@earendil-works/pi-ai"),
-  // Not a root devDependency: it is bundled with the Pi pin itself.
-  "@earendil-works/pi-agent-core": readJson(manifest(join(repo, "node_modules", pi))).dependencies[
-    "@earendil-works/pi-agent-core"
-  ],
+  "@earendil-works/pi-agent-core": agentCorePin,
   "@earendil-works/pi-tui": devPin("@earendil-works/pi-tui"),
   typebox: "1.3.27",
 };

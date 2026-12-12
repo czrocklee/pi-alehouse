@@ -263,9 +263,10 @@ export interface TranscriptRows {
 /** One display-only row: retain styling/links, strip other protocols, then fit. */
 export const paneRow = (line: string, width: number): string => {
   const safe = safeStyledRow(line);
-  // Styled ASCII that already fits would be returned byte-for-byte by the SDK,
-  // but its truncator still segments every ANSI-delimited run. Plain ASCII
-  // needs only the length check; measure styled rows only when necessary.
+  // Styled ASCII that already fits is returned byte-for-byte by the SDK's
+  // truncator, but only after accounting for the row's visible width. A
+  // fitting row needs only the length check; measure styled rows only when
+  // the length check cannot decide.
   // Keep Unicode on the original path: stripping ANSI before measuring can
   // join graphemes that the truncator observes as separate runs.
   if (

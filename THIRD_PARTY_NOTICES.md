@@ -26,14 +26,14 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-## Pi 1.7.0 (`@earendil-works/*`)
+## Pi 1.10.0 (`@earendil-works/*`)
 
 The host supplies Pi at runtime; the development lockfile pins `@earendil-works`
-packages at **1.7.0** (`pi-agent-core`, `pi-ai`, `pi-codemode`,
+packages at **1.10.0** (`pi-agent-core`, `pi-ai`, `pi-codemode`,
 `pi-coding-agent`, `pi-mcp`, `pi-schema`, `pi-telemetry`, and `pi-tui`). Their
 installed `package.json` files declare `"license": "MIT"` but ship no top-level
 `LICENSE` file. The text below was reproduced and verified against
-https://github.com/earendil-works/pi/blob/v1.7.0/LICENSE.
+https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE.
 
 `pi-schema` additionally ships `THIRD_PARTY_NOTICES/typebox-LICENSE` for its
 bundled TypeBox-derived code; retain that file when distributing the package.

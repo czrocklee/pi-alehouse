@@ -1,9 +1,10 @@
 /** The Pi SDK baseline this repository is verified against.
  *
  * The root `package.json` devDependency on `@earendil-works/pi-coding-agent`
- * is the single pin: product peers, gate pins and version-asserting tests
- * derive from it, and `test/repo/packaging/version-labels.test.mjs` holds
- * every other version label in the repository to it. */
+ * is the single pin: version-asserting tests derive from it, product peers
+ * and gate pins are held equal to it, and
+ * `test/repo/packaging/version-labels.test.mjs` holds every other version
+ * label in the repository to it. */
 import { readFileSync } from "node:fs";
 
 export const piVersion = JSON.parse(

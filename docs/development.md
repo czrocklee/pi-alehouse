@@ -31,14 +31,15 @@ and routing in [routing](routing.md).
 
 Development pins `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` at
 Pi 1.10.0, and `typebox` at `1.3.27`, as devDependencies for local builds
-and tests; the root devDependency is the single pin. Product peers, gate
-pins and version-asserting tests derive from it, and
-`test/repo/packaging/version-labels.test.mjs` holds every remaining label to
-it. To change the baseline, `npm install --ignore-scripts` the three
-`@earendil-works/*` packages at the new version, update the four product
-manifests' peers, and follow the label gate's report for the remaining
-prose. `yaml@2.9.0` is the sole runtime third-party dependency across Steward
-and Lantern. Treat Pi components' `render()` results as read-only: Pi can
+and tests; the root devDependency is the single pin. Product peers and gate
+pins are held equal to it by `test/repo/packaging/version-labels.test.mjs`,
+which also holds every prose version label, including
+`THIRD_PARTY_NOTICES.md`, to it. To change the baseline,
+`npm install --ignore-scripts --save-exact` the three `@earendil-works/*`
+packages at the new version, update the four product manifests' peers, sweep
+`THIRD_PARTY_NOTICES.md`, and follow the label gate's report for the
+remaining prose. `yaml@2.9.0` is the sole runtime third-party dependency
+across Steward and Lantern. Treat Pi components' `render()` results as read-only: Pi can
 reuse the same array across frames. Copy before changing rows, and return a new
 array when the displayed content changes.
 

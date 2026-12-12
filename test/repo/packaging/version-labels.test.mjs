@@ -9,17 +9,33 @@ const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const products = ["hearth", "joinery", "lantern", "steward"];
 /** Every shape a Pi version label takes in this repository's prose. A label
  * must equal the root devDependency pin; a new label shape extends this list,
- * not the pin. */
+ * not the pin. `\s+` keeps prose wrapped across lines covered. */
 const labelShapes = [
-  /\bPi (\d+\.\d+\.\d+)/g,
-  /\bpi-tui (\d+\.\d+\.\d+)/g,
-  /\bPi TUI (\d+\.\d+\.\d+)/g,
-  /`@earendil-works\/\*` `(\d+\.\d+\.\d+)`/g,
-  /`@earendil-works\/pi-coding-agent` (\d+\.\d+\.\d+)/g,
-  /`pi-tui` `(\d+\.\d+\.\d+)`/g,
+  /\bPi\s+(\d+\.\d+\.\d+)/g,
+  /\bpi-tui\s+(\d+\.\d+\.\d+)/g,
+  /\bPi TUI\s+(\d+\.\d+\.\d+)/g,
+  /`@earendil-works\/\*`\s+`(\d+\.\d+\.\d+)`/g,
+  /`@earendil-works\/pi-coding-agent`\s+(\d+\.\d+\.\d+)/g,
+  /`pi-tui`\s+`(\d+\.\d+\.\d+)`/g,
+  /\*\*(\d+\.\d+\.\d+)\*\*/g,
+  /blob\/v(\d+\.\d+\.\d+)/g,
 ];
-const roots = ["AGENTS.md", "README.md", "docs", "packages", "src", "scripts", "test", "examples"];
-const isText = (name) => /\.(md|ts|mjs)$/.test(name);
+const roots = [
+  "AGENTS.md",
+  "README.md",
+  "THIRD_PARTY_NOTICES.md",
+  "docs",
+  "packages",
+  "src",
+  "scripts",
+  "test",
+  "examples",
+];
+/** `plan` holds dated review records whose labels are facts about the time
+ * they were written; retargeting them would falsify that record. */
+const skipDirs = new Set(["node_modules", "dist", "plan"]);
+const isProse = (name) => /\.(md|ts|mts|mjs)$/.test(name);
+const isText = (name) => isProse(name) || /\.(ya?ml|json)$/.test(name);
 
 function textFiles() {
   const files = [];
@@ -27,7 +43,7 @@ function textFiles() {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name !== "node_modules" && entry.name !== "dist") walk(path);
+        if (!skipDirs.has(entry.name)) walk(path);
       } else if (isText(entry.name)) files.push(path);
     }
   };
@@ -53,7 +69,7 @@ test("the root devDependency is the single Pi pin", () => {
     assert.equal(devDependencies[name], piVersion, `${name} must move in lockstep`);
 });
 
-test("product peers name the pinned Pi exactly", () => {
+test("product peers are held equal to the pinned Pi", () => {
   for (const product of products) {
     const manifest = JSON.parse(
       readFileSync(join(repo, "packages", product, "package.json"), "utf8"),
@@ -66,15 +82,33 @@ test("product peers name the pinned Pi exactly", () => {
 
 test("every Pi version label in the repository names the pinned baseline", () => {
   const stale = [];
-  let labels = 0;
+  const shapeCounts = new Map(labelShapes.map((shape) => [shape.source, 0]));
+  const covered = new Map();
+  const uncovered = [];
   for (const path of textFiles()) {
     const text = readFileSync(path, "utf8");
     for (const shape of labelShapes) {
       let match;
       while ((match = shape.exec(text))) {
-        labels++;
+        shapeCounts.set(shape.source, shapeCounts.get(shape.source) + 1);
+        const ranges = covered.get(path) ?? [];
+        ranges.push([match.index, match.index + match[0].length]);
+        covered.set(path, ranges);
         if (match[1] !== piVersion)
           stale.push(`${relative(repo, path)}: ${JSON.stringify(match[0])}`);
+      }
+    }
+    // A new label shape must be added while it is still current, not found
+    // stale at the next bump: every bare occurrence of the pin in prose sits
+    // inside a recognized shape. Manifests and settings legitimately carry
+    // bare values and are covered by the peers test instead.
+    if (isProse(path)) {
+      let index = -1;
+      while ((index = text.indexOf(piVersion, index + 1)) !== -1) {
+        const inShape = (covered.get(path) ?? []).some(
+          ([start, end]) => index >= start && index < end,
+        );
+        if (!inShape) uncovered.push(`${relative(repo, path)}: bare ${piVersion}`);
       }
     }
   }
@@ -83,10 +117,13 @@ test("every Pi version label in the repository names the pinned baseline", () =>
     [],
     "stale Pi version labels: re-sweep them to the root devDependency pin",
   );
-  // A rewording that removes every label would silence the shapes above;
-  // lowering this floor is a deliberate act, not a side effect.
-  assert.ok(
-    labels >= 30,
-    `only ${labels} labels matched; rewording prose that carries labels must update this floor knowingly`,
+  assert.deepEqual(
+    uncovered,
+    [],
+    "Pi version occurrences outside a label shape: add the shape to labelShapes",
   );
+  // Every shape must keep at least one label, so a rewording that removes a
+  // shape entirely fails here instead of silently narrowing the scan.
+  for (const [source, count] of shapeCounts)
+    assert.ok(count >= 1, `label shape /${source}/ has no matches left`);
 });
