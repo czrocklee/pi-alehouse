@@ -333,7 +333,7 @@ export function createSessionReader(
   };
   function reconcileIdleCompaction(ctx: ExtensionContext): boolean {
     if (!compactionUsage || !hostReportsIdle(ctx)) return false;
-    // Overlapping manual compacts in Pi 1.9.1 can lose a terminal hook.
+    // Overlapping manual compacts in Pi 1.10.0 can lose a terminal hook.
     // Idle thaws the display; it cannot supply a successful timing sample.
     finishCompaction(false);
     return true;

@@ -222,21 +222,28 @@ test("special widths keep the exact SDK contract", () => {
   assert.equal(paneRow("你好", Infinity), "你好");
 });
 
-test("fitting ASCII styled rows skip grapheme segmentation; real SDK paths still segment", (t) => {
+test("fitting ASCII styled rows skip grapheme segmentation; complex rows still segment in the SDK", (t) => {
   // Expected values come from the oracle BEFORE the spy exists, so the spy
   // counts only paneRow's own work. All widths stay above 3: the SDK's
   // ellipsis early-return path (ellipsisWidth >= maxWidth) never segments,
   // so a width of 3 or less could mask the difference between the
   // short-circuit and the real truncator path.
+  //
+  // pi-tui 1.10.0 segments only complex stretches (marks, joiners, emoji):
+  // standalone units such as ASCII, arrows, box drawing and CJK skip
+  // Intl.Segmenter entirely, so the spy needs complex graphemes to see the
+  // SDK's grapheme loop at all.
   const red = "\x1b[31mred\x1b[0m";
   const link = "\x1b]8;;https://example.com\x07link\x1b]8;;\x07";
   const plain = "plain ascii row";
-  const overflowing = `\x1b[31m${"x".repeat(50)}\x1b[0m`;
+  const overflowing = `\x1b[31m${"x".repeat(8)}\u{1F680}${"x".repeat(8)}\x1b[0m`;
+  const fitting = "fit \u{1F680} row";
   const cjk = "你好，世界";
   const expectRed = oracle(red, 40);
   const expectLink = oracle(link, 40);
   const expectPlain = oracle(plain, 40);
-  const expectOverflowing = oracle(overflowing, 20);
+  const expectOverflowing = oracle(overflowing, 10);
+  const expectFitting = oracle(fitting, 40);
   const expectCjk = oracle(cjk, 40);
 
   const original = Intl.Segmenter.prototype.segment;
@@ -253,15 +260,26 @@ test("fitting ASCII styled rows skip grapheme segmentation; real SDK paths still
   assert.equal(paneRow(plain, 40), expectPlain);
   assert.equal(measured, 0, "fitting ASCII styled rows must not segment graphemes");
 
-  // Counterfactual: an overflowing styled ASCII row really reaches the SDK's
-  // grapheme loop, so the spy can see SDK segmentation when it happens.
-  assert.equal(paneRow(overflowing, 20), expectOverflowing);
+  // Counterfactual: a row whose cut lands on a complex grapheme really
+  // reaches the SDK's grapheme loop, so the spy can see SDK segmentation
+  // when it happens.
+  assert.equal(paneRow(overflowing, 10), expectOverflowing);
   const afterOverflow = measured;
-  assert.ok(afterOverflow > 0, "an overflowing styled ASCII row still segments in the SDK");
+  assert.ok(afterOverflow > 0, "a cut near a complex grapheme still segments in the SDK");
 
-  // Unicode rows keep the SDK path even when they fit.
+  // A fitting row with complex graphemes keeps the SDK path.
+  assert.equal(paneRow(fitting, 40), expectFitting);
+  assert.ok(
+    measured > afterOverflow,
+    "a fitting row with complex graphemes still takes the SDK path",
+  );
+
+  // Standalone units skip the segmenter in pi-tui 1.10.0, CJK included:
+  // byte equality for such rows is the oracle contract above, not a
+  // segmentation path.
+  const afterComplex = measured;
   assert.equal(paneRow(cjk, 40), expectCjk);
-  assert.ok(measured > afterOverflow, "a fitting CJK row still takes the SDK grapheme path");
+  assert.equal(measured, afterComplex, "standalone CJK units skip the segmenter in pi-tui 1.10.0");
 });
 
 test("mixed corpus: every paneRow result equals the SDK oracle", () => {

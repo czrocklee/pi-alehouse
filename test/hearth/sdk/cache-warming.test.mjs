@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { piVersion } from "../../support/pi-baseline.mjs";
 import { ChildRunGate } from "../../../dist/packages/hearth/runtime/agent-session.js";
 
 // Per-file process isolation: resource discovery must never use the user's state.
@@ -21,7 +22,7 @@ const sdk = await import("@earendil-works/pi-coding-agent");
 const ai = await import("@earendil-works/pi-ai");
 const sdkEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { version } = JSON.parse(await readFile(new URL("../package.json", sdkEntry), "utf8"));
-assert.equal(version, "1.9.1");
+assert.equal(version, piVersion);
 
 for (const configuredMode of [undefined, "streaming"]) {
   const mode = configuredMode ?? "idle";
@@ -82,7 +83,7 @@ for (const configuredMode of [undefined, "streaming"]) {
     child.onError((error) => errors.push(error));
     assert.equal(child.hasHandlers("cache_warming_decision"), true);
 
-    // Pi 1.9.1's CacheWarmingDecisionEvent has no mode field. Exercise both
+    // Pi 1.10.0's CacheWarmingDecisionEvent has no mode field. Exercise both
     // configured policies without inventing a field or running refresh timers.
     const decision = (action) => ({
       type: "cache_warming_decision",

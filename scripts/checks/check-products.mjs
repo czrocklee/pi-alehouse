@@ -29,11 +29,22 @@ import { assertStewardEntrypoints, assertStewardTarball } from "./steward-artifa
 const version = "0.1.0-preview.0";
 const yamlVersion = "2.9.0";
 const pi = "@earendil-works/pi-coding-agent";
+const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
+const inside = (parent, path) => path === parent || path.startsWith(parent + sep);
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+const manifest = (path) => join(path, "package.json");
+// The root devDependencies are the single Pi pin; the three
+// @earendil-works packages move together, and test/repo/packaging holds
+// every other version label to this baseline.
+const devPin = (name) => readJson(join(repo, "package.json")).devDependencies[name];
 const hostPins = {
-  [pi]: "1.9.1",
-  "@earendil-works/pi-ai": "1.9.1",
-  "@earendil-works/pi-agent-core": "1.9.1",
-  "@earendil-works/pi-tui": "1.9.1",
+  [pi]: devPin(pi),
+  "@earendil-works/pi-ai": devPin("@earendil-works/pi-ai"),
+  // Not a root devDependency: it is bundled with the Pi pin itself.
+  "@earendil-works/pi-agent-core": readJson(manifest(join(repo, "node_modules", pi))).dependencies[
+    "@earendil-works/pi-agent-core"
+  ],
+  "@earendil-works/pi-tui": devPin("@earendil-works/pi-tui"),
   typebox: "1.3.27",
 };
 const products = {
@@ -46,10 +57,6 @@ const names = Object.keys(products);
 const archiveName = (product) => `pi-alehouse-${product}-${version}.tgz`;
 const archives = names.map(archiveName);
 const sums = "SHA256SUMS";
-const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
-const inside = (parent, path) => path === parent || path.startsWith(parent + sep);
-const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
-const manifest = (path) => join(path, "package.json");
 
 function readPlainFile(path, limit) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

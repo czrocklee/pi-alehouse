@@ -133,7 +133,7 @@ any trusted host without Pi.
 
 Hearth is a non-autoloading ESM package, not a Pi plugin: its manifest lists no
 extensions. The root entry needs the host's Pi (`@earendil-works/pi-ai` and
-`@earendil-works/pi-coding-agent` 1.9.1) and `typebox`, declared as optional
+`@earendil-works/pi-coding-agent` 1.10.0) and `typebox`, declared as optional
 peers so a core-only consumer installs none of them. It ships one shared
 protocol helper (`src/shared/usage-attribution`) and no npm dependencies.
 [Steward](contract-steward.md) supplies the roles, router and plugin entry for

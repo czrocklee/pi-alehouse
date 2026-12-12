@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
+import { piVersion } from "../../support/pi-baseline.mjs";
 import { createStewardOwnerTools, fixtureRoles } from "../../support/owner-tools-fixture.mjs";
 import { createCommunicationTools } from "../../../dist/packages/hearth/tools/communication-tools.js";
 import { bindParentToolContext } from "../../../dist/packages/hearth/tools/parent-tool-context.js";
@@ -20,7 +21,7 @@ const corePackageURL = pathToFileURL(
 );
 const corePackage = JSON.parse(readFileSync(corePackageURL, "utf8"));
 assert.equal(corePackage.name, "@earendil-works/pi-agent-core");
-assert.equal(corePackage.version, "1.9.1");
+assert.equal(corePackage.version, piVersion);
 assert.equal(
   corePackage.exports["."].import,
   "./dist/index.js",
@@ -31,7 +32,7 @@ const { wrapToolDefinitions } = await import(
   new URL("core/tools/tool-definition-wrapper.js", sdkEntry)
 );
 const sdkVersion = JSON.parse(readFileSync(new URL("../package.json", sdkEntry), "utf8")).version;
-assert.equal(sdkVersion, "1.9.1");
+assert.equal(sdkVersion, piVersion);
 
 const usage = {
   input: 0,

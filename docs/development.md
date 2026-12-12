@@ -30,8 +30,14 @@ boundaries. Keep model-visible details in the [tool contract](tool-contract.md)
 and routing in [routing](routing.md).
 
 Development pins `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` at
-`1.9.1` and `typebox` at `1.3.27` as devDependencies for local builds and
-tests; `yaml@2.9.0` is the sole runtime third-party dependency across Steward
+Pi 1.10.0, and `typebox` at `1.3.27`, as devDependencies for local builds
+and tests; the root devDependency is the single pin. Product peers, gate
+pins and version-asserting tests derive from it, and
+`test/repo/packaging/version-labels.test.mjs` holds every remaining label to
+it. To change the baseline, `npm install --ignore-scripts` the three
+`@earendil-works/*` packages at the new version, update the four product
+manifests' peers, and follow the label gate's report for the remaining
+prose. `yaml@2.9.0` is the sole runtime third-party dependency across Steward
 and Lantern. Treat Pi components' `render()` results as read-only: Pi can
 reuse the same array across frames. Copy before changing rows, and return a new
 array when the displayed content changes.
@@ -154,7 +160,7 @@ each gate establishes.
   plus shared helpers in `test/support`.
 - **`unit`:** SDK-free or mock-adapted logic, boundaries, projections and UI
   layout invariants.
-- **`sdk`:** Pinned Pi 1.9.1 SDK/TUI session, child opener, fullscreen overlay,
+- **`sdk`:** Pinned Pi 1.10.0 SDK/TUI session, child opener, fullscreen overlay,
   mouse and selection behavior with synthetic inputs. See the evidence scope for
   [Steward's save review](validation-evidence.md#stewards-fullscreen-save-review).
 - **`packaging`:** Installed-tarball consumer fixtures per product plus

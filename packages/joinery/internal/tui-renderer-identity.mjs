@@ -1,4 +1,4 @@
-/** Pi 1.9.1's stable TUI reference forwards Object.valueOf() with the live
+/** Pi 1.10.0's stable TUI reference forwards Object.valueOf() with the live
  * renderer as `this`. Private hooks must modify that renderer, not the proxy's
  * unused target. Raw and structural hosts need no proxy support.
  * @param {object} [host] @returns {object | undefined}
@@ -17,7 +17,7 @@ export function resolveTuiRenderer(host) {
 /** @typedef {{entry: object, row: number, col: number} | "local"} ButtonTarget */
 
 /** Identity beneath a panel button, not the keyboard focus or captured component.
- * Pi 1.9.1 dispatches a fresh press to the last painted layout covering its screen
+ * Pi 1.10.0 dispatches a fresh press to the last painted layout covering its screen
  * cell, then uses the press-time transform even if that entry moves or is covered.
  * A container can forward a press in child-local coordinates. Keep the overlay
  * entry and its screen origin; let the child button check its own local hit.

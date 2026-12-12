@@ -28,9 +28,9 @@
     "yaml": "2.9.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "1.9.1",
-    "@earendil-works/pi-coding-agent": "1.9.1",
-    "@earendil-works/pi-tui": "1.9.1"
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {

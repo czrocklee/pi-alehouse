@@ -9,7 +9,7 @@ type Scope = Set<Entries>;
 
 // Independently packed modules need the same scope, but must not share a
 // command table across Pi runners (even those opening the same session file).
-// Pi 1.9.1 supplies ONE event context per session_start dispatch. Use its
+// Pi 1.10.0 supplies ONE event context per session_start dispatch. Use its
 // identity, not a process-global active owner, session ID, path or event bus.
 function scopeFor(start: ExtensionContext): Scope {
   const host = globalThis as typeof globalThis & { [scopeKey]?: WeakMap<ExtensionContext, Scope> };

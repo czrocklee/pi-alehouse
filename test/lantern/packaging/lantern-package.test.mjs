@@ -16,6 +16,7 @@ import { basename, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const fixtureMode = "--lantern-sdk-fixture";
@@ -749,7 +750,7 @@ if (process.argv[2] === fixtureMode) {
       assert.equal(Object.hasOwn(manifest, key), false, `unexpected manifest field ${key}`);
     assert.deepEqual(
       manifest.peerDependencies,
-      Object.fromEntries(hostPeers.map((name) => [name, "1.9.1"])),
+      Object.fromEntries(hostPeers.map((name) => [name, piVersion])),
     );
     // Its settings reader checks opened files through /proc/self/fd.
     assert.deepEqual(manifest.os, ["linux"]);

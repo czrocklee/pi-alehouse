@@ -27,7 +27,7 @@
     "lib"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-tui": "1.9.1"
+    "@earendil-works/pi-tui": "1.10.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-tui": {

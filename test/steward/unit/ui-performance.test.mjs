@@ -683,7 +683,7 @@ test("ordinary pane invalidation keeps assistant Markdown/parse caches; real pal
     "invalidate",
     MouseRegion.prototype.invalidate,
   );
-  // pi-tui 1.9.1 lexes blocks through Lexer.prototype.blockTokens (an
+  // pi-tui 1.10.0 lexes blocks through Lexer.prototype.blockTokens (an
   // incremental pass with a CJK-friendly tokenizer) instead of
   // Marked.prototype.lexer, so count real parses at that seam.
   const lexer = t.mock.method(Lexer.prototype, "blockTokens", Lexer.prototype.blockTokens);

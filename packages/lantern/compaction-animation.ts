@@ -19,7 +19,7 @@ export function compactionFrame(elapsedMs: number): string {
 export type ProgressSpan = Pick<OverlayBounds, "row" | "col" | "width">;
 type OverlayPaint = OverlayBounds & { entry?: { component?: object } };
 
-/** Pi 1.9.1 replaces this array after each fullscreen overlay layout, ordered
+/** Pi 1.10.0 replaces this array after each fullscreen overlay layout, ordered
  * back to front. No paint record on structural hosts: keep animating there. */
 export function fullscreenOverlayPaints(tui: TUI): readonly OverlayPaint[] | undefined {
   if (tui.mode !== "fullscreen") return;

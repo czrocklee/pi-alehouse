@@ -256,7 +256,7 @@ fullscreen panel.
 
 ### Save startup defaults
 
-In the Steward plugin's Delegation panel on fullscreen Pi 1.9.1, press `G` to
+In the Steward plugin's Delegation panel on fullscreen Pi 1.10.0, press `G` to
 review a save to the user's `<Pi agent directory>/alehouse.yaml`, or `W` for
 `<cwd>/.pi/alehouse.yaml` when Pi trusts the workspace. Leave the model filter
 first if it's open. The separate review shows the file and every proposed

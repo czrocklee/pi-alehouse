@@ -12,7 +12,7 @@ It has two entries; internal files are not package entry points.
 - **`@pi-alehouse/hearth`** (the root) runs subagents in Pi. It opens Pi child
   sessions for an Owner, builds the parent tools and the
   `tell_parent` and `ask_parent` communication tools, and binds them to a Pi session. It
-  needs the host's Pi 1.9.1 (`@earendil-works/pi-ai`,
+  needs the host's Pi 1.10.0 (`@earendil-works/pi-ai`,
   `@earendil-works/pi-coding-agent`) and `typebox`, declared as optional peers.
 - **`@pi-alehouse/hearth/core`** is the SDK-free Owner itself, for a host with
   its own executor. It needs none of those peers.

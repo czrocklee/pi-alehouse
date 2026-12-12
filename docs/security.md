@@ -96,7 +96,7 @@ permission grants.
   (even `{}` or `false`). Role instructions and mode guidelines reach a model
   prompt, so only the user file (or Steward's packaged `defaults.yaml`)
   supplies them; a workspace can only pick a defined mode.
-  In Pi 1.9.1, `.pi/alehouse.yaml` alone does not trigger a project-trust
+  In Pi 1.10.0, `.pi/alehouse.yaml` alone does not trigger a project-trust
   prompt; pass `pi --no-approve` to withhold workspace settings for a session.
 - **Settings inspection and writes:** `/alehouse-delegation settings` and
   Lantern's `/stats footer` only inspect YAML; live session choices and the

@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { OwnerController } from "../../../dist/packages/hearth/core/owner-controller.js";
 import { createCommunicationTools } from "../../../dist/packages/hearth/tools/communication-tools.js";
 import { FakePort, task, until } from "../../support/controller-fixture.mjs";
+import { piVersion } from "../../support/pi-baseline.mjs";
 
 // Resolve agent-core from the development SDK, not an ambient/global runtime.
 // Its main export is import-only: anchor via the public package.json export,
@@ -44,8 +45,8 @@ const usage = {
 };
 
 async function ownerFixture(t, concurrency) {
-  assert.equal(sdkVersion, "1.9.1");
-  assert.equal(coreVersion, "1.9.1");
+  assert.equal(sdkVersion, piVersion);
+  assert.equal(coreVersion, piVersion);
   t.mock.method(globalThis, "fetch", () => {
     assert.fail("child communication fixture attempted network IO");
   });

@@ -15,14 +15,15 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 const packageName = "@pi-alehouse/hearth";
 const version = "0.1.0-preview.0";
 const entryStems = ["packages/hearth/index", "packages/hearth/core/index"];
 const hostPeers = {
-  "@earendil-works/pi-ai": "1.9.1",
-  "@earendil-works/pi-coding-agent": "1.9.1",
+  "@earendil-works/pi-ai": piVersion,
+  "@earendil-works/pi-coding-agent": piVersion,
   typebox: "1.3.27",
 };
 
