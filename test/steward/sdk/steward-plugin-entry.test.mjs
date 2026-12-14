@@ -49,6 +49,9 @@ async function registerCases() {
   const { createJiti } = await import("jiti");
   const source = createJiti(import.meta.url, { fsCache: false });
   const { default: steward } = await source.import("../../../packages/steward/index.ts");
+  const { SessionRouting } = await source.import(
+    "../../../packages/steward/runtime/session-routing.ts",
+  );
   const cwd = process.cwd();
   const agentDir = process.env.PI_CODING_AGENT_DIR;
   const userYaml = join(agentDir, "alehouse.yaml");
@@ -72,6 +75,16 @@ delegation:
 ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/child, effort: off }`).join("\n")}
 `;
   const off = configured.replace("enabled: true", "enabled: false");
+  const wide = configured.replace(
+    "    presets:\n",
+    `    presets:
+      wide:
+        version: fixture-v1
+        slots:
+${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-child, effort: off }`).join("\n")}
+`,
+  );
+  const presetEntry = "pi-alehouse:steward:session-preset:v1";
   const noRoutes =
     "No saved role can run here: each lists a tool that is not active in this session or that a child cannot load (MCP, or from -e or an SDK host).";
   const delegationUsage =
@@ -86,7 +99,15 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/child,
       { projectTrusted: false },
     );
 
-  async function fixture(t, { yaml = configured, noTools } = {}) {
+  async function fixture(
+    t,
+    {
+      yaml = configured,
+      noTools,
+      sessionManager = sdk.SessionManager.inMemory(cwd),
+      plugin = steward,
+    } = {},
+  ) {
     await writeFile(userYaml, yaml);
     const network = t.mock.method(globalThis, "fetch", unexpected("fetch"));
     const notices = [];
@@ -147,7 +168,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/child,
       noThemes: true,
       noContextFiles: true,
       noPromptTemplates: true,
-      extensionFactories: [steward],
+      extensionFactories: [plugin],
     });
     await resourceLoader.reload();
     const { session: parent, extensionsResult } = await sdk.createAgentSession({
@@ -157,7 +178,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/child,
       model: modelRuntime.getModel(provider, "parent"),
       settingsManager,
       resourceLoader,
-      sessionManager: sdk.SessionManager.inMemory(cwd),
+      sessionManager,
       ...(noTools === undefined ? {} : { noTools }),
     });
     t.after(async () => {
@@ -367,15 +388,6 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
   });
 
   test("/alehouse-delegation routes new Agents for this session only, and Off waits for unfinished work", async (t) => {
-    const wide = configured.replace(
-      "    presets:\n",
-      `    presets:
-      wide:
-        version: fixture-v1
-        slots:
-${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-child, effort: off }`).join("\n")}
-`,
-    );
     const f = await fixture(t, { yaml: wide });
     const command = async (text) => {
       const dispositions = [];
@@ -449,12 +461,19 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       (await command("/alehouse-delegation"))[0],
       /^Delegation: lead\/team\. Presets: wide, team\./,
     );
-    // Nothing was saved: settings still reads the file's default.
+    // Only the session preset changed: settings still reads the file's default.
     assert.equal(await readFile(userYaml, "utf8"), wide);
     assert.equal((await f.status()).preset, "team");
   });
 
-  async function handoffFixture(t, { yaml = configured, extensionFactories = [] } = {}) {
+  async function handoffFixture(
+    t,
+    {
+      yaml = configured,
+      extensionFactories = [],
+      sessionManager = sdk.SessionManager.inMemory(cwd),
+    } = {},
+  ) {
     await writeFile(userYaml, yaml);
     const network = t.mock.method(globalThis, "fetch", unexpected("fetch"));
     const modelRuntime = await sdk.ModelRuntime.create({
@@ -507,7 +526,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
         });
         return { ...result, services, diagnostics: services.diagnostics };
       },
-      { cwd, agentDir, sessionManager: sdk.SessionManager.inMemory(cwd) },
+      { cwd, agentDir, sessionManager },
     );
     const bind = (session) =>
       session.bindExtensions({
@@ -542,17 +561,151 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     return { runtime, notices, command, status };
   }
 
-  test("a /clear through Steward's session handoff keeps unsaved choices; a plain new session does not", async (t) => {
-    const yaml = configured.replace(
-      "    presets:\n",
-      `    presets:
-      wide:
-        version: fixture-v1
-        slots:
-${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-child, effort: off }`).join("\n")}
-`,
+  test("opening an Owner needs no late Pi registrations and leaves the session reusable", async (t) => {
+    const sessionManager = sdk.SessionManager.inMemory(cwd);
+    const first = await fixture(t, {
+      sessionManager,
+      plugin(pi) {
+        steward(pi);
+        t.mock.method(pi, "on", unexpected("registration after extension load"));
+      },
+    });
+    assert(first.parent.getActiveToolNames().includes("agent_spawn"));
+    await first.parent.extensionRunner.emit({ type: "session_shutdown", reason: "resume" });
+    const next = await fixture(t, { sessionManager });
+    assert.deepEqual(next.notices, [], "no previous Owner still holds this session");
+    assert(next.parent.getActiveToolNames().includes("agent_spawn"));
+    assert.deepEqual(first.notices, []);
+  });
+
+  test("failed preset setup releases the Owner before reporting the open failure", async (t) => {
+    const sessionManager = sdk.SessionManager.inMemory(cwd);
+    t.mock.method(
+      SessionRouting.prototype,
+      "subscribe",
+      () => {
+        throw new Error("fixture subscribe failure");
+      },
+      { times: 1 },
     );
-    const { runtime, notices, command, status } = await handoffFixture(t, { yaml });
+    const first = await fixture(t, { sessionManager });
+    assert.deepEqual(first.notices, ["Delegation could not open for this session."]);
+    assert(!first.parent.getActiveToolNames().includes("agent_spawn"));
+    const next = await fixture(t, { sessionManager });
+    assert.deepEqual(next.notices, []);
+    assert(next.parent.getActiveToolNames().includes("agent_spawn"));
+  });
+
+  test("a failing routing unsubscribe cannot prevent Owner shutdown", async (t) => {
+    const { subscribe } = SessionRouting.prototype;
+    const failCleanup = t.mock.fn(() => {
+      throw new Error("fixture unsubscribe failure");
+    });
+    t.mock.method(
+      SessionRouting.prototype,
+      "subscribe",
+      function (listener) {
+        const unsubscribe = subscribe.call(this, listener);
+        return () => {
+          unsubscribe();
+          failCleanup();
+        };
+      },
+      { times: 1 },
+    );
+    const sessionManager = sdk.SessionManager.inMemory(cwd);
+    const first = await fixture(t, { sessionManager, yaml: wide });
+    await first.parent.prompt("/alehouse-delegation wide");
+    await first.parent.extensionRunner.emit({ type: "session_shutdown", reason: "resume" });
+    assert.equal(failCleanup.mock.callCount(), 1);
+    const next = await fixture(t, { sessionManager, yaml: wide });
+    assert.deepEqual(next.notices, [], "the old Owner released its claim");
+    assert(next.parent.getActiveToolNames().includes("agent_spawn"));
+    await next.parent.prompt("/alehouse-delegation");
+    assert.match(next.notices.pop(), /^Delegation: lead\/wide\./);
+  });
+
+  test("history selects a current preset, never On/Off, mode or a slot's model", async (t) => {
+    const sessionManager = sdk.SessionManager.inMemory(cwd);
+    sessionManager.appendCustomEntry(presetEntry, {
+      sessionId: sessionManager.getSessionId(),
+      preset: "wide",
+      enabled: true,
+      mode: "manual",
+      slots: { wide: { d1: { model: `${provider}/child` } } },
+    });
+    const f = await fixture(t, {
+      yaml: wide.replace("enabled: true", "enabled: false"),
+      sessionManager,
+    });
+    assert(!f.parent.getActiveToolNames().includes("agent_spawn"));
+    await f.parent.prompt("/alehouse-delegation on");
+    await f.parent.prompt("/alehouse-delegation");
+    assert.match(f.notices.at(-1), /^Delegation: lead\/wide\./);
+    await f.call("agent_spawn", {
+      agent: "finch",
+      role: "fixture",
+      reasoning_difficulty: 1,
+      prompt: "Complete the fixture task.",
+      label: "Fixture task",
+    });
+    await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 });
+    assert.deepEqual(
+      f.requests.map(({ model }) => model),
+      ["scout-child"],
+    );
+  });
+
+  test("a removed preset masks older choices and falls back to the current default", async (t) => {
+    const sessionManager = sdk.SessionManager.inMemory(cwd);
+    const sessionId = sessionManager.getSessionId();
+    sessionManager.appendCustomEntry(presetEntry, { sessionId, preset: "wide" });
+    sessionManager.appendCustomEntry(presetEntry, { sessionId, preset: "removed" });
+    const { status } = await handoffFixture(t, { yaml: wide, sessionManager });
+    assert.equal(await status(), "Delegation: lead/team");
+  });
+
+  test("resume restores the active branch's preset without replaying other choices or appending history", async (t) => {
+    const manager = sdk.SessionManager.create(cwd, process.env.PI_CODING_AGENT_SESSION_DIR);
+    manager.appendMessage({ role: "user", content: "Fixture", timestamp: Date.now() });
+    const file = manager.getSessionFile();
+    const sessionId = manager.getSessionId();
+    const { runtime, command, status } = await handoffFixture(t, {
+      yaml: wide,
+      sessionManager: manager,
+    });
+    const records = () =>
+      runtime.session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.customType === presetEntry);
+    assert.deepEqual(records(), []);
+    await command("/alehouse-delegation wide");
+    await command("/alehouse-delegation wide");
+    await command("/alehouse-delegation off");
+    assert.deepEqual(
+      records().map((entry) => entry.data),
+      [{ sessionId, preset: "wide" }],
+    );
+    await runtime.newSession();
+    assert.equal(await status(), "Delegation: lead/team");
+    await runtime.switchSession(file);
+    assert.equal(await status(), "Delegation: lead/wide");
+    await command("/alehouse-delegation team");
+    const [selected, reset] = records();
+    assert.deepEqual(reset.data, { sessionId, preset: null });
+    await runtime.newSession();
+    await runtime.switchSession(file);
+    assert.equal(await status(), "Delegation: lead/team");
+    await runtime.session.navigateTree(selected.id);
+    assert.equal(await status(), "Delegation: lead/wide");
+    await runtime.session.navigateTree(reset.id);
+    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(records().length, 2, "no writes on resume or tree navigation");
+    assert.equal(await readFile(userYaml, "utf8"), wide);
+  });
+
+  test("a /clear through Steward's session handoff keeps unsaved choices; a plain new session does not", async (t) => {
+    const { runtime, notices, command, status } = await handoffFixture(t, { yaml: wide });
     const first = runtime.session.sessionManager.getSessionId();
     assert.equal(await status(), "Delegation: lead/team");
     await command("/alehouse-delegation wide");
@@ -564,6 +717,14 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.equal(await status(), "Delegation: off");
     await command("/alehouse-delegation on");
     assert.equal(await status(), "Delegation: lead/wide", "the default preset came too");
+    const next = runtime.session.sessionManager;
+    assert.deepEqual(
+      next
+        .getBranch()
+        .filter((entry) => entry.customType === presetEntry)
+        .map((entry) => entry.data),
+      [{ sessionId: next.getSessionId(), preset: "wide" }],
+    );
 
     // Pi's own new session starts from the file, and so does /clear with nothing changed.
     await runtime.newSession();
@@ -571,7 +732,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.equal(await status(), "Delegation: lead/team");
     assert.deepEqual(await command("/clear"), []);
     assert.equal(await status(), "Delegation: lead/team");
-    assert.equal(await readFile(userYaml, "utf8"), yaml, "nothing is saved");
+    assert.equal(await readFile(userYaml, "utf8"), wide, "no YAML change");
   });
 
   const notKept = [

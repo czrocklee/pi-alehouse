@@ -54,14 +54,14 @@ function run(command, args, cwd, env, timeout = 30_000) {
   return result.stdout;
 }
 
-async function bundledPiStatus(launcher, cwd, env) {
+async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-session"]) {
   const child = spawn(
     launcher,
     [
       "--offline",
       "--mode",
       "rpc",
-      "--no-session",
+      ...session,
       "--no-skills",
       "--no-mcp",
       "--no-approve",
@@ -81,7 +81,7 @@ async function bundledPiStatus(launcher, cwd, env) {
   const statusRequest = {
     type: "prompt",
     id: "steward-status",
-    message: `/${delegationName} settings --json`,
+    message: `/${delegationName} ${args}`.trimEnd(),
   };
   const send = (request) => child.stdin.write(JSON.stringify(request) + "\n");
   const extensionErrors = () =>
@@ -137,14 +137,14 @@ async function bundledPiStatus(launcher, cwd, env) {
     assert.deepEqual(
       records.filter(({ type }) => ["agent_start", "turn_start", "message_start"].includes(type)),
       [],
-      "idle status must not start a model turn",
+      "a delegation command must not start a model turn",
     );
     const notices = records
       .slice(statusStart, records.indexOf(statusResponse))
       .filter(({ type, method }) => type === "extension_ui_request" && method === "notify");
     assert.equal(notices.length, 1, JSON.stringify(notices));
     assert.equal(notices[0].notifyType, "info");
-    return JSON.parse(notices[0].message);
+    return notices[0].message;
   } finally {
     clearTimeout(deadline);
     input.close();
@@ -440,7 +440,7 @@ test("the stager rejects unknown products, flags and invalid arity without creat
   }
 });
 
-test("Steward reports delegation status from actual installed tarballs", async (t) => {
+test("installed Steward reports saved settings and restores the session preset with pi -c", async (t) => {
   const { consumer, host, home, env, runNpm, packPreview, hostVersions } = packageFixture(t);
   const standaloneArtifacts = standalonePreviews.map(packPreview);
   // Supply the one registry dependency from the locked dev install. npm itself
@@ -615,16 +615,18 @@ test("Steward reports delegation status from actual installed tarballs", async (
       "  models:",
       "    defaultPreset: team",
       "    presets:",
-      "      team:",
-      '        version: "1"',
-      "        slots:",
-      ...[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: unconfigured/model }`),
+      ...["team", "wide"].flatMap((name) => [
+        `      ${name}:`,
+        '        version: "1"',
+        "        slots:",
+        ...[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: unconfigured/model }`),
+      ]),
       "",
     ].join("\n"),
   );
   writeFileSync(yamlPath, yamlBytes, { flag: "wx" });
   const pinnedPi = join(host, "node_modules", hostPackages[0], "dist/bundle/cli.js");
-  const status = await bundledPiStatus(pinnedPi, cwd, env);
+  const status = JSON.parse(await bundledPiDelegation(pinnedPi, cwd, env, "settings --json"));
   assert.deepEqual(status, {
     state: "configured",
     enabled: true,
@@ -632,4 +634,45 @@ test("Steward reports delegation status from actual installed tarballs", async (
     preset: "team",
   });
   assert.deepEqual(readFileSync(yamlPath), yamlBytes);
+  await checkContinue(pinnedPi, cwd, home, env);
+  assert.deepEqual(readFileSync(yamlPath), yamlBytes);
 });
+
+async function checkContinue(pinnedPi, cwd, home, env) {
+  // Real CLI restarts, no model requests. A user message makes the fixture a
+  // persisted conversation even before the first delegation command.
+  const sessions = join(home, "sessions");
+  mkdirSync(sessions);
+  const timestamp = new Date().toISOString();
+  const id = "steward-continue";
+  const file = join(sessions, `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`);
+  const entries = [
+    { type: "session", version: 3, id, timestamp, cwd },
+    {
+      type: "message",
+      id: "abba1234",
+      parentId: null,
+      timestamp,
+      message: { role: "user", content: "Offline fixture", timestamp: Date.now() },
+    },
+  ];
+  writeFileSync(file, entries.map((entry) => JSON.stringify(entry) + "\n").join(""));
+  const run = (args, session = ["-c"]) =>
+    bundledPiDelegation(
+      pinnedPi,
+      cwd,
+      { ...env, PI_CODING_AGENT_SESSION_DIR: sessions },
+      args,
+      session,
+    );
+  assert.match(await run("wide"), /use wide for this session/);
+  const selected = readFileSync(file, "utf8");
+  const entry = JSON.parse(selected.trimEnd().split("\n").at(-1));
+  assert.equal(entry.type, "custom");
+  assert.equal(entry.customType, "pi-alehouse:steward:session-preset:v1");
+  assert.deepEqual(entry.data, { sessionId: id, preset: "wide" });
+  assert.match(await run(""), /^Delegation: lead\/wide\./);
+  assert.equal(JSON.parse(await run("settings --json")).preset, "team");
+  assert.equal(readFileSync(file, "utf8"), selected, "resume and inspection append nothing");
+  assert.match(await run("", ["--fork", file]), /^Delegation: lead\/team\./);
+}

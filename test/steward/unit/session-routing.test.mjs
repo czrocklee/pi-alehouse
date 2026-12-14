@@ -7,6 +7,7 @@ import { parseSettingsLayers } from "../../../src/settings/layers.ts";
 
 const load = createJiti(import.meta.url, { fsCache: false }).import;
 const { SessionRouting } = await load("../../../packages/steward/runtime/session-routing.ts");
+const { bindSessionPreset } = await load("../../../packages/steward/runtime/session-preset.ts");
 const { createStewardRouter } = await load("../../../packages/steward/router.ts");
 const { DelegationPanel } = await load("../../../packages/steward/ui/delegation-panel.ts");
 
@@ -233,6 +234,93 @@ test("choosing a preset reports what changed and never turns delegation on", () 
     /New Agents in roles without a role preset use wide once delegation is on\./,
   );
   assert.deepEqual([follows.enabled, follows.preset], [false, "wide"]);
+});
+
+const sessionId = "current";
+const entry = (data) => ({
+  type: "custom",
+  customType: "pi-alehouse:steward:session-preset:v1",
+  data,
+});
+
+function history(t, routing, branch, failWrite = false) {
+  const warnings = [];
+  const getBranch = t.mock.fn(branch);
+  const appendEntry = t.mock.fn(() => {
+    if (failWrite) throw new Error("private write error");
+  });
+  const binding = bindSessionPreset(
+    { appendEntry },
+    { sessionManager: { getBranch } },
+    sessionId,
+    routing,
+    false,
+    (message) => warnings.push(message),
+  );
+  return { binding, getBranch, appendEntry, warnings };
+}
+
+test("only an entry with its own matching session ID can mask a branch preset", (t) => {
+  const routing = fresh();
+  const branch = [
+    entry({ sessionId, preset: "wide" }),
+    entry({ sessionId: "copied", preset: null }),
+    entry(Object.create({ sessionId })),
+    entry(null),
+    entry("team"),
+  ];
+  const { binding, appendEntry, warnings } = history(t, routing, () => branch);
+  assert.equal(routing.preset, "wide");
+  for (const data of [
+    { sessionId },
+    { sessionId, preset: 1 },
+    Object.assign(Object.create({ preset: "wide" }), { sessionId }),
+  ]) {
+    branch.push(entry(data));
+    binding.restore();
+    assert.equal(routing.preset, "team", "an invalid latest choice masks the older one");
+    branch.pop();
+    binding.restore();
+    assert.equal(routing.preset, "wide");
+  }
+  assert.equal(appendEntry.mock.callCount(), 0);
+  assert.deepEqual(warnings, []);
+});
+
+test("when all offered roles have presets the session neither reads nor records a default", (t) => {
+  const routing = fresh("    rolePresets: { worker: team }", ["worker", "other"]);
+  routing.offer(["worker"]);
+  const { getBranch, appendEntry } = history(t, routing, () => [
+    entry({ sessionId, preset: "wide" }),
+  ]);
+  routing.usePreset("wide");
+  routing.setEnabled(false);
+  assert.equal(routing.preset, "team");
+  assert.equal(getBranch.mock.callCount(), 0);
+  assert.equal(appendEntry.mock.callCount(), 0);
+});
+
+test("history failures warn without undoing a choice or retrying on unrelated edits", (t) => {
+  const routing = fresh();
+  const { appendEntry, warnings } = history(
+    t,
+    routing,
+    () => {
+      throw new Error("private read error");
+    },
+    true,
+  );
+  assert.equal(routing.preset, "team");
+  routing.usePreset("wide");
+  routing.setMode("manual");
+  routing.setEffort("wide", "d1", "high");
+  routing.setEnabled(false);
+  assert.equal(routing.preset, "wide");
+  assert.equal(appendEntry.mock.callCount(), 1);
+  assert.deepEqual(warnings, [
+    "Could not read this session's delegation preset.",
+    "Could not record the delegation preset. It may not be restored on resume.",
+  ]);
 });
 
 test("the live router routes each spawn through the session's current choice", () => {

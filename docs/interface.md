@@ -170,9 +170,10 @@ bottom-right [dock](#context-panel), so the conversation stays in view. It takes
 the keyboard when it opens and when you click its title or one of its controls.
 `Alt+S` or `Esc` closes it. It changes how this session delegates from now on.
 Each change applies at once to new Agents; running and idle Agents keep the
-slot, model and effort they were admitted with. A new, resumed or forked
-session starts from `alehouse.yaml` again. A command of your own, such as a
-`/clear`, can start a new session that keeps the unsaved choices through
+slot, model and effort they were admitted with. Resuming this session or
+switching branches restores only the [selected preset name](contract-steward.md#session-preset).
+New sessions, forks and clones start from `alehouse.yaml`. A command of your
+own, such as `/clear`, can start a new session that keeps the unsaved choices through
 Steward's [session handoff](contract-steward.md#session-handoff). Session
 choices do not write YAML; [saving startup defaults](#save-startup-defaults)
 is a separate action.

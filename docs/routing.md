@@ -20,10 +20,16 @@ slot models and efforts, and turns delegation on or off. The
 [`/alehouse-delegation`](commands.md#alehouse-delegation) command can turn
 delegation on or off or select a default preset without the panel. These
 choices start from the snapshot, apply to new Agents only and do not write
-settings. A new, resumed or forked session starts from the file again; only a
-new session started through Steward's [session handoff](contract-steward.md#session-handoff)
-keeps the previous choices. The set of offered roles stays as the Owner opened
-it. The explicit host entry has no session choices.
+settings. The set of offered roles stays as the Owner opened it. The explicit
+host entry has no session choices.
+
+`pi -c`, `/resume` and `/tree` restore the [default preset chosen on that
+branch](contract-steward.md#session-preset) by name. Its slots come from the
+current settings. Choose the YAML default again to clear the override. A
+removed preset falls back to that default. On/Off, mode and slot edits are
+not restored from history. `/new`, fork and clone start from YAML; only a new
+session started through Steward's [session handoff](contract-steward.md#session-handoff)
+keeps the previous choices.
 
 [Documentation home](README.md) · [Agents, tasks and sessions](orchestration.md)
 

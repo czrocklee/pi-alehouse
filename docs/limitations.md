@@ -44,12 +44,13 @@ provider acceptance, human terminal acceptance or a hosted service.
   previous text; check the YAML before removing it.
 - **Session choices:** choices in the [Delegation panel](interface.md#delegation-panel)
   and `/alehouse-delegation` change only the current session, not the file.
-  Resume, fork, `/new` and the next Pi start begin from `alehouse.yaml` again;
-  only a new session started through Steward's
-  [session handoff](contract-steward.md#session-handoff) keeps them, and only
-  within this Pi process. Alehouse ships no `/clear`; the handoff serves a
-  command in your own extension.
-  They cannot add a role the Owner did not offer at open, or turn on
+  Resume restores only the [default preset name](contract-steward.md#session-preset)
+  recorded on the active branch, if still defined. Sessions without a record
+  (including older sessions), forks, clones and `/new` start from YAML. Only
+  Steward's in-process [session handoff](contract-steward.md#session-handoff)
+  carries the full choices to a new session. Alehouse ships no `/clear`; the
+  handoff serves a command in your own extension.
+  Session choices cannot add a role the Owner did not offer at open, or turn on
   delegation when no Owner opened (no roles, or no role can run here). A mode or Off change alters the
   parent's system prompt or tools. Depending on the provider, Pi appends the
   change to the conversation or rebuilds the prompt; a rebuild does not reuse

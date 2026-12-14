@@ -19,6 +19,7 @@ import { createJiti } from "jiti";
 
 const load = createJiti(import.meta.url, { fsCache: false }).import;
 const { SessionRouting } = await load("../../../packages/steward/runtime/session-routing.ts");
+const { bindSessionPreset } = await load("../../../packages/steward/runtime/session-preset.ts");
 const { readDelegationSettings } = await load(
   "../../../packages/steward/runtime/delegation-settings.ts",
 );
@@ -117,6 +118,36 @@ test("a plan lists the session's mode, default preset and slot changes, not On o
     plan.changes.map(({ path }) => path.join(".")),
     ["delegation.mode", "delegation.models.defaultPreset", "delegation.models.presets.team"],
   );
+});
+
+test("a save clears the session preset only when it becomes the effective default", (t) => {
+  const { routing, location } = fixture(t, {
+    workspace: "version: 1\ndelegation:\n  models:\n    defaultPreset: team\n",
+  });
+  const records = [];
+  const sessionId = "save";
+  bindSessionPreset(
+    { appendEntry: (_type, data) => records.push(data) },
+    { sessionManager: { getBranch: () => [] } },
+    sessionId,
+    routing,
+    false,
+    assert.fail,
+  );
+  routing.usePreset("wide");
+  const user = planDelegationSave(routing, location, "user");
+  assert.deepEqual(user.overridden, ["default preset"]);
+  saveDelegation(user, routing, location);
+  assert.equal(routing.savedPreset, "team");
+  assert.deepEqual(records, [{ sessionId, preset: "wide" }]);
+
+  const workspace = planDelegationSave(routing, location, "workspace");
+  saveDelegation(workspace, routing, location);
+  assert.equal(routing.savedPreset, "wide");
+  assert.deepEqual(records, [
+    { sessionId, preset: "wide" },
+    { sessionId, preset: null },
+  ]);
 });
 
 test("saving to the user file changes only the reviewed values", (t) => {

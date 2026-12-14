@@ -133,6 +133,7 @@ test("Steward inventory requires both entries and their exact closures", () => {
       ...members([
         "packages/steward/index",
         "packages/steward/runtime/session-handoff",
+        "packages/steward/runtime/session-preset",
         "packages/steward/runtime/session-routing",
         "packages/steward/runtime/settings-report",
         "src/commands/entry",

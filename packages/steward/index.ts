@@ -8,6 +8,7 @@ import {
   sessionHandoff,
   takeCarriedChoices,
 } from "./runtime/session-handoff.ts";
+import { bindSessionPreset, type SessionPreset } from "./runtime/session-preset.ts";
 import { SessionRouting } from "./runtime/session-routing.ts";
 import { delegationStatusJson, readDelegationSettingsReport } from "./runtime/settings-report.ts";
 import { StewardSupervision, unfinishedWork } from "./supervision.ts";
@@ -89,18 +90,26 @@ function reportCarried(ctx: ExtensionContext, routing: SessionRouting, dropped: 
   else notify(ctx, `${kept} The settings no longer define ${dropped.join(", ")}; left out.`);
 }
 
+interface LiveDelegation {
+  readonly routing: SessionRouting;
+  readonly unfinished: () => number;
+  preset?: SessionPreset;
+}
+
 export default function steward(pi: ExtensionAPI): void {
   // Another extension's /clear can start a new session that keeps this one's choices.
   sessionHandoff();
   const supervision = new StewardSupervision(pi);
   /** This plugin lifetime's open Owner and its session routing. */
-  let current: { routing: SessionRouting; unfinished: () => number } | undefined;
+  let current: LiveDelegation | undefined;
+  // Register while Pi loads the plugin, never after acquiring an Owner.
+  pi.on("session_tree", () => current?.preset?.restore());
   /** Why this session has no Owner although roles are configured. */
   let unavailable: string | undefined;
   bindAgentTools(pi, async (ctx) => {
-    // One YAML snapshot per Owner. Plain children come from Hearth. The
-    // session's choices start from it, plus any a session handoff carried
-    // here. Saved Off still opens the Owner, with its tools hidden, so the
+    // One YAML snapshot per Owner, plus an explicit handoff or this Pi
+    // session's preset. Plain children come from Hearth.
+    // Saved Off still opens the Owner, with its tools hidden, so the
     // session can turn it on.
     unavailable = undefined;
     const sessionId = ctx.sessionManager.getSessionId();
@@ -111,6 +120,7 @@ export default function steward(pi: ExtensionAPI): void {
       if (saved.state !== "configured") return { state: saved.state };
       const routing = new SessionRouting(saved.settings, Object.keys(saved.options.roles));
       const dropped = carried ? routing.restore(carried) : [];
+      const hasUI = ctx.hasUI;
       const session = await openPluginSession(pi, ctx, {
         ...saved.options,
         router: createStewardRouter(saved.settings, routing),
@@ -122,7 +132,7 @@ export default function steward(pi: ExtensionAPI): void {
         },
         parentOnlyPackages: ALEHOUSE_PLUGINS,
         // Child activity feeds only the supervision UI and Lantern's Stats.
-        ...(ctx.hasUI && { observeChild: supervision.observer(ctx.sessionManager.getSessionId()) }),
+        ...(hasUI && { observeChild: supervision.observer(sessionId) }),
       });
       if (session.state === "no_routes") {
         unavailable =
@@ -131,33 +141,50 @@ export default function steward(pi: ExtensionAPI): void {
         if (saved.settings.enabled) notify(ctx, unavailable);
       }
       if (session.state !== "open") return session;
-      opened = true;
-      routing.offer(session.roles);
-      const live = { routing, unfinished: () => unfinishedWork(session) };
-      current = live;
-      const withdraw = offerSessionChoices(sessionId, () => routing.choices());
-      if (carried) reportCarried(ctx, routing, dropped);
-      let supervised = false;
-      try {
-        supervised = supervision.attach(ctx, session, saved.presentation(), routing);
-      } catch {
-        // A stale context cannot be supervised; delegation itself is unaffected.
-      }
-      if (!supervised && ctx.hasUI)
-        notify(
-          ctx,
-          "The Subagents widget and Agent Detail could not start; delegation continues without them.",
-        );
-      return {
-        ...session,
-        // Retire the supervision UI while the host UI is current, then drain.
-        shutdown(timeoutMs?: number) {
-          if (current === live) current = undefined;
-          withdraw();
-          supervision.detach();
-          return session.shutdown(timeoutMs);
-        },
+      const live: LiveDelegation = { routing, unfinished: () => unfinishedWork(session) };
+      let withdraw: (() => void) | undefined;
+      const shutdown = (timeoutMs?: number) => {
+        if (current === live) current = undefined;
+        for (const cleanup of [withdraw, live.preset?.unsubscribe, () => supervision.detach()]) {
+          try {
+            cleanup?.();
+          } catch {
+            // A failed listener or UI cleanup must not block the Owner's drain.
+          }
+        }
+        return session.shutdown(timeoutMs);
       };
+      try {
+        routing.offer(session.roles);
+        live.preset = bindSessionPreset(
+          pi,
+          ctx,
+          sessionId,
+          routing,
+          carried !== undefined,
+          (message) => notify(ctx, message),
+        );
+        current = live;
+        withdraw = offerSessionChoices(sessionId, () => routing.choices());
+        if (carried) reportCarried(ctx, routing, dropped);
+        let supervised = false;
+        try {
+          supervised = supervision.attach(ctx, session, saved.presentation(), routing);
+        } catch {
+          // A stale context cannot be supervised; delegation itself is unaffected.
+        }
+        if (!supervised && hasUI)
+          notify(
+            ctx,
+            "The Subagents widget and Agent Detail could not start; delegation continues without them.",
+          );
+        const handle = { ...session, shutdown };
+        opened = true;
+        return handle;
+      } finally {
+        // Until the opener returns, Hearth has no handle with which to drain.
+        if (!opened) await shutdown();
+      }
     } finally {
       // The handoff was already consumed; leave open errors to Hearth.
       if (carried && !opened)

@@ -187,6 +187,10 @@ point tests at real auth, live providers or personal session journals.
   pi-subagents' `subagents:child:*` name, so a permission plugin that links a
   child to its parent by that convention recognizes Hearth's children. New
   listeners use Hearth's names.
+- **Session entries:** `pi-alehouse:steward:session-preset:v1` is Steward's
+  [default preset override](contract-steward.md#session-preset) for one Pi
+  session: `{ sessionId, preset }`, with `null` for a reset. It is a custom
+  entry, not a model message.
 - **Parent messages:** `pi-alehouse:steward:user-stop:v1` lives in
   `packages/steward/runtime/`; `pi-alehouse:hearth:compaction-reminder:v1` lives
   in `packages/hearth/runtime/`.

@@ -28,7 +28,7 @@ The host owns permission policy.
 
 ### YAML settings for delegated models
 
-`/alehouse-delegation settings` inspects the saved settings. Plugin delegation and the explicit host helper use one delegation snapshot per Owner for new Agents, with no reload or branch restoration. In the plugin, the [Delegation panel](../../interface.md#delegation-panel) can change this session's mode, default preset and slots from that snapshot. These changes stay in memory unless saved separately and carry to a replacement session only through [Steward's session handoff](../../contract-steward.md#session-handoff).
+`/alehouse-delegation settings` inspects the saved settings. Plugin delegation and the explicit host helper use one delegation snapshot per Owner for new Agents. In the plugin, the [Delegation panel](../../interface.md#delegation-panel) can change this session's mode, default preset and slots from that snapshot. Only the default preset name is recorded for resume. Choices carry to a new session only through [Steward's session handoff](../../contract-steward.md#session-handoff).
 
 - `delegation.enabled`: boolean, default `false`. Whether a session starts with delegation on. Plugin delegation opens the Owner either way, with the parent tools hidden while Off, and the session can turn it on or off; the host helper opens no Owner while it is `false`. A workspace may set it either way. See [Off](../../routing.md#off).
 - `delegation.models.defaultPreset`: a name from the effective catalogue, unset by default. Roles without a role preset use it, so it is required unless every role has one. `on`, `off` and `settings` are not preset names.
@@ -134,13 +134,13 @@ See [validation scope for the fullscreen save review](../../validation-evidence.
 
 ## Session behavior
 
-- **New Owners:** plugin delegation and the explicit host helper read one snapshot when an Owner opens. A later Owner, for example after `/new`, resume or fork, reads the files again; it does not inherit Agents, capacity, roles or routing from an earlier Owner. History does not revive work or grant permissions.
+- **New Owners:** plugin delegation and the explicit host helper read one snapshot when an Owner opens. A later Owner, for example after `/new`, resume, fork or clone, reads the files again; it does not inherit Agents, capacity, roles or preset definitions from an earlier Owner. History does not revive work or grant permissions.
 - **Invocation and separate features:** `--no-skills` suppresses child discovery without modifying saved settings; discovery is not file access. Request-tier tables and site permission assembly stay outside `alehouse.yaml` and outside this repository.
 
 ## Integration boundaries
 
 - **Files and trust.** File acquisition does not establish Pi trust. See [scoped settings and trust](../../security.md#scoped-settings-and-trust): Lantern and Steward bind their reads to Pi's current trust decision and admitted paths. A deny on a symlink is not permission to follow it. Invalid YAML roots warn and prevent footer mounting without disabling monitoring, and refuse configured Owner opening. YAML is not an input to permission policy. Use only the projections for the loaded consumer and preserve their independent diagnostics and lifecycle decisions.
-- **Routing source.** Plugin delegation and the explicit host entry each use one YAML snapshot per Owner, with no reload or branch restoration. The plugin's session choices start from it and stay in memory; the session handoff can carry them forward.
+- **Routing source.** Plugin delegation and the explicit host entry each use one YAML snapshot per Owner, without live reload. Only the plugin restores a [preset name](../../contract-steward.md#session-preset) from the active Pi branch; YAML supplies the definition.
 - **Writing.** Only Steward's plugin offers the [gated save path](#gated-writer-source). No command or settings projection writes as a side effect of inspection.
 - **Other owners.** Pi, permission policy and credentials stay with their owners. `yaml@2.9.0` is pinned for Steward and Lantern.
 

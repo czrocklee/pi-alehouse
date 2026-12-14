@@ -45,7 +45,7 @@ export interface SettledChoices {
 }
 
 /** Live routing for one Owner: its settings snapshot plus this session's
- * choices. The next Owner starts from the files, plus any explicit handoff. */
+ * choices. The plugin applies a session preset or an explicit handoff on open. */
 export class SessionRouting {
   private modeValue: string;
   private presetValue: string | undefined;

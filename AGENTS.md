@@ -137,8 +137,10 @@ before changing ownership or dependencies. Read `docs/development.md`,
   mode, default preset, slot models and efforts in Steward's docked
   Delegation panel (`Alt+S`). The panel and `/alehouse-delegation` both toggle
   delegation and choose a default preset. These choices start from
-  the snapshot, apply to new Agents only and are not restored by resume, fork
-  or `/new`. Only Steward's session handoff
+  the snapshot and apply to new Agents only. Resume and `/tree` restore only
+  the named default preset override for this session's active branch, never
+  On/Off, mode or slot edits. Fork, clone and `/new` start from YAML.
+  Only Steward's session handoff
   (`pi-alehouse:steward:session-handoff:v1`, which another extension's `/clear`
   may call) carries a session's unsaved choices to the new session it starts,
   in memory. Choosing a preset never turns delegation on. Off

@@ -59,6 +59,9 @@ edits do not change the Owner's snapshot. The Delegation panel and
 `/alehouse-delegation on|off|NAME` change delegation for new Agents in this
 session only, choosing a preset does not turn delegation on, and Off waits
 until no task is unfinished. Session choices themselves never write YAML.
+`pi -c`, `/resume` and `/tree` restore the selected preset by name on the
+active branch, not On/Off, mode or slot edits. Choosing the YAML default
+clears the override. New sessions, forks and clones start from YAML.
 A command in your own extension, such as a `/clear`, can start a new session
 that keeps the unsaved choices through Steward's
 [session handoff](https://github.com/czrocklee/pi-alehouse/blob/main/docs/contract-steward.md#session-handoff):

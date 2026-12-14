@@ -43,9 +43,9 @@
   default preset and slot models and
   efforts for new Agents, starting from the snapshot. The panel and
   `/alehouse-delegation` both toggle delegation and select a default preset.
-  Session choices are not restored by resume, fork or `/new`; only the
-  [session handoff](#session-handoff) carries them to a new session. The offered
-  roles stay as the Owner opened them.
+  Resume restores the [session preset](#session-preset) only. Fork, clone and
+  `/new` start from YAML; only the [session handoff](#session-handoff) carries
+  choices to a new session. The offered roles stay as the Owner opened them.
 - Session Off withdraws the whole parent tool group and asks Hearth to refuse
   new work, answers and messages through its admission reader. Steward allows
   it only with no running, queued or finishing task and no question waiting
@@ -55,9 +55,25 @@
   change re-registers `agent_spawn` with its new guideline, with the
   same parameters, so the group keeps its ownership.
 
+## Session preset
+
+The plugin records a changed default preset in Pi with `pi.appendEntry`, not
+as a message or a settings edit. `pi-alehouse:steward:session-preset:v1`
+contains `{ sessionId, preset }`. Choosing the saved default again or making
+it the effective default in a reviewed save records `null` for `preset`.
+Inspection, unchanged choices and restoration append nothing.
+
+On open (including `pi -c` and `/resume`) and after `/tree`, use the latest
+such entry on the active branch for this session ID. Forks and clones have
+new IDs, even when Pi copies the entries. Resolve the name against the
+Owner's current YAML snapshot. A reset, missing entry, invalid name or
+removed preset uses the YAML default, not an older override. Role presets
+still win. History cannot supply model IDs, slot edits, mode, On/Off, roles,
+permissions or work. The explicit host entry does not participate.
+
 ## Settings changes
 
-Editing a session choice never writes a file. Only the Steward plugin can
+Editing a session choice never writes YAML. Only the Steward plugin can
 save from the [Delegation panel](interface.md#save-startup-defaults) in
 fullscreen Pi 1.10.0. `G` targets `<Pi agent directory>/alehouse.yaml`; `W`
 targets `<cwd>/.pi/alehouse.yaml` and requires current Pi project trust.
@@ -110,17 +126,17 @@ await (handoff ? handoff.newSession(ctx, options) : ctx.newSession(options));
   Owner, and hands them, in memory, to the session Pi creates for this call
   (by its ID, from `setup`). Sessions that start at the same time each get
   their own. Choices the new session has not taken when the call returns are
-  dropped. Nothing is written to a session file or to `alehouse.yaml`. A
-  cancelled switch keeps nothing. Without an open Owner, or
-  with nothing changed, it is `ctx.newSession(options)`.
+  dropped. The handoff never writes YAML. A cancelled switch keeps nothing.
+  Without an open Owner, or with nothing changed, it is `ctx.newSession(options)`.
 - **In the new session:** the Owner reads its own YAML snapshot, then applies
   the carried choices for new Agents. A mode, preset or slot the settings no
   longer define is left out, and a notice names it; a carried value that the
-  settings now give is no longer a change. If delegation does not open there,
+  settings now give is no longer a change. The new session records its own
+  [preset override](#session-preset) if any. If delegation does not open there,
   a notice says the choices were not kept. Agents and their work do not carry.
 - **Callers:** the caller passes only `ctx` and Pi's own `newSession` options;
-  it cannot pass choices, so it cannot route models. A Pi `/new`, resume or
-  fork does not use it.
+  it cannot pass choices, so it cannot route models. Pi does not use the
+  handoff for `/new`, resume, fork or clone.
 
 ## Must not
 

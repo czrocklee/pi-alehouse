@@ -113,13 +113,18 @@ permission grants.
   through a final symlink. The writer refuses hard-linked and read-only
   destinations. The checks do not defend against hostile concurrent edits
   or provide an OS sandbox.
+- **Session preset:** the [Pi custom entry](contract-steward.md#session-preset)
+  can select only an existing preset by name in the current settings. The
+  session ID distinguishes copies, not trusted authors. Treat imported session
+  files as untrusted and check the selected preset before delegating. No
+  recorded slot, model, mode or On/Off value is applied.
 - **Session handoff:** any extension in the Pi process can call
   `pi-alehouse:steward:session-handoff:v1` to start a new session that keeps
   the current session's unsaved delegation choices. It carries only what the
   user chose in Steward, read from Steward's own state; a caller cannot pass
-  choices, models or roles. The choices stay in memory, reach only the session
-  Pi creates for that call, and are checked against that session's own
-  settings. Nothing is written, and no Agent, work or permission carries.
+  choices, models or roles. The in-memory handoff reaches only the session
+  Pi creates for that call. It checks the choices against its own settings
+  and records only its own preset override. No Agent, work or permission carries.
 
 ## Communication and operational recovery
 
