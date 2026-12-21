@@ -30,6 +30,7 @@ async function runScript(script) {
   const outputActivities = [];
   const session = {
     sessionId: "retry-preview-fixture",
+    sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
     isIdle: true,
     isStreaming: false,
     model: { provider: "fixture", id: "controlled" },

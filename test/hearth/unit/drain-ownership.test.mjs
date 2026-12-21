@@ -27,6 +27,7 @@ function sessionFixture() {
   const listeners = new Set();
   const session = {
     sessionId: "offline-drain",
+    sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
     isIdle: true,
     isStreaming: false,
     subscribe(fn) {

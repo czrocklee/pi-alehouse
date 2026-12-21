@@ -62,13 +62,11 @@ type UsageJournal = Pick<ExtensionContext["sessionManager"], "getEntries">;
 /** Pi 1.10.0 stores the exact fresh usage object before emitting entry_appended.
  * A listener may have moved the leaf again before throwing. Check the journal
  * only on failure; another row for the same model is not a receipt. */
-const storedRow = (session: UsageJournal | undefined, record: UsageRecord): boolean => {
+const storedRow = (session: UsageJournal, record: UsageRecord): boolean => {
   try {
-    return (
-      session
-        ?.getEntries()
-        .some((entry) => entry.type === "usage" && entry.usage === record.usage) ?? false
-    );
+    return session
+      .getEntries()
+      .some((entry) => entry.type === "usage" && entry.usage === record.usage);
   } catch {
     return false;
   }
@@ -79,7 +77,7 @@ const storedRow = (session: UsageJournal | undefined, record: UsageRecord): bool
 export function recordChildUsage(
   pi: Pick<ExtensionAPI, "appendUsage">,
   binding: Pick<SessionRuntimeBinding, "drainUsage" | "returnUsage">,
-  session?: UsageJournal,
+  session: UsageJournal,
 ): void {
   let ledger: UsageLedger | undefined;
   try {

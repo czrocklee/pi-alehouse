@@ -290,6 +290,51 @@ test("real SDK: standalone and nested tool bills count once, only during their R
   assert.equal(f.session.getSessionStats().cost, 14);
 });
 
+test("real SDK: a missed standalone notification is reconciled once, even off the active branch", async (t) => {
+  let starts = 0,
+    liveCost;
+  const f = await fixture(t, () => ({ text: "ok" }), {
+    extensions: [
+      (pi) => {
+        pi.on("agent_start", () => {
+          if (++starts !== 1) return;
+          const row = { kind: "fixture", provider: "other", model: "helper", usage: usage(3) };
+          pi.appendUsage(row);
+          liveCost = f.controller.view(f.controller.listAgents()[0].run_id).usage?.total.cost;
+          pi.appendUsage(row); // Same usage object, distinct journal entry.
+        });
+      },
+    ],
+  });
+  const ids = [];
+  const unsubscribe = f.session.subscribe(({ type, entry }) => {
+    if (type !== "entry_appended" || entry.type !== "usage") return;
+    ids.push(entry.id);
+    if (ids.length === 2) {
+      f.manager.branch(ids[0]);
+      throw new Error("listener failed after storage, before Hearth");
+    }
+  });
+  const first = await f.end(await f.submit(f.task("First")));
+  unsubscribe();
+  assert.equal(first.status, "completed");
+  assert.equal(liveCost, 3, "the first notification still updates the live Run");
+  assert.equal(ids.length, 2);
+  assert.equal(f.manager.getEntry(ids[1]).usage.cost.total, 3);
+  assert(!f.manager.getBranch().some((entry) => entry.id === ids[1]));
+  assert.equal(first.usage.byModel["other/helper"].cost, 6);
+  assert.equal(first.usage.total.cost, 7);
+  assert.deepEqual(first.usage.partial, []);
+  assert.deepEqual(f.controller.drainUsage(), first.usage);
+  assert.equal(f.controller.drainUsage(), undefined);
+
+  const next = await f.end(await f.submit({ resume: first.agent_id, prompt: "Next" }));
+  assert.equal(next.status, "completed");
+  assert.equal(next.usage.total.cost, 1);
+  assert.deepEqual(f.controller.drainUsage(), next.usage);
+  assert.equal(f.controller.drainUsage(), undefined);
+});
+
 test("real SDK: a listener advancing the leaf then throwing does not rebill a stored row", async (t) => {
   let api;
   const f = await fixture(t, () => ({ text: "ok" }), {

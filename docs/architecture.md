@@ -132,9 +132,13 @@ history: a Run's transcript and result last only while its Owner retains them.
 
 Child usage is an observed lower bound. The Pi adapter counts responses,
 compactions, standalone usage entries and tool results from this Run through
-drain, never a reused child's earlier journal. Tool results already include
-nested calls. Hearth counts each result once, assigning validated model shares
-and recording the remainder as `unknown/tools`. Totals derive from model shares.
+drain, never a reused child's earlier journal. Standalone notifications update
+live usage. After drain, Hearth checks entries appended since the Run began,
+across branches, and counts any missed standalone entries by ID. If the journal
+cannot be checked, reported figures remain a lower bound marked incomplete.
+Tool results already include nested calls. Hearth counts each result once,
+assigning validated model shares and recording the remainder as `unknown/tools`.
+Totals derive from model shares.
 If the executor reports no usage, the Owner marks the roll-up incomplete
 without inventing a model share or charge. A Run that never reached the
 executor adds no such marker.

@@ -481,8 +481,10 @@ test("usage a caller could not deliver goes back on the books", async (t) => {
 });
 
 /** The delivery side: a live Owner against a scripted Pi. */
-const piAccepting = (records) => ({
-  appendUsage: (record) => records.push(record),
+const piAccepting = (manager) => ({
+  appendUsage({ kind, provider, model, usage }) {
+    manager.appendUsage(kind, provider, model, usage);
+  },
 });
 
 test("recordChildUsage delivers each row once and empties the Owner", async (t) => {
@@ -491,15 +493,16 @@ test("recordChildUsage delivers each row once and empties the Owner", async (t) 
   await until(() => ports[0]?.streaming);
   settle(ports[0], { usage: spent(usage(10, 1, 100, 0, 0.5)) });
   await ended(c, a);
-  const delivered = [];
-  recordChildUsage(piAccepting(delivered), c);
+  const manager = SessionManager.inMemory();
+  recordChildUsage(piAccepting(manager), c, manager);
+  const delivered = manager.getEntries();
   assert.equal(delivered.length, 1);
   assert.deepEqual([delivered[0].provider, delivered[0].model], ["fixture", "controlled"]);
   assert.equal(delivered[0].usage.cost.total, 0.5);
   assert.equal(c.drainUsage(), undefined, "delivered usage is the session's now");
   // A second trigger with nothing settled appends nothing.
-  recordChildUsage(piAccepting(delivered), c);
-  assert.equal(delivered.length, 1);
+  recordChildUsage(piAccepting(manager), c, manager);
+  assert.equal(manager.getEntries().length, 1);
 });
 
 test("a Pi that stops taking rows gets exactly the undelivered remainder back", async (t) => {
@@ -514,28 +517,27 @@ test("a Pi that stops taking rows gets exactly the undelivered remainder back", 
     settle(ports[i], { usage: spent(amount, model) });
     await ended(c, run);
   }
-  const appends = [];
-  let accepted = 0;
+  const manager = SessionManager.inMemory();
+  const pi = piAccepting(manager);
+  let attempts = 0;
   const piRefusing = {
     appendUsage: (record) => {
-      appends.push(record);
-      if (++accepted === 2) throw new Error("session closed");
+      if (++attempts === 2) throw new Error("session closed");
+      pi.appendUsage(record);
     },
   };
-  recordChildUsage(piRefusing, c);
-  assert.equal(appends.length, 2, "each row was offered once");
+  recordChildUsage(piRefusing, c, manager);
+  assert.equal(attempts, 2, "each row was offered once");
+  const storedModels = () => manager.getEntries().map(({ model }) => model);
+  assert.deepEqual(storedModels(), ["controlled"]);
   // The first row reached the session; only the second is owed again.
   assert.deepEqual(c.stats().unreported_usage, {
     total: components(20, 2, 0, 0, 1),
     partial: [],
     byModel: { "fixture/other": components(20, 2, 0, 0, 1) },
   });
-  const retried = [];
-  recordChildUsage(piAccepting(retried), c);
-  assert.deepEqual(
-    retried.map(({ model }) => model),
-    ["other"],
-  );
+  recordChildUsage(pi, c, manager);
+  assert.deepEqual(storedModels(), ["controlled", "other"]);
   assert.equal(c.stats().unreported_usage, undefined);
 });
 
@@ -549,22 +551,24 @@ test("a hostile ledger row delivers nothing and never reaches the session", asyn
     enumerable: true,
     configurable: true,
   });
-  const delivered = [];
-  recordChildUsage(piAccepting(delivered), {
-    drainUsage: () => trapped,
-    returnUsage: (value) => c.returnUsage(value),
-  });
-  assert.equal(delivered.length, 0, "nothing is appended from a ledger that cannot be read");
+  const manager = SessionManager.inMemory();
+  const pi = piAccepting(manager);
+  recordChildUsage(
+    pi,
+    {
+      drainUsage: () => trapped,
+      returnUsage: (value) => c.returnUsage(value),
+    },
+    manager,
+  );
+  assert.equal(manager.getEntries().length, 0, "nothing is appended from an unreadable ledger");
   // Even the remainder cannot be copied: reading the hostile row throws
   // before the Owner is asked to take anything back, so the row is lost
   // rather than invented.
   assert.equal(c.stats().unreported_usage, undefined);
   // The failure leaves the drain usable for the next healthy settlement.
-  recordChildUsage(piAccepting(delivered), {
-    drainUsage: () => undefined,
-    returnUsage: (value) => c.returnUsage(value),
-  });
-  assert.equal(delivered.length, 0);
+  recordChildUsage(pi, c, manager);
+  assert.equal(manager.getEntries().length, 0);
 });
 
 test("a throw after Pi stored the row still delivered it", async (t) => {
@@ -582,18 +586,26 @@ test("a throw after Pi stored the row still delivered it", async (t) => {
     },
   };
   recordChildUsage(throwing, c, storedSession);
+  assert.equal(storedSession.getEntries().length, 1);
   assert.equal(c.stats().unreported_usage, undefined);
-  // Without a session to read, the same throw is a refusal: the row returns.
-  const b = await c.submit("b", task("b"));
-  await until(() => ports[1]?.streaming);
-  settle(ports[1], { usage: spent(usage(5, 1, 0, 0, 0.25)) });
-  await ended(c, b);
-  recordChildUsage(throwing, c);
-  assert.deepEqual(c.stats().unreported_usage, {
-    total: components(5, 1, 0, 0, 0.25),
-    partial: [],
-    byModel: { [MODEL]: components(5, 1, 0, 0, 0.25) },
-  });
+});
+
+test("a refusal before Pi stores anything returns the whole bill", async (t) => {
+  const { controller: c, ports } = await fixture(t);
+  const a = await c.submit("a", task("a"));
+  await until(() => ports[0]?.streaming);
+  const owed = spent(usage(5, 1, 0, 0, 0.25));
+  settle(ports[0], { usage: owed });
+  await ended(c, a);
+  const manager = SessionManager.inMemory();
+  const refusing = {
+    appendUsage() {
+      throw new Error("session closed");
+    },
+  };
+  recordChildUsage(refusing, c, manager);
+  assert.equal(manager.getEntries().length, 0);
+  assert.deepEqual(c.stats().unreported_usage, owed);
 });
 
 test("a different usage entry, even for the same model and amount, cannot acknowledge a refusal", () => {
