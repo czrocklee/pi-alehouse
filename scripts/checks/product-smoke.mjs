@@ -161,7 +161,7 @@ try {
   }
   const menu = await notify("/alehouse");
   assert.deepEqual(
-    [...menu.matchAll(/^  (\S+)  \S/gm)].map(([, name]) => name),
+    [...menu.matchAll(/^ {2}(\S+) {2}\S/gm)].map(([, name]) => name),
     ["context", "cost", "delegation", "stats"],
   );
   // No Owner is open here, so there is no session choice to make.

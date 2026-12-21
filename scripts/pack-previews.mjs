@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -36,7 +36,15 @@ function run(label, command, args, cwd, env) {
   return stdout;
 }
 
-function pack(output) {
+function pack(destination) {
+  // Check before resolve() can erase a symlink or missing directory followed by '..'.
+  // Allow an absolute path, a leading './' (e.g. './-name') and a final slash.
+  const parts = destination.split(sep);
+  if (parts[0] === "" || parts[0] === ".") parts.shift();
+  if (parts.at(-1) === "") parts.pop();
+  if (parts.some((part) => !part || part === "." || part === ".."))
+    throw new Error(`Output path must be canonical: ${destination}`);
+  const output = resolve(destination);
   if (lstatSync(output, { throwIfNoEntry: false }))
     throw new Error(`Output path already exists: ${output}`);
   const parent = dirname(output);
@@ -136,7 +144,7 @@ function pack(output) {
         copyFileSync(join(archives, filename), join(output, filename), constants.COPYFILE_EXCL);
       writeFileSync(join(output, "SHA256SUMS"), summary, { flag: "wx" });
     } catch (cause) {
-      throw new Error(`Output may be incomplete at ${output}: ${cause.message}`);
+      throw new Error(`Output may be incomplete at ${output}: ${cause.message}`, { cause });
     }
     return summary;
   } finally {
@@ -147,7 +155,7 @@ function pack(output) {
 try {
   if (process.argv.length !== 3 || !process.argv[2] || process.argv[2].startsWith("-"))
     throw new Error("Usage: node scripts/pack-previews.mjs <new-output-directory>");
-  process.stdout.write(pack(resolve(process.argv[2])));
+  process.stdout.write(pack(process.argv[2]));
 } catch (error) {
   console.error(`pack-previews: ${error.message}`);
   process.exitCode = 1;

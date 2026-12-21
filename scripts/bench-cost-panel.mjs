@@ -16,7 +16,7 @@ if (args.length === 1 && args[0] === "--help") {
 }
 const check = args[0] === "--check";
 if (check) args.shift();
-if (args.length > 1 || args[0]?.startsWith("-")) {
+if (args.length > 1 || args[0]?.startsWith("-") || args[0] === "") {
   console.error(usage);
   process.exit(2);
 }

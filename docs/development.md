@@ -84,8 +84,10 @@ gate and product gates are offline and make no live provider calls.
 - `npm run build` compiles TypeScript offline and copies the shared and Joinery
   `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml` into `dist/` for local
   test execution. There is no `generated/` directory or dependency patching.
-- `npm run lint` checks typed TypeScript, `.mjs` helpers and tests with zero
-  warnings allowed and no autofix.
+- `npm run lint` checks typed TypeScript, `.mjs` helpers, `scripts/**/*.mjs`
+  and tests with zero warnings allowed and no autofix. The repository unit
+  suite also runs `node --check` on every `.mjs` file under `scripts/`
+  without executing it.
 - `npm run format:check` runs `prettier --check .` without modifying files;
   `npm run format` writes formatting across non-ignored files.
 - `npm run typecheck:packages` (`scripts/checks/check-pi-types.mjs`) verifies
@@ -119,9 +121,13 @@ node scripts/pack-previews.mjs "$previews"
 
 Pass an absent output path under an existing parent, preferably outside the
 checkout. The parent path must be canonical: use `realpath` as above if
-`TMPDIR` or a home directory goes through a symlink. The argument must not
-start with `-` (use `./-name` for such a directory). The command uses
-private scratch, a fresh npm cache and isolated
+`TMPDIR` or a home directory goes through a symlink. Do not use `..`,
+interior `.` components or repeated separators. The argument must not start
+with `-` (use `./-name` for such a directory). Use the same absolute path for
+packing and both product gates. The packer resolves relative paths from the
+current directory, but `npm run` resolves them from the repository root.
+
+The packer uses private scratch, a fresh npm cache and isolated
 `.npmrc` files, runs no npm lifecycle scripts or network calls, and writes only
 the four `pi-alehouse-<product>-0.1.0-preview.0.tgz` archives plus `SHA256SUMS`.
 The `yaml@2.9.1` dependency used by Steward and Lantern is not bundled

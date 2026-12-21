@@ -97,7 +97,7 @@ export function snapshotPreviews(input, snapshot) {
   const list = readPlainFile(join(input, sums), 8192);
   const expected = new Map();
   for (const line of list.toString("utf8").replace(/\n$/, "").split("\n")) {
-    const match = /^([0-9a-f]{64})  (\S+)$/.exec(line);
+    const match = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
     assert(
       match && archives.includes(match[2]) && !expected.has(match[2]),
       "SHA256SUMS must list each expected tarball exactly once in packer format",

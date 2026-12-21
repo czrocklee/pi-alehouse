@@ -121,8 +121,10 @@ test("unused lint suppressions fail rather than accumulating exceptions", async 
   );
 });
 
-test("JS fixtures, shared leaves and Joinery primitives use real lint rules", async () => {
+test("scripts, JS fixtures, shared leaves and Joinery primitives use real lint rules", async () => {
   for (const filePath of [
+    join(repo, "scripts/pack-previews.mjs"),
+    join(repo, "scripts/checks/new/nested.mjs"),
     join(repo, "test/steward/unit/tools-schema.test.mjs"),
     join(repo, "src/shared/usage-attribution.mjs"),
     join(repo, "packages/joinery/internal/dock.mjs"),
@@ -157,7 +159,7 @@ test("lint does not autofix and orchestration retains its strict compiler settin
     "packages/steward",
     "packages/lantern",
     "packages/joinery",
-    "scripts/stage-package.mjs",
+    '"scripts/**/*.mjs"',
     "src/commands",
     "src/settings",
     "src/shared",
