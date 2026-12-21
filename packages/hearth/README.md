@@ -65,28 +65,54 @@ Each role has a one-line `description`, literal `instructions` and an exact
 (`communicationToolNames`: `tell_parent` and `ask_parent`, which every child
 already has) is rejected with `INVALID_ROLE_DEFINITION`. A role whose tools the child binding cannot
 supply is not offered to the model, and with none left the open returns
-`{ state: "no_routes" }` and registers nothing. `capacity` and `childSkills` are optional. So is `policy` (`HearthPolicy`):
+`{ state: "no_routes" }` and registers nothing. `capacity` and `childSkills` are optional.
 
-- `admission`: returns `{ enabled, revision }`. While disabled, the Owner
-  refuses new Agents, tasks, answers and user messages with `DELEGATION_OFF`
-  while accepted work continues. Increase `revision` whenever `enabled` changes;
-  an admission that began under another revision is refused.
-- `offered`: while false, `bindAgentTools` registers the parent tool group
-  with hidden exposure. This keeps it inactive across Pi registry refreshes
-  while the Owner remains open.
-- `guideline`: organization guidance shown with `agent_spawn`, never authority.
-  Read when the session opens and again after each notification, re-registering
-  `agent_spawn` with the same parameters so Pi updates the parent's system
-  prompt before its next turn.
-- `subscribe`: notifies `bindAgentTools` after `offered()` or `guideline()`
-  changes and returns an unsubscribe function.
+### Routing and live policy
+
+Router and policy hooks must be **synchronous functions**. Omit an optional
+hook to use its default. A Promise is never a valid result, even if already
+fulfilled. The result checks below cover what a hook returns, not exceptions
+or non-callable hooks.
 
 Without a `router`, new Agents use the parent's current model and thinking
-level. A `HearthRouter` can instead choose an exact physical model and thinking
-level per new Agent (`route`), hide roles it cannot route (`routable`) and
-contribute validated `agent_spawn` fields (`spawnFields`). `route` runs
-synchronously and refuses with an `OrchestrationError`. An admitted Agent keeps
-its route when reused.
+level. A `HearthRouter` can contribute validated `agent_spawn` fields
+(`spawnFields`) and filter roles at open with `routable(role)` (default `true`).
+Session open rejects with `INVALID_ROUTER` if `routable` returns anything
+but a boolean (even `undefined`) or the router lacks a callable `route`.
+
+For each new Agent, `route(request)` returns `{ provider, model, thinking }`
+for an exact physical model, optionally with `fields`. Throw an
+`OrchestrationError` to refuse. A Promise or a result missing any required
+string makes `agent_spawn` fail with `INVALID_AGENT_SPEC` before admission.
+An admitted Agent keeps its route when reused.
+
+All `policy` (`HearthPolicy`) hooks are optional:
+
+- `admission()` returns `{ enabled, revision }` (default enabled). Increase
+  the nonnegative safe integer `revision` whenever the boolean `enabled` changes.
+  A disabled or unreadable decision, or a revision change during admission,
+  blocks new work, answers and messages with `DELEGATION_OFF`. Accepted work continues.
+- `offered()` returns a boolean (default `true`). `false` keeps the parent
+  tools hidden across Pi registry refreshes without closing the Owner.
+- `guideline()` returns a string for `agent_spawn` or `undefined` for no guidance
+  (the default). This is work guidance for the parent model, not authority.
+  Session open rejects any other result with `INVALID_POLICY`. When the guidance
+  changes, the binding re-registers `agent_spawn` with the same parameters so Pi
+  updates the parent's system prompt before its next turn.
+- `subscribe(listener)` returns an unsubscribe function. Call `listener()`
+  after `offered()` or `guideline()` changes.
+
+During initial publication, `bindAgentTools` rechecks the guideline, reads
+`offered()` and subscribes if requested. If any of these hooks throws or
+returns an invalid result (including a missing unsubscribe function), the
+binding warns, disables the group and requests Owner shutdown.
+
+After publication, the binding keeps the Owner open on a failed refresh and
+retries on the next notification or `before_agent_start`. An unreadable offer
+hides the group. A failed guideline read preserves the previous guidance and
+cannot activate a hidden group.
+
+### Tool group and session lifecycle
 
 The tool group executes only while all of its tools are active. Disabling some
 of them withdraws the rest without stopping accepted work; enabling the whole

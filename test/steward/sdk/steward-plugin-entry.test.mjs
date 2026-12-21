@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 const fixtureFlag = "ALEHOUSE_STEWARD_PLUGIN_ENTRY_FIXTURE";
 if (process.env[fixtureFlag] === "1") {
@@ -104,6 +105,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       noTools,
       sessionManager = sdk.SessionManager.inMemory(cwd),
       plugin = steward,
+      notify,
       setWidget,
       holdResponses = false,
       streamChild,
@@ -199,7 +201,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(extensionsResult.errors, []);
     await parent.bindExtensions({
       mode: setWidget ? "tui" : "rpc",
-      uiContext: { notify: (message) => notices.push(message), setWidget },
+      uiContext: { notify: notify ?? ((message) => notices.push(message)), setWidget },
       onError: (error) => errors.push(error),
     });
     return {
@@ -226,29 +228,45 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     };
   }
 
-  test("waiting spawns paint running and queued rows before a child response or tool result", async (t) => {
-    // Neither admission can rely on animation ticks or incidental input to refresh the roster.
-    t.mock.timers.enable({ apis: ["setInterval"] });
+  test("late startup and command notification failures cannot undo a switch to Off", async (t) => {
+    const late = Promise.withResolvers();
+    const notify = t.mock.fn(async () => late.promise);
+    const { parent } = await fixture(t, {
+      notify,
+      setWidget(_key, factory) {
+        if (factory) throw new Error("widget unavailable");
+      },
+    });
+    assert.match(notify.mock.calls[0].arguments[0], /delegation continues/);
+    assert(parent.getActiveToolNames().includes("agent_spawn"));
+    await parent.prompt("/alehouse-delegation off", { preflightResult: () => {} });
+    assert.match(notify.mock.calls[1].arguments[0], /Delegation is off/);
+    late.reject(new Error("UI closed"));
+    await nextTurn();
+    assert(!parent.getActiveToolNames().some((name) => name.startsWith("agent_")));
+  });
+
+  test("waiting spawns paint running and queued work once per burst before any tool returns", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const theme = { fg: (_color, text) => text, bold: (text) => text };
-    const repaint = Promise.withResolvers();
+    const frames = [];
     let component;
     const tui = {
       mode: "fullscreen",
       terminal: { columns: 120, rows: 40 },
-      requestRender: () => repaint.resolve(component.render(120)),
+      requestRender: () => frames.push(component.render(120).join("\n")),
     };
-    const mounts = [];
     const f = await fixture(t, {
       yaml: `${configured}  capacity: { concurrencyPerProvider: 1 }\n`,
       holdResponses: true,
       setWidget(key, factory) {
         if (factory && key === "alehouse-agents") {
           component = factory(tui, theme);
-          mounts.push(component.render(120));
+          tui.requestRender();
         }
       },
     });
-    assert.deepEqual(mounts, []);
+    assert.deepEqual(frames, []);
     const spawn = (agent) =>
       f.call(
         "agent_spawn",
@@ -262,21 +280,26 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
         },
         `spawn-${agent}`,
       );
-    const running = spawn("finch");
-    let queued;
+    const pending = [];
+    const admit = async (...names) => {
+      pending.push(...names.map(spawn));
+      // Let Hearth admit the batch, then flush the refresh without advancing animation.
+      assert.equal(await Promise.race([...pending, nextTurn()]), undefined, "spawn returned early");
+      t.mock.timers.tick(0);
+      assert.equal(frames.length, 1, "one paint per admission burst");
+      return frames.shift();
+    };
     try {
-      assert.equal(await Promise.race([f.firstRequest, running]), "child");
-      assert.equal(mounts.length, 1);
-      assert.match(mounts[0][0], /▹1/);
-      assert.match(mounts[0][1], /finch.*Held finch/);
-      queued = spawn("robin");
-      const rows = await Promise.race([repaint.promise, running, queued]);
-      assert(Array.isArray(rows), "both spawns must still be waiting at repaint");
-      assert.match(rows.join("\n"), /◦ 1 queued/);
-      assert.equal(f.requests.length, 1, "the queued child has not started");
+      const running = await admit("finch");
+      assert.match(running, /▹1/);
+      assert.match(running, /finch.*Held finch/);
+      assert.equal(await Promise.race([f.firstRequest, ...pending]), "child");
+      assert.match(await admit("robin"), /◦ 1 queued/);
+      assert.match(await admit("wren", "jay"), /◦ 3 queued/);
+      assert.equal(f.requests.length, 1, "no queued child has started");
     } finally {
       f.release();
-      await Promise.all([running, queued]);
+      await Promise.all(pending);
     }
   });
 

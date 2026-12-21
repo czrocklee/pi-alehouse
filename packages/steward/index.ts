@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { alehouseCommands } from "../../src/commands/entry.ts";
 import { bindAgentTools, openPluginSession } from "../hearth/index.ts";
+import { observeDisplay } from "./presentation/observe-display.ts";
 import { createStewardRouter } from "./router.ts";
 import { readStewardSessionOptions } from "./runtime/delegation-settings.ts";
 import {
@@ -32,36 +33,38 @@ function chooseDelegation(
 ): void {
   if (arg === "on") {
     if (routing.enabled) {
-      ctx.ui.notify("Delegation is already on in this session.", "info");
+      notify(ctx, "Delegation is already on in this session.", "info");
       return;
     }
     routing.setEnabled(true);
-    ctx.ui.notify("Delegation is on for this session.", "info");
+    notify(ctx, "Delegation is on for this session.", "info");
     return;
   }
   if (arg === "off") {
     if (!routing.enabled) {
-      ctx.ui.notify("Delegation is already off in this session.", "info");
+      notify(ctx, "Delegation is already off in this session.", "info");
       return;
     }
     const count = unfinished();
     if (count) {
-      ctx.ui.notify(
+      notify(
+        ctx,
         `Delegation stays on: ${count} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, ask the parent to answer with agent_answer or release the Agent with agent_kill.`,
         "warning",
       );
       return;
     }
     routing.setEnabled(false);
-    ctx.ui.notify("Delegation is off: the agent_* tools are hidden until you turn it on.", "info");
+    notify(ctx, "Delegation is off: the agent_* tools are hidden until you turn it on.", "info");
     return;
   }
   if (!routing.presets.includes(arg)) {
-    ctx.ui.notify(`No preset named ${arg}. Presets: ${routing.presets.join(", ")}.`, "warning");
+    notify(ctx, `No preset named ${arg}. Presets: ${routing.presets.join(", ")}.`);
     return;
   }
   const choice = routing.usePreset(arg);
-  ctx.ui.notify(
+  notify(
+    ctx,
     choice === "unchanged"
       ? "Every role in this session uses its own role preset; the default changes no route."
       : routing.enabled
@@ -74,13 +77,9 @@ function chooseDelegation(
 function notify(
   ctx: ExtensionContext,
   message: string,
-  level: "info" | "warning" = "warning",
+  level: "info" | "warning" | "error" = "warning",
 ): void {
-  try {
-    ctx.ui.notify(message, level);
-  } catch {
-    // A stale UI cannot report this; settings inspection still explains the saved roles.
-  }
+  observeDisplay(() => ctx.ui.notify(message, level));
 }
 
 /** Say what a new session kept of the previous session's choices. */
@@ -218,24 +217,26 @@ export default function steward(pi: ExtensionAPI): void {
       const trimmed = args.trim();
       const tokens = trimmed ? trimmed.split(/\s+/u) : [];
       if (tokens.length === 1 && tokens[0] === "--help") {
-        ctx.ui.notify(delegationUsage, "info");
+        notify(ctx, delegationUsage, "info");
         return;
       }
       if (tokens[0] === "settings") {
         if (tokens.length === 1) {
           const { message, level } = readDelegationSettingsReport(ctx);
-          ctx.ui.notify(message, level);
+          notify(ctx, message, level);
           return;
         }
         if (tokens.length === 2 && tokens[1] === "--json") {
           const status = delegationStatusJson(ctx);
-          ctx.ui.notify(
+          notify(
+            ctx,
             JSON.stringify(status),
             status.state === "invalid_settings" ? "error" : "info",
           );
           return;
         }
-        ctx.ui.notify(
+        notify(
+          ctx,
           settingsUsage,
           tokens.length === 2 && tokens[1] === "--help" ? "info" : "warning",
         );
@@ -243,7 +244,8 @@ export default function steward(pi: ExtensionAPI): void {
       }
       const live = current;
       if (!live) {
-        ctx.ui.notify(
+        notify(
+          ctx,
           unavailable ??
             "Delegation is not open in this session; run /alehouse-delegation settings for its settings.",
           unavailable ? "warning" : "info",
@@ -252,14 +254,15 @@ export default function steward(pi: ExtensionAPI): void {
       }
       if (tokens.length === 0) {
         if (ctx.hasUI && supervision.openDelegation(ctx)) return;
-        ctx.ui.notify(
+        notify(
+          ctx,
           `Delegation: ${live.routing.status()}. Presets: ${live.routing.presets.join(", ")}.\n${delegationUsage}`,
           "info",
         );
         return;
       }
       if (tokens.length > 1) {
-        ctx.ui.notify(delegationUsage, "warning");
+        notify(ctx, delegationUsage);
         return;
       }
       chooseDelegation(ctx, live.routing, live.unfinished, tokens[0]!);

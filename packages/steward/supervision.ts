@@ -9,6 +9,7 @@ import {
   type OpenHearthSession,
 } from "../hearth/index.ts";
 import { applyPanelAppearance, type PanelAppearance } from "../joinery/controls.ts";
+import { observeDisplay } from "./presentation/observe-display.ts";
 import { ChildActivityRegistry } from "./runtime/activity-observer.ts";
 import { planDelegationSave, saveDelegation } from "./runtime/delegation-save.ts";
 import { settingsLocation } from "./runtime/delegation-settings.ts";
@@ -51,17 +52,6 @@ export function unfinishedWork(session: Pick<OpenHearthSession, "reader">): numb
   }
 }
 
-/** Call each part independently: one failing observer part loses only its view. */
-function each(...parts: Array<() => unknown>): void {
-  for (const part of parts) {
-    try {
-      part();
-    } catch {
-      // Observation is display only.
-    }
-  }
-}
-
 /** Steward's supervision for one plugin lifetime: the Subagents widget, Agent
  * Detail with user Stop and Steer, and child activity and Stats sources. It
  * reads the open Hearth session and never owns it. */
@@ -101,22 +91,21 @@ export class StewardSupervision {
     });
     // Refresh around parent actions (including non-admitting tools). A tool
     // waiting on newly accepted work may not return for several minutes.
-    pi.on("tool_call", (event) => {
-      if (this.session && parentToolNames.includes(event.toolName)) this.widget.wake();
-    });
-    pi.on("tool_result", (event) => {
-      if (this.session && parentToolNames.includes(event.toolName)) this.widget.wake();
-      return undefined;
-    });
+    const refresh = ({ toolName }: { toolName: string }): undefined => {
+      if (this.session && parentToolNames.includes(toolName))
+        observeDisplay(() => this.widget.wake());
+    };
+    pi.on("tool_call", refresh);
+    pi.on("tool_result", refresh);
     pi.on("turn_start", () => {
-      if (this.session) this.widget.onTurnStart();
+      if (this.session) observeDisplay(() => this.widget.onTurnStart());
     });
   }
 
   /** An idle widget has no animation timer. Wake it before a waiting parent
    * tool returns, even if the new Run is queued or still opening a child. */
   onRunAdmitted(): void {
-    if (this.session) this.widget.wake();
+    if (this.session) this.widget.wakeOnAdmission();
   }
 
   private require(): OpenHearthSession {
@@ -149,14 +138,14 @@ export class StewardSupervision {
       const stats = new SourceStatsObserver(this.pi.events, parentId, child.agentId, child.tools);
       return {
         extension: (pi) =>
-          each(
+          observeDisplay(
             () => activity.extension(pi),
             () => stats.extension(pi),
           ),
         recordInput: (message, origin) => activity.recordInputOrigin(message, origin),
         bindToolRenderers: (lookup) => activity.bindToolRenderers(lookup),
         beginRun: (task) =>
-          each(
+          observeDisplay(
             () => activity.begin(task),
             () => stats.beginRun(),
           ),
@@ -189,15 +178,10 @@ export class StewardSupervision {
       if (routing) {
         this.statusUi = ctx;
         const publish = () => {
-          try {
-            ctx.ui.setStatus(DELEGATION_INDICATOR, routing.status());
-          } catch {
-            // Display only; a host without statuses keeps delegation working.
-          }
+          if (this.session === session && this.statusUi === ctx)
+            observeDisplay(() => ctx.ui.setStatus(DELEGATION_INDICATOR, routing.status()));
         };
-        this.unwatchRouting = routing.subscribe(() => {
-          if (this.session === session) publish();
-        });
+        this.unwatchRouting = routing.subscribe(publish);
         publish();
         this.panels.attachDelegation(
           {
@@ -215,24 +199,23 @@ export class StewardSupervision {
       this.widget.wake();
       return true;
     } catch {
-      each(
-        () => this.retireStatus(ctx),
-        () => this.panels.dispose(),
-        () => this.widget.dispose(),
-      );
+      this.retireUi(ctx);
       return false;
     }
   }
 
-  private retireStatus(ctx: Pick<ExtensionContext, "ui"> | undefined = this.statusUi): void {
-    this.unwatchRouting?.();
+  private retireUi(ctx = this.statusUi): void {
+    // Invalidate the listener before unbinding. These views retire independently;
+    // Hearth still owns child cleanup and confirmation of Owner shutdown.
+    const unwatch = this.unwatchRouting;
     this.unwatchRouting = undefined;
     this.statusUi = undefined;
-    try {
-      ctx?.ui.setStatus(DELEGATION_INDICATOR, undefined);
-    } catch {
-      // A retired UI has nothing left to show.
-    }
+    observeDisplay(
+      () => unwatch?.(),
+      () => ctx?.ui.setStatus(DELEGATION_INDICATOR, undefined),
+      () => this.panels.dispose(),
+      () => this.widget.dispose(),
+    );
   }
 
   /** Open the Delegation panel for this Owner. False if it cannot open here,
@@ -244,11 +227,7 @@ export class StewardSupervision {
   /** Retire the UI before the Owner shuts down, while the host UI is current. */
   detach(): void {
     this.session = undefined;
-    each(
-      () => this.retireStatus(),
-      () => this.panels.dispose(),
-      () => this.widget.dispose(),
-      () => this.activities.clear(),
-    );
+    this.retireUi();
+    observeDisplay(() => this.activities.clear());
   }
 }

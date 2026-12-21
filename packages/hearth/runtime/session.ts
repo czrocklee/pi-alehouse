@@ -9,6 +9,7 @@ import {
 import type { TSchema } from "typebox";
 import { isSettledRecord } from "../core/communication-state.ts";
 import type { AgentSpec, RunView } from "../core/contracts.ts";
+import { discardNativePromise } from "../core/discard-async-result.ts";
 import { OwnerController, type OwnerReader } from "../core/owner-controller.ts";
 import { OrchestrationError, type OwnerLease } from "../core/ports.ts";
 import type { UsageLedger } from "../core/usage-ledger.ts";
@@ -16,9 +17,9 @@ import type { SpawnFields } from "../tools/parent-schemas.ts";
 import { communicationToolNames } from "../tools/communication-tools.ts";
 import { createOwnerTools } from "../tools/parent-tools.ts";
 import { parentToolNames } from "../tools/tool-names.ts";
+import { observe, requireDecision, requireGuideline } from "./callbacks.ts";
 import {
   openAgentSessionPort,
-  observe,
   type HearthChildObserver,
   type ChildOpener,
 } from "./child-opener.ts";
@@ -326,10 +327,12 @@ async function openSession(
   const router = options.router ?? parentModelRouter();
   if (!router || typeof router.route !== "function") throw new OrchestrationError("INVALID_ROUTER");
   const supported = host.supportedTools && new Set(host.supportedTools);
+  const routable = router.routable;
   const offered = Object.fromEntries(
     Object.entries(roles).filter(
       ([name, role]) =>
-        (router.routable?.(name) ?? true) &&
+        (routable === undefined ||
+          requireDecision(routable.call(router, name), "INVALID_ROUTER")) &&
         (!supported || role.tools.every((tool) => supported.has(tool))),
     ),
   );
@@ -367,9 +370,8 @@ async function openSession(
       if (!definition || spec.cwd !== location.cwd)
         throw new OrchestrationError("INVALID_AGENT_SPEC");
       // Ask only once the child will be opened: openAgentSessionPort releases it.
-      let observer: HearthChildObserver | undefined;
-      try {
-        observer = options.observeChild?.(
+      const observer = observe(() =>
+        options.observeChild?.(
           Object.freeze({
             agentId: agent_id,
             name,
@@ -377,10 +379,8 @@ async function openSession(
             cwd: location.cwd,
             tools: Object.freeze([...definition.tools, ...communicationToolNames]),
           }),
-        );
-      } catch {
-        // An observer failure leaves this child unobserved, not unopened.
-      }
+        ),
+      );
       // The model may have left Pi's registry while queued or idle.
       const assertRouteCurrent = (): void => {
         assertParentCurrent();
@@ -429,7 +429,7 @@ async function openSession(
       controller: owner,
       context: ctx,
       roles: offered,
-      guideline: options.policy?.guideline?.(),
+      guideline: requireGuideline(options.policy?.guideline?.()),
       spawnFields: router.spawnFields,
       assertCurrent(current) {
         assertParentCurrent();
@@ -448,6 +448,7 @@ async function openSession(
         );
         if (
           !route ||
+          discardNativePromise(route) ||
           typeof route !== "object" ||
           typeof route.provider !== "string" ||
           typeof route.model !== "string" ||

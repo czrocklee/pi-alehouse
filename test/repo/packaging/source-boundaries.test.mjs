@@ -155,20 +155,21 @@ const assertUiDependencies = (edges, name) => {
   }
 };
 
+const importsPromiseBrand = ({ specifier, directNamedImport, broad, typeOnly, names }) =>
+  specifier === "node:util/types" &&
+  directNamedImport &&
+  !broad &&
+  !typeOnly &&
+  names.length === 1 &&
+  names[0] === "isPromise";
+
 const assertHearthDependencies = (edges, name) => {
-  for (const { specifier, directNamedImport, broad, typeOnly, names } of edges) {
-    const promiseBrand =
-      name === "discard-async-result.ts" &&
-      specifier === "node:util/types" &&
-      directNamedImport &&
-      !broad &&
-      !typeOnly &&
-      names.length === 1 &&
-      names[0] === "isPromise";
+  for (const edge of edges) {
+    const { specifier } = edge;
     assert(
       inArea(localTarget(hearthCore, name, specifier), hearthCore) ||
         ["node:crypto", "node:path"].includes(specifier) ||
-        promiseBrand,
+        (name === "discard-async-result.ts" && importsPromiseBrand(edge)),
       `${name} must use Hearth ports rather than import ${specifier}`,
     );
   }
@@ -204,6 +205,12 @@ const assertRuntimeDependencies = (edges, name) => {
 const assertPresentationDependencies = (edges, name, area = presentationAreas[0]) => {
   for (const edge of edges) {
     if (inArea(localTarget(area, name, edge.specifier), area)) continue;
+    if (
+      area === `${steward}/presentation` &&
+      name === "observe-display.ts" &&
+      importsPromiseBrand(edge)
+    )
+      continue;
     assert.equal(edge.specifier, "@earendil-works/pi-tui", `${name}: unexpected dependency`);
     assert(!edge.broad, `${name}: presentation must name its TUI dependency`);
     assert.deepEqual(edge.names, ["stripTerminalSequences"]);
@@ -309,30 +316,32 @@ test("Hearth rejects SDK dependencies in runtime and type-only AST edges", () =>
     );
 });
 
-test("Hearth permits only the explicit native Promise brand import at its cleanup leaf", () => {
-  const leaf = "discard-async-result.ts";
-  const brand = 'import { isPromise } from "node:util/types";';
-  assertHearthDependencies(dependencies(brand), leaf);
-  for (const [text, name] of [
-    [brand, "observation-scheduler.ts"],
-    [brand, `nested/${leaf}`],
-    ['import { types } from "node:util";', leaf],
-    ['import { readFileSync } from "node:fs";', leaf],
-    ['import { isProxy } from "node:util/types";', leaf],
-    ['import { isPromise, isProxy } from "node:util/types";', leaf],
-    ['import { isPromise as native } from "node:util/types";', leaf],
-    ['import type { isPromise } from "node:util/types";', leaf],
-    ['import util, { isPromise } from "node:util/types";', leaf],
-    ['import * as util from "node:util/types";', leaf],
-    ['import "node:util/types";', leaf],
-    ['import util = require("node:util/types");', leaf],
-    ['const load = () => import("node:util/types");', leaf],
-    ['export { isPromise } from "node:util/types";', leaf],
-  ])
-    assert.throws(() => assertHearthDependencies(dependencies(text), name), {
-      message: /must use Hearth ports/,
-    });
-});
+for (const [leaf, check, refusal] of [
+  ["discard-async-result.ts", assertHearthDependencies, /must use Hearth ports/],
+  ["observe-display.ts", assertPresentationDependencies, /unexpected dependency/],
+]) {
+  test(`only ${leaf} may import the native Promise brand in its layer`, () => {
+    const brand = 'import { isPromise } from "node:util/types";';
+    check(dependencies(brand), leaf);
+    for (const [text, name] of [
+      [brand, "observation-scheduler.ts"],
+      [brand, `nested/${leaf}`],
+      ['import { types } from "node:util";', leaf],
+      ['import { readFileSync } from "node:fs";', leaf],
+      ['import { isProxy } from "node:util/types";', leaf],
+      ['import { isPromise, isProxy } from "node:util/types";', leaf],
+      ['import { isPromise as native } from "node:util/types";', leaf],
+      ['import type { isPromise } from "node:util/types";', leaf],
+      ['import util, { isPromise } from "node:util/types";', leaf],
+      ['import * as util from "node:util/types";', leaf],
+      ['import "node:util/types";', leaf],
+      ['import util = require("node:util/types");', leaf],
+      ['const load = () => import("node:util/types");', leaf],
+      ['export { isPromise } from "node:util/types";', leaf],
+    ])
+      assert.throws(() => check(dependencies(text), name), refusal);
+  });
+}
 
 test("runtime does not depend on UI modules, even for types", () => {
   const runtime = sourceDirectory(runtimeArea);
@@ -765,6 +774,7 @@ test("Steward rejects unshipped implementation types and undeclared packages", (
   for (const [entry, file, specifier] of [
     ["./host", stewardHost, "./index.ts"],
     ["./host", stewardHost, "./runtime/activity-observer.ts"],
+    ["./host", stewardHost, "./presentation/observe-display.ts"],
     ["./host", stewardHost, "./ui/panel-coordinator.ts"],
     ["./host", stewardHost, "./ui/panel-frame.ts"],
     ["./host", stewardHost, "../../src/settings/layers.ts"],

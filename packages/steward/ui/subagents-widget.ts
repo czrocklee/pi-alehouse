@@ -2,6 +2,7 @@ import type { ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { reported, terminal, type InputOrigin, type RunView } from "../../hearth/core/index.ts";
 import type { HearthReader, HearthRunView } from "../../hearth/index.ts";
+import { discardDisplayResult, observeDisplay } from "../presentation/observe-display.ts";
 import type {
   ActivityHistoryState,
   ActivityObservationSource,
@@ -168,7 +169,7 @@ export class SubagentsWidget {
   private mount?: WidgetMount;
   private frame = 0;
   private timer?: ReturnType<typeof setInterval>;
-  private repaint?: ReturnType<typeof setTimeout>;
+  private repaint?: { timer: ReturnType<typeof setTimeout>; remount?: WidgetMount };
   private snapshot?: WidgetSnapshot;
   private sampled?: WidgetSnapshot;
   private sampledAt = 0;
@@ -216,12 +217,7 @@ export class SubagentsWidget {
     if (!mount || !instance) return;
     instance.pending = undefined;
     instance.paint = undefined;
-    try {
-      instance.tui.requestRender();
-    } catch (error) {
-      this.retryMount(mount);
-      throw error;
-    }
+    this.requestRender(mount);
   }
   /** What a click on an Agent row does. Unset until the host can mount a pane. */
   onOpen(handler: ((agent_id: string) => void) | undefined): void {
@@ -336,6 +332,29 @@ export class SubagentsWidget {
    * animate. Admission wakes it again once the Run exists. */
   wake(): void {
     this.update();
+  }
+  /** Hearth serializes admissions across microtasks. Read the roster once per burst. */
+  wakeOnAdmission(): void {
+    if (this.ui) this.deferRepaint();
+  }
+  private deferRepaint(remount?: WidgetMount): void {
+    if (this.repaint) {
+      // A theme change also needs a fresh component, not just a fresh roster.
+      if (remount) this.repaint.remount = remount;
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.repaint?.timer !== timer) return;
+      const { remount } = this.repaint;
+      this.repaint = undefined;
+      if (remount && this.mount !== remount) return;
+      observeDisplay(() => this.update(!!remount));
+    }, 0);
+    this.repaint = { timer, remount };
+  }
+  private cancelRepaint(): void {
+    if (this.repaint) clearTimeout(this.repaint.timer);
+    this.repaint = undefined;
   }
   onTurnStart(): void {
     this.rosterEpoch++;
@@ -477,6 +496,7 @@ export class SubagentsWidget {
 
   update(refresh = false): void {
     if (!this.ui) return;
+    if (this.repaint && (refresh || !this.repaint.remount)) this.cancelRepaint();
     if (this.mount?.phase === "installing") {
       // Synchronous wakes share the outer setter. A competing nested factory
       // could otherwise be overwritten by the older one when that setter returns.
@@ -530,16 +550,18 @@ export class SubagentsWidget {
     const ui = this.ui;
     if (typeof ui.setWidget !== "function") return;
     const mount = this.mount;
-    if (mount?.phase === "ready" && !refresh) {
-      try {
-        mount.instance?.tui.requestRender();
-      } catch (error) {
-        this.retryMount(mount);
-        throw error;
-      }
-      return;
+    if (mount?.phase === "ready" && !refresh) this.requestRender(mount);
+    else this.install(ui);
+  }
+
+  private requestRender(mount: WidgetMount): void {
+    const pending = this.repaint?.timer;
+    try {
+      discardDisplayResult(mount.instance?.tui.requestRender());
+    } catch (error) {
+      this.retryMount(mount, pending);
+      throw error;
     }
-    this.install(ui);
   }
 
   private install(ui: WidgetUi): void {
@@ -548,9 +570,14 @@ export class SubagentsWidget {
     const mount: WidgetMount = { phase: "installing", pendingWake: false };
     this.mount = mount;
     try {
-      ui.setWidget!("alehouse-agents", (tui, theme) => this.createComponent(mount, tui, theme), {
-        placement: "aboveEditor",
-      });
+      const result = ui.setWidget!(
+        "alehouse-agents",
+        (tui, theme) => this.createComponent(mount, tui, theme),
+        {
+          placement: "aboveEditor",
+        },
+      );
+      discardDisplayResult(result);
       if (this.mount !== mount) return; // A setter may dispose/rebind synchronously.
       const pendingWake = mount.pendingWake;
       mount.phase = "ready";
@@ -703,14 +730,14 @@ export class SubagentsWidget {
           instance.page = 0;
           instance.pending = undefined;
           instance.paint = undefined;
-          tui.requestRender();
+          this.requestRender(mount);
           return { handled: true, render: true };
         }
         if (hit.kind !== "agent") {
           instance.page += hit.kind === "prev" ? -1 : 1;
           instance.pending = undefined;
           instance.paint = undefined;
-          tui.requestRender();
+          this.requestRender(mount);
           return { handled: true, render: true };
         }
         // An Agent row is navigation, not a Run command, but a retained paint
@@ -730,11 +757,7 @@ export class SubagentsWidget {
         mount.instance = undefined;
         // Theme replacement must leave pi-tui's invalidation walk first. Idle
         // widgets have no animation tick to perform this refresh for them.
-        if (this.repaint) clearTimeout(this.repaint);
-        this.repaint = setTimeout(() => {
-          this.repaint = undefined;
-          if (this.mount === mount) this.updateFromTimer(true);
-        }, 0);
+        this.deferRepaint(mount);
       },
     };
   }
@@ -780,25 +803,25 @@ export class SubagentsWidget {
     return frame;
   }
 
-  /** Failure retains removal ownership and cached content, but no live instance
-   * or autonomous retry. A later external wake installs a new identity. */
-  private retryMount(mount: WidgetMount): void {
+  /** Keep an admission already queued before a failed render, but never let
+   * the failing host schedule its own retry. */
+  private retryMount(mount: WidgetMount, pending?: ReturnType<typeof setTimeout>): void {
     if (this.mount !== mount) return;
     mount.phase = "retry";
     mount.pendingWake = false;
     mount.instance = undefined;
-    this.pausePainting();
+    this.stopTimer();
+    if (this.repaint?.timer !== pending) this.cancelRepaint();
   }
 
-  private updateFromTimer(refresh = false): void {
+  private updateFromTimer(): void {
     try {
       if (
-        refresh ||
         !this.sampled ||
         this.controller.presentationRevision === undefined ||
         this.controller.presentationRevision !== this.revision
       ) {
-        this.update(refresh);
+        this.update();
         return;
       }
       // No list/stats/clones on an animation tick. Clocks and activity have
@@ -839,12 +862,7 @@ export class SubagentsWidget {
           return;
       }
       instance.paint = undefined;
-      try {
-        instance.tui.requestRender();
-      } catch (error) {
-        this.retryMount(mount);
-        throw error;
-      }
+      this.requestRender(mount);
     } catch {
       /* The failing setter/render request retired its own mount before throwing. */
     }
@@ -854,15 +872,9 @@ export class SubagentsWidget {
   private detachMount(): WidgetMount | undefined {
     const mount = this.mount;
     this.mount = undefined;
-    this.pausePainting();
-    return mount;
-  }
-  private pausePainting(): void {
     this.stopTimer();
-    if (this.repaint) {
-      clearTimeout(this.repaint);
-      this.repaint = undefined;
-    }
+    this.cancelRepaint();
+    return mount;
   }
   /** Empty or unavailable: drop the widget and timer, but keep the binding. */
   private clear(): void {
@@ -870,7 +882,7 @@ export class SubagentsWidget {
     this.snapshot = undefined;
     this.sampled = undefined;
     this.expanded = false;
-    if (mount) this.ui?.setWidget?.("alehouse-agents", undefined);
+    if (mount) discardDisplayResult(this.ui?.setWidget?.("alehouse-agents", undefined));
   }
   private stopTimer(): void {
     if (this.timer) {

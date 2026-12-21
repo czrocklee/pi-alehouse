@@ -126,6 +126,28 @@ async function asking(owner, started) {
   return { run, port, question };
 }
 
+test("the outstanding-communication check guards its own admission read against reentry", async (t) => {
+  let probe;
+  const { owner, started } = await openOwner(t, {
+    admission() {
+      probe?.();
+      return { enabled: true, revision: 0 };
+    },
+  });
+  const run = await owner.submit("live", task("still working"));
+  const port = await started(run);
+  port.callbacks.update("still owed");
+  const reentry = errorCode("OBSERVATION_REENTRANCY");
+  probe = () => assert.throws(() => owner.stop(run.run_id), reentry);
+  assert.throws(() => owner.hasOutstandingCommunication(), reentry);
+  probe = undefined;
+  assert.equal(owner.hasOutstandingCommunication(), true);
+  assert.equal(owner.reader.view(run.run_id).status, "running");
+  assert.deepEqual(owner.reader.pendingUpdates(run.run_id), [{ message: "still owed" }]);
+  port.finish();
+  await ended(owner, run);
+});
+
 test("submit and answer commit only under the original admission revision", async (t) => {
   for (const [operation, boundary] of [
     ["submit", "final lease probe"],

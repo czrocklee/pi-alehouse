@@ -6,6 +6,7 @@ import {
   render,
   viewOf,
   headingClick,
+  mounted,
   refreshFixture,
   reentryHost,
 } from "../../support/widget-fixture.mjs";
@@ -404,6 +405,73 @@ for (const phase of ["retained", "removed", "installed"]) {
     });
   }
 }
+
+test("a theme change and admissions share one deferred roster refresh", (t) => {
+  const h = refreshFixture(t, "completed");
+  h.widget.wake();
+  const before = h.counts();
+  h.set([{ ...viewOf("finch", "running"), name: "finch" }]);
+  h.widget.wakeOnAdmission();
+  h.component().invalidate();
+  h.widget.wakeOnAdmission();
+  t.mock.timers.tick(1);
+  assert.equal(h.counts().reads, before.reads + 1);
+  assert.equal(h.counts().mounts, before.mounts + 1);
+  assert.match(h.component().render(120).join("\n"), /finch/);
+});
+
+test("a failed click repaint does not cancel a pending admission", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const h = mounted([viewOf("finch", "completed")]);
+  t.after(() => h.widget.dispose());
+  h.widget.wake();
+  const old = h.component();
+  old.render(120);
+  h.set([{ ...viewOf("robin", "running"), name: "robin" }]);
+  h.widget.wakeOnAdmission();
+  t.mock.method(
+    h.tui,
+    "requestRender",
+    () => {
+      throw new Error("RENDER_FAILED");
+    },
+    { times: 1 },
+  );
+  assert.throws(() => old.handleMouse(headingClick), /RENDER_FAILED/);
+  assert.deepEqual(old.render(120), []);
+  t.mock.timers.tick(1);
+  assert.match(h.lines().join("\n"), /robin/);
+});
+
+test("an unusable Promise constructor cannot retire a successful render", (t) => {
+  const h = mounted([viewOf("finch", "completed")]);
+  t.after(() => h.widget.dispose());
+  h.widget.wake();
+  const current = h.component();
+  h.tui.requestRender = () =>
+    Object.defineProperty(Promise.resolve(), "constructor", { value: null });
+  h.widget.wake();
+  assert.match(current.render(120)[0], /✓1/);
+});
+
+test("late widget failures cannot escape admission, repaint or retirement", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { widget, ui, tui } = mounted([viewOf("finch", "running")]);
+  const late = Promise.withResolvers();
+  const delayed = t.mock.fn(async () => late.promise);
+  const { setWidget } = ui;
+  ui.setWidget = (...args) => {
+    setWidget(...args);
+    return delayed();
+  };
+  tui.requestRender = delayed;
+  widget.wakeOnAdmission();
+  t.mock.timers.tick(1);
+  widget.wake();
+  widget.dispose();
+  assert.equal(delayed.mock.callCount(), 3);
+  late.reject(new Error("retired UI"));
+});
 
 test("failed theme refresh cancels invalidation scheduled during partial installation", (t) => {
   const h = refreshFixture(t);

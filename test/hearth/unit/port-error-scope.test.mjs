@@ -10,7 +10,7 @@ import {
   emptyLedger,
   USAGE_COMPONENTS,
 } from "../../../dist/packages/hearth/core/usage-ledger.js";
-import { ended, fixture, task, until } from "../../support/controller-fixture.mjs";
+import { ended, fixture, task, tick, until } from "../../support/controller-fixture.mjs";
 
 // A separate ESM instance, as when the host and the Owner resolve different installs.
 const other = await import("../../../dist/packages/hearth/core/ports.js?second-copy");
@@ -142,6 +142,35 @@ test("a deferred input probe cannot reenter stop through its quarantine diagnost
 
 const charge = () =>
   addToLedger(undefined, { input: 3, output: 1, cache_read: 0, cache_write: 0, cost: 0.25 }, "p/m");
+
+for (const [kind, clearInputs] of [
+  [
+    "Promise",
+    async () => {
+      await tick();
+      throw new Error("late input cleanup failure");
+    },
+  ],
+  ["string", () => "bad"],
+  ["non-text entry", () => ["valid", () => {}]],
+]) {
+  test(`clearInputs returning a ${kind} quarantines the Agent without corrupting inspection`, async (t) => {
+    const { c, run, port } = await running(t);
+    port.clearInputs = clearInputs;
+    port.finish("retained");
+    const [done] = (await ended(c, run)).snapshots;
+    assert.equal(done.status, "completed");
+    assert.equal(c.reader.getResult(run.run_id).text, "retained");
+    assert.deepEqual(done.discarded_inputs, []);
+    assert.equal(done.unavailable_reason, "input_cleanup_uncertain");
+    assert.match(done.cleanup_errors[0], /INVALID_CLEARED_INPUTS/);
+    assert.equal(port.disposed, 1);
+    assert.equal(done.owner_blocked, false, "confirmed disposal keeps healthy peers usable");
+    await assert.rejects(c.submit("reuse", { resume: run.agent_id, prompt: "again" }), {
+      code: "AGENT_UNAVAILABLE",
+    });
+  });
+}
 
 for (const source of ["run", "clearInputs"]) {
   test(`another Hearth copy's ${source} failure retires the Agent without losing Run usage`, async (t) => {
