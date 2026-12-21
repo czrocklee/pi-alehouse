@@ -10,44 +10,62 @@ on:
 permissions:
   contents: read
 
+# Superseded PR revisions can stop; keep every main and manual run independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PI_OFFLINE: "1"
+
 jobs:
   products:
     name: Pi / prebuilt npm products
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: npm
       - run: npm ci --ignore-scripts
       - run: node scripts/pack-previews.mjs "$RUNNER_TEMP/previews"
-        env:
-          PI_OFFLINE: "1"
+      - name: Verify the archives used by both product checks
+        run: cd "$RUNNER_TEMP/previews" && sha256sum -c SHA256SUMS
       - run: npm run check:products -- "$RUNNER_TEMP/previews"
-        env:
-          PI_OFFLINE: "1"
       - run: npm run check:plugin-delegation -- "$RUNNER_TEMP/previews"
-        env:
-          PI_OFFLINE: "1"
 
   portable:
     name: Linux / Node ${{ matrix.node }} (portable source gate)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        node: ["22", "24"]
+        include:
+          - node: "22"
+            checkout: .
+          # Exercise filesystem paths that differ from URL pathnames.
+          - node: "24"
+            checkout: "source 测试"
+    defaults:
+      run:
+        working-directory: ${{ matrix.checkout }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: ${{ matrix.checkout }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+          cache-dependency-path: ${{ matrix.checkout }}/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run check
-        env:
-          PI_OFFLINE: "1"
 
 # The products job validates the packed standalone previews against a local
 # fixture host, not a deployed installation. No human validation, publish job

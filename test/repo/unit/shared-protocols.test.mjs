@@ -18,7 +18,7 @@ test("overlay protocol stays stable across independently bundled consumers", () 
 });
 
 test("the compatibility index names every pi-alehouse channel the sources define", () => {
-  const root = new URL("../../../", import.meta.url).pathname;
+  const root = join(import.meta.dirname, "../../..");
   const index = readFileSync(join(root, "docs/development.md"), "utf8");
   const names = new Set();
   for (const top of ["packages", "src"])
