@@ -132,6 +132,7 @@ export function errorText(error: unknown): string {
  * Blocks new work Owner-wide; does not preclude confirmed shutdown. Ordinary
  * local history errors do not have this scope. */
 export class ParentHistoryError extends Error {
+  readonly code = "PARENT_HISTORY_UNAVAILABLE";
   constructor(cause: unknown) {
     super(`PARENT_HISTORY_UNAVAILABLE: ${errorText(cause)}`, { cause });
   }
@@ -152,13 +153,8 @@ export class SessionInitializationError extends AggregateError {
  * resolve a different install of this package, so identity is the stable code,
  * not the class. A false positive only keeps resources reserved. */
 export function isSessionInitializationError(error: unknown): boolean {
-  if (error instanceof SessionInitializationError) return true;
   try {
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      (error as { code?: unknown }).code === "CHILD_INITIALIZATION_FAILED"
-    );
+    return portErrorCode(error) === "CHILD_INITIALIZATION_FAILED";
   } catch {
     // A throwing accessor cannot prove an ordinary failure either.
     return true;
@@ -167,6 +163,7 @@ export function isSessionInitializationError(error: unknown): boolean {
 /** This Agent's session is unsafe to reuse, not an ordinary Run failure or
  * by itself a shared Owner fault. */
 export class SessionUnavailableError extends Error {
+  readonly code = "SESSION_UNAVAILABLE";
   usage?: UsageLedger;
   constructor(
     readonly reason: string,
@@ -174,4 +171,15 @@ export class SessionUnavailableError extends Error {
   ) {
     super(`SESSION_UNAVAILABLE (${reason}): ${errorText(cause)}`, { cause });
   }
+}
+
+/** Keep local class identity and recognize the same port signals from other
+ * installs. Owner callers guard this read, including prototype and code traps. */
+export function portErrorCode(error: unknown): string | undefined {
+  if (error instanceof SessionInitializationError) return "CHILD_INITIALIZATION_FAILED";
+  if (error instanceof SessionUnavailableError) return "SESSION_UNAVAILABLE";
+  if (error instanceof ParentHistoryError) return "PARENT_HISTORY_UNAVAILABLE";
+  if (!error || typeof error !== "object") return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
 }

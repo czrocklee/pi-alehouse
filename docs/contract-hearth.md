@@ -33,10 +33,12 @@ any trusted host without Pi.
   across Pi's session lifecycle (including post-compaction reminders when
   communication is still owed). An open session also exposes the Owner's
   read-only `reader`, a user `stopRun` and `steerRun`, and optional
-  display-only child observers (`observeChild`) for a supervision UI. An
-  observer sees each Run begin and settle and is released once, after
-  confirmed disposal or a failed open; an Agent whose cleanup is uncertain
-  keeps its observer.
+  display-only observers. `onRunAdmitted` notifies the UI in a microtask after
+  each new or resumed Run is admitted, including queued work. Steering, stopping
+  and refused requests do not notify. Shutdown suppresses pending callbacks;
+  observer failures cannot undo admission. A child observer (`observeChild`) receives the task ordinal when
+  a Run starts and the execution kind when it settles. Hearth releases the observer
+  once, after confirmed disposal or a failed open, never on uncertain cleanup.
 - **Inputs from a router.** Hearth takes roles (ID, description, literal
   instructions, exact tool list) and a `HearthRouter` from its caller. The
   router may contribute validated `agent_spawn` fields, say which roles are
@@ -57,6 +59,10 @@ any trusted host without Pi.
   pending until execution exits. Joined messages count as delivered only at
   that entry; exit without entry discards them. A port that reports its
   session unavailable cannot run again, regardless of its diagnostic text.
+  `SESSION_UNAVAILABLE` also closes input to that session immediately: a fresh
+  `send` fails with `AGENT_UNAVAILABLE`, and `steer` with `RUN_INPUT_CLOSED`.
+  Other quarantines prevent reuse and fresh sends but do not by themselves
+  prevent steering or soft-budget reminders on an otherwise open Run.
   Only confirmed cleanup permits Agent release; only confirmed drain and lease
   release close the Owner. A stop request or an expired wait must not be
   treated as exit, release or rollback. A child initialization failure is
@@ -81,18 +87,19 @@ any trusted host without Pi.
   continues), `offered` (keeping the group hidden across tool registry refreshes
   without closing the Owner),
   `guideline` (re-registering `agent_spawn` with the same parameters when it
-  changes) and `subscribe`. Settled child usage is recorded on the parent
-  session as `kind: "subagent"` usage entries through Pi's `appendUsage`:
-  one per ledger row, whether a responding model, a child compaction bucket,
-  or one unattributed marker when a Run attempted but the whole bill
-  reported nothing.
+  changes) and `subscribe`.
+- **Child usage.** Hearth uses Pi's `appendUsage` to record one `kind: "subagent"`
+  entry per settled [ledger row](architecture.md#accounting) on the parent session.
+  Rows cover responses, standalone usage, child compactions and tool results
+  (`unknown/tools` for the unattributed part). An attempted Run without usage
+  marks the ledger incomplete. If there are no rows to carry the warning,
+  Hearth sends one unattributed marker, not a charge.
   Rows drain at each tool result and turn end, and again when the binding
-  closes the Owner, session shutdown included, so Runs stopped by that close
-  are billed too; usage entries never reach the model. A Pi that refuses
-  mid-delivery takes back only what it did not store, and the Owner holds the
-  rest for its next drain; usage still undelivered when the session closes is
-  lost with it.
-  When Pi compacts the parent session while communication is still owed,
+  closes the Owner, including at session shutdown, to count Runs stopped by
+  that close. Usage entries never reach the model. If Pi refuses mid-delivery,
+  the Owner retries only unstored rows at the next drain. Undelivered usage
+  is lost when the session closes.
+- **Compaction.** When Pi compacts the parent session while communication is still owed,
   `bindAgentTools` queues one fixed, non-triggering
   `pi-alehouse:hearth:compaction-reminder:v1` reminder without consuming any
   updates or completion notices.

@@ -7,13 +7,16 @@ import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const products = ["hearth", "joinery", "lantern", "steward"];
+const { dependencies, devDependencies } = JSON.parse(
+  readFileSync(join(repo, "package.json"), "utf8"),
+);
 /** Every shape a Pi version label takes in this repository's prose. A label
  * must equal the root devDependency pin; a new label shape extends this list,
  * not the pin. `\s+` keeps prose wrapped across lines covered. */
 const labelShapes = [
-  /\bPi\s+(\d+\.\d+\.\d+)/g,
-  /\bpi-tui\s+(\d+\.\d+\.\d+)/g,
-  /\bPi TUI\s+(\d+\.\d+\.\d+)/g,
+  /\bPi\s+(\d+\.\d+(?:\.\d+)?)/g,
+  /\bpi-tui\s+(\d+\.\d+(?:\.\d+)?)/g,
+  /\bPi TUI\s+(\d+\.\d+(?:\.\d+)?)/g,
   /`@earendil-works\/\*`\s+`(\d+\.\d+\.\d+)`/g,
   /`@earendil-works\/pi-coding-agent`\s+(\d+\.\d+\.\d+)/g,
   /`pi-tui`\s+`(\d+\.\d+\.\d+)`/g,
@@ -58,15 +61,25 @@ function textFiles() {
 
 test("the root devDependency is the single Pi pin", () => {
   assert.match(piVersion, /^\d+\.\d+\.\d+$/, "the pin must be a concrete version");
-  const devDependencies = JSON.parse(
-    readFileSync(join(repo, "package.json"), "utf8"),
-  ).devDependencies;
   for (const name of [
     "@earendil-works/pi-ai",
     "@earendil-works/pi-coding-agent",
     "@earendil-works/pi-tui",
   ])
     assert.equal(devDependencies[name], piVersion, `${name} must move in lockstep`);
+});
+
+test("the host schema and transcript lexer have matching direct development pins", () => {
+  const { packages } = JSON.parse(readFileSync(join(repo, "package-lock.json"), "utf8"));
+  for (const [host, name] of [
+    ["pi-coding-agent", "typebox"],
+    ["pi-tui", "marked"],
+  ]) {
+    const dependency = packages[`node_modules/@earendil-works/${host}`].dependencies[name];
+    assert.match(devDependencies[name], /^\d+\.\d+\.\d+$/);
+    assert.equal(devDependencies[name], dependency, `match ${host}'s ${name}`);
+    assert.equal(packages[`node_modules/${name}`].version, dependency);
+  }
 });
 
 test("product peers are held equal to the pinned Pi", () => {
@@ -78,6 +91,24 @@ test("product peers are held equal to the pinned Pi", () => {
       if (name.startsWith("@earendil-works/"))
         assert.equal(range, piVersion, `${product} peer ${name}`);
   }
+});
+
+test("both plugins and every yaml@ version label use the root dependency", () => {
+  assert.match(dependencies.yaml, /^\d+\.\d+\.\d+$/);
+  for (const product of ["steward", "lantern"]) {
+    const manifest = JSON.parse(
+      readFileSync(join(repo, "packages", product, "package.json"), "utf8"),
+    );
+    assert.equal(manifest.dependencies.yaml, dependencies.yaml, product);
+  }
+  let labels = 0;
+  for (const path of textFiles().filter(isProse)) {
+    for (const [, version] of readFileSync(path, "utf8").matchAll(/\byaml@(\d+\.\d+(?:\.\d+)?)/g)) {
+      labels++;
+      assert.equal(version, dependencies.yaml, relative(repo, path));
+    }
+  }
+  assert.ok(labels > 0, "expected yaml@ version labels");
 });
 
 test("every Pi version label in the repository names the pinned baseline", () => {

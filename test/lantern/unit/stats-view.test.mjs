@@ -16,6 +16,7 @@ const jiti = createJiti(import.meta.url, {
 const { StatsView, statsSummary, statsTitle } = await jiti.import(
   join(root, "packages/lantern/stats-view.ts"),
 );
+const { SourceStats } = await jiti.import(join(root, "packages/lantern/source-stats.ts"));
 const { visibleWidth } = await import(require.resolve("@earendil-works/pi-tui"));
 
 const plain = (line) => stripVTControlCharacters(line);
@@ -581,6 +582,107 @@ test("recent errors say where, when, which model and what failed, newest first",
     /Recent errors/,
     "no errors, no table",
   );
+});
+
+function failedSource(sources, id, errorMessage) {
+  const sink = sources.attach(id);
+  sink.beginRun();
+  if (errorMessage) sink.messageEnd({ role: "assistant", stopReason: "error", errorMessage });
+  sink.endRun("error");
+  return sink;
+}
+
+function overviewTexts(mounted) {
+  return [statsSummary(mounted.data).join("\n"), paint(mounted, 140).join("\n")];
+}
+
+test("a source warning survives both the source history cap and newer cleared main errors", () => {
+  let now = 0;
+  const sources = new SourceStats(() => now);
+  failedSource(sources, "s0", "still failing");
+  for (let i = 1; i <= 5; i++) {
+    now += 1000;
+    failedSource(sources, `s${i}`).dispose();
+  }
+  now += 1000; // All five cleared main errors are newer than the retired sources.
+  const group = sources.snapshot();
+  assert.equal(group.health, "error");
+  assert.deepEqual(
+    group.recentErrors.map((error) => error.sourceId),
+    ["s5", "s4", "s3", "s2", "s0"],
+  );
+  assert.equal(group.recentErrors.at(-1).cleared, false);
+  const data = snapshot({
+    health: "error",
+    sources: group,
+    recentErrors: Array.from({ length: 5 }, (_, ageMs) => ({
+      ageMs,
+      message: "recovered",
+      cleared: true,
+    })),
+  });
+  for (const text of overviewTexts(mount({ rows: 60, data }))) {
+    assert.match(text, /! s0 +6s ago +— +still failing/);
+    assert.equal(text.match(/· main +now/g).length, 4);
+  }
+  sources.clearSettledFailures();
+  assert.equal(sources.health, "idle");
+  assert(sources.snapshot().recentErrors.every((error) => error.cleared));
+  assert.equal(group.recentErrors.at(-1).cleared, false, "previous snapshots stay detached");
+});
+
+test("both Stats surfaces disclose active warnings beyond the merged row limit", () => {
+  const sources = new SourceStats(() => 0);
+  const sinks = Array.from({ length: 7 }, (_, i) => failedSource(sources, `s${i}`));
+  const group = sources.snapshot();
+  assert.equal(group.recentErrors.length, 5);
+  assert.equal(group.hiddenActiveWarnings, 2);
+  const data = snapshot({
+    sources: group,
+    health: "error",
+    recentErrors: Array.from({ length: 5 }, () => ({
+      ageMs: 0,
+      message: "retrying",
+      cleared: false,
+    })),
+  });
+  for (const text of overviewTexts(mount({ rows: 60, data }))) {
+    assert.equal(text.match(/! s\d/g).length, 4);
+    assert.equal(text.match(/! main/g).length, 1);
+    assert.match(text, /Active warnings not shown: 3/);
+  }
+  for (const sink of sinks.slice(1)) sink.dispose();
+  const remaining = sources.snapshot();
+  assert.equal(remaining.hiddenActiveWarnings, undefined);
+  assert.deepEqual(
+    remaining.recentErrors.filter((error) => !error.cleared).map((error) => error.sourceId),
+    ["s0"],
+  );
+});
+
+test("ambiguous source calls qualify tool times and errors in regular and fullscreen Stats", () => {
+  const sources = new SourceStats(() => 0);
+  const sink = sources.attach("source");
+  sink.beginRun();
+  sink.startActivity();
+  sink.toolStart("shared", "read");
+  sink.toolStart("shared", "write");
+  sink.toolEnd("shared", true, 42);
+  sink.toolEnd("shared", false, 100);
+  sink.settleActivity();
+  sink.endRun("success");
+  sink.dispose();
+  const data = snapshot({ sources: sources.snapshot() });
+  const mounted = mount({ rows: 60, data });
+  for (const text of overviewTexts(mounted)) {
+    assert.match(text, /Tools Σ +18s +—/);
+    assert.match(text, /omit ambiguous calls, including their errors and timing/);
+  }
+  mounted.view.handleInput("3");
+  const tools = paint(mounted, 140).join("\n");
+  assert.match(tools, /No matched source tool calls/);
+  assert.match(tools, /omit ambiguous calls, including their errors and timing/);
+  assert.doesNotMatch(tools, /42ms|100ms/);
 });
 
 test("the plain summary and dashboard use the same source scope, including detached history", () => {

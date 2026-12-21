@@ -201,6 +201,33 @@ test("only callers waiting on the failed close receive the original thrown value
   assert.deepEqual(h.calls, ["stop", "exit", "dispose", "close"]);
 });
 
+test("a blank lease failure cannot reenter the Owner or leave an empty shutdown diagnostic", async () => {
+  let refusal;
+  const failure = {
+    toString() {
+      try {
+        h.owner.latchParentHistoryFailure("not a history fault");
+      } catch (error) {
+        refusal = error.code;
+      }
+      return "";
+    },
+  };
+  const h = await running({
+    close() {
+      throw failure;
+    },
+  });
+  const closing = assert.rejects(h.owner.shutdown(), (error) => error === failure);
+  h.exit.resolve();
+  h.disposed.resolve(clean);
+  await closing;
+  assert.equal(refusal, "OBSERVATION_REENTRANCY");
+  assert.equal(h.owner.stats().parent_error, undefined);
+  assert.equal(h.owner.view(h.run_id).owner_error, "Unprintable failure");
+  assert.equal(h.owner.stats().cleanup_uncertain, true);
+});
+
 test("late uncertain disposal never releases the lease or retries disposal", async () => {
   const h = await running();
   assert.equal((await h.owner.shutdown(0)).closed, false);

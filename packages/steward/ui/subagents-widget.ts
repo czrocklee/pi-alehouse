@@ -17,6 +17,7 @@ export { renderWidget, type WidgetFrame } from "./widget-render.ts";
 /** One rendered Agent row: the Agent's latest Run plus its ephemeral activity. */
 export interface WidgetRun extends GenerationPreview {
   agent_id: string;
+  task: number;
   resident: boolean;
   name: string;
   role: string;
@@ -63,6 +64,7 @@ export interface WidgetOwner {
   resident_limit: number;
 }
 
+type ActivityRun = Pick<WidgetRun, "agent_id" | "task">;
 const active = (run: WidgetRun): boolean => !terminal(run.status);
 
 export interface WidgetTui {
@@ -294,12 +296,12 @@ export class SubagentsWidget {
       return {
         agent_id: view.agent_id,
         view,
-        live: this.live(view.agent_id),
+        live: this.live(view),
         cwd: view.spec.cwd,
         // Resolve observations lazily as sessions start and retain diagnostics.
         entries: () => this.activities.get(view.agent_id)?.entries(),
         historyState: () => this.activities.get(view.agent_id)?.historyState?.(),
-        inFlight: () => this.activities.get(view.agent_id)?.inFlight(),
+        inFlight: () => this.activityFor(view)?.inFlight(),
         toolRenderers: (name) => this.activities.get(view.agent_id)?.toolRenderers?.(name),
         toolRenderersRevision: () => this.activities.get(view.agent_id)?.toolRenderersRevision,
         // Resolved per message, so retained history still answers after a
@@ -308,8 +310,15 @@ export class SubagentsWidget {
       };
     });
   }
-  private live(id: string): ChildActivitySnapshot {
-    const child = this.activities.get(id);
+  // A queued reuse may never begin. Keep the Agent's history, but show only
+  // this task's activity when the observation identifies its Run.
+  private activityFor({ agent_id, task }: ActivityRun): ChildActivityObservation | undefined {
+    const child = this.activities.get(agent_id);
+    return child?.task === undefined || child.task === task ? child : undefined;
+  }
+  private live(run: ActivityRun): ChildActivitySnapshot {
+    const id = run.agent_id;
+    const child = this.activityFor(run);
     if (!child) {
       this.liveCache.delete(id);
       return { active_tools: [], tool_uses: 0, preview: "" };
@@ -323,14 +332,8 @@ export class SubagentsWidget {
     if (revision !== undefined) this.liveCache.set(id, { child, revision, live });
     return live;
   }
-  /**
-   * Any parent tool may have changed the picture; `update` owns the loop and
-   * decides what to do about it. A wake before admission is legitimately a
-   * no-op -- the Run does not exist yet, so there is nothing to animate and the
-   * loop would stop itself on this very call -- which is why the caller wakes
-   * again once the tool has returned, rather than leaving the first paint to
-   * whatever turn happens next.
-   */
+  /** A parent tool call may wake an idle widget before there is work to
+   * animate. Admission wakes it again once the Run exists. */
   wake(): void {
     this.update();
   }
@@ -351,9 +354,10 @@ export class SubagentsWidget {
     return (this.age.get(agent_id)?.turns ?? 0) < limit;
   }
   private project(view: DetailRunView): WidgetRun {
-    const live = this.live(view.agent_id);
+    const live = this.live(view);
     return {
       agent_id: view.agent_id,
+      task: view.task,
       resident: view.resident,
       name: view.name,
       role: view.spec.role,
@@ -803,7 +807,7 @@ export class SubagentsWidget {
       this.snapshot = {
         owner: this.sampled.owner,
         runs: this.sampled.runs.map((run) => {
-          const live = this.live(run.agent_id);
+          const live = this.live(run);
           return {
             ...run,
             ...live,

@@ -38,10 +38,17 @@ which also holds every prose version label, including
 `npm install --ignore-scripts --save-exact` the three `@earendil-works/*`
 packages at the new version, update the four product manifests' peers, sweep
 `THIRD_PARTY_NOTICES.md`, and follow the label gate's report for the
-remaining prose. `yaml@2.9.0` is the sole runtime third-party dependency
-across Steward and Lantern. Treat Pi components' `render()` results as read-only: Pi can
-reuse the same array across frames. Copy before changing rows, and return a new
-array when the displayed content changes.
+remaining prose. Match `typebox` to Pi and `marked` to Pi TUI so transcript
+tests observe the host's lexer. Keep `@types/node` on the oldest supported
+Node major and TypeScript within `typescript-eslint`'s peer range.
+
+Steward and Lantern share one third-party runtime dependency, `yaml@2.9.1`.
+Pin it in the root and both plugins; leave Pi's own copy alone. The version
+label gate also checks `yaml@` references against that root dependency.
+
+Treat Pi components' `render()` results as read-only: Pi can reuse the same
+array across frames. Copy before changing rows, and return a new array when
+the displayed content changes.
 
 ## Task floor and validation ownership
 
@@ -105,16 +112,19 @@ tarballs offline into a new directory:
 
 ```sh
 pack_root=$(mktemp -d)
-previews="$pack_root/previews"
+previews="$(realpath -- "$pack_root")/previews"
 node scripts/pack-previews.mjs "$previews"
 (cd "$previews" && sha256sum -c SHA256SUMS)
 ```
 
 Pass an absent output path under an existing parent, preferably outside the
-checkout. The command uses private scratch, a fresh npm cache and isolated
+checkout. The parent path must be canonical: use `realpath` as above if
+`TMPDIR` or a home directory goes through a symlink. The argument must not
+start with `-` (use `./-name` for such a directory). The command uses
+private scratch, a fresh npm cache and isolated
 `.npmrc` files, runs no npm lifecycle scripts or network calls, and writes only
 the four `pi-alehouse-<product>-0.1.0-preview.0.tgz` archives plus `SHA256SUMS`.
-The `yaml@2.9.0` dependency used by Steward and Lantern is not bundled
+The `yaml@2.9.1` dependency used by Steward and Lantern is not bundled
 inside the tarballs; supply it from a local cache or tarball when installing
 offline.
 
@@ -147,7 +157,7 @@ Verify the packed archives and exercise them offline in an isolated consumer:
   runs an explicit Steward host fixture with a real SDK child, a scripted
   model and synthetic guards.
 - `npm run check:plugin-delegation -- "$previews"` installs Steward, Hearth,
-  Joinery and `yaml@2.9.0` beside Pi, verifies that no roles and saved Off expose no
+  Joinery and `yaml@2.9.1` beside Pi, verifies that no roles and saved Off expose no
   parent tools to the model, and verifies a configured Run where a child loads the
   parent's extensions but not Steward, executes native `read` and returns its
   result to the parent before Agent release.

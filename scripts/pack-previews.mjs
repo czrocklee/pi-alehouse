@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -38,8 +39,11 @@ function run(label, command, args, cwd, env) {
 function pack(output) {
   if (lstatSync(output, { throwIfNoEntry: false }))
     throw new Error(`Output path already exists: ${output}`);
-  if (!statSync(dirname(output)).isDirectory())
-    throw new Error(`Output parent is not a directory: ${dirname(output)}`);
+  const parent = dirname(output);
+  if (!statSync(parent).isDirectory())
+    throw new Error(`Output parent is not a directory: ${parent}`);
+  if (realpathSync(parent) !== parent)
+    throw new Error(`Output path must not pass through a symlink: ${output}`);
 
   const scratch = mkdtempSync(resolve(tmpdir(), "alehouse-previews-"));
   try {
@@ -141,7 +145,7 @@ function pack(output) {
 }
 
 try {
-  if (process.argv.length !== 3 || !process.argv[2])
+  if (process.argv.length !== 3 || !process.argv[2] || process.argv[2].startsWith("-"))
     throw new Error("Usage: node scripts/pack-previews.mjs <new-output-directory>");
   process.stdout.write(pack(resolve(process.argv[2])));
 } catch (error) {

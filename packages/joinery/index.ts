@@ -23,6 +23,7 @@ import { mountOverlay } from "./dialog-guard.ts";
 import { createDockFocus } from "./dock-focus.ts";
 // A factory dock's focus coordination registers it with the renderer on mount.
 import { joinDock, keyboardOnDialog } from "./internal/dock.mjs";
+import { watchPanelCapture } from "./internal/panel-close-hover.mjs";
 import { createFactoryPanelTextSelection } from "./internal/panel-text-selection.mjs";
 import { rollbackUnreturnedOverlay } from "./internal/overlay-mount.mjs";
 import { resolveTuiRenderer } from "./internal/tui-renderer-identity.mjs";
@@ -116,16 +117,31 @@ const textColors: ReadonlySet<unknown> = new Set<PanelTextColor>([
 ]);
 const isDivider = (row: unknown): boolean =>
   !!row && typeof row === "object" && !Array.isArray(row) && (row as PanelDivider).divider === true;
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** A leading modifier can join the left gutter. Reserve its cells inside
+ * the body before styling: Pi slices each ANSI run separately for copy. */
+function bodyText(text: string, leading: boolean): string {
+  const clean = plain(text);
+  const [first] = clean;
+  if (!leading || !first) return clean;
+  const width = visibleWidth(first);
+  // A combining mark can join the gutter without changing its width. Give
+  // it a body cell instead, so selecting from column zero includes it.
+  if (width === 0 && graphemes.segment(" " + first).containing(1)?.index === 0) return " " + clean;
+  const missing = width + 1 - visibleWidth(" " + first);
+  return missing > 0 ? " ".repeat(missing) + clean : clean;
+}
+
 /** Clean a row's text and paint its spans with the host theme. A malformed
  * row from a JS caller throws, so it is reported rather than drawn. */
 function paintRow(theme: PanelTheme, row: unknown): string {
-  if (typeof row === "string") return plain(row);
+  if (typeof row === "string") return bodyText(row, true);
   if (!Array.isArray(row))
     throw new TypeError("A panel row must be a string, an array of spans or a divider");
   let painted = "";
   for (const span of row as unknown[]) {
     if (typeof span === "string") {
-      painted += plain(span);
+      painted += bodyText(span, !painted);
       continue;
     }
     const { text, color, bold } = (span ?? {}) as Partial<Record<keyof PanelSpan, unknown>>;
@@ -134,7 +150,7 @@ function paintRow(theme: PanelTheme, row: unknown): string {
       throw new TypeError("A panel span color must be a PanelTextColor");
     if (bold !== undefined && typeof bold !== "boolean")
       throw new TypeError("A panel span's bold must be a boolean");
-    let styled = plain(text);
+    let styled = bodyText(text, !painted);
     if (!styled) continue;
     if (color !== undefined) styled = theme.fg(color as PanelTextColor, styled);
     if (bold) styled = theme.bold(styled);
@@ -180,6 +196,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
   };
   function retire() {
     closed = true;
+    endGesture();
     const failures: unknown[] = [];
     for (const release of cleanup.splice(0).reverse()) {
       try {
@@ -199,7 +216,6 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
   };
   function close() {
     if (closed) return;
-    gesture = undefined;
     try {
       retire();
     } catch (error) {
@@ -215,13 +231,24 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
   let paintedBodyRows = 0;
   /** Body geometry of the latest complete paint: rows below the title band, from column 2. */
   let pointerBody:
-    { top: number; rows: number; width: number; columns: number; height: number } | undefined;
+    | {
+        viewport: string;
+        top: number;
+        rows: number;
+        width: number;
+        columns: number;
+        height: number;
+      }
+    | undefined;
   /** A press the caller claimed, until its release, then until its click. */
-  let gesture: "pressed" | "released" | undefined;
-  /** The terminal size and body geometry when that press landed. Pi keeps
-   * reporting the rest of the gesture from where the panel was then, so any
-   * change ends it. */
-  let gestureFrame: string | undefined;
+  type Gesture = {
+    phase: "pressed" | "released";
+    /** Pi reports the rest of the gesture from the original frame, so a
+     * change in terminal size or body geometry ends it. */
+    frame: string | undefined;
+    watch?: ReturnType<typeof watchPanelCapture>;
+  };
+  let gesture: Gesture | undefined;
   const deliver = (event: PanelPointerEvent): boolean => {
     try {
       const claimed: unknown = spec.handlePointer?.(event);
@@ -232,13 +259,18 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       return false;
     }
   };
-  /** End a claimed press that can no longer finish; its later events are ignored. */
-  const cancelGesture = () => {
-    const pressed = gesture === "pressed";
+  function endGesture() {
+    const watch = gesture?.watch;
     gesture = undefined;
+    watch?.dispose();
+  }
+  /** End a claimed press that can no longer finish; its later events are ignored. */
+  const cancelGesture = (redraw = true) => {
+    const pressed = gesture?.phase === "pressed";
+    endGesture();
     if (pressed && !closed) {
       deliver({ type: "cancel" });
-      repaint();
+      if (redraw) repaint();
     }
   };
   /** Body rows, or null for a divider. */
@@ -284,7 +316,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
     };
     /** Pi dropped the claimed press, as it does when the terminal loses focus. */
     const captureLost = () =>
-      gesture === "pressed" &&
+      gesture?.phase === "pressed" &&
       "mouseCapture" in host &&
       host.mouseCapture?.component !== view &&
       host.mousePressTarget?.component !== view;
@@ -339,8 +371,14 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       const body = pointerBody;
       if (!spec.handlePointer || !body || (event.type !== "press" && event.type !== "wheel"))
         return undefined;
-      // Pi reports the current bounds: a paint for other bounds is stale.
-      if (event.width !== body.columns || event.height !== body.height) return undefined;
+      // Pi dispatches against the last painted overlay, even between a
+      // terminal resize and the frame that moves it to its new position.
+      if (
+        viewport() !== body.viewport ||
+        event.width !== body.columns ||
+        event.height !== body.height
+      )
+        return undefined;
       const hit = hitAt(event, event.type, body);
       return hit.row >= 0 && hit.row < body.rows && hit.column >= 0 && hit.column < body.width
         ? hit
@@ -366,7 +404,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         paintedBodyRows = 0;
         pointerBody = undefined;
         if (closed) return [];
-        const dockViewport = stack && viewport();
+        const paintedViewport = viewport();
         const maxHeight =
           stack?.available() ?? Math.min(resize?.height ?? centeredMax(), centeredMax());
         const bodyWidth = Math.max(0, columns - 4);
@@ -386,7 +424,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           const showTitle = wantsTitle && (!stack || stack.paintBounds().room > 0);
           const lines = showTitle ? [clipTitle(title, columns)] : [];
           dockTitleY = showTitle ? 0 : undefined;
-          if (stack) dockPaintedAt = showTitle ? (dockViewport ?? null) : null;
+          if (stack) dockPaintedAt = showTitle ? paintedViewport : null;
           stack?.measure(wantsTitle ? 1 : 0);
           return lines;
         }
@@ -401,7 +439,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           // do not overlap docks Pi has already laid out this pass.
           height = Math.min(naturalHeight, stack.paintBounds().room - chrome.rows);
           stack.measure(chrome.rows + naturalHeight);
-          dockPaintedAt = height >= 1 ? (dockViewport ?? null) : null;
+          dockPaintedAt = height >= 1 ? paintedViewport : null;
           if (height < 1) {
             resetDockPaint();
             return [];
@@ -436,9 +474,16 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         if (!bodyFailed) {
           paintedBodyRows = height;
           const top = titleRows.length;
-          pointerBody = { top, rows: height, width: bodyWidth, columns, height: painted.length };
+          pointerBody = {
+            viewport: paintedViewport,
+            top,
+            rows: height,
+            width: bodyWidth,
+            columns,
+            height: painted.length,
+          };
         }
-        if (gesture === "pressed" && frame() !== gestureFrame) cancelGesture();
+        if (gesture && gesture.frame !== frame()) cancelGesture();
         return painted;
       },
       handleInput(data) {
@@ -457,27 +502,27 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       handleMouse(event) {
         // The rest of a claimed press goes to the caller, wherever the pointer is,
         // until the panel moves or resizes under it or Pi drops the press.
-        if (gesture && !closed && (frame() !== gestureFrame || captureLost())) {
-          cancelGesture();
-          return { handled: true };
-        }
         if (gesture && !closed) {
           const type = event.type;
-          if (type === "click") {
+          // Capture observation is optional. Even without it, an abandoned
+          // gesture must not consume the first event of the next one.
+          if (type === "press" || type === "wheel") cancelGesture();
+          else if (gesture.frame !== frame() || captureLost()) {
+            cancelGesture();
+            return { handled: true };
+          } else if (type === "click") {
             // A host that clicks without a release still ends the press first.
-            if (gesture === "pressed") deliver(hitAt(event, "release"));
-            gesture = undefined;
+            if (gesture.phase === "pressed") deliver(hitAt(event, "release"));
+            endGesture();
             deliver(hitAt(event, "click"));
             repaint();
             return { handled: true };
-          }
-          if ((type === "drag" || type === "release") && gesture === "pressed") {
-            if (type === "release") gesture = "released";
+          } else if ((type === "drag" || type === "release") && gesture.phase === "pressed") {
+            if (type === "release") gesture.phase = "released";
             deliver(hitAt(event, type));
             repaint();
             return { handled: true, render: true };
           }
-          if (type === "press" || type === "wheel") cancelGesture();
         }
         const resized = !closed && resize?.mouse(event);
         if (resized) return resized;
@@ -501,9 +546,10 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         if (cell && (event.type === "press" || event.type === "wheel")) {
           if (!deliver(cell)) return undefined;
           repaint();
-          if (event.type === "wheel") return { handled: true };
-          gesture = "pressed";
-          gestureFrame = frame();
+          if (event.type === "wheel" || closed) return { handled: true };
+          gesture = { phase: "pressed", frame: frame() };
+          // Pi can drop capture without a release, or end a drag without a click.
+          gesture.watch = watchPanelCapture(tui, view, cancelGesture);
           if (dockFocus) dockFocus.focus();
           return {
             handled: true,

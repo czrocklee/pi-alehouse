@@ -27,6 +27,8 @@ export interface ChildActivitySnapshot extends GenerationPreview {
 export type ToolRendererLookup = (name: string) => ToolRenderers | undefined;
 
 export interface ChildActivityObservation {
+  /** Agent-local ordinal of the Run that produced the live activity. */
+  readonly task?: number;
   /** Pure invalidation hints; optional for structural observation sources. */
   readonly presentationRevision?: number;
   /** Stable opaque token whose identity changes only when the live renderer
@@ -61,6 +63,10 @@ export class ChildActivity implements ChildActivityObservation {
   private channel: GenerationPreview["channel"];
   private preparingTool?: string;
   private uses = 0;
+  private currentTask?: number;
+  get task(): number | undefined {
+    return this.currentTask;
+  }
   private sessions?: SessionEntries;
   private revision = 0;
   private historySessionKey = Symbol();
@@ -172,8 +178,9 @@ export class ChildActivity implements ChildActivityObservation {
       if (event.message.role === "assistant") this.clearGeneration();
     });
   };
-  /** Submission boundary: reset before a child can report the new Run. */
-  begin(): void {
+  /** Execution boundary; admitted tasks that never execute have no activity. */
+  begin(task: number): void {
+    this.currentTask = task;
     this.running.clear();
     this.clearGeneration();
     this.uses = 0;

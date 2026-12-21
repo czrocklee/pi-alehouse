@@ -178,6 +178,33 @@ const priced = (cost) => ({
   cost: { total: cost },
 });
 
+test("tool charges partition their own totals, never the assistant's; keep bill-wide uncertainty", async () => {
+  const share = {
+    model: "other/nested",
+    input: 50,
+    output: 10,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: 1,
+    partial: ["output"],
+  };
+  const facts = await run([
+    { role: "toolResult", usage: { ...priced(3), alehouseModels: [share] } },
+    {
+      role: "toolResult",
+      usage: { ...priced(1), alehouseModels: [{ ...share, cost: 2, model: "over/claim" }] },
+    },
+    { provider: "p", model: "assistant", usage: priced(1) },
+  ]);
+  assert.equal(facts.usage.total.cost, 5);
+  assert.equal(facts.usage.total.input, 300);
+  assert.equal(facts.usage.byModel["other/nested"].cost, 1);
+  assert.equal(facts.usage.byModel["unknown/tools"].cost, 3);
+  assert.equal(facts.usage.byModel["unknown/tools"].input, 150);
+  assert.equal(facts.usage.byModel["over/claim"], undefined);
+  assert.deepEqual(facts.usage.partial, ["output"]);
+});
+
 for (const [label, started, result] of [
   ["priced", true, { usage: priced(0.5) }],
   ["missing usage", true, { summary: "summary without billing" }],

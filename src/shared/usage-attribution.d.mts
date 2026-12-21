@@ -38,3 +38,8 @@ export const USAGE_FIELDS: readonly ["input", "output", "cacheRead", "cacheWrite
 export const COMPACTION_MODEL_PREFIX: "compaction/";
 export function usageTotals(usage: unknown): UsageTotals;
 export function readUsageAttribution(usage: unknown): Array<UsageTotals & { model: string }>;
+export function usagePartial(usage: unknown): PartialUsageComponent[];
+export function splitToolUsage(
+  usage: unknown,
+  unattributed: string,
+): Array<UsageTotals & { model: string }>;

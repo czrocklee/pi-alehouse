@@ -99,8 +99,8 @@ export class StewardSupervision {
       stopRun: (run_id) => requestUserStop((id) => this.require().stopRun(id), pi, run_id),
       steerRun: (run_id, message) => this.require().steerRun(run_id, message),
     });
-    // A parent tool may have changed the roster; the widget's own loop
-    // stops when idle. Wake again on the result, after admission.
+    // Refresh around parent actions (including non-admitting tools). A tool
+    // waiting on newly accepted work may not return for several minutes.
     pi.on("tool_call", (event) => {
       if (this.session && parentToolNames.includes(event.toolName)) this.widget.wake();
     });
@@ -111,6 +111,12 @@ export class StewardSupervision {
     pi.on("turn_start", () => {
       if (this.session) this.widget.onTurnStart();
     });
+  }
+
+  /** An idle widget has no animation timer. Wake it before a waiting parent
+   * tool returns, even if the new Run is queued or still opening a child. */
+  onRunAdmitted(): void {
+    if (this.session) this.widget.wake();
   }
 
   private require(): OpenHearthSession {
@@ -149,9 +155,9 @@ export class StewardSupervision {
           ),
         recordInput: (message, origin) => activity.recordInputOrigin(message, origin),
         bindToolRenderers: (lookup) => activity.bindToolRenderers(lookup),
-        beginRun: () =>
+        beginRun: (task) =>
           each(
-            () => activity.begin(),
+            () => activity.begin(task),
             () => stats.beginRun(),
           ),
         endRun: (kind) => stats.endRun(kind),
@@ -197,6 +203,7 @@ export class StewardSupervision {
           {
             routing,
             models: () => panelModels(ctx),
+            parentThinking: () => this.pi.getThinkingLevel(),
             unfinished: () => unfinishedWork(session),
           },
           {

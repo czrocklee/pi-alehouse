@@ -939,6 +939,86 @@ test("a route cannot claim a name Hearth or the core owns", async (t) => {
   }
 });
 
+test("onRunAdmitted wakes after submit and resume, not stop or refusal, and isolates observers", async (t) => {
+  const started = Promise.withResolvers();
+  const hooks = { holdUntilAbort: () => started.resolve() };
+  const f = await fixture(t, hooks);
+  const order = [];
+  const session = await openHearthSession(
+    f.ctx,
+    {
+      roles: { fixture: { description: "Fixture role", instructions, tools: [] } },
+      router: { route: () => ({ provider, model: f.childModel.id, thinking: "off" }) },
+      observeChild() {
+        // Opening starts synchronously in the admission pump. Its next microtask
+        // must see the wake queued earlier in the same transition.
+        order.push("opening");
+        queueMicrotask(() => order.push("after opening"));
+      },
+      onRunAdmitted() {
+        const [view] = session.reader.listAgents();
+        order.push(view.run_id);
+        if (order.length === 2) throw new Error("display failed");
+        return Promise.reject(new Error("late display failure"));
+      },
+    },
+    { openChild: f.host.openChild },
+  );
+  const call = toolCalls(session, f.ctx);
+  try {
+    const { reasoning_difficulty: _, ...plain } = spawn();
+    await call("agent_spawn", plain);
+    await started.promise;
+    const [first] = session.reader.listAgents();
+    assert.deepEqual(order, ["opening", first.run_id, "after opening"]);
+    await assert.rejects(call("agent_run", followUp), toolError("AGENT_BUSY"));
+    // Admit steering, then stop before the deferred handoff can enter the SDK.
+    const streaming = t.mock.getter(f.state.child, "isStreaming", () => true);
+    session.steerRun(first.run_id, "Check the tests first.");
+    streaming.mock.restore();
+    session.stopRun(first.run_id);
+    assert.equal((await waitFor(call)).tasks[0].status, "stopped");
+    delete hooks.holdUntilAbort;
+    await call("agent_run", followUp);
+    const [second] = session.reader.listAgents();
+    assert.notEqual(second.run_id, first.run_id);
+    assert.equal((await waitFor(call)).tasks[0].status, "completed");
+    assert.deepEqual(order, ["opening", first.run_id, "after opening", second.run_id]);
+  } finally {
+    assert.deepEqual(await session.shutdown(5_000), { closed: true });
+  }
+});
+
+test("shutdown before the admission microtask suppresses the stale UI wake", async (t) => {
+  const f = await fixture(t);
+  const onRunAdmitted = t.mock.fn();
+  let closing;
+  const session = await openHearthSession(
+    f.ctx,
+    {
+      roles: { fixture: { description: "Fixture role", instructions, tools: [] } },
+      router: { route: () => ({ provider, model: f.childModel.id, thinking: "off" }) },
+      onRunAdmitted,
+      observeChild() {
+        closing = session.shutdown();
+      },
+    },
+    { openChild: f.host.openChild },
+  );
+  const { reasoning_difficulty: _, ...plain } = spawn();
+  try {
+    await assert.rejects(
+      toolCalls(session, f.ctx)("agent_spawn", plain),
+      toolError("STALE_OWNER_CONTEXT"),
+    );
+    assert.deepEqual(await closing, { closed: true });
+    assert.equal(session.reader.listAgents().length, 1);
+    assert.equal(onRunAdmitted.mock.callCount(), 0);
+  } finally {
+    await session.shutdown();
+  }
+});
+
 test("an open Hearth session gives supervision a reader, user Stop and Steer, and child observers", async (t) => {
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();

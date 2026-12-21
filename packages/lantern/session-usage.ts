@@ -1,14 +1,20 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
-  USAGE_FIELDS,
+  splitToolUsage,
+  usagePartial,
   usageTotals,
-  readUsageAttribution as attribution,
   type UsageTotals,
 } from "../../src/shared/usage-attribution.mjs";
 
-/** The observed cost is only a floor when some accounted usage was unpriced. */
-export type UsageSum = UsageTotals & { costPartial?: true };
+/** Completeness of each displayed figure, independent of the observed amount. */
+type UsageWarnings = {
+  costPartial?: true;
+  promptPartial?: true;
+  cacheReadPartial?: true;
+  outputPartial?: true;
+};
+export type UsageSum = UsageTotals & UsageWarnings;
 
 /** One row of the Cost panel: what a single model, or one of the buckets below,
  * spent across the whole session. */
@@ -19,7 +25,7 @@ export type ModelUsage = UsageSum & { key: string };
  * means a third-party extension (or a session persisted before delegated
  * child usage became session usage entries) billing its parent through a bare
  * Usage with no model on it; a backend that names its models (see
- * `attribution`) gets rows instead and only the remainder lands here. Pi's
+ * `splitToolUsage`) gets rows instead and only the remainder lands here. Pi's
  * `/session` lumps these two together as "Tools/summaries"; they answer
  * different questions, so they stay apart. */
 export const TOOL_USAGE_KEY = "tools";
@@ -29,37 +35,27 @@ function newTotals(): UsageSum {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 }
 
-const marksCostPartial = (flags: unknown): boolean =>
-  Array.isArray(flags) && flags.includes("cost");
-
-/** Keep completeness independent of the numeric claims. The existing usage
- * annotations are bill-wide, even when only an older per-model row has them.
- * A bad split cannot assign usage but does not erase a recognized warning. */
-function accountedUsage(usage: Usage): UsageSum {
-  const metadata = usage as Usage & { alehousePartial?: unknown; alehouseModels?: unknown };
-  const totals: UsageSum = usageTotals(usage);
-  const cost = usage.cost?.total;
-  const invalidCost = typeof cost !== "number" || !Number.isFinite(cost) || cost < 0;
-  if (
-    invalidCost ||
-    marksCostPartial(metadata.alehousePartial) ||
-    (Array.isArray(metadata.alehouseModels) &&
-      metadata.alehouseModels.some((row: unknown) =>
-        marksCostPartial((row as { partial?: unknown } | null | undefined)?.partial),
-      ))
-  ) {
-    totals.costPartial = true;
-  }
-  return totals;
+function usageWarnings(usage: Usage): UsageWarnings {
+  const partial = usagePartial(usage);
+  const warnings: UsageWarnings = {};
+  if (partial.includes("cost")) warnings.costPartial = true;
+  if (partial.includes("output")) warnings.outputPartial = true;
+  if (partial.includes("cache_read")) warnings.cacheReadPartial = true;
+  if (warnings.cacheReadPartial || partial.includes("input") || partial.includes("cache_write"))
+    warnings.promptPartial = true;
+  return warnings;
 }
 
-function addTotals(totals: UsageSum, other: UsageSum): void {
+function addTotals(totals: UsageSum, other: UsageSum, warnings: UsageWarnings = other): void {
   totals.input += other.input;
   totals.output += other.output;
   totals.cacheRead += other.cacheRead;
   totals.cacheWrite += other.cacheWrite;
   totals.cost += other.cost;
-  if (other.costPartial) totals.costPartial = true;
+  if (warnings.costPartial) totals.costPartial = true;
+  if (warnings.promptPartial) totals.promptPartial = true;
+  if (warnings.cacheReadPartial) totals.cacheReadPartial = true;
+  if (warnings.outputPartial) totals.outputPartial = true;
 }
 
 const tokenCount = (totals: UsageTotals): number =>
@@ -82,7 +78,7 @@ function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEn
     return totals;
   };
   const addUsage = (key: string, usage: Usage | undefined): void => {
-    if (usage) addTotals(bucket(key), accountedUsage(usage));
+    if (usage) addTotals(bucket(key), usageTotals(usage), usageWarnings(usage));
   };
 
   for (const entry of entries) {
@@ -94,19 +90,9 @@ function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEn
     } else if (entry.type === "message" && entry.message.role === "toolResult") {
       const usage = entry.message.usage;
       if (!usage) continue;
-      const rest = accountedUsage(usage);
-      const claims = attribution(usage);
-      // The reader tolerates small rounding overages. Cap accepted claims at
-      // the remaining budget, so they only divide what Pi counted. Carry the
-      // bill-wide completeness warning to each share and the remainder.
-      for (const { model, ...share } of claims) {
-        for (const field of USAGE_FIELDS) {
-          share[field] = Math.min(share[field], rest[field]);
-          rest[field] -= share[field];
-        }
-        addTotals(bucket(model), rest.costPartial ? { ...share, costPartial: true } : share);
-      }
-      if (!claims.length || hasAmount(rest)) addTotals(bucket(TOOL_USAGE_KEY), rest);
+      const warnings = usageWarnings(usage);
+      for (const share of splitToolUsage(usage, TOOL_USAGE_KEY))
+        addTotals(bucket(share.model), share, warnings);
     } else if (entry.type === "usage") {
       // SDK cache warming and Hearth's child usage (and future kinds) are
       // independently billed usage, not a conversation message or a second
@@ -121,7 +107,7 @@ function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEn
 function usageRows(byKey: Map<string, UsageSum>): ModelUsage[] {
   return [...byKey]
     .map(([key, totals]) => ({ key, ...totals }))
-    .filter((row) => hasAmount(row) || row.costPartial)
+    .filter((row) => hasAmount(row) || row.costPartial || row.promptPartial || row.outputPartial)
     .sort((a, b) => b.cost - a.cost || tokenCount(b) - tokenCount(a) || a.key.localeCompare(b.key));
 }
 
@@ -235,9 +221,9 @@ export function sumUsage(rows: readonly ModelUsage[]): UsageSum {
 export const promptTokens = (totals: UsageTotals): number =>
   totals.input + totals.cacheRead + totals.cacheWrite;
 
-/** Share of the prompt the provider served from cache, or null when nothing
- * was sent yet -- which is not the same as a zero hit rate. */
-export const cacheHitRate = (totals: UsageTotals): number | null => {
+/** No meaningful ratio without a complete, nonempty prompt count. */
+export const cacheHitRate = (totals: UsageSum): number | null => {
+  if (totals.promptPartial) return null;
   const prompt = promptTokens(totals);
   return prompt > 0 ? (totals.cacheRead / prompt) * 100 : null;
 };

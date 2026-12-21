@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { packIndependentCommunication } from "../../../dist/packages/hearth/core/communication-packer.js";
+import { agentRow } from "../../../dist/packages/hearth/tools/replies.js";
 
 // Pure lifecycle/roster projection, no Owner publication or notification ACK.
 const byteLimit = 65536;
@@ -37,6 +38,54 @@ test("independent packing preserves complete replies and never mutates captured 
     assert(bytes(result) <= byteLimit);
     assert.deepEqual(captured, before);
   }
+});
+
+test("router contributions cannot invent omitted roster controls or diagnostics", () => {
+  const view = {
+    spec: { role: "worker" },
+    name: "otter",
+    task: 1,
+    description: "Review",
+    status: "completed",
+    phase: "settled",
+    execution_exited: true,
+    resumable: true,
+    owner_blocked: false,
+    has_question: false,
+  };
+  const row = agentRow(
+    view,
+    () => "otter",
+    () => ({
+      role: "fake",
+      agent: "wrong",
+      task: 9,
+      status: "stopped",
+      label: "fake",
+      has_question: true,
+      unavailable: true,
+      stopped_by: "user",
+      user_steered: true,
+      outcome_reason: "turn_limit",
+      turn_budget_reached: true,
+      queued_for: "dependencies",
+      waiting_for: "other",
+      error: "fake",
+      host_error: "fake",
+      unavailable_reason: "fake",
+      question_id: "fake",
+      result: "fake",
+      reasoning_difficulty: 3,
+    }),
+  );
+  assert.deepEqual(row, {
+    role: "worker",
+    agent: "otter",
+    task: 1,
+    status: "completed",
+    label: "Review",
+    reasoning_difficulty: 3,
+  });
 });
 
 test("required independent replies can use the full byte cap with or without an existing marker", () => {

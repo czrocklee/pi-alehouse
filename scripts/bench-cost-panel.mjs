@@ -1,4 +1,4 @@
-// Offline source benchmark: node scripts/bench-cost-panel.mjs [checkout]
+// Offline source benchmark: node scripts/bench-cost-panel.mjs [--check] [checkout]
 // The checkout needs source and the pinned node_modules, not generated files.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -9,11 +9,13 @@ import { fileURLToPath } from "node:url";
 import { createJiti } from "jiti";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node scripts/bench-cost-panel.mjs [checkout]";
+const usage = "Usage: node scripts/bench-cost-panel.mjs [--check] [checkout]";
 if (args.length === 1 && args[0] === "--help") {
   console.log(usage);
   process.exit(0);
 }
+const check = args[0] === "--check";
+if (check) args.shift();
 if (args.length > 1 || args[0]?.startsWith("-")) {
   console.error(usage);
   process.exit(2);
@@ -42,6 +44,8 @@ const theme = {
 };
 const cases = [
   { name: "wide-stable", modelRows: 6, columns: 120, rows: 36, labels: true, updates: false },
+  // The widest row contributes to preferred width but is below the dock fold.
+  { name: "wide-updating", modelRows: 18, columns: 120, rows: 24, labels: true, updates: true },
   { name: "tight-stable", modelRows: 18, columns: 45, rows: 24, labels: false, updates: false },
   { name: "tight-updating", modelRows: 18, columns: 45, rows: 24, labels: false, updates: true },
 ];
@@ -52,7 +56,10 @@ const on = () => () => {};
 function measure({ name, modelRows, columns, rows, labels, updates }) {
   const usageVariants = Array.from({ length: updates ? 16 : 1 }, (_v, variant) =>
     Array.from({ length: modelRows }, (_row, index) => ({
-      key: `fixture/${index % 2 === 0 ? "model" : "模型"}-${index}-long-identifier`,
+      key:
+        name === "wide-updating" && index === modelRows - 1
+          ? "fixture/longest-model-at-the-viewport-boundary"
+          : `fixture/${index % 2 === 0 ? "model" : "模型"}-${index}-long-identifier`,
       input: 12753 * (index + 1) + 100 * variant,
       output: 723 * (index + 1) + variant,
       cacheRead: 48932 * (index + 1),
@@ -60,7 +67,7 @@ function measure({ name, modelRows, columns, rows, labels, updates }) {
       cost: (modelRows - index) * 0.124 + variant * 0.003,
     })),
   );
-  let rows = usageVariants[0];
+  let usageRows = usageVariants[0];
   let overlay;
   const tui = {
     mode: "fullscreen",
@@ -77,14 +84,14 @@ function measure({ name, modelRows, columns, rows, labels, updates }) {
     ctx: { hasUI: true, ui: {} },
     tui,
     theme,
-    usage: () => rows,
+    usage: () => usageRows,
     isCurrent: () => true,
   });
   try {
     panels.toggleCost();
     const { component, options } = overlay;
     const paint = (variant) => {
-      rows = variant;
+      usageRows = variant;
       // Same visibility -> width -> render -> width sequence as Pi's compositor.
       assert(options.visible(), `${name}: panel must be visible`);
       const lines = component.render(Math.min(columns, options.width));
@@ -94,14 +101,18 @@ function measure({ name, modelRows, columns, rows, labels, updates }) {
     // Check every variant against a fresh SDK fit, not just the dimensions of
     // its heading. Keep the comparison, serialization and hash out of timings.
     const snapshots = usageVariants.map((variant, index) => {
-      const table = costTable(variant, rows - DOCK_BOTTOM_ROWS - costChromeRows());
-      const expected = costFrame(table, theme, Math.min(columns, costWidth(table)));
+      const budget = rows - costChromeRows();
+      const width = Math.min(columns, costWidth(costTable(variant, budget)));
+      const table = costTable(variant, budget - DOCK_BOTTOM_ROWS);
+      if (name === "wide-updating") assert(width > costWidth(table), "width fixture lost its edge");
+      const expected = costFrame(table, theme, width);
       const actual = paint(variant);
       assert.deepEqual(actual, expected, `${name}: rendered rows differ for variant ${index}`);
       return JSON.stringify(actual);
     });
     assert.equal(new Set(snapshots).size, usageVariants.length, `${name}: indistinct fixtures`);
     const frameSha256 = createHash("sha256").update(snapshots.join("\n")).digest("hex");
+    if (check) return { name, frameSha256 };
     const run = (count) => {
       for (let index = 0; index < count; index++)
         paint(usageVariants[index % usageVariants.length]);
@@ -129,9 +140,7 @@ console.log(
       platform: process.platform,
       arch: process.arch,
       cpu: cpus()[0]?.model,
-      warmup,
-      frames,
-      samples,
+      ...(check ? { check: true } : { warmup, frames, samples }),
       cases: cases.map(measure),
     },
     null,

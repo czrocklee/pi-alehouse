@@ -32,9 +32,9 @@ test("format scripts are explicit, Prettier is a pinned dev dependency, and chec
   assert.match(pkg.scripts.check, /\bnpm run format:check\b/);
   assert.doesNotMatch(pkg.scripts.check, /--write|\bnpm run format(?!:check)\b/);
   assert.doesNotMatch(pkg.scripts["format:check"], /--write/);
-  assert.equal(pkg.devDependencies.prettier, "3.9.10");
+  assert.match(pkg.devDependencies.prettier, /^\d+\.\d+\.\d+$/);
   assert.equal(pkg.dependencies.prettier, undefined);
-  assert.equal(prettier.version, "3.9.10");
+  assert.equal(prettier.version, pkg.devDependencies.prettier);
 });
 
 test("resolved config formats JS, TS, and JSON in memory and is idempotent", async () => {

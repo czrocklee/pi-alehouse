@@ -47,7 +47,7 @@ function chooseDelegation(
     const count = unfinished();
     if (count) {
       ctx.ui.notify(
-        `Delegation stays on: ${count} unfinished (running, queued or waiting for an answer). Stop them in Agent Detail (Alt+A) or wait.`,
+        `Delegation stays on: ${count} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, ask the parent to answer with agent_answer or release the Agent with agent_kill.`,
         "warning",
       );
       return;
@@ -132,7 +132,10 @@ export default function steward(pi: ExtensionAPI): void {
         },
         parentOnlyPackages: ALEHOUSE_PLUGINS,
         // Child activity feeds only the supervision UI and Lantern's Stats.
-        ...(hasUI && { observeChild: supervision.observer(sessionId) }),
+        ...(hasUI && {
+          observeChild: supervision.observer(sessionId),
+          onRunAdmitted: () => supervision.onRunAdmitted(),
+        }),
       });
       if (session.state === "no_routes") {
         unavailable =

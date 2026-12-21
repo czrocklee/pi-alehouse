@@ -1,6 +1,7 @@
 import type { readSettingsFiles } from "./settings-files.mjs";
 
-/** Why a save was refused, in words for the user. */
+/** Save, rollback or cleanup diagnostic for the user. A cleanup error may
+ * follow a completed write; show the outcome without assuming no change. */
 export class SettingsWriteError extends Error {}
 /** The destination and exact admitted text used for a save review. */
 export interface ReviewedSettingsTarget {

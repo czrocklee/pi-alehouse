@@ -287,8 +287,7 @@ export class PanelCoordinator {
   ): void {
     if (this.cancelDelegationSave) return;
     if (blocked()) return notice("Not saved: answer the open dialog first.", "warning");
-    const fail = (error: unknown) =>
-      notice(`Not saved: ${error instanceof Error ? error.message : String(error)}`, "warning");
+    const detail = (error: unknown) => (error instanceof Error ? error.message : String(error));
     try {
       const save = port.plan(scope);
       if (!save.lines.length)
@@ -310,7 +309,9 @@ export class PanelCoordinator {
               : "";
             notice(`Saved to ${path}.${overrides}`, "info");
           } catch (error) {
-            fail(error);
+            // Only the writer knows whether the target was changed, restored,
+            // or already saved before cleanup failed.
+            notice(detail(error), "warning");
           }
         },
         (reason) => {
@@ -320,7 +321,7 @@ export class PanelCoordinator {
         blocked,
       );
     } catch (error) {
-      fail(error);
+      notice(`Not saved: ${detail(error)}`, "warning");
     }
   }
 

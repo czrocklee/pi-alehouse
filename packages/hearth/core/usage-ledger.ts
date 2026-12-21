@@ -60,20 +60,6 @@ export const setModelShare = (
 const usable = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0;
 
-/** Missing/invalid telemetry is unknown, never an invented zero. */
-export const normalizeUsage = (value: unknown): Usage | undefined => {
-  if (!value || typeof value !== "object") return undefined;
-  const raw = value as Record<keyof Usage, unknown>;
-  const metric = (v: unknown): number | null => (usable(v) ? v : null);
-  return {
-    input: metric(raw.input),
-    output: metric(raw.output),
-    cache_read: metric(raw.cache_read),
-    cache_write: metric(raw.cache_write),
-    cost: metric(raw.cost),
-  };
-};
-
 export const totalOf = (byModel: UsageLedger["byModel"]): Record<UsageComponent, number> => {
   const total = zeroComponents();
   for (const share of Object.values(byModel))
@@ -92,16 +78,18 @@ export const emptyLedger = (): UsageLedger => ({
   byModel: {},
 });
 
-/** Accrues one response's reported usage against the model that produced it. */
+/** Accrues one response's reported usage against the model that produced it.
+ * A reported subtotal can still be incomplete, independently of its value. */
 export const addToLedger = (
   ledger: UsageLedger | undefined,
   usage: Usage | undefined,
   model: string,
+  incomplete: readonly UsageComponent[] = [],
 ): UsageLedger | undefined => {
   if (!usage) return ledger;
   const base = ledger ?? emptyLedger();
   const share = { ...(modelShare(base.byModel, model) ?? zeroComponents()) };
-  const partial = new Set(base.partial);
+  const partial = new Set([...base.partial, ...incomplete]);
   for (const key of USAGE_COMPONENTS) {
     if (usable(usage[key])) share[key] += usage[key];
     else partial.add(key);
@@ -152,7 +140,8 @@ export const normalizeLedger = (value: unknown): UsageLedger | undefined => {
     }
     setModelShare(byModel, model, components);
   }
-  return Object.keys(byModel).length ? ledgerOf(byModel, partial) : undefined;
+  // A port can report an incomplete bill without attributing any amount.
+  return partial.size || Object.keys(byModel).length ? ledgerOf(byModel, partial) : undefined;
 };
 
 /** A component's figure, or undefined when nothing anywhere reported it. */

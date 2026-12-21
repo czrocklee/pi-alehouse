@@ -3,6 +3,7 @@ import {
   label,
   MAX_ERROR_LENGTH,
   MAX_RECENT_ERRORS,
+  selectRecentErrors,
   SessionStats,
   type SessionErrorStats,
   type SessionHealth,
@@ -40,7 +41,7 @@ export interface SourceStatsSnapshot {
   toolTrackingPartial?: true;
   activeRequests: number;
   activeTools: number;
-  /** Age of the longest-running tool call across sources, permission gate included. Absent when none runs. */
+  /** Age including permission wait. Absent when no tool runs or the oldest start is ambiguous. */
   longestActiveToolMs?: number;
   health: SessionHealth;
   partial: boolean;
@@ -48,18 +49,23 @@ export interface SourceStatsSnapshot {
   tools: SessionToolStats[];
   /** Newest first, including observations from closed connections. */
   recentErrors: SourceErrorStats[];
+  /** Active source warnings beyond the bounded table. */
+  hiddenActiveWarnings?: number;
 }
 
 export interface SourceErrorStats extends SessionErrorStats {
   sourceId: string;
 }
 
+type SourceFailure = Omit<SourceErrorStats, "ageMs"> & { at: number };
+
 interface SourceConnection {
   readonly id: string;
   readonly stats: SessionStats;
   readonly sink: SourceStatsSink;
   running: boolean;
-  failed: boolean;
+  /** Pin the latest unresolved failure even if newer history fills the ring. */
+  failure?: SourceFailure;
   partial: boolean;
   disposed: boolean;
 }
@@ -160,14 +166,7 @@ export class SourceStats {
   #disposed = false;
   #notifiedHealth: SessionHealth = "unknown";
   /** After disconnect, retain recent failures only as cleared observations. */
-  readonly #recentErrors: {
-    at: number;
-    sourceId: string;
-    provider?: string;
-    model?: string;
-    message?: string;
-    cleared: boolean;
-  }[] = [];
+  readonly #recentErrors: SourceFailure[] = [];
 
   constructor(now: () => number = () => performance.now(), changed: () => void = () => {}) {
     this.#clock = now;
@@ -178,7 +177,7 @@ export class SourceStats {
   get health(): SessionHealth {
     let running = false;
     for (const record of this.#attached.values()) {
-      if (record.failed) return "error";
+      if (record.failure) return "error";
       running ||= record.running;
     }
     return running ? "busy" : this.#connections > 0 ? "idle" : "unknown";
@@ -214,7 +213,8 @@ export class SourceStats {
         delta: (kind) => this.#observe(record, (stats) => stats.delta(kind, "observed")),
         messageEnd: (message) => this.#messageEnd(record, message),
         toolStart: (id, name) => this.#observe(record, (stats) => stats.toolStart(id, name)),
-        toolEnd: (id, isError, durationMs) => this.#toolEnd(record, id, isError, durationMs),
+        toolEnd: (id, isError, durationMs) =>
+          this.#observe(record, (stats) => stats.toolEnd(id, isError, durationMs)),
         endRun: (kind) => this.#endRun(record, kind),
         dispose: () => this.#retire(record, true),
       };
@@ -223,7 +223,6 @@ export class SourceStats {
         stats: new SessionStats(this.#clock),
         sink,
         running: false,
-        failed: false,
         partial: false,
         disposed: true,
       };
@@ -261,7 +260,7 @@ export class SourceStats {
         partial: true,
         models: projectModelRows(this.#archived.models),
         tools: Array.from(this.#archived.tools.values(), (value) => ({ ...value })),
-        recentErrors: this.#publicErrors(),
+        ...this.#publicErrors(),
       };
     }
   }
@@ -292,7 +291,7 @@ export class SourceStats {
   }
 
   #clear(record: SourceConnection): void {
-    record.failed = false;
+    record.failure = undefined;
     for (const error of this.#recentErrors) if (error.sourceId === record.id) error.cleared = true;
   }
 
@@ -300,8 +299,8 @@ export class SourceStats {
     record: SourceConnection,
     error: { provider?: string; model?: string; message?: string },
   ): void {
-    record.failed = true;
-    this.#recentErrors.unshift({ at: this.#now(), sourceId: record.id, ...error, cleared: false });
+    record.failure = { at: this.#now(), sourceId: record.id, ...error, cleared: false };
+    this.#recentErrors.unshift(record.failure);
     this.#recentErrors.length = Math.min(this.#recentErrors.length, MAX_RECENT_ERRORS);
   }
 
@@ -313,12 +312,15 @@ export class SourceStats {
     }
   }
 
-  #publicErrors(): SourceErrorStats[] {
+  #publicErrors(): Pick<SourceStatsSnapshot, "recentErrors" | "hiddenActiveWarnings"> {
     const now = this.#now();
-    return this.#recentErrors.map(({ at, ...error }) => ({
-      ageMs: Math.max(0, now - at),
-      ...error,
-    }));
+    const errors = new Set(this.#recentErrors);
+    for (const record of this.#attached.values()) {
+      if (record.failure) errors.add(record.failure);
+    }
+    return selectRecentErrors(
+      Array.from(errors, ({ at, ...error }) => ({ ageMs: Math.max(0, now - at), ...error })),
+    );
   }
 
   #observe(record: SourceConnection, operation: (stats: SessionStats) => void): void {
@@ -332,9 +334,8 @@ export class SourceStats {
   }
 
   #messageEnd(record: SourceConnection, message: SourceStatsMessage): void {
-    if (this.#disposed || record.disposed || !record.running) return;
-    try {
-      record.stats.messageEnd(message);
+    this.#observe(record, (stats) => {
+      stats.messageEnd(message);
       if (message?.stopReason === "error") {
         const provider = label(message.provider, "");
         const model = label(message.responseModel ?? message.model, "");
@@ -344,25 +345,11 @@ export class SourceStats {
           ...(model ? { model } : {}),
           ...(text ? { message: text } : {}),
         });
-      } else if (record.stats.lastResponseSucceeded) {
+      } else if (stats.lastResponseSucceeded) {
         // A later successful response clears this source's warning.
         this.#clear(record);
       }
-    } catch {
-      record.partial = true;
-    }
-    this.#notify();
-  }
-
-  #toolEnd(record: SourceConnection, id: string, isError: boolean, durationMs?: number): void {
-    if (this.#disposed || record.disposed || !record.running) return;
-    try {
-      // Recoverable tool errors belong in counters, not a sticky Run failure.
-      record.stats.toolEnd(id, isError, durationMs);
-    } catch {
-      record.partial = true;
-    }
-    this.#notify();
+    });
   }
 
   #endRun(record: SourceConnection, kind: "success" | "error" | "aborted"): void {
@@ -370,7 +357,7 @@ export class SourceStats {
     try {
       if (kind !== "success") record.partial = true;
       // The source can report failure without a corresponding SDK error sample.
-      if (kind === "error" && !record.failed)
+      if (kind === "error" && !record.failure)
         this.#recordError(record, { message: "Run failed without a provider error" });
       if (kind === "success") this.#clear(record);
       // The producer's Run outcome is separate from the SDK's activity settlement.
@@ -420,6 +407,7 @@ export class SourceStats {
     let activeRequests = 0;
     let activeTools = 0;
     let longestActiveToolMs: number | undefined;
+    let unknownToolAge = false;
     let running = 0;
 
     for (const record of this.#attached.values()) {
@@ -429,6 +417,7 @@ export class SourceStats {
       activeTools = addBounded(activeTools, amount(snapshot.activeTools));
       const longest = finiteNonNegative(snapshot.longestActiveToolMs);
       if (longest !== undefined) longestActiveToolMs = Math.max(longestActiveToolMs ?? 0, longest);
+      else if (snapshot.activeTools > 0) unknownToolAge = true;
       if (record.running) running++;
     }
 
@@ -444,14 +433,14 @@ export class SourceStats {
       ...(totals.toolTrackingPartial ? { toolTrackingPartial: true } : {}),
       activeRequests,
       activeTools,
-      ...(longestActiveToolMs === undefined ? {} : { longestActiveToolMs }),
+      ...(unknownToolAge || longestActiveToolMs === undefined ? {} : { longestActiveToolMs }),
       health: this.health,
       partial: totals.partial,
       models: projectModelRows(totals.models),
       tools: idle
         ? Array.from(totals.tools.values(), (value) => ({ ...value }))
         : Array.from(totals.tools.values()),
-      recentErrors: this.#publicErrors(),
+      ...this.#publicErrors(),
     };
   }
 

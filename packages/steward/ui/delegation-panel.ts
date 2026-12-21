@@ -10,7 +10,7 @@ import {
   DELEGATION_SLOTS,
   type DelegationSlot,
 } from "../settings/delegation.ts";
-import type { Effort } from "../runtime/resolve-route.ts";
+import type { Effort, ThinkingLevel } from "../runtime/resolve-route.ts";
 import type { SessionRouting } from "../runtime/session-routing.ts";
 
 /** A physical model new Agents can be pinned to, and the thinking levels it accepts. */
@@ -23,6 +23,8 @@ export interface DelegationPanelSource {
   readonly routing: SessionRouting;
   /** Physical models Pi has credentials for. */
   models(): readonly PanelModel[];
+  /** The parent's current thinking level, read when a slot changes. */
+  parentThinking(): ThinkingLevel;
   /** Accepted work that Off would strand: running, queued or finishing tasks
    * and questions waiting for an answer. */
   unfinished(): number;
@@ -46,7 +48,8 @@ type Target =
   | { readonly kind: "effort"; readonly slot: DelegationSlot; readonly delta: -1 | 1 }
   | { readonly kind: "model"; readonly ref: string }
   | { readonly kind: "key"; readonly data: string };
-type Hit = { readonly start: number; readonly end: number; readonly target: Target };
+/** A hit without a target masks a fallback on that cell. */
+type Hit = { readonly start: number; readonly end: number; readonly target?: Target };
 
 const MUTED: Style = { color: "muted" };
 const DIM: Style = { color: "dim" };
@@ -137,7 +140,7 @@ const HIDDEN: Note = {
   tone: "warning",
 };
 const cantTurnOff = (unfinished: number): Note => ({
-  text: `Can't turn off: ${unfinished} unfinished (running, queued or waiting for an answer). Stop them in Agent Detail (Alt+A) or wait.`,
+  text: `Can't turn off: ${unfinished} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).`,
   tone: "warning",
 });
 
@@ -155,6 +158,12 @@ class Row {
     this.width += visibleWidth(text);
     if (target) this.hits.push({ start, end: this.width, target });
     return this;
+  }
+
+  /** An inserted marker, unlike a literal ellipsis, masks even a whole-row action. */
+  ellipsis(style?: Style): this {
+    this.hits.push({ start: this.width, end: this.width + 1 });
+    return this.add("…", style);
   }
 
   pad(to: number): this {
@@ -185,24 +194,36 @@ function spread(left: Row, right: Row, width: number, gap = 2): Row {
     .append(right);
 }
 
-/** Truncate `text` to `room` display columns with a single-cell ellipsis. */
-function clip(text: string, room: number): string {
-  if (room < 1) return "";
-  if (visibleWidth(text) <= room) return text;
-  if (room === 1) return "…";
-  return `${sliceByColumn(text, 0, room - 1, true)}…`;
+/** Retain only label text; reserve a separate cell for the truncation marker. */
+function clip(text: string, room: number): { text: string; clipped: boolean } {
+  if (room < 1) return { text: "", clipped: false };
+  if (visibleWidth(text) <= room) return { text, clipped: false };
+  return { text: room === 1 ? "" : sliceByColumn(text, 0, room - 1, true), clipped: true };
 }
 
-/** Render `provider/model` with `provider/` softened so the model ID scans cleanly. */
-function addModelRef(row: Row, text: string, emphasis?: Style, target?: Target): void {
+/** Mark an omitted continuation of a wrapped guideline or note. */
+function continued(words: string, room: number): string {
+  const { text, clipped } = clip(`${words} …`, room);
+  return clipped ? `${text}…` : text;
+}
+
+/** Soften `provider/` and report whether any of the actual model reference is visible. */
+function addModelRef(
+  row: Row,
+  ref: string,
+  room: number,
+  emphasis?: Style,
+  target?: Target,
+): boolean {
+  const { text, clipped } = clip(ref, room);
   const slash = text.indexOf("/");
-  if (slash <= 0 || slash === text.length - 1) {
-    row.add(text, emphasis, target);
-    return;
+  if (slash <= 0) row.add(text, emphasis, target);
+  else {
+    row.add(text.slice(0, slash + 1), emphasis?.color === "accent" ? MUTED : DIM, target);
+    row.add(text.slice(slash + 1), emphasis, target);
   }
-  const providerStyle = emphasis?.color === "accent" ? MUTED : DIM;
-  row.add(text.slice(0, slash + 1), providerStyle, target);
-  row.add(text.slice(slash + 1), emphasis, target);
+  if (clipped) row.ellipsis(emphasis);
+  return visibleWidth(text) > 0;
 }
 
 /** Window `[start, end)` of size `count` keeping `selected` in view. */
@@ -264,9 +285,8 @@ export class DelegationPanel {
   private slotRow = 0;
   private filter = "";
   private modelRef: string | undefined;
-  /** Body row of each changeable row in the latest paint, by key. Undefined
-   * until the first paint. */
-  private painted: Map<string, number> | undefined;
+  /** Body row of each changeable row in the latest paint, by key. */
+  private painted = new Map<string, number>();
   /** What each body row of the latest paint does under the pointer. */
   private targets = new Map<number, { readonly hits: readonly Hit[]; readonly whole?: Target }>();
   /** The mode bar's stop cells in the latest paint. */
@@ -328,10 +348,8 @@ export class DelegationPanel {
     return ["inherit", ...levels];
   }
 
-  /** Whether the row a key changes was on screen in the latest paint. A caller
-   * that passes no paint count before any render acts directly. */
+  /** Whether the row to be changed was on screen in the latest paint. */
   private visible(key: string, paintedBodyRows: number): boolean {
-    if (!this.painted) return paintedBodyRows === Infinity;
     const row = this.painted.get(key);
     return row !== undefined && row < paintedBodyRows;
   }
@@ -340,8 +358,15 @@ export class DelegationPanel {
     const { routing, focus } = this;
     const lines: Line[] = [];
     const add: Add = (row, rank, more = {}) => {
-      if (row instanceof Row) lines.push({ row: row.spans, rank, hits: row.hits, ...more });
-      else lines.push({ row, rank, ...more });
+      if (!(row instanceof Row)) lines.push({ row, rank, ...more });
+      else if (row.width > width) {
+        // Only complete, independent key hints and slot IDs before Joinery's
+        // ellipsis survive. Selecting a slot is not permission to edit it.
+        const hits = row.hits.filter(
+          ({ target, end }) => (target?.kind === "key" || target?.kind === "slot") && end < width,
+        );
+        lines.push({ row: row.spans, rank, hits });
+      } else lines.push({ row: row.spans, rank, hits: row.hits, ...more });
     };
     const near = (distance: number): number => (distance === 0 ? FIRST : 10 + distance);
     const presets = this.rows();
@@ -378,7 +403,14 @@ export class DelegationPanel {
     add(DIVIDER, DIVIDER_RANK);
     if (this.note) {
       const style: Style = { color: this.note.tone };
-      for (const words of noteLines) add(new Row().add(words, style), FIRST);
+      noteLines.forEach((words, index) => {
+        // Keep the first line and the hints ahead of a long note's continuation.
+        add(new Row().add(words, style), index === 0 ? FIRST : 1, {
+          ...(index + 1 < noteLines.length && {
+            cut: [{ text: continued(words, width), ...style }],
+          }),
+        });
+      });
     }
     add(this.hints(width), FIRST);
     return this.keep(lines, maxRows);
@@ -391,7 +423,7 @@ export class DelegationPanel {
     const { routing, focus } = this;
     const blocking = this.blocking();
     const slider = this.slider(width, blocking > 0);
-    add(slider ?? this.stepper(), focus === "presets" ? 1 : 5, {
+    add(slider ?? this.stepper(width), focus === "presets" ? 1 : 5, {
       keys: ["mode"],
       ...(slider && { whole: { kind: "slider" } }),
     });
@@ -416,7 +448,7 @@ export class DelegationPanel {
       stripe
         ? new Row().add("▎", barStyle).add(" ").add(words, textStyle).spans
         : new Row().pad(prefixWidth).add(words, textStyle).spans;
-    const cut = (words: string) => line(clip(`${words} …`, room));
+    const cut = (words: string) => line(continued(words, room));
     for (let index = 0; index < height; index++) {
       const words = text[index];
       const rank = focus !== "presets" ? 45 + index : index < GUIDELINE_FIRST ? 2 : 60 + index;
@@ -473,16 +505,19 @@ export class DelegationPanel {
   }
 
   /** Compact stepper when the panel is too narrow for the full slider track. */
-  private stepper(): Row {
+  private stepper(width: number): Row {
     const current = this.current();
     const labelStyle: Style = current === OFF ? { color: "warning", bold: true } : KEY;
-    return new Row()
-      .add("Mode ", MUTED)
+    const control = new Row()
       .add("‹", DIM, { kind: "mode-step", delta: -1 })
       .add(" ")
       .add(modeLabel(current), labelStyle)
       .add(" ")
       .add("›", DIM, { kind: "mode-step", delta: 1 });
+    const prefix = new Row().add("Mode ", MUTED);
+    // Drop the prefix only if that makes the complete control fit.
+    if (control.width <= width && prefix.width + control.width > width) return control;
+    return prefix.append(control);
   }
 
   /** Master-detail split: Presets on the left, highlighted preset's Slots on the right. */
@@ -550,7 +585,6 @@ export class DelegationPanel {
       row.add(SPLIT_SEP, DIM);
 
       if (slot !== undefined) {
-        const rightStart = row.width;
         const here = slotsFocused && index === this.slotRow;
         const { row: slotRow, editable } = this.slotCell(
           preset,
@@ -563,7 +597,6 @@ export class DelegationPanel {
           anyEffortChanged,
         );
         row.append(slotRow);
-        row.cover(rightStart, width, { kind: "slot", slot });
         if (editable) keys.push(`slot:${preset}:${slot}`);
       }
 
@@ -589,7 +622,7 @@ export class DelegationPanel {
     const badge = active ? "●" : "";
     const rightSpace = badge ? 2 : 0; // " ●"
     const nameRoom = Math.max(1, width - 2 - (edited ? 1 : 0) - rightSpace);
-    const clipped = clip(name, nameRoom);
+    const { text, clipped } = clip(name, nameRoom);
     const nameStyle: Style | undefined =
       active && here && focused
         ? KEY
@@ -600,11 +633,9 @@ export class DelegationPanel {
             : here
               ? undefined
               : MUTED;
-    const left = new Row()
-      .add(cursor, cursorStyle)
-      .add(" ")
-      .add(clipped, nameStyle)
-      .add(edited ? "*" : "", ACCENT);
+    const left = new Row().add(cursor, cursorStyle).add(" ").add(text, nameStyle);
+    if (clipped) left.ellipsis(nameStyle);
+    if (edited) left.add("*", ACCENT);
     if (!badge) return left;
     return spread(left, new Row().add(badge, ACCENT), width, 1);
   }
@@ -682,18 +713,22 @@ export class DelegationPanel {
         ? UNAVAILABLE
         : "!";
     const room = rest - (tag ? tag.length + 2 : 0);
-    const model = clip(cell.model, room);
-
     const row = new Row();
     if (editing) row.add(here ? "▸" : " ", ACCENT).add(" ");
+    const slotStart = row.width;
     row.add(slot, here ? KEY : DIM).add("  ");
-    if (model) {
-      addModelRef(row, model, here ? BOLD : undefined, { kind: "model-cell", slot });
-      if (cell.changed.model) row.add("*", ACCENT, { kind: "model-cell", slot });
-    }
+    const modelTarget: Target = { kind: "model-cell", slot };
+    const editable = addModelRef(row, cell.model, room, here ? BOLD : undefined, modelTarget);
+    if (room > 0 && cell.changed.model) row.add("*", ACCENT, modelTarget);
     if (tag) row.add("  ").add(tag, WARNING);
     row.pad(width - effort.width).append(effort);
-    return { row, editable: room >= 1 };
+    if (editable) row.cover(0, width, { kind: "slot", slot });
+    else {
+      // With no model visible, the slot ID alone can still take focus in either layout.
+      row.hits.length = 0;
+      row.cover(slotStart, slotStart + slot.length, { kind: "slot", slot });
+    }
+    return { row, editable };
   }
 
   /** Compact single-column preset list for narrow or very short viewports. */
@@ -766,10 +801,8 @@ export class DelegationPanel {
         effortPad,
         anyEffortChanged,
       );
-      add(row, editing ? near(Math.abs(index - this.slotRow)) : 4 + index, {
-        ...(editable && { keys: [`slot:${preset}:${slot}`] }),
-        whole: { kind: "slot", slot },
-      });
+      const rank = editing ? near(Math.abs(index - this.slotRow)) : 4 + index;
+      add(row, rank, editable ? { keys: [`slot:${preset}:${slot}`] } : {});
     });
   }
 
@@ -817,11 +850,12 @@ export class DelegationPanel {
       const right = isCurrent ? new Row().add("current", MUTED) : new Row();
       const room = Math.max(1, width - 2 - (isCurrent ? right.width + 2 : 0));
       const left = new Row().add(here ? "▸" : " ", ACCENT).add(" ");
-      addModelRef(left, clip(ref, room), here ? KEY : undefined);
-      add(spread(left, right, width, 2), near(Math.abs(index - selected)), {
-        keys: [`model:${ref}`],
-        whole: { kind: "model", ref },
-      });
+      const visible = addModelRef(left, ref, room, here ? KEY : undefined);
+      const row = spread(left, right, width, 2);
+      const rank = near(Math.abs(index - selected));
+      const key = `model:${preset}:${this.slot()}:${ref}`;
+      if (!visible) add(row.spans, rank);
+      else add(row, rank, { keys: [key], whole: { kind: "model", ref } });
     }
     for (let pad = end - start; pad < listHeight; pad++) add("", 70 + pad);
   }
@@ -882,7 +916,7 @@ export class DelegationPanel {
           hits: line.hits ?? [],
           ...(line.whole && { whole: line.whole }),
         });
-      // A guideline row whose continuation was dropped ends in an ellipsis.
+      // A guideline or note whose continuation was dropped ends in an ellipsis.
       rows.push(line.cut && shown[at + 1] !== index + 1 ? line.cut : line.row);
     });
     this.painted = painted;
@@ -947,10 +981,8 @@ export class DelegationPanel {
 
   private targetAt(row: number, column: number): Target | undefined {
     const painted = this.targets.get(row);
-    return (
-      painted?.hits.find(({ start, end }) => column >= start && column < end)?.target ??
-      painted?.whole
-    );
+    const hit = painted?.hits.find(({ start, end }) => column >= start && column < end);
+    return hit ? hit.target : painted?.whole;
   }
 
   /** The mode stop nearest a column. */
@@ -997,6 +1029,11 @@ export class DelegationPanel {
       case "effort": {
         const preset = this.shown();
         if (preset === undefined) return;
+        // A key may have moved the preset highlight since these slots were painted.
+        if (target.kind !== "slot" && !this.visible(`slot:${preset}:${target.slot}`, Infinity)) {
+          this.note = HIDDEN;
+          return;
+        }
         this.focus = "slots";
         this.slotRow = SLOTS.indexOf(target.slot);
         this.note = undefined;
@@ -1126,11 +1163,13 @@ export class DelegationPanel {
     else if (matchesKey(data, "down")) this.slotRow = Math.min(SLOTS.length - 1, this.slotRow + 1);
     else if (matchesKey(data, "left") || matchesKey(data, "right")) {
       this.stepEffort(preset, matchesKey(data, "left") ? -1 : 1);
-      this.note = undefined;
     } else if (matchesKey(data, "m") || matchesKey(data, "shift+m")) this.openModels(preset);
     else if (matchesKey(data, "r") || matchesKey(data, "shift+r")) {
       routing.resetSlot(preset, this.slot());
-      this.note = { text: `${preset} ${this.slot()} is back to its settings.`, tone: "success" };
+      const warning = this.inheritanceWarning(preset);
+      this.note = warning
+        ? { ...warning, text: `Reset to settings. ${warning.text}` }
+        : { text: `${preset} ${this.slot()} is back to its settings.`, tone: "success" };
     } else if (matchesKey(data, "tab")) {
       this.focus = "presets";
       this.note = undefined;
@@ -1141,6 +1180,31 @@ export class DelegationPanel {
     const { routing } = this;
     const cell = routing.slot(preset, this.slot());
     routing.setEffort(preset, this.slot(), step(this.efforts(cell.model), cell.effort, delta));
+    this.note = this.inheritanceWarning(preset);
+  }
+
+  private inheritanceWarning(
+    preset: string,
+    choice?: PanelModel,
+    previous?: Effort,
+  ): Note | undefined {
+    const slot = this.slot();
+    const cell = this.routing.slot(preset, slot);
+    if (cell.effort !== "inherit") return;
+    const model = choice ?? this.source.models().find(({ ref }) => ref === cell.model);
+    if (!model) return;
+    const parent = this.source.parentThinking();
+    if (this.routing.canInherit(parent, model.levels)) return;
+    const fix = model.levels.includes("off")
+      ? "Set effort to off or choose another model."
+      : LEVELS.some((level) => model.levels.includes(level))
+        ? "Choose a fixed effort or another model."
+        : "Choose another model.";
+    const change = previous ? ` Changed ${previous} to inherit.` : "";
+    return {
+      text: `${preset} ${slot}: new Agents cannot start.${change} ${model.ref} cannot inherit parent thinking (${parent}). ${fix}`,
+      tone: "warning",
+    };
   }
 
   private openModels(preset: string): void {
@@ -1182,7 +1246,7 @@ export class DelegationPanel {
     const preset = this.shown();
     const ref = this.modelRef;
     if (preset === undefined || ref === undefined) return;
-    if (!this.visible(`model:${ref}`, paintedBodyRows)) {
+    if (!this.visible(`model:${preset}:${this.slot()}:${ref}`, paintedBodyRows)) {
       this.note = HIDDEN;
       return;
     }
@@ -1196,15 +1260,16 @@ export class DelegationPanel {
     const { effort } = routing.slot(preset, slot);
     if (effort !== "inherit" && !choice.levels.includes(effort)) {
       routing.setEffort(preset, slot, "inherit");
-      this.note = {
+      this.note = this.inheritanceWarning(preset, choice, effort) ?? {
         text: `${choice.ref} does not accept ${effort}; ${slot} now inherits the parent's thinking.`,
         tone: "warning",
       };
-    } else
-      this.note = {
+    } else {
+      this.note = this.inheritanceWarning(preset, choice) ?? {
         text: `${preset} ${slot} uses ${choice.ref} for new Agents.`,
         tone: "success",
       };
+    }
     this.focus = "slots";
   }
 }

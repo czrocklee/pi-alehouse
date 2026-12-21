@@ -7,7 +7,7 @@ to Pi's `settings.json` `packages` list (replace the example path):
 { "packages": ["/absolute/path/to/consumer/node_modules/@pi-alehouse/lantern"] }
 ```
 
-Install the matching `@pi-alehouse/joinery` library and `yaml@2.9.0` alongside
+Install the matching `@pi-alehouse/joinery` library and `yaml@2.9.1` alongside
 Lantern; do not register Joinery as an extension.
 
 **2. Choose what to show.** Edit `alehouse.yaml` in your **Pi agent directory**

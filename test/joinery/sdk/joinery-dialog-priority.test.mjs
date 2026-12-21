@@ -77,16 +77,20 @@ function fixture(t) {
   };
 }
 
-function centered(t, f, title = "Panel") {
+function panelWithKeys(t, f, open, title, width) {
   const keys = [];
-  const panel = openCenteredPanel(f.tui, theme, {
+  const panel = open(f.tui, theme, {
     title,
-    width: 40,
+    width,
     renderBody: () => [`${title} body`],
     handleInput: (data) => keys.push(data),
   });
   t.after(() => panel.close());
   return { panel, keys };
+}
+
+function centered(t, f, title = "Panel") {
+  return panelWithKeys(t, f, openCenteredPanel, title, 40);
 }
 
 test("a centered panel steps aside for a dialog, and has the keyboard again when it ends", async (t) => {
@@ -141,6 +145,34 @@ test("a centered panel opened during a dialog takes focus on reveal and returns 
   ]);
   assert.equal(f.tui.getFocusedComponent(), f.editor);
 });
+
+for (const [previous, open, bothNew] of [
+  ["centered panel", openCenteredPanel, false],
+  ["dock", openDockedPanel, false],
+  ["panel opened during the dialog", openCenteredPanel, true],
+]) {
+  test(`the top centered panel opened during a dialog wins over a ${previous} on reveal`, async (t) => {
+    const f = fixture(t);
+    const earlyDialog = bothNew ? f.dialog() : undefined;
+    const { keys } = panelWithKeys(t, f, open, "First");
+    if (!bothNew) assert.match(f.paint(), /First body/);
+    const dismiss = earlyDialog ?? f.dialog();
+    const top = centered(t, f, "Top");
+    assert.doesNotMatch(f.paint(), /First body|Top body/);
+    dismiss();
+    assert.match(f.paint(), /Top body/);
+    await tick();
+    f.key("z");
+    assert.deepEqual(top.keys, ["z"]);
+    assert.deepEqual(keys, []);
+    assert.deepEqual(f.keys, []);
+    if (open === openCenteredPanel) {
+      top.panel.close();
+      f.key("x");
+      assert.deepEqual(keys, ["x"], "Pi returns the keyboard to the lower panel on close");
+    }
+  });
+}
 
 test("closing a dialog-held panel focused by a body click returns the next key to the editor", async (t) => {
   const f = fixture(t);

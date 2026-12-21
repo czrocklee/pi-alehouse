@@ -26,8 +26,8 @@ import {
 import {
   OrchestrationError,
   ParentHistoryError,
-  isSessionInitializationError,
-  SessionUnavailableError,
+  portErrorCode,
+  type SessionUnavailableError,
   errorText,
   type AgentSessionPort,
   type HistoryPort,
@@ -35,7 +35,13 @@ import {
   type RunCallbacks,
 } from "./ports.ts";
 import { boundedOutput, describeResult, OutputBuffer, sha256, validOutput } from "./result-text.ts";
-import { emptyLedger, mergeLedgers, USAGE_COMPONENTS, type UsageLedger } from "./usage-ledger.ts";
+import {
+  emptyLedger,
+  mergeLedgers,
+  normalizeLedger,
+  USAGE_COMPONENTS,
+  type UsageLedger,
+} from "./usage-ledger.ts";
 import {
   ObservationScheduler,
   synchronousObservationPort,
@@ -188,6 +194,8 @@ interface LiveRun<Extra extends object = object> {
   sessionRunAttempted?: true;
   turnStarted?: RunInstant;
   inputOpen: boolean;
+  /** Sticky even if a later fault changes the reason for retiring the Agent. */
+  sessionInputClosed?: true;
   active: boolean;
   outputReserved: boolean;
   inputs: Set<Promise<void>>;
@@ -580,19 +588,22 @@ function withHostReceiver<Args extends unknown[], Result>(
 }
 
 /** Only a confirmed exit and an actual empty errors array mean successful disposal. */
-async function disposalErrors(port: AgentSessionPort): Promise<string[]> {
+async function disposalErrors(
+  port: AgentSessionPort,
+  diagnostic: (error: unknown) => string,
+): Promise<string[]> {
   try {
     const { shutdownExited, errors } = await port.dispose();
     const shown: string[] = [];
     const count = Array.isArray(errors) ? errors.length : -1;
     if (Number.isSafeInteger(count) && count >= 0) {
-      for (let i = 0; i < Math.min(16, count); i++) shown.push(errorText(errors[i]));
+      for (let i = 0; i < Math.min(16, count); i++) shown.push(diagnostic(errors[i]));
       if (count > 16) shown.push(`CLEANUP_ERRORS_OMITTED: ${count - 16}`);
     } else shown.push("invalid_shutdown_errors");
     if (shutdownExited !== true) shown.push("shutdown_not_exited");
     return shown;
   } catch (error) {
-    return [errorText(error)];
+    return [diagnostic(error)];
   }
 }
 
@@ -849,7 +860,7 @@ export class OwnerController<Extra extends object = object> {
         throw new Error("onContextChange must synchronously return undefined");
       }
     } catch (error) {
-      throw new OrchestrationError("CONTEXT_CHANGE_FAILED", { error: errorText(error) });
+      throw new OrchestrationError("CONTEXT_CHANGE_FAILED", { error: this.diagnostic(error) });
     }
     return event_id;
   }
@@ -858,7 +869,7 @@ export class OwnerController<Extra extends object = object> {
     this.observations.requestDrain();
     // A permanent fault can be observed with no execution about to finish
     // (for example, an external history writer fails). Wake queued Runs too.
-    if (this.queue.length && this.communicationBlock() !== undefined) this.pump();
+    if (this.queue.length && this.ownerFaultCode()) this.pump();
   }
   assertEffectAllowed(): void {
     this.observations.assertEffectAllowed();
@@ -881,7 +892,8 @@ export class OwnerController<Extra extends object = object> {
   }
   private diagnostic(error: unknown): string {
     try {
-      return this.observations.guardRead(() => errorText(error));
+      const detail = this.observations.guardRead(() => errorText(error));
+      return detail.trim() ? detail : "Unprintable failure";
     } catch {
       return "Unprintable failure";
     }
@@ -893,18 +905,45 @@ export class OwnerController<Extra extends object = object> {
     // A child writer is local. Only a failed SHARED parent SDK write blocks the owner.
     let shared = false;
     try {
-      shared = this.observations.guardRead(() => error instanceof ParentHistoryError);
+      shared = this.observations.guardRead(
+        () => portErrorCode(error) === "PARENT_HISTORY_UNAVAILABLE",
+      );
     } catch {
       // An unclassifiable thrown value is not evidence of a shared append failure.
     }
     if (shared) this.latchParentHistoryFailure(error);
     return (run.record.history_error ??= this.diagnostic(error));
   }
+  private noteSessionFailure(run: LiveRun, error: unknown): string | undefined {
+    this.assertEffectAllowed();
+    let code: string | undefined;
+    try {
+      code = this.observations.guardRead(() => portErrorCode(error));
+    } catch {
+      // An unreadable execution failure cannot prove initialization was clean.
+      return "CHILD_INITIALIZATION_FAILED";
+    }
+    if (code === "SESSION_UNAVAILABLE") {
+      // A delivery can fail after invalid execution facts were recorded. Do
+      // not erase that failure (and accidentally settle the Run as completed).
+      run.quarantine ??= "session_unavailable";
+      run.sessionInputClosed = true;
+      this.presentationVersion++;
+      const agent = this.requireAgent(run.record.agent_id);
+      try {
+        const reason = this.observations.guardRead(() => (error as SessionUnavailableError).reason);
+        if (typeof reason === "string") agent.sessionDiagnostic = reason;
+      } catch {
+        // The diagnostic cannot undo quarantine or change its scope.
+      }
+    }
+    return code;
+  }
   private track(promise: Promise<void>): void {
     this.assertEffectAllowed();
     const tracked = promise.catch((error: unknown) => {
       this.cleanupUncertain = true;
-      this.internalError = errorText(error);
+      this.internalError = this.diagnostic(error);
       this.wake();
     });
     this.tasks.add(tracked);
@@ -1018,9 +1057,14 @@ export class OwnerController<Extra extends object = object> {
     // Fault first: even class checks or formatting can call into a host proxy.
     this.parentError = "PARENT_HISTORY_UNAVAILABLE";
     try {
-      this.parentError = this.observations.guardRead(() =>
-        errorText(error instanceof ParentHistoryError ? error : new ParentHistoryError(error)),
+      const detail = this.observations.guardRead(() =>
+        errorText(
+          portErrorCode(error) === "PARENT_HISTORY_UNAVAILABLE"
+            ? error
+            : new ParentHistoryError(error),
+        ),
       );
+      if (detail.trim()) this.parentError = detail;
     } catch {
       // A broken diagnostic cannot make the shared writer usable again.
     }
@@ -1039,7 +1083,7 @@ export class OwnerController<Extra extends object = object> {
     try {
       this.assertLeaseHeld();
     } catch (error) {
-      this.internalError ??= errorText(error);
+      this.internalError ??= this.diagnostic(error);
       this.wake();
       throw error;
     }
@@ -1317,7 +1361,7 @@ export class OwnerController<Extra extends object = object> {
       run.quarantine = "context_change_failed";
       this.removeQueued(run.record.run_id);
       this.track(
-        this.finish(run, { kind: "error", error: errorText(error), output: emptyOutput() }),
+        this.finish(run, { kind: "error", error: this.diagnostic(error), output: emptyOutput() }),
       );
     } finally {
       run.announcing = undefined;
@@ -1495,7 +1539,7 @@ export class OwnerController<Extra extends object = object> {
       try {
         this.assertLeaseHeld();
       } catch (error) {
-        this.internalError = errorText(error);
+        this.internalError = this.diagnostic(error);
         this.wake();
         return;
       }
@@ -1583,7 +1627,7 @@ export class OwnerController<Extra extends object = object> {
     try {
       this.failDoomed();
       while (this.queue.length && !this.closing && !this.closed) {
-        const fault = this.ownerFaultCode(false);
+        const fault = this.ownerFaultCode();
         // Faulted Runs need neither dependency readiness nor a provider slot.
         // Otherwise choose FIFO among ready Runs with room in their provider.
         // A saturated provider must not block another provider's ready work.
@@ -1605,7 +1649,7 @@ export class OwnerController<Extra extends object = object> {
           try {
             this.assertLeaseHeld();
           } catch (error) {
-            this.internalError = errorText(error);
+            this.internalError = this.diagnostic(error);
             this.wake();
             continue; // Settle the queue without probing the lost lease again.
           }
@@ -1704,11 +1748,12 @@ export class OwnerController<Extra extends object = object> {
     this.assertEffectAllowed();
     if (run.record.limit_reached || run.record.stop_reason || run.record.execution_exited) return;
     run.record.limit_reached = true;
+    if (run.sessionInputClosed) return;
     try {
       this.prepareInput(run, softBudgetMessage, "soft_budget");
       this.deliverPreparedInput(run, softBudgetMessage, "soft_budget");
     } catch (error) {
-      run.record.cleanup_errors.push(`SOFT_BUDGET_MESSAGE_REJECTED: ${errorText(error)}`);
+      run.record.cleanup_errors.push(`SOFT_BUDGET_MESSAGE_REJECTED: ${this.diagnostic(error)}`);
     }
   }
   private async execute(run: LiveRun): Promise<void> {
@@ -1915,9 +1960,18 @@ export class OwnerController<Extra extends object = object> {
         });
       }
     } catch (error) {
-      if (error instanceof SessionUnavailableError) {
-        run.quarantine = "session_unavailable";
-        agent.sessionDiagnostic = error.reason;
+      const code = this.noteSessionFailure(run, error);
+      let usage: UsageLedger | undefined;
+      if (code === "SESSION_UNAVAILABLE") {
+        // A quarantined session may still have billed for what it did stream.
+        try {
+          usage = this.observations.guardRead(() =>
+            normalizeLedger((error as SessionUnavailableError).usage),
+          );
+        } catch {
+          // Keep the observed floor without claiming an unreadable final bill is complete.
+          if (run.runtime?.usage) usage = { ...run.runtime.usage, partial: [...USAGE_COMPONENTS] };
+        }
       }
       // Record the affected writer's uncertainty without poisoning healthy peers.
       try {
@@ -1926,25 +1980,20 @@ export class OwnerController<Extra extends object = object> {
       } catch (historyError) {
         this.historyFailed(run, historyError);
       }
-      if (isSessionInitializationError(error)) {
+      const detail = this.diagnostic(error);
+      if (code === "CHILD_INITIALIZATION_FAILED") {
         this.cleanupUncertain = true;
         agent.unavailable = run.quarantine = "cleanup_uncertain";
-        run.record.cleanup_errors.push(errorText(error));
+        run.record.cleanup_errors.push(detail);
       }
-      facts = {
-        kind: "error",
-        error: errorText(error),
-        output: run.output,
-        // A quarantined session may still have billed for what it did stream.
-        ...(error instanceof SessionUnavailableError && error.usage ? { usage: error.usage } : {}),
-      };
+      facts = { kind: "error", error: detail, output: run.output, usage };
     }
     await this.finish(run, facts);
   }
 
   /** A session no Agent owns. Unconfirmed shutdown keeps the Owner fail-closed. */
   private async disposeOrphan(run: LiveRun, port: AgentSessionPort): Promise<void> {
-    const errors = await disposalErrors(port);
+    const errors = await disposalErrors(port, (error) => this.diagnostic(error));
     if (!errors.length) return;
     run.record.cleanup_errors.push(...errors);
     this.cleanupUncertain = true;
@@ -2073,7 +2122,8 @@ export class OwnerController<Extra extends object = object> {
       // so settle it failed: quarantine the Agent so the tail releases it.
       // Never touch `facts` again: they may be what threw.
       run.quarantine = "finalization_failed";
-      run.record.cleanup_errors.push(`FINALIZATION_FAILED: ${errorText(error)}`);
+      const detail = `FINALIZATION_FAILED: ${this.diagnostic(error)}`;
+      run.record.cleanup_errors.push(detail);
       if (!accrued) {
         // The final report is unknown: keep the observed floor, marked partial
         // in every component, and still report it once. Unknown usage is never
@@ -2096,7 +2146,7 @@ export class OwnerController<Extra extends object = object> {
         status: stopped === "stop_requested" ? "stopped" : "failed",
         model_stop_reason: run.record.model_stop_reason,
         reason: "finalization_failed",
-        error: `FINALIZATION_FAILED: ${errorText(error)}`.slice(0, 2048),
+        error: detail.slice(0, 2048),
         question: run.question,
         limit_reached: run.record.limit_reached,
         ...(run.record.stop_source ? { stop_source: run.record.stop_source } : {}),
@@ -2126,11 +2176,9 @@ export class OwnerController<Extra extends object = object> {
       try {
         run.record.discarded_inputs.push(...run.session.clearInputs());
       } catch (error) {
-        if (error instanceof SessionUnavailableError) {
-          run.quarantine = "session_unavailable";
-          agent.sessionDiagnostic = error.reason;
-        } else run.quarantine = "input_cleanup_uncertain";
-        run.record.cleanup_errors.push(errorText(error));
+        if (this.noteSessionFailure(run, error) !== "SESSION_UNAVAILABLE")
+          run.quarantine = "input_cleanup_uncertain";
+        run.record.cleanup_errors.push(this.diagnostic(error));
       }
     }
     if (inputMissing) run.quarantine = "input_not_observed";
@@ -2298,14 +2346,16 @@ export class OwnerController<Extra extends object = object> {
   }
 
   private acceptsInput(run: LiveRun): boolean {
-    return (
-      this.current(run) &&
-      run.inputOpen &&
-      !run.record.execution_exited &&
-      run.record.status === "running" &&
-      !run.record.stop_reason &&
-      this.observations.guardRead(() => run.session?.canInput()) === true
-    );
+    // A reuse ban alone does not close a running port to steering or wrap-up.
+    if (!this.communicationOpen(run) || run.sessionInputClosed) return false;
+    try {
+      return this.observations.guardRead(() => run.session?.canInput()) === true;
+    } catch (error) {
+      // Quarantine only after the read guard exits. Execution still owns its
+      // slot and session until run() settles and the normal cleanup tail runs.
+      if (this.noteSessionFailure(run, error) === "SESSION_UNAVAILABLE") return false;
+      throw error;
+    }
   }
   /** Only explicit user input passes source; it marks the Run once admitted.
    * Run-targeted steering requires open input and honors the Off gate. */
@@ -2449,8 +2499,8 @@ export class OwnerController<Extra extends object = object> {
           this.presentationVersion++;
           return done("joined", target);
         }
-        if (this.acceptsInput(bound)) {
-          this.prepareInput(bound, message, "steer");
+        if (record.status === "running" && !record.stop_reason && !record.execution_exited) {
+          this.prepareInput(bound, message, "send");
           // Capture the local ordering before notifying the host; its reports are later.
           confirmAdmission();
           if (deferIfUpdates && this.updates.some((update) => update.run === bound))
@@ -2464,12 +2514,6 @@ export class OwnerController<Extra extends object = object> {
           );
           return done("steered", target);
         }
-        if (record.status === "running" && !record.stop_reason && !record.execution_exited) {
-          throw new OrchestrationError("RUN_INPUT_NOT_READY", {
-            agent_id,
-            resolution: "The task is starting; retry shortly.",
-          });
-        }
       }
       confirmAdmission(); // Even a no-delivery disposition would bind the request ID.
       return done("not_delivered", target);
@@ -2477,8 +2521,10 @@ export class OwnerController<Extra extends object = object> {
     this.submitTail = submission.catch(() => {});
     return submission;
   }
+  /** Publication uses a stable fault code, not a host diagnostic. Closing
+   * prevents admission but is not itself a fault to publish. */
   private ownerFaultCode(
-    includeClosed: boolean,
+    includeClosed = false,
   ):
     | "OWNER_CLOSED"
     | "OWNER_CLEANUP_UNCERTAIN"
@@ -2524,26 +2570,38 @@ export class OwnerController<Extra extends object = object> {
     };
     void promise.then(done, done);
   }
-  private assertInputOpen(run: LiveRun): void {
+  private assertInputOpen(run: LiveRun, kind: "send" | "steer" | "soft_budget"): void {
     const fault = this.ownerFault(false);
     if (fault) throw fault;
-    if (!this.acceptsInput(run)) throw new OrchestrationError("RUN_INPUT_CLOSED");
+    if (this.acceptsInput(run)) return;
+    if (kind !== "send") throw new OrchestrationError("RUN_INPUT_CLOSED");
+    const { agent_id } = run.record;
+    if (run.sessionInputClosed)
+      throw new OrchestrationError("AGENT_UNAVAILABLE", { agent_id, reason: "releasing" });
+    throw new OrchestrationError("RUN_INPUT_NOT_READY", {
+      agent_id,
+      resolution: "The task is starting; retry shortly.",
+    });
   }
-  private prepareInput(run: LiveRun, message: string, kind: "steer" | "soft_budget"): void {
+  private prepareInput(
+    run: LiveRun,
+    message: string,
+    kind: "send" | "steer" | "soft_budget",
+  ): void {
     this.assertEffectAllowed();
-    this.assertInputOpen(run);
+    this.assertInputOpen(run, kind);
     // Resolve unknown/closed input first, preserving terminal-result replies even
     // through cached tools while Off. Only new external input needs admission;
     // internal finish-budget input remains allowed for already accepted work.
-    if (kind === "steer") {
+    if (kind !== "soft_budget") {
       this.assertExternalSteerAdmission();
       // The trusted admission callback may reenter; retain the original post-
       // callback Owner/input guards before recording or scheduling delivery.
-      this.assertInputOpen(run);
+      this.assertInputOpen(run, kind);
     }
     if (typeof message !== "string" || !message.trim() || message.length > 16384)
       throw new OrchestrationError("INVALID_MESSAGE");
-    if (kind === "steer" && run.inputCount >= 64) throw new OrchestrationError("INPUT_LIMIT");
+    if (kind !== "soft_budget" && run.inputCount >= 64) throw new OrchestrationError("INPUT_LIMIT");
     this.assertOwnerAvailable();
   }
   private deliverPreparedInput(
@@ -2586,8 +2644,9 @@ export class OwnerController<Extra extends object = object> {
         }
       })
       .catch((error: unknown) => {
-        run.record.cleanup_errors.push(errorText(error));
-        run.quarantine = "input_delivery_uncertain";
+        this.noteSessionFailure(run, error);
+        run.record.cleanup_errors.push(this.diagnostic(error));
+        run.quarantine ??= "input_delivery_uncertain";
         this.presentationVersion++;
       });
     // Delivery failure was classified above; cleanup observes both outcomes.
@@ -2607,7 +2666,7 @@ export class OwnerController<Extra extends object = object> {
       this.changed(reason === "stop_requested" ? "stop" : reason, run);
     } catch (error) {
       run.quarantine = "context_change_failed";
-      run.record.cleanup_errors.push(errorText(error));
+      run.record.cleanup_errors.push(this.diagnostic(error));
     }
     const queued = run.record.status === "queued";
     run.record.status = "stopping";
@@ -2620,7 +2679,7 @@ export class OwnerController<Extra extends object = object> {
         .then(() => run.session!.stop())
         .catch((error: unknown) => {
           run.quarantine = "stop_uncertain";
-          run.record.cleanup_errors.push(errorText(error));
+          run.record.cleanup_errors.push(this.diagnostic(error));
           this.presentationVersion++;
         });
       // Stop failure was classified above; cleanup is not another stop owner.
@@ -2695,7 +2754,7 @@ export class OwnerController<Extra extends object = object> {
       resident: agent.resident,
       unavailable_reason: unavailable,
       owner_error: this.parentError ?? this.internalError,
-      owner_blocked: this.communicationBlock() !== undefined,
+      owner_blocked: this.ownerFaultCode() !== undefined,
       elapsed_ms: record.elapsed_ms ?? this.elapsed(run.submittedMono),
       turn_elapsed_ms: run.turnStarted === undefined ? undefined : this.elapsed(run.turnStarted),
       execution_elapsed_ms:
@@ -3068,7 +3127,7 @@ export class OwnerController<Extra extends object = object> {
           agents: [...this.agents.values()],
           mode,
           ownerHealthy: this.communicationHealthy() && leaseHeld,
-          currentBlocked: this.communicationBlock(),
+          currentBlocked: this.ownerFaultCode(),
           reportedBlockAtStart,
           pending: this.updates,
           scope,
@@ -3126,7 +3185,7 @@ export class OwnerController<Extra extends object = object> {
             ...(run.record.user_steered ? { user_steered: true as const } : {}),
             ...(targetIndices.has(run) ? { task_index: targetIndices.get(run)! } : {}),
           })),
-          blocked: this.communicationBlock(),
+          blocked: this.ownerFaultCode(),
         };
         snapshot = { data, targets, updates, finished, reportedBlockAtStart };
         return data;
@@ -3144,7 +3203,7 @@ export class OwnerController<Extra extends object = object> {
           snapshot,
           references,
           envelope,
-          currentBlocked: this.communicationBlock(),
+          currentBlocked: this.ownerFaultCode(),
         });
       },
       commit: () => {
@@ -3156,11 +3215,8 @@ export class OwnerController<Extra extends object = object> {
     });
   }
 
-  private communicationBlock(): string | undefined {
-    return this.cleanupUncertain ? "cleanup_uncertain" : (this.internalError ?? this.parentError);
-  }
   private communicationHealthy(): boolean {
-    return !this.closed && !this.closing && this.communicationBlock() === undefined;
+    return this.ownerFaultCode(true) === undefined;
   }
   /** Observation-only lease check: never calls the effecting availability gate
    * or latches an observer failure as an execution/cleanup fault. */
@@ -3293,7 +3349,7 @@ export class OwnerController<Extra extends object = object> {
     this.cleaning++;
     this.presentationVersion++;
     const releasing = Promise.resolve().then(async () => {
-      const errors = port ? await disposalErrors(port) : [];
+      const errors = port ? await disposalErrors(port, (error) => this.diagnostic(error)) : [];
       diagnosticRun?.record.cleanup_errors.push(...errors);
       if (!errors.length && (Boolean(port) || agent.unavailable !== "cleanup_uncertain")) {
         agent.cleanupComplete = true;
@@ -3403,7 +3459,7 @@ export class OwnerController<Extra extends object = object> {
           // Observe even with no callers left. Never retry a possibly reused lease.
           operation.error = error;
           this.cleanupUncertain = true;
-          this.internalError ??= errorText(error);
+          this.internalError ??= this.diagnostic(error);
           this.shutdownOperation = undefined;
           this.wake();
         },
@@ -3433,7 +3489,7 @@ export class OwnerController<Extra extends object = object> {
         await this.releaseAgent(agent, "owner_closed");
       } catch (error) {
         this.cleanupUncertain = true;
-        this.internalError = errorText(error);
+        this.internalError = this.diagnostic(error);
         this.wake();
       }
     }

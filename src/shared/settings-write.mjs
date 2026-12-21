@@ -24,13 +24,14 @@ import { readSettingsFiles } from "./settings-files.mjs";
 // concurrent changes to the files.
 const NAME = "alehouse.yaml";
 /** Beside the file while a save writes it, holding its previous text; the
- * reader waits while it exists. Only a save that stopped part way leaves it. */
+ * reader waits while it exists. Cleanup can fail even after a successful write. */
 const SAVING = `${NAME}.saving`;
 const MAX_BYTES = 1024 * 1024;
 const CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 const DIR = constants.O_RDONLY | constants.O_DIRECTORY;
 
-/** Why a save was refused, in words for the user. */
+/** Save, rollback or cleanup diagnostic for the user. A cleanup error may
+ * follow a completed write; show the outcome without assuming no change. */
 export class SettingsWriteError extends Error {}
 /** @param {string} message @returns {never} */
 function fail(message) {
@@ -177,6 +178,29 @@ function writeAt(fd, bytes) {
   fsyncSync(fd);
 }
 
+/** Close once, without losing a prior failure or interrupting other cleanup.
+ * @param {number} fd */
+function close(fd) {
+  try {
+    closeSync(fd);
+  } catch (error) {
+    return `close failed (${code(error) ?? "I/O error"})`;
+  }
+}
+
+/** @param {number} fd @param {() => void} use */
+function writeAndClose(fd, use) {
+  try {
+    use();
+  } catch (error) {
+    const issue = close(fd);
+    if (issue) fail(`(${code(error) ?? "write failed"}); ${issue}`);
+    throw error;
+  }
+  const issue = close(fd);
+  if (issue) fail(issue);
+}
+
 /** @param {number} fd */
 function readAll(fd) {
   const bytes = Buffer.alloc(Math.min(fstatSync(fd).size, MAX_BYTES) + 1);
@@ -196,7 +220,9 @@ function lock(layer, held, at) {
   const path = `${layer.target}.lock`;
   const lockPath = inside(at, `${NAME}.lock`);
   try {
-    closeSync(openSync(lockPath, CREATE, 0o600));
+    const fd = openSync(lockPath, CREATE, 0o600);
+    held.push(lockPath);
+    closeSync(fd);
   } catch (error) {
     if (code(error) === "EEXIST")
       fail(`Another save holds ${path}; if no Pi is saving, delete it and try again`);
@@ -206,7 +232,6 @@ function lock(layer, held, at) {
         : `Cannot lock ${path}`,
     );
   }
-  held.push(lockPath);
 }
 
 /** Save one settings file. Under the locks of both layers a save reads (the
@@ -256,6 +281,8 @@ export function writeSettingsFile(location, scope, update, reviewed) {
   /** @type {number | undefined} */ let at;
   /** @type {number | undefined} */ let otherAt;
   let saved = false;
+  let failure;
+  const closeIssues = [];
   try {
     // Every change below goes through the directory the review named, held
     // open, never through a path a link could redirect meanwhile.
@@ -312,13 +339,11 @@ export function writeSettingsFile(location, scope, update, reviewed) {
     unchanged();
     write(own, at, fd, Buffer.from(before ?? "", "utf8"), Buffer.from(text, "utf8"));
     saved = true;
-    return { path, target };
   } catch (error) {
     // Refusals carry their own words; a file system error names the file.
-    if (!code(error)) throw error;
-    return fail(`Cannot save ${shown} (${code(error)})`);
+    failure = code(error) ? new SettingsWriteError(`Cannot save ${shown} (${code(error)})`) : error;
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    if (fd !== undefined) closeIssues.push(close(fd));
     // Release each lock through the directory in which it was acquired, even
     // if the path now names a different directory and someone else's lock.
     for (const held of locks.reverse()) {
@@ -328,8 +353,8 @@ export function writeSettingsFile(location, scope, update, reviewed) {
         // A lock that cannot be removed is reported by the next save.
       }
     }
-    if (otherAt !== undefined) closeSync(otherAt);
-    if (at !== undefined) closeSync(at);
+    if (otherAt !== undefined) closeIssues.push(close(otherAt));
+    if (at !== undefined) closeIssues.push(close(at));
     if (made && !saved) {
       try {
         rmdirSync(dir);
@@ -338,57 +363,101 @@ export function writeSettingsFile(location, scope, update, reviewed) {
       }
     }
   }
+  const issues = closeIssues.filter(Boolean).join("; ");
+  if (issues && saved) fail(`Saved ${shown}, but ${issues}`);
+  if (issues && failure instanceof SettingsWriteError) fail(`${failure.message}; ${issues}`);
+  if (!saved) throw failure;
+  return { path, target };
 }
 
 /** Write `bytes` to the destination: in place through `fd`, or as a new file
  * in the directory open as `at`. The marker beside it holds `previous` until
  * the new bytes are synced. A failed write puts the previous bytes back, or
- * removes the new file; if even that fails, the marker stays and names where
- * the previous text is.
+ * removes the new file; if even that fails, the marker stays for inspection.
  * @param {Destination} layer @param {number} at @param {number | undefined} fd
  * @param {Buffer} previous @param {Buffer} bytes */
 function write({ dir, shown }, at, fd, previous, bytes) {
   const marker = join(dir, SAVING);
+  const markerPath = inside(at, SAVING);
+  let out;
   try {
-    const out = openSync(inside(at, SAVING), CREATE, 0o600);
-    try {
-      writeAt(out, previous);
-    } finally {
-      closeSync(out);
-    }
+    out = openSync(markerPath, CREATE, 0o600);
   } catch (error) {
     if (code(error) === "EEXIST")
       fail(
-        `A save to ${shown} stopped part way: check it, then delete ${marker}, which holds its previous text`,
+        `Cannot save ${shown}: marker already exists at ${marker}. Once no save is active, check the settings and marker; the backup may be incomplete.`,
       );
     throw error;
+  }
+  /** @type {FileIdentity | undefined} */ let backup;
+  /** @param {unknown} error */
+  const refusal = (error) =>
+    `Cannot save ${shown} ${error instanceof SettingsWriteError ? error.message : `(${code(error) ?? "write failed"})`}`;
+  // Never remove an unverified marker or recommend it for recovery.
+  function markerIssue() {
+    const issue = `could not verify ${marker}`;
+    try {
+      if (!backup || !sameIdentity(backup, entry(markerPath))) return issue;
+    } catch (error) {
+      return `${issue} (${code(error) ?? "I/O error"})`;
+    }
+  }
+  /** @param {string} outcome @param {boolean} [incomplete] */
+  function removeMarker(outcome, incomplete = false) {
+    const warning = incomplete ? "; the backup may be incomplete" : "";
+    const issue = markerIssue();
+    try {
+      if (!issue) unlinkSync(markerPath);
+    } catch (error) {
+      fail(
+        `${outcome}, but could not remove ${marker} (${code(error) ?? "I/O error"})${warning}. After checking the settings and that no save is active, you can remove this marker.`,
+      );
+    } finally {
+      syncDirectory(at);
+    }
+    if (issue) fail(`${outcome}, but ${issue}${warning}`);
+  }
+  try {
+    writeAndClose(out, () => {
+      backup = fstatSync(out, { bigint: true });
+      writeAt(out, previous);
+    });
+  } catch (error) {
+    const outcome = `${refusal(error)}; target unchanged`;
+    removeMarker(outcome, true);
+    fail(outcome);
   }
   syncDirectory(at);
   let created = false;
   try {
     if (fd === undefined) {
-      fd = openSync(inside(at, NAME), CREATE, 0o666);
+      const target = openSync(inside(at, NAME), CREATE, 0o666);
       created = true;
-      try {
-        writeAt(fd, bytes);
-      } finally {
-        closeSync(fd);
-      }
+      writeAndClose(target, () => writeAt(target, bytes));
       syncDirectory(at);
     } else writeAt(fd, bytes);
   } catch (error) {
+    const failed = refusal(error);
+    let outcome = `${failed}; target unchanged by this save`;
     try {
-      if (created) unlinkSync(inside(at, NAME));
-      else if (fd !== undefined) writeAt(fd, previous);
-    } catch {
-      fail(
-        `Cannot save ${shown} (${code(error) ?? "write failed"}); its previous text is in ${marker}`,
-      );
+      if (created) {
+        unlinkSync(inside(at, NAME));
+        outcome = `${failed}; new file removed`;
+      } else if (fd !== undefined) {
+        writeAt(fd, previous);
+        outcome = `${failed}; previous text restored`;
+      }
+    } catch (rollback) {
+      const recovery =
+        markerIssue() ??
+        (created
+          ? `the file did not exist before; check the partial file and empty marker ${marker}`
+          : `its previous text is in ${marker}`);
+      fail(`${failed}; rollback failed (${code(rollback) ?? "I/O error"}); ${recovery}`);
     }
-    unlinkSync(inside(at, SAVING));
+    removeMarker(outcome);
     if (code(error) === "EEXIST") fail(`${shown} appeared during the save; try again`);
-    throw error;
+    fail(outcome);
   }
-  unlinkSync(inside(at, SAVING));
-  syncDirectory(at);
+  removeMarker(`Saved ${shown}`);
 }

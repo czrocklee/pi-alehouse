@@ -39,9 +39,11 @@ provider acceptance, human terminal acceptance or a hosted service.
   directly. Only the Steward plugin offers a [gated save](interface.md#save-startup-defaults)
   in fullscreen Pi 1.10.0, for mode, default preset and changed slots, never
   On/Off. No writer in the explicit host entry or Lantern; no watcher or live
-  apply. If an interrupted write leaves an `alehouse.yaml.saving` marker
-  beside the file, the reader refuses the settings. The marker holds the
-  previous text; check the YAML before removing it.
+  apply. A lingering `alehouse.yaml.saving` marker blocks reads of the file.
+  An interrupted backup can leave it incomplete, a new file starts with an
+  empty marker, and cleanup can fail even after a successful write. Confirm
+  no save is active and check the YAML and marker before removing the marker.
+  Do not assume it contains a usable copy of the previous settings.
 - **Session choices:** choices in the [Delegation panel](interface.md#delegation-panel)
   and `/alehouse-delegation` change only the current session, not the file.
   Resume restores only the [default preset name](contract-steward.md#session-preset)

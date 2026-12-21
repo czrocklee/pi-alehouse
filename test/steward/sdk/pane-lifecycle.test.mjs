@@ -520,7 +520,7 @@ test("normal custom results and spread-context idempotence survive the cancellat
   assert.equal(h.renders(), renders, "normal settlement clears its watchdog");
 });
 
-/** Native Pi 1.4 dialogs and stack, with synthetic terminal/container IO only. */
+/** Native Pi dialogs and stack, with synthetic terminal/container IO only. */
 function nativeFixture(t, overrides = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const timeouts = new Set(),

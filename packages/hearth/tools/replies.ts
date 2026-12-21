@@ -1,4 +1,5 @@
 import { terminal, type RunView } from "../core/contracts.ts";
+import type { TaskEntry } from "../core/communication-envelope.ts";
 import {
   COMMUNICATION_LIMITS,
   isSettledRecord,
@@ -83,23 +84,54 @@ export function taskReply(view: RunView, nameOf: NameOf) {
   };
 }
 
+/** Absence is also authoritative. Reserve optional fields even when this task
+ * doesn't have them, and require new task fields to be accounted for here. */
+const rosterFields = {
+  role: true,
+  agent: true,
+  task: true,
+  label: true,
+  status: true,
+  queued_for: true,
+  waiting_for: true,
+  has_question: true,
+  outcome_reason: true,
+  stopped_by: true,
+  user_steered: true,
+  turn_budget_reached: true,
+  error: true,
+  host_error: true,
+  unavailable: true,
+  unavailable_reason: true,
+  question: true,
+  question_id: true,
+  question_truncated: true,
+  result: true,
+  result_truncated: true,
+  result_uncertain: true,
+  next_cursor: true,
+  lost_chars: true,
+} satisfies Record<"role" | keyof ReturnType<typeof taskReply> | keyof TaskEntry, true>;
+
 /** Current identity and capability; history/usage stay in the UI. */
 export function agentRow(view: RunView<AgentToolSpec>, nameOf: NameOf, routeRow?: RouteRow) {
+  const role = view.spec.role;
   const task = taskReply(view, nameOf);
   const route: Record<string, string | number | boolean> = {};
   if (routeRow) {
-    let contributed: Readonly<Record<string, unknown>> = {};
     try {
-      contributed = routeRow(view.spec as unknown as Readonly<Record<string, unknown>>);
+      const contributed = routeRow(view.spec as unknown as Readonly<Record<string, unknown>>);
+      for (const key of Object.keys(contributed ?? {})) {
+        if (Object.hasOwn(rosterFields, key)) continue;
+        const scalar = routeScalar(contributed[key]);
+        if (scalar !== undefined) route[key] = scalar;
+      }
     } catch {
       // A router projection failure hides its fields, not the roster row.
-    }
-    for (const [key, value] of Object.entries(contributed ?? {})) {
-      const scalar = routeScalar(value);
-      if (scalar !== undefined && key !== "role" && !Object.hasOwn(task, key)) route[key] = scalar;
+      return { role, ...task };
     }
   }
-  return { role: view.spec.role, ...route, ...task };
+  return { role, ...route, ...task };
 }
 
 const ALLOWED_SHOWN = 32;

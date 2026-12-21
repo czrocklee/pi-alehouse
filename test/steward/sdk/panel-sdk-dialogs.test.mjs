@@ -205,7 +205,10 @@ function fixture(
   // As an earlier extension's session_start handler would, before Steward binds.
   if (earlyApproval) showApproval(bus, earlyApproval);
   panels.attachHost(ctx, bus);
-  panels.attachDelegation({ routing: routing(), models: () => [], unfinished: () => 0 }, save);
+  panels.attachDelegation(
+    { routing: routing(), models: () => [], parentThinking: () => "off", unfinished: () => 0 },
+    save,
+  );
   t.after(() => {
     panels.dispose();
     tui.beforeTerminalStop({});
@@ -624,6 +627,38 @@ async function selectPaintedSave(f) {
   return selected;
 }
 
+function dockedSaveFixture(t, { firstTranscriptRow, plan = () => SAVE_REVIEW } = {}) {
+  const saved = [];
+  const f = fixture(t, {
+    manualPaint: true,
+    firstTranscriptRow,
+    save: {
+      plan,
+      write(review) {
+        saved.push(review);
+        return review.path;
+      },
+    },
+  });
+  return { ...f, saved };
+}
+
+test("Delegation save review fits both choices at 44 columns and refuses a narrower screen", async (t) => {
+  const f = dockedSaveFixture(t);
+  f.terminal.columns = 43;
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  f.input("g");
+  assert.match(f.notices.at(-1), /whole review was not on screen/);
+  assert.equal(f.overlays.length, 1, "only the Delegation panel");
+  f.terminal.columns = 44;
+  const { text } = await selectPaintedSave(startDockedReview(f, "g"));
+  assert.match(text.at(-2), /^│ Tab: cancel +Enter: save +Esc: cancel +│$/);
+  assert.deepEqual(f.saved, []);
+  f.input("\r");
+  assert.deepEqual(f.saved, [SAVE_REVIEW]);
+});
+
 test("Delegation save review swallows Enter before the first frame", async (t) => {
   const f = await saveReviewFixture(t);
   const frame = f.tui.getScreenLines();
@@ -897,19 +932,8 @@ for (const [protocol, image, immediate] of [
   ["iTerm2", encodeITerm2(PIXEL_PNG, { width: 1, height: 1 }), false],
 ]) {
   test(`Delegation save review refuses ${protocol} images even outside its rectangle`, async (t) => {
-    const saved = [];
     let firstRow;
-    const f = fixture(t, {
-      manualPaint: true,
-      firstTranscriptRow: () => firstRow,
-      save: {
-        plan: () => SAVE_REVIEW,
-        write(plan) {
-          saved.push(plan);
-          return plan.path;
-        },
-      },
-    });
+    const f = dockedSaveFixture(t, { firstTranscriptRow: () => firstRow });
     const view = startDockedReview(f, "g");
     const { bounds } = await selectPaintedSave(view);
     assert(bounds.row > 0, "the image anchor is above the review");
@@ -931,37 +955,30 @@ for (const [protocol, image, immediate] of [
       "Not saved: Inline images are on screen. Scroll them out of view, then press G or W again.",
     ]);
     assert.deepEqual(f.noticeLevels, ["warning"]);
-    assert.deepEqual(saved, [], "the image frame did not authorize any write");
+    assert.deepEqual(f.saved, [], "the image frame did not authorize any write");
     firstRow = undefined;
     f.paint();
     f.input("\r");
     await tick();
-    assert.deepEqual(saved, [], "a clean frame does not re-arm the refused review");
+    assert.deepEqual(f.saved, [], "a clean frame does not re-arm the refused review");
     assert.deepEqual(f.noticeLevels, ["warning"], "the warning appeared just once");
   });
 }
 
 test("Delegation save review through the dock writes only the reviewed plan", async (t) => {
   const plans = [];
-  const saved = [];
-  const f = fixture(t, {
-    manualPaint: true,
-    save: {
-      plan(scope) {
-        const plan = {
-          ...SAVE_REVIEW,
-          scope,
-          overridden: scope === "user" ? ["mode", "default preset"] : [],
-        };
-        plans.push(plan);
-        return plan;
-      },
-      write(plan) {
-        saved.push(plan);
-        return plan.path;
-      },
+  const f = dockedSaveFixture(t, {
+    plan(scope) {
+      const plan = {
+        ...SAVE_REVIEW,
+        scope,
+        overridden: scope === "user" ? ["mode", "default preset"] : [],
+      };
+      plans.push(plan);
+      return plan;
     },
   });
+  const { saved } = f;
   startDockedReview(f, "g");
   f.input("\r");
   await tick();
@@ -1004,6 +1021,7 @@ test("Delegation save review through the dock writes only the reviewed plan", as
 
 test("Delegation saves use warnings for failures and interruption, info for nothing, and no notice for Cancel", async (t) => {
   let outcome = "planning failure";
+  const cleanup = `Saved ${SAVE_REVIEW.path}, but could not remove ${SAVE_REVIEW.path}.saving (EBUSY).`;
   const f = fixture(t, {
     manualPaint: true,
     save: {
@@ -1012,6 +1030,7 @@ test("Delegation saves use warnings for failures and interruption, info for noth
         return outcome === "nothing" ? { ...SAVE_REVIEW, lines: [] } : SAVE_REVIEW;
       },
       write() {
+        if (outcome === "cleanup failure") throw new Error(cleanup);
         assert.equal(outcome, "write failure", "canceled reviews must never write");
         throw new Error("The settings changed; review again.");
       },
@@ -1045,6 +1064,12 @@ test("Delegation saves use warnings for failures and interruption, info for noth
   const refused = startDockedReview(f, "g");
   await selectPaintedSave(refused);
   f.input("\r");
-  assert.equal(f.notices.at(-1), "Not saved: The settings changed; review again.");
+  assert.equal(f.notices.at(-1), "The settings changed; review again.");
   assert.deepEqual(f.noticeLevels, ["warning", "info", "warning", "warning"]);
+
+  outcome = "cleanup failure";
+  await selectPaintedSave(startDockedReview(f, "g"));
+  f.input("\r");
+  assert.equal(f.notices.at(-1), cleanup, "a cleanup warning must not claim the write failed");
+  assert.equal(f.noticeLevels.at(-1), "warning");
 });

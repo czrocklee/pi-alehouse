@@ -22,7 +22,9 @@ const sgrBoldReset = new RegExp(`${ESC}\\[(?:1|22)m`, "g");
 const sgrBarSegment = new RegExp(`${ESC}\\[([^m]+)m([█░]+)`, "g");
 const sgrFgColor = new RegExp(`${ESC}\\[(38;[^m]+)m`);
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
-const { ContextView } = await jiti.import(join(root, "packages/lantern/context-view.ts"));
+const { ContextView, contextSummary } = await jiti.import(
+  join(root, "packages/lantern/context-view.ts"),
+);
 const { collectContextSnapshot } = await jiti.import(
   join(root, "packages/lantern/context-stats.ts"),
 );
@@ -1487,6 +1489,26 @@ test("41-round signed Anthropic + opaque collector snapshots retain known raw an
   assert.equal(JSON.stringify(f.entries), before, "synthetic input JSON remains identical");
 });
 
+test("regular Context keeps available raw estimates separate from unknown or unattributed SDK occupancy", () => {
+  const { baseline, raw, main } = anthropicFixture();
+  const summary = contextSummary(raw, "Regular mode");
+  assert.match(summary, /^\?\/200k$/m);
+  for (const row of raw.categories.filter((row) => row.rawTokens > 0)) {
+    const tokens = formatTokenCount(row.rawTokens, { precision: "compact" });
+    assert(summary.includes(`${row.label}: ≈${tokens} raw tokens`), summary);
+  }
+  assert.match(summary, /Messages: .* raw tokens \(partial\)/);
+  assert.doesNotMatch(summary, /≈\?|Other:/);
+  const unattributed = contextSummary(main, "Regular mode");
+  assert.match(unattributed, /Other: 52k SDK tokens \(unattributed\)/);
+  assert.match(unattributed, /System: ≈[\d.]+k? raw tokens/);
+  const scaled = contextSummary(baseline, "Regular mode");
+  const system = baseline.categories.find((row) => row.id === "system");
+  assert(
+    scaled.includes(`System: ≈${formatTokenCount(system.tokens, { precision: "compact" })}\n`),
+  );
+});
+
 test("successful raw zero, estimator failure, unknown reasoning and Other have distinct visible semantics", () => {
   const f = anthropicFixture();
   const makeZero = (content, usage = f.rawUsage) =>
@@ -1534,6 +1556,8 @@ test("successful raw zero, estimator failure, unknown reasoning and Other have d
   assert.equal(failure.items[0].rawTokens, 0);
   assert.equal(success.items[0].rawState, "estimate");
   assert.equal(failure.items[0].rawState, "unknown");
+  assert.match(contextSummary(success, "Regular mode"), /Tools: ≈0 raw tokens/);
+  assert.match(contextSummary(failure, "Regular mode"), /Tools: raw estimate unknown/);
   for (const [data, value, detail] of [
     [success, "0", /Raw estimate 0 tokens/],
     [failure, "?", /Raw estimate \? · unknown/],

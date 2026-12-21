@@ -23,8 +23,17 @@ export const formatHitRate = (rate: number | null): string =>
 export const hitRateColor = (rate: number | null): ThemeColorName =>
   rate == null ? "dim" : rate > 90 ? "success" : rate > 70 ? "warning" : "error";
 
-export const formatTokens = (value: number | null | undefined): string =>
-  formatTokenCount(value, { precision: "compact" });
+export const formatTokens = (value: number | null | undefined, partial = false): string => {
+  const count = formatTokenCount(value, { precision: "compact" });
+  // Compact counts can round up: show the observation plus an unknown part,
+  // not a lower bound on the exact number of tokens.
+  if (!partial) return count;
+  return count === "?" || count === "0" ? "?" : `${count}+?`;
+};
+
+export const formatPrompt = (t: UsageSum) => formatTokens(promptTokens(t), t.promptPartial);
+export const formatOutput = (t: UsageSum) => formatTokens(t.output, t.outputPartial);
+const formatCacheRead = (t: UsageSum) => formatTokens(t.cacheRead, t.cacheReadPartial);
 
 export function formatUsageCost({ cost, costPartial }: UsageSum, currency = true): string {
   if (!Number.isFinite(cost) || cost < 0 || (costPartial && cost === 0)) {
@@ -73,8 +82,8 @@ const COST_GAP = 2;
 /** Non-model rows: headings, total/separator, overflow and bottom edge, plus the top band. */
 export const costChromeRows = (): number => 5 + panelChrome.layout({ framed: true }).top.rows;
 const COST_COLUMNS: readonly CostColumn[] = [
-  { label: "↑", drop: 4, color: "text", value: (t) => formatTokens(promptTokens(t)) },
-  { label: "R", drop: 2, color: "accent", value: (t) => formatTokens(t.cacheRead) },
+  { label: "↑", drop: 4, color: "text", value: formatPrompt },
+  { label: "R", drop: 2, color: "accent", value: formatCacheRead },
   // Outlives the raw cache-read count it summarizes: the rate is what says
   // whether a model is being re-prompted at full price.
   {
@@ -83,7 +92,7 @@ const COST_COLUMNS: readonly CostColumn[] = [
     color: (t) => hitRateColor(cacheHitRate(t)),
     value: (t) => formatHitRate(cacheHitRate(t)),
   },
-  { label: "↓", drop: 5, color: "text", value: (t) => formatTokens(t.output) },
+  { label: "↓", drop: 5, color: "text", value: formatOutput },
   { label: "$", drop: 0, color: "warning", value: (t) => formatUsageCost(t, false) },
 ];
 
@@ -97,18 +106,23 @@ const padStart = (text: string, size: number): string =>
   " ".repeat(Math.max(0, size - visibleWidth(text))) + text;
 
 export function costTable(rows: ModelUsage[], maxRows: number): CostTable {
-  const shown = rows.slice(0, Math.max(1, maxRows));
-  const body: CostRow[] = shown.map((row) => ({
-    key: rowLabel(row.key),
-    usage: row,
-    kind: row.key === TOOL_USAGE_KEY || row.key === SUMMARY_USAGE_KEY ? "bucket" : "model",
-  }));
+  const limit = Math.max(1, maxRows);
+  const body: CostRow[] = [];
   const seen = new Set<string>(rows.length > 1 ? ["total"] : []);
   const ambiguous = new Set<string>();
-  for (const { key } of body) {
+  // A model must keep its provider even when its namesake is below the fold.
+  for (const usage of rows) {
+    const key = rowLabel(usage.key);
     if (seen.has(key)) ambiguous.add(key);
+    if (body.length >= limit) continue; // Only visible names need to be retained.
     seen.add(key);
+    body.push({
+      key,
+      usage,
+      kind: usage.key === TOOL_USAGE_KEY || usage.key === SUMMARY_USAGE_KEY ? "bucket" : "model",
+    });
   }
+  const hidden = rows.length - body.length;
   let qualifiedWidth = 0;
   for (const row of body) {
     if (row.kind !== "model" || !ambiguous.has(row.key)) continue;
@@ -117,7 +131,7 @@ export function costTable(rows: ModelUsage[], maxRows: number): CostTable {
   }
   // The total covers every row, including the ones the viewport had no room for.
   if (rows.length > 1) body.push({ key: "total", usage: sumUsage(rows), kind: "total" });
-  return { body, hidden: rows.length - shown.length, qualifiedWidth };
+  return { body, hidden, qualifiedWidth };
 }
 
 const SUMMARY_ROWS = 8;
@@ -129,7 +143,7 @@ export function costSummary(rows: ModelUsage[], reason?: string): string {
     const rate = cacheHitRate(totals);
     const hit = formatHitRate(Number.isFinite(rate) ? rate : null);
     const cost = formatUsageCost(totals);
-    return `prompt ${formatTokens(promptTokens(totals))} · output ${formatTokens(totals.output)} · cache read ${formatTokens(totals.cacheRead)} · cache hit ${hit} · ${cost}`;
+    return `prompt ${formatPrompt(totals)} · output ${formatOutput(totals)} · cache read ${formatCacheRead(totals)} · cache hit ${hit} · ${cost}`;
   };
   for (const row of rows.slice(0, SUMMARY_ROWS)) {
     lines.push(`${rowLabel(row.key, true)}: ${figures(row)}`);

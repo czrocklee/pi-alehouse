@@ -73,8 +73,20 @@ export function createMonitorPanels(options: {
     let active: { member: StackMember; state: T; handle?: OverlayHandle } | undefined;
     const mount = () => {
       if (!isCurrent() || !active || active.handle || tui.mode !== "fullscreen") return;
-      active.handle = slot.mount(active.member, active.state);
-      tui.requestRender();
+      const panel = active;
+      try {
+        panel.handle = slot.mount(panel.member, panel.state);
+        tui.requestRender();
+      } catch (error) {
+        // Joinery rolls back an unreturned overlay; we still own the pin,
+        // dock membership and view subscriptions. A later command can retry.
+        try {
+          if (active === panel) hide();
+        } catch {
+          // Report the mount failure even if the host still cannot render.
+        }
+        throw error;
+      }
     };
     const hide = () => {
       const current = active;
@@ -117,8 +129,6 @@ export function createMonitorPanels(options: {
   let suppressCostClick = false;
   let costVisible: (() => boolean) | undefined;
   const costPainter = createCostFramePainter();
-  const maxCostRows = () =>
-    (costSlot.current?.member.available() ?? tui.terminal.rows - 1) - costChromeRows();
   const costMinRows = (): number => {
     const place = costSlot.current?.member;
     if (!isCurrent() || !place) return 0;
@@ -135,10 +145,11 @@ export function createMonitorPanels(options: {
   const costSlot = createPinnedDockSlot<ReturnType<typeof createCost>>({
     mount(place, view) {
       const layout = stackedOverlayOptions(place, {
-        // Grows with new usage and follows resizes without remounting.
+        // Size as if Cost had the whole viewport. Siblings may change height
+        // with this shared width, so only painting uses the remaining rows.
         width: () =>
           isCurrent() && costSlot.current?.member === place
-            ? costWidth(costTable(usage(), maxCostRows()))
+            ? costWidth(costTable(usage(), tui.terminal.rows - costChromeRows()))
             : 1,
         minRows: costMinRows,
         fitPainted: true,
@@ -148,7 +159,7 @@ export function createMonitorPanels(options: {
         onMove: () => view.resetPointer(),
       });
       costVisible = () => layout.visible();
-      return tui.showOverlay(view, layout);
+      return mountOverlay(tui, view, layout);
     },
     beforeHide: () => {
       paintedWidth = 0;
@@ -181,7 +192,7 @@ export function createMonitorPanels(options: {
       render: (width: number): string[] => {
         if (!current()) return [];
         const closable = width > 0 && !!panelChrome.closeHit(width);
-        const table = costTable(usage(), maxCostRows());
+        const table = costTable(usage(), place.available() - costChromeRows());
         const lines = width > 0 ? costPainter.paint(table, theme, width) : [];
         // The table has no second-sized paint: keep totals, footer and hit
         // geometry together, but reserve the full natural size for reflow.
@@ -394,6 +405,9 @@ export function createMonitorPanels(options: {
 
   return {
     inspectContext: inspect,
+    closeCost() {
+      if (isCurrent() && costSlot.current) costSlot.hide();
+    },
     inspectCost() {
       if (!isCurrent() || !ctx.hasUI) return;
       if (tui.mode === "fullscreen") {

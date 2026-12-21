@@ -43,6 +43,9 @@ const { createInteractiveTuiReference } = await sdkModule("modes/interactive/tui
 const { createChatViewport } = await sdkModule("modes/interactive/chat-viewport.js");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { default: lantern } = await jiti.import("../../../packages/lantern/index.ts");
+const { joinDock, stackedOverlayOptions } = await jiti.import(
+  "../../../packages/joinery/controls.ts",
+);
 const MONITOR_WIDGET = "lantern-monitor-host";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const plain = stripTerminalSequences;
@@ -101,10 +104,10 @@ async function newRunner({
   return { runner, errors, events };
 }
 
-function command(runner, name) {
+function command(runner, name, args = "") {
   const spec = runner.getCommand(name);
   assert.ok(spec, `/${name} is registered`);
-  return spec.handler("", runner.createCommandContext());
+  return spec.handler(args, runner.createCommandContext());
 }
 
 const start = (runner, reason = "startup") => runner.emit({ type: "session_start", reason });
@@ -267,6 +270,14 @@ function inertHost(t) {
     footerWrites,
     titles,
   };
+}
+
+async function tuiRunner(t, options) {
+  const f = inertHost(t);
+  const { runner, errors, events } = await newRunner(options);
+  runner.setUIContext(f.host.createExtensionUIContext(), "tui");
+  t.after(() => shutdown(runner));
+  return { f, runner, errors, events };
 }
 
 function assertSummary(notice, pattern, details, reason) {
@@ -796,12 +807,115 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.deepEqual(errors, []);
   });
 
+  test("Cost and a width-responsive lower dock settle even when the widest model no longer fits", async (t) => {
+    const { f, runner, errors } = await tuiRunner(t);
+    const manager = runner.sessionManager;
+    const sample = manager.getEntries()[0].message;
+    for (const model of ["a", "b", "c", "d", "z".repeat(72)])
+      manager.appendMessage({ ...sample, model });
+    await start(runner);
+    const { renderer } = f.host;
+    renderer.terminal.rows = 24;
+    const lower = joinDock(renderer);
+    const handle = renderer.showOverlay(
+      {
+        invalidate() {},
+        render(width) {
+          const height = width >= 90 ? 13 : 2;
+          lower.measure(height);
+          return Array(height).fill("Lower dock");
+        },
+      },
+      stackedOverlayOptions(lower, { width: 84, nonCapturing: true }),
+    );
+    t.after(() => {
+      handle.hide();
+      lower.leave();
+    });
+    const renders = t.mock.method(renderer, "requestRender", () => {}).mock;
+    await command(runner, "cost");
+    f.text();
+    renders.resetCalls();
+    const screen = f.paintOnce().join("\n");
+    assert.equal(renders.callCount(), 0, "no more height-driven redraws");
+    const [bottom, cost] = renderer.renderedOverlayLayouts;
+    assert.ok(bottom.width >= 90);
+    assert.equal(bottom.width, cost.width);
+    assert.match(screen, /\+\d+ more/);
+    assert.deepEqual(errors, []);
+  });
+
+  test("/cost close unpins without a mouse, including off-screen, and allows regular mode", async (t) => {
+    const { f, runner, errors } = await tuiRunner(t);
+    await start(runner);
+    f.paintOnce(); // Establish the native footer bounds before checking pin visibility.
+    for (const name of ["cost", "alehouse"]) {
+      const cost = (arg = "") =>
+        command(runner, name, name === "cost" ? arg : `cost ${arg}`.trim());
+      await cost("close");
+      for (const pinned of [false, true]) {
+        if (pinned) {
+          await cost();
+          await cost();
+          assert.equal(f.host.renderer.overlayStack.length, 1);
+          assert.match(f.text().join("\n"), /cost by model/i);
+        }
+        const [overlay] = f.host.renderer.overlayStack;
+        for (const arg of ["--help", "clsoe", "close extra"]) {
+          await cost(arg);
+          assert.equal(f.notices.length, 1);
+          const { message } = f.notices.pop();
+          assert.match(message, /^Usage: \/cost \[close\]/);
+          assert.doesNotMatch(message, /Cost by model|Total \(all rows\)/);
+          assert.equal(f.host.renderer.overlayStack.length, Number(pinned));
+          assert.equal(f.host.renderer.overlayStack[0], overlay);
+          assert.equal(f.host.ui.getFocusedComponent(), f.editor);
+        }
+      }
+      await cost("close");
+      assert.equal(f.host.renderer.hasOverlayEntries, false);
+    }
+    f.host.ui.terminal.rows = 3;
+    f.paintOnce();
+    await command(runner, "cost");
+    assert.equal(f.host.renderer.hasOverlayEntries, true);
+    assert.match(f.notices.pop().message, /pinned but needs more free rows/);
+    await command(runner, "cost", " close ");
+    assert.equal(f.host.renderer.hasOverlayEntries, false);
+    f.host.ui.terminal.rows = 32;
+    assert.equal(f.host.switchTuiMode("regular"), true);
+    await command(runner, "cost", "close");
+    assert.deepEqual(f.notices, [], "close never opens a text summary");
+    assert.deepEqual(errors, []);
+  });
+
+  test("Cost rolls back a native overlay insertion failure and can pin again", async (t) => {
+    const { f, runner, errors } = await tuiRunner(t);
+    await start(runner);
+    const { renderer } = f.host;
+    const failure = new Error("hideCursor failed");
+    t.mock.method(
+      renderer.terminal,
+      "hideCursor",
+      () => {
+        throw failure;
+      },
+      { times: 1 },
+    );
+    await assert.rejects(command(runner, "cost"), (error) => error === failure);
+    assert.equal(renderer.hasOverlayEntries, false);
+    assert.equal(renderer.getFocusedComponent(), f.editor);
+    await command(runner, "cost");
+    assert.equal(renderer.overlayStack.length, 1);
+    assert.match(f.text().join("\n"), /cost by model/i);
+    await command(runner, "cost", "close");
+    assert.equal(renderer.hasOverlayEntries, false);
+    assert.deepEqual(errors, []);
+  });
+
   test("regular /cost, fullscreen /cost and the footer agree on unknown and partial Pi-accounted costs", async (t) => {
     configure(t, "version: 1\nui: { footer: { left: [cost], right: [] } }\n");
-    const f = inertHost(t);
-    const { runner, errors, events } = await newRunner({ empty: true });
-    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
-    t.after(() => shutdown(runner));
+    const { f, runner, errors, events } = await tuiRunner(t, { empty: true });
     const manager = runner.sessionManager;
     const metrics = (input, cost) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, cost });
     let id = 0;

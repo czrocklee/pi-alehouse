@@ -130,14 +130,19 @@ history: a Run's transcript and result last only while its Owner retains them.
 
 ## Accounting
 
-Child usage is an observed floor, attributed where the SDK provides the facts.
-Totals derive from model shares. If an executor was called but reported no
-usage, the Owner marks its roll-up incomplete without inventing a model share
-or charge. A Run that never reached the executor does not create this marker.
-When the root tool binding is live, settled usage is recorded on the parent
-session as Pi usage entries at each tool result and turn end, and again when
-the binding closes the Owner, session shutdown included, so Runs stopped by
-that close are billed too; a delivery failure returns what Pi did not store
-to the Owner as `unreported_usage` for its next drain, and usage still
-undelivered when the session closes is lost with it. A UI total does not
-prove complete billing.
+Child usage is an observed lower bound. The Pi adapter counts responses,
+compactions, standalone usage entries and tool results from this Run through
+drain, never a reused child's earlier journal. Tool results already include
+nested calls. Hearth counts each result once, assigning validated model shares
+and recording the remainder as `unknown/tools`. Totals derive from model shares.
+If the executor reports no usage, the Owner marks the roll-up incomplete
+without inventing a model share or charge. A Run that never reached the
+executor adds no such marker.
+
+The root tool binding records settled usage on the parent session at each tool
+result and turn end. It drains again when it closes the Owner, including at
+session shutdown, to count Runs stopped by the close. If a listener throws,
+Hearth checks the entire Pi 1.10.0 session for the exact usage object, even if
+the listener moved the leaf. The Owner retries unstored rows (`unreported_usage`)
+at the next drain. Undelivered usage is lost when the session closes. A UI
+total does not prove complete billing.

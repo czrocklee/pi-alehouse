@@ -59,8 +59,8 @@ function fixture(t, { columns = 80, rows = 24 } = {}) {
   const release = (point) => mouse(point, 0, "m");
   return {
     tui,
-    open(factory, options) {
-      const panel = factory(tui, theme, { renderBody: () => ["Panel body"], ...options });
+    open(factory, options, panelTheme = theme) {
+      const panel = factory(tui, panelTheme, { renderBody: () => ["Panel body"], ...options });
       panels.push(panel);
       return panel;
     },
@@ -243,6 +243,59 @@ for (const [kind, factory, reservedRows] of [
       assert.equal(closes, 1, "the painted close control is still active");
     });
   }
+
+  test(`${kind}: a leading emoji modifier keeps the right frame outside native body selection`, async (t) => {
+    const f = fixture(t);
+    const width = 40;
+    const styled = "🏽 " + "x".repeat(width - 7);
+    const rows = ["🏽 Status", "👍🏽 Ready", [{ text: styled, bold: true }]];
+    f.open(
+      factory,
+      { title: "Selection", width, renderBody: () => rows },
+      {
+        ...theme,
+        bold: (text) => `\x1b[1m${text}\x1b[22m`,
+      },
+    );
+    const screen = f.paint();
+    for (const text of ["🏽 Status", "👍🏽 Ready", styled]) {
+      const y = screen.findIndex((line) => line.includes(text));
+      const line = screen[y];
+      const left = line.indexOf("│");
+      assert.equal(visibleWidth(line.slice(left, line.lastIndexOf("│") + 1)), width);
+      const label = text.split(" ")[1];
+      assert.equal(visibleWidth(line.slice(left, line.indexOf(label))), 5);
+      f.drag([left + 2, y], [left + width - 3, y]);
+      assert.equal(await f.copy(), true);
+      assert.equal(f.copies.at(-1).trimStart(), text);
+    }
+  });
+
+  test(`${kind}: leading zero-width marks stay in the body with or without ANSI styling`, async (t) => {
+    const f = fixture(t);
+    const width = 40;
+    const texts = ["\u0301", "\ufe0f", "\u200d"].flatMap((mark) => [mark + "Plain", mark + "Bold"]);
+    f.open(
+      factory,
+      {
+        title: "Selection",
+        width,
+        renderBody: () =>
+          texts.map((text) => (text.endsWith("Bold") ? [{ text, bold: true }] : text)),
+      },
+      { ...theme, bold: (text) => `\x1b[1m${text}\x1b[22m` },
+    );
+    const screen = f.paint();
+    for (const text of texts) {
+      const y = screen.findIndex((line) => line.includes(text));
+      const line = screen[y];
+      const left = line.indexOf("│");
+      assert.equal(visibleWidth(line.slice(left, line.lastIndexOf("│") + 1)), width);
+      f.drag([left + 2, y], [left + width - 3, y]);
+      assert.equal(await f.copy(), true);
+      assert.equal(f.copies.at(-1).trimStart(), text);
+    }
+  });
 
   test(`${kind}: a drag starting over stale body paint cannot copy frame or transcript`, async (t) => {
     const f = fixture(t);

@@ -40,13 +40,13 @@ export interface SessionStatsSnapshot {
   llmMs: number;
   /** Sum of reported tool execution times; running calls are not included. */
   toolMs: number;
-  /** At least one start could not be tracked and is missing from the tool rows. */
+  /** At least one start could not be matched reliably and is missing from the tool rows. */
   toolTrackingPartial?: true;
   /** Union time across overlapping permission prompts. */
   approvalMs: number;
   activeRequests: number;
   activeTools: number;
-  /** Time since the longest-running call began, permission gate included. Absent when none runs. */
+  /** Age including permission wait. Absent when no tool runs or the oldest start is ambiguous. */
   longestActiveToolMs?: number;
   pendingApprovals: number;
   health: SessionHealth;
@@ -111,6 +111,25 @@ const SUCCESSFUL_STOPS = new Set(["stop", "length", "toolUse"]);
 /** A run that ends well ends on an answer; after toolUse another turn was due. */
 const FINAL_STOPS = new Set(["stop", "length"]);
 
+export type RecentError = SessionErrorStats & { sourceId?: string };
+
+/** Reserve one row per active warning before filling with history. Both the
+ * source collector and the combined view apply this limit, newest first. */
+export function selectRecentErrors<T extends RecentError>(errors: T[]) {
+  const newestFirst = (a: T, b: T): number =>
+    (finiteNonNegative(a.ageMs) ?? 0) - (finiteNonNegative(b.ageMs) ?? 0);
+  const active = new Map<string | undefined, T>(); // undefined is the main session
+  for (const error of errors.sort(newestFirst)) {
+    if (!error.cleared && !active.has(error.sourceId)) active.set(error.sourceId, error);
+  }
+  const prioritized = new Set([...active.values(), ...errors]);
+  const hiddenActiveWarnings = active.size - MAX_RECENT_ERRORS;
+  return {
+    recentErrors: [...prioritized].slice(0, MAX_RECENT_ERRORS).sort(newestFirst),
+    ...(hiddenActiveWarnings > 0 ? { hiddenActiveWarnings } : {}),
+  };
+}
+
 /** One display line: escape sequences go, and a line break still separates words. */
 export function label(value: unknown, fallback = UNKNOWN, max = MAX_LABEL_LENGTH): string {
   const clean = sanitizeSingleLine(value);
@@ -169,7 +188,8 @@ export class SessionStats {
     cleared: boolean;
   }[] = [];
   #request?: ActiveRequest;
-  readonly #activeTools = new Map<string, ActiveTool>();
+  readonly #activeTools = new Map<string, ActiveTool | { ambiguous: number }>();
+  #toolCapacityLost = false;
   readonly #pendingApprovals = new Set<string>();
   #approvalStartedAt?: number;
   #approvalMs = 0;
@@ -293,7 +313,11 @@ export class SessionStats {
     this.#activityStartedAt = undefined;
     if (this.#request) this.#finishRequest(undefined, through, true);
     const cutShort = this.#activeTools.size > 0;
-    for (const id of [...this.#activeTools.keys()]) this.#finishTool(id, false, undefined);
+    for (const active of this.#activeTools.values()) {
+      if (!("ambiguous" in active)) this.#finishTool(active, false, undefined);
+    }
+    this.#activeTools.clear();
+    this.#toolCapacityLost = false;
     this.#lastRunSucceeded =
       !aborted && !cutShort && typeof this.#runStop === "string" && FINAL_STOPS.has(this.#runStop);
     // Permission prompts belong to the main Pi UI, not the agent loop. A prompt
@@ -417,16 +441,25 @@ export class SessionStats {
     const now = this.#now();
     if (this.#activityStartedAt === undefined) return;
     const safeId = identifier(id);
-    if (!safeId || this.#activeTools.size >= MAX_ACTIVE_TOOLS) {
+    if (!safeId) {
       this.#toolTrackingPartial = true;
       return;
     }
     this.#touch(now);
-    if (this.#activeTools.has(safeId)) {
+    const current = this.#activeTools.get(safeId);
+    if (current) {
+      // Ends identify only the ID, not which overlapping call finished. Drop
+      // both names and drain every end before trusting this ID again.
+      const pending = "ambiguous" in current ? current.ambiguous : 1;
+      this.#activeTools.set(safeId, { ambiguous: addBounded(pending, 1) });
       this.#toolTrackingPartial = true;
-      return;
+    } else if (this.#toolCapacityLost || this.#activeTools.size >= MAX_ACTIVE_TOOLS) {
+      // Once a start was dropped for capacity, a new ID could collide with
+      // it even after a slot opens. Resume admission at the next activity.
+      this.#toolCapacityLost = this.#toolTrackingPartial = true;
+    } else {
+      this.#activeTools.set(safeId, { startedAt: now, tool: label(name) });
     }
-    this.#activeTools.set(safeId, { startedAt: now, tool: label(name) });
   }
 
   /**
@@ -436,9 +469,16 @@ export class SessionStats {
    */
   toolEnd(id: string, isError: boolean, durationMs?: number): void {
     const safeId = identifier(id);
-    if (!safeId || !this.#activeTools.has(safeId)) return;
+    if (!safeId) return;
+    const active = this.#activeTools.get(safeId);
+    if (!active) return;
     this.#touch(this.#now());
-    this.#finishTool(safeId, isError === true, finiteNonNegative(durationMs));
+    if ("ambiguous" in active) {
+      if (--active.ambiguous === 0) this.#activeTools.delete(safeId);
+      return;
+    }
+    this.#activeTools.delete(safeId);
+    this.#finishTool(active, isError === true, finiteNonNegative(durationMs));
   }
 
   approvalStart(id: string): void {
@@ -579,10 +619,7 @@ export class SessionStats {
     }
   }
 
-  #finishTool(id: string, isError: boolean, executionMs: number | undefined): void {
-    const active = this.#activeTools.get(id);
-    if (!active) return;
-    this.#activeTools.delete(id);
+  #finishTool(active: ActiveTool, isError: boolean, executionMs: number | undefined): void {
     // Time since toolStart includes the permission gate, so it never stands
     // in for an unknown execution time, such as a call cut short at settlement.
     const unknown = executionMs === undefined;
@@ -632,12 +669,17 @@ export class SessionStats {
 
     // Running calls stay out of the execution totals: their time so far
     // includes the permission gate. The longest one is reported on its own.
-    let longestActiveToolMs: number | undefined;
+    let activeTools = 0;
+    let longestActiveToolMs = 0;
+    let ageKnown = !this.#toolCapacityLost;
     for (const active of this.#activeTools.values()) {
-      longestActiveToolMs = Math.max(
-        longestActiveToolMs ?? 0,
-        this.#duration(active.startedAt, now),
-      );
+      if ("ambiguous" in active) {
+        activeTools = addBounded(activeTools, active.ambiguous);
+        ageKnown = false;
+      } else {
+        activeTools = addBounded(activeTools, 1);
+        longestActiveToolMs = Math.max(longestActiveToolMs, this.#duration(active.startedAt, now));
+      }
     }
 
     const approvalMs =
@@ -657,8 +699,8 @@ export class SessionStats {
       ...(this.#toolTrackingPartial ? { toolTrackingPartial: true } : {}),
       approvalMs,
       activeRequests: this.#request ? 1 : 0,
-      activeTools: this.#activeTools.size,
-      ...(longestActiveToolMs === undefined ? {} : { longestActiveToolMs }),
+      activeTools,
+      ...(ageKnown && activeTools > 0 ? { longestActiveToolMs } : {}),
       pendingApprovals: this.#pendingApprovals.size,
       health: this.health,
       observedActivity: this.#hasActivityEvidence,

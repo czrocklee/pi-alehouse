@@ -4,8 +4,15 @@ import { APPROVAL_INDICATOR, HEALTH_INDICATOR } from "../../src/shared/overlay-p
 import { layoutFooterTray, type FooterTrayItem } from "./footer-tray.ts";
 import type { CompactionProgressSnapshot } from "./compaction-progress.ts";
 import type { FooterPart, FooterRecipe } from "./settings.ts";
-import { cacheHitRate, promptTokens, type UsageSum } from "./session-usage.ts";
-import { formatHitRate, formatUsageCost, formatTokens, hitRateColor } from "./cost-view.ts";
+import { cacheHitRate, type UsageSum } from "./session-usage.ts";
+import {
+  formatHitRate,
+  formatOutput,
+  formatPrompt,
+  formatUsageCost,
+  formatTokens,
+  hitRateColor,
+} from "./cost-view.ts";
 
 const SEP = " · ";
 const oneLine = (text: string): string => text.replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, " ");
@@ -60,8 +67,14 @@ function contextControl(
   progress?: CompactionProgressSnapshot,
 ): string {
   const fraction = `${formatTokens(usage.tokens)}/${formatTokens(usage.contextWindow > 0 ? usage.contextWindow : null)}`;
-  const filled = Math.max(0, Math.min(6, Math.round(((usage.percent ?? 0) / 100) * 6)));
-  const bar = "█".repeat(filled) + "░".repeat(6 - filled);
+  // After compaction Pi may know the window but not the current occupancy.
+  // An empty bar would claim a known zero, even beside a progress animation.
+  const occupancy = Number.isFinite(usage.percent) ? usage.percent : null;
+  const readings = [fraction];
+  if (occupancy !== null) {
+    const filled = Math.max(0, Math.min(6, Math.round((occupancy / 100) * 6)));
+    readings.unshift(`${fraction} ${"█".repeat(filled)}${"░".repeat(6 - filled)}`);
+  }
   const fits = (text: string) => visibleWidth(text) <= width;
   if (progress) {
     const accent = (text: string) => theme.fg("accent", text);
@@ -69,8 +82,7 @@ function contextControl(
     const { frame, duration, percent } = progress;
     const estimate = percent === undefined ? undefined : `≈${percent}%`;
     const candidates = [
-      `${theme.fg("muted", `${fraction} ${bar}`)} ${full}`,
-      `${theme.fg("muted", fraction)} ${full}`,
+      ...readings.map((reading) => `${theme.fg("muted", reading)} ${full}`),
       full,
       ...(estimate === undefined
         ? []
@@ -79,19 +91,12 @@ function contextControl(
     ];
     return candidates.find(fits) ?? "";
   }
-  const percent = usage.percent == null ? "?" : `${usage.percent.toFixed(1)}%`;
+  const percent = occupancy === null ? "?" : `${occupancy.toFixed(1)}%`;
   const tone =
-    usage.percent == null
-      ? "dim"
-      : usage.percent > 90
-        ? "error"
-        : usage.percent > 70
-          ? "warning"
-          : "success";
+    occupancy === null ? "dim" : occupancy > 90 ? "error" : occupancy > 70 ? "warning" : "success";
   return (
     [
-      theme.fg(tone, `${fraction} ${bar} ${percent}`),
-      theme.fg(tone, `${fraction} ${percent}`),
+      ...readings.map((reading) => theme.fg(tone, `${reading} ${percent}`)),
       theme.fg(tone, fraction),
     ].find(fits) ?? ""
   );
@@ -100,10 +105,10 @@ function contextControl(
 function costFigures(totals: UsageSum, theme: Theme): FooterTrayItem[] {
   const rate = cacheHitRate(totals);
   const value = (text: string) => theme.fg("text", text);
-  const input = `${theme.fg("accent", "↑")}${value(formatTokens(promptTokens(totals)))}`;
+  const input = `${theme.fg("accent", "↑")}${value(formatPrompt(totals))}`;
   return [
     { text: `${input} (${theme.fg(hitRateColor(rate), formatHitRate(rate))})`, compact: input },
-    { text: `${theme.fg("accent", "↓")}${value(formatTokens(totals.output))}`, gap: " " },
+    { text: `${theme.fg("accent", "↓")}${value(formatOutput(totals))}`, gap: " " },
     {
       text: theme.fg("warning", formatUsageCost(totals)),
       gap: " ",

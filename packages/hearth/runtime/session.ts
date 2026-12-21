@@ -18,6 +18,7 @@ import { createOwnerTools } from "../tools/parent-tools.ts";
 import { parentToolNames } from "../tools/tool-names.ts";
 import {
   openAgentSessionPort,
+  observe,
   type HearthChildObserver,
   type ChildOpener,
 } from "./child-opener.ts";
@@ -123,6 +124,9 @@ export interface HearthSessionOptions {
   /** Optional display observer for each actual child, such as a supervision
    * UI. Return undefined to leave a child unobserved. Never authority. */
   readonly observeChild?: (child: HearthChildIdentity) => HearthChildObserver | undefined;
+  /** Display-only wake after a Run is admitted, including queued work. The
+   * observer may read the roster without waiting for a parent tool result. */
+  readonly onRunAdmitted?: () => void;
 }
 
 /** Each Agent's spec as projected to readers: the role and route,
@@ -337,6 +341,7 @@ async function openSession(
   const catalogue = () => registry.getAll();
   const capacity = options.capacity ?? {};
   const childSkills = options.childSkills ?? true;
+  const notifyAdmission = options.onRunAdmitted;
   const owner = await OwnerController.open({
     owner: await claimParent(parentSessionId, host.acquireLease, host),
     concurrency: capacity.concurrencyPerProvider,
@@ -344,6 +349,17 @@ async function openSession(
     resident_limit: capacity.maxResidentAgents,
     queue_limit: capacity.maxQueuedRuns,
     ...(options.policy?.admission && { admission: options.policy.admission }),
+    // Never enter the UI inside the Owner's synchronous transition. Observation
+    // failure cannot block execution or turn an accepted Run into a failure.
+    onContextChange: notifyAdmission
+      ? ({ kind }) => {
+          if (kind === "submit" || kind === "resume")
+            queueMicrotask(() => {
+              if (!retired) observe(notifyAdmission);
+            });
+          return undefined;
+        }
+      : undefined,
     describeSpec: describeHearthSpec,
     createSession: async ({ agent_id, name, spec }) => {
       const admitted = describeHearthSpec(spec);

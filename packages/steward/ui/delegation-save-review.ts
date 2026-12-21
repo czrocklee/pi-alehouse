@@ -21,6 +21,8 @@ const UNSEEN =
 const IMAGES = "Inline images are on screen. Scroll them out of view, then press G or W again.";
 const RESIZED = "The terminal resized. Press G or W to review again.";
 const INTERRUPTED = "The review was interrupted. Press G or W to review again.";
+const CANCEL_HINT = "Tab: select Save   Enter / Esc: cancel";
+const SAVE_HINT = "Tab: cancel  Enter: save  Esc: cancel";
 
 export function canReviewDelegationSave(tui: TUI): tui is Screen {
   const host: Partial<Screen> = tui;
@@ -35,7 +37,11 @@ export function canReviewDelegationSave(tui: TUI): tui is Screen {
  * value must never inject cursor movement, styling, or bidirectional controls. */
 function reviewRows(review: Review, width: number, maxRows: number): string[] | undefined {
   const inner = width - 4;
-  if (inner < 38 || maxRows < review.lines.length + 4) return;
+  if (
+    inner < Math.max(visibleWidth(CANCEL_HINT), visibleWidth(SAVE_HINT)) ||
+    maxRows < review.lines.length + 4
+  )
+    return;
   const rows = ["Review delegation settings", "", `Save to ${review.path}:`, ""];
   for (const { label, from, to } of review.lines) rows.push(`${label}: ${from} → ${to}`);
   if (review.overridden.length)
@@ -87,8 +93,8 @@ export function openDelegationSaveReview(
     `╰${"─".repeat(width - 2)}╯`,
   ];
   const choices = {
-    cancel: frame("Tab: select Save   Enter / Esc: cancel"),
-    save: frame("Tab: cancel   Enter: save   Esc: cancel"),
+    cancel: frame(CANCEL_HINT),
+    save: frame(SAVE_HINT),
   };
   const row = Math.floor((height - choices.cancel.length) / 2);
   const col = Math.floor((columns - width) / 2);
