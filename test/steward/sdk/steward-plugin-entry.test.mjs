@@ -246,6 +246,22 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert(!parent.getActiveToolNames().some((name) => name.startsWith("agent_")));
   });
 
+  test("a custom UI can reject a routing repaint after delegation changes", async (t) => {
+    const late = Promise.withResolvers();
+    const requestRender = t.mock.fn(() => late.promise);
+    const { parent } = await fixture(t, {
+      yaml: off,
+      setWidget(key, factory) {
+        if (key === "alehouse-panel-host") factory?.({ requestRender });
+      },
+    });
+    await parent.prompt("/alehouse-delegation on", { preflightResult: () => {} });
+    assert.equal(requestRender.mock.callCount(), 1);
+    late.reject(new Error("display retired"));
+    await nextTurn();
+    assert(parent.getActiveToolNames().includes("agent_spawn"));
+  });
+
   test("waiting spawns paint running and queued work once per burst before any tool returns", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const theme = { fg: (_color, text) => text, bold: (text) => text };

@@ -197,8 +197,11 @@ export class PanelCoordinator {
   /** The session routing this host's Delegation panel changes. */
   attachDelegation(source: DelegationPanelSource, save?: DelegationSavePort): void {
     this.delegation = { source, save };
-    // Repaint an open panel after a change from elsewhere, such as a command.
-    this.unwatchDelegation = source.routing.subscribe(() => this.tui?.requestRender());
+    // A command can change routing outside the panel. A custom host's repaint
+    // may reject after the synchronous routing notification has returned.
+    this.unwatchDelegation = source.routing.subscribe(() =>
+      discardDisplayResult(this.tui?.requestRender()),
+    );
   }
 
   /** Open the Delegation panel, or close it if it is open. */
