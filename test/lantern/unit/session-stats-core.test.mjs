@@ -161,6 +161,68 @@ test("parallel tools are cumulative rather than a wall-time partition", () => {
   assert.equal(snapshot.health, "idle", "tool failure counts do not poison settled health");
 });
 
+test("overlapping tool IDs withhold ambiguous outcomes until drained; sequential reuse still works", () => {
+  const { stats } = started();
+  stats.toolStart("shared", "read");
+  stats.toolStart("shared", "write");
+  assert.equal(stats.snapshot().activeTools, 2);
+  stats.toolEnd("shared", true, 42);
+  stats.toolStart("distinct", "bash");
+  const pending = stats.snapshot();
+  assert.equal(pending.activeTools, 2);
+  assert.equal(pending.longestActiveToolMs, undefined);
+  assert.deepEqual(pending.tools, []);
+  stats.toolStart("shared", "edit");
+  stats.toolEnd("shared", false, 100);
+  stats.toolEnd("shared", true, 7);
+  stats.toolEnd("distinct", false, 3);
+  const drained = stats.snapshot();
+  assert.equal(drained.activeTools, 0);
+  assert.equal(drained.toolTrackingPartial, true);
+  assert.equal(drained.partial, true);
+  assert.equal(drained.toolMs, 3);
+  assert.deepEqual(
+    drained.tools.map(({ tool, calls, errors }) => [tool, calls, errors]),
+    [["bash", 1, 0]],
+  );
+  for (const [name, failed, ms] of [
+    ["write", true, 8],
+    ["read", false, 13],
+  ]) {
+    stats.toolStart("shared", name);
+    stats.toolEnd("shared", failed, ms);
+    const row = tool(stats.snapshot(), name);
+    assert.equal(row.calls, 1);
+    assert.equal(row.errors, Number(failed));
+    assert.equal(row.totalMs, ms);
+    assert.equal(row.partial, false);
+  }
+});
+
+test("collisions at the active-ID cap and lost starts cannot lend an end to another call", () => {
+  const { stats } = started();
+  for (let i = 0; i < 128; i++) stats.toolStart(`id-${i}`, "read");
+  stats.toolStart("id-0", "write");
+  stats.toolStart("dropped", "edit");
+  stats.toolEnd("id-0", true, 42);
+  stats.toolEnd("id-1", false, 3);
+  stats.toolStart("dropped", "write");
+  stats.toolEnd("dropped", true, 9);
+  stats.settleActivity();
+  const snap = stats.snapshot();
+  assert.equal(snap.activeTools, 0);
+  assert.equal(snap.toolTrackingPartial, true);
+  assert.deepEqual(
+    snap.tools.map(({ tool, calls, errors }) => [tool, calls, errors]),
+    [["read", 127, 0]],
+  );
+  assert.equal(snap.toolMs, 3);
+  stats.startActivity();
+  stats.toolStart("id-0", "write");
+  stats.toolEnd("id-0", false, 11);
+  assert.equal(tool(stats.snapshot(), "write").totalMs, 11);
+});
+
 test("ordinary tool failures remain counters, not a fatal session health state", () => {
   const { c, stats } = started();
   for (const [id, name] of [

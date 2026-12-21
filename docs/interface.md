@@ -239,12 +239,17 @@ as fits. A key or click changes only a row that was on screen; otherwise the
 note asks you to enlarge the panel. The model filter accepts typed or pasted
 text. A press anywhere else in the panel selects text as usual.
 
+If a slot uses `inherit` after an edit or reset, the panel warns when the
+listed model cannot inherit the parent's current thinking level. Steward
+checks again when spawning an Agent.
+
 **Off** hides the whole `agent_*` tool group from the parent model and admits
 no new work. It is refused while any task is running, queued, finishing or
-waiting for an answer: stop it in Agent Detail (`Alt+A`) or wait. Results that
-completed but were not yet read wait until you turn delegation on again;
-choosing a preset does not. A session whose settings start Off opens the panel
-with Off filled: choose a mode or press `O` to turn delegation on. Changing the
+waiting for an answer. Wait or stop active work in Agent Detail (`Alt+A`).
+For pending questions, ask the parent to answer (`agent_answer`) or release
+the Agent (`agent_kill`). Unread results wait until you turn delegation on
+again. Choosing a preset does not turn it on. If the session starts Off, the
+panel shows Off filled. Choose a mode or press `O` to turn delegation on. Changing the
 mode updates the parent's `agent_spawn` guidance before its next turn.
 
 With a [custom footer](joinery-footer.md), add `status:alehouse-delegation` to
@@ -287,6 +292,12 @@ A save rechecks trust and the reviewed files before writing. The panel will
 not write a final symlink, hard-linked file or read-only destination. You can
 also [edit the YAML directly](contract-steward.md#settings-changes). A saved
 value is for future Owners; no watcher applies it to the open Owner.
+
+If the panel reports that the save succeeded but cleanup failed, it still
+clears `*` for saved slots that the workspace does not override. `R` resets
+those slots to their newly saved values. A leftover [save marker](limitations.md#release-position)
+blocks settings reads. Before removing it, confirm no save is active and
+check both the settings file and the marker.
 
 ## Settings inspection
 
@@ -340,21 +351,28 @@ mount a custom one-row footer, or `ui.footer: false` to keep it disabled; start
 a new interactive session to apply changes.
 
 In fullscreen, run `/cost` or click the footer's cost figures to pin the
-per-model **Cost** table without taking keyboard focus. Click the figures again
-or `✕` to close. In regular mode `/cost` prints a text summary. Both `/context`
-and `/cost` work without a custom footer.
+per-model **Cost** table without taking keyboard focus. Repeating `/cost` keeps
+it pinned. Click the figures again or `✕` to close it. `/cost close` and
+`/alehouse cost close` work even when the panel is hidden.
+In regular mode `/cost` prints a text summary. Both `/context` and `/cost` work
+without a custom footer.
 
 During compaction, the footer and Context indicator show elapsed time and, when
 reliable, elapsed time as a percentage of estimated duration (which can exceed
 100% until compaction ends), cycling `⣿ → ⣶ → ⣤ → ⣀ → ⣿` at 250 ms per frame
 and pausing redraws while fully covered in fullscreen.
 
-Cost groups responses, child usage entries and summaries by answering
-provider/model, and separates unattributed tool usage left by third-party
-extensions or older sessions (`↑` input tokens with cache share, `↓` output
-tokens).
-`≥` marks a **partial observed cost**, and `?` indicates no positive amount was
-reported; see [accounting](architecture.md#accounting). Extension statuses (`ctx.ui.setStatus`) appear in the footer according to the
+Cost groups responses and child usage entries by answering provider/model.
+Unattributed tool usage on the parent goes in `tools`. Hearth's child tool
+remainder stays separate as `unknown/tools`, not an answering model. The
+fullscreen table shortens it to `tools` only when that label is unambiguous.
+`↑` shows input tokens with cache share and `↓` output tokens.
+`≥` marks a **partial observed cost**. For incomplete amounts, `?`
+means no positive amount was reported and `N+?` means a rounded token count
+plus an unknown part. Incomplete prompt counts leave the cache hit rate
+unknown. See [accounting](architecture.md#accounting).
+
+Extension statuses (`ctx.ui.setStatus`) appear in the footer according to the
 [recipe rules](joinery-footer.md#compose-a-row).
 
 ## Context panel
@@ -364,7 +382,8 @@ the editor, or run `/context` for keyboard inspection (`Tab` / `Shift+Tab` or
 `←` / `→` for categories, `↑` / `↓` and paging to navigate, `Enter` for source
 details, `N` for the estimate note, `Esc` or `✕` to close). Context shows
 estimated main-session occupancy, keeping its pre-compaction snapshot while
-compaction runs.
+compaction runs. If occupancy is unknown after compaction, the footer omits
+the bar. Raw estimates in the text summary are not measured occupancy.
 
 In fullscreen, Joinery docks (such as Context, Cost and Steward's
 [Delegation panel](#delegation-panel)) share the bottom-right column above the

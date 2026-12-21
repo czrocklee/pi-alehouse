@@ -5,7 +5,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const cwd = resolve(process.argv[2] ?? ".");
+const args = process.argv.slice(2);
+if (args.length > 1 || args[0]?.startsWith("-") || args[0] === "") {
+  console.error("Usage: node scripts/checks/check-pi-types.mjs [checkout]");
+  process.exit(1);
+}
+const cwd = resolve(args[0] ?? ".");
 const tsc = join(cwd, "node_modules/typescript/bin/tsc");
 if (!existsSync(tsc))
   throw new Error("Missing checkout-local TypeScript compiler. Run npm ci first.");

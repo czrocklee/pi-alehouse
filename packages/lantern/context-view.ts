@@ -87,7 +87,17 @@ export function contextSummary(snapshot: ContextSnapshot, reason: string): strin
     `${count(snapshot.usage.tokens)}/${count(snapshot.usage.contextWindow || null)}`,
     ...snapshot.categories
       .filter((row) => row.rawTokens > 0 || row.count > 0)
-      .map((row) => `${row.label}: ≈${count(row.tokens)}`),
+      .map((row) => {
+        if (snapshot.allocation === "proportional") return `${row.label}: ≈${count(row.tokens)}`;
+        if (row.id === "other")
+          return `${row.label}: ${count(row.tokens)} SDK tokens (unattributed)`;
+        // Unknown source weights contribute a placeholder zero to the raw subtotal.
+        const incomplete = snapshot.items.some(
+          (item) => item.category === row.id && item.rawState === "unknown",
+        );
+        if (incomplete && !row.rawTokens) return `${row.label}: raw estimate unknown`;
+        return `${row.label}: ≈${count(row.rawTokens)} raw tokens${incomplete ? " (partial)" : ""}`;
+      }),
     snapshot.note,
     reason,
   ].join("\n");

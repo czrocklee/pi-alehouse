@@ -6,7 +6,7 @@ import test from "node:test";
 const manifestUrl = new URL("../../../package.json", import.meta.url);
 const require = createRequire(manifestUrl);
 const consumers = ["eslint", "@eslint/config-array", "@typescript-eslint/typescript-estree"];
-const safeVersion = "11.0.3";
+const safeVersion = "11.0.19";
 
 // Resolve from each consumer, not just the repository root: an apparently safe
 // top-level copy must not conceal a vulnerable nested lint dependency.

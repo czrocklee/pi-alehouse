@@ -171,6 +171,22 @@ test("full Agent inbox rejects without evicting accepted updates; stale callback
   assert.equal(c.view(b.run_id).pending_updates, 0);
 });
 
+for (const cause of ["", " \t\n"]) {
+  test(`a blank lease exception ${JSON.stringify(cause)} publishes a sticky Owner fault once`, async (t) => {
+    const { controller: c, owner } = await fixture(t);
+    const publisher = c.bindModelCommunication();
+    const probe = t.mock.method(owner, "assertHeld", () => {
+      throw cause;
+    });
+    await assert.rejects(c.submit("lost", named("lost")), (error) => error === cause);
+    probe.mock.restore();
+    const poll = () => observe(publisher, { kind: "wait", wait_ms: 0 });
+    assert.equal((await poll()).reason, "delegation_unavailable");
+    assert.equal((await poll()).reason, "nothing_pending");
+    await assert.rejects(c.submit("retry", named("retry")), errorCode("OWNER_INTERNAL_ERROR"));
+  });
+}
+
 test("new owner fault broadcasts to registered observers without requiring an unchanged reported marker", async (t) => {
   let starts = 0;
   const { controller: c, ports } = await fixture(t, {

@@ -4,6 +4,7 @@ import test from "node:test";
 import { OwnerController } from "../../../dist/packages/hearth/core/owner-controller.js";
 import { hearthView } from "../../support/memory-lease.mjs";
 import { SubagentsWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
+import { ChildActivityRegistry } from "../../../dist/packages/steward/runtime/activity-observer.js";
 import {
   getDetailAttentionNotes,
   renderDetailInfo,
@@ -13,7 +14,7 @@ import {
 import { FakePort, task, until } from "../../support/controller-fixture.mjs";
 import { theme } from "../../support/widget-fixture.mjs";
 
-async function setup(t) {
+async function setup(t, observations) {
   const ports = new Map();
   const owner = await OwnerController.open({
     describeSpec: hearthView,
@@ -29,7 +30,7 @@ async function setup(t) {
   let lists = 0,
     questionReads = 0,
     component;
-  const widget = new SubagentsWidget({
+  const countedReader = {
     get presentationRevision() {
       return reader.presentationRevision;
     },
@@ -43,7 +44,8 @@ async function setup(t) {
     },
     view: reader.view,
     stats: reader.stats,
-  });
+  };
+  const widget = new SubagentsWidget(countedReader, observations);
   const tui = { mode: "fullscreen", terminal: { columns: 100, rows: 15 }, requestRender() {} };
   widget.setUi({
     setWidget(_key, factory) {
@@ -74,6 +76,47 @@ async function setup(t) {
     },
   };
 }
+
+test("queued and never-executed reuse shows no previous Run activity but keeps Agent history", async (t) => {
+  const registry = new ChildActivityRegistry();
+  const h = await setup(t, registry.observations);
+  const original = await h.owner.submit("original", task("Read", { name: "alice" }));
+  const port = await h.started(original);
+  const activity = registry.track(original.agent_id, "/work");
+  const handlers = new Map();
+  activity.extension({ on: (name, handler) => handlers.set(name, handler) });
+  const entries = [{ type: "message", message: { role: "user" } }];
+  handlers.get("session_start")({}, { sessionManager: { getEntries: () => entries } });
+  activity.begin(original.task);
+  handlers.get("tool_execution_start")({ toolCallId: "id", toolName: "read", args: {} });
+  handlers.get("tool_execution_end")({ toolCallId: "id" });
+  // Leave an in-flight message in the observer, as if its end event was missed.
+  const message = { role: "assistant" };
+  handlers.get("message_start")({ message });
+  port.finish();
+  await h.settle(original);
+  const current = () => h.detail(original.agent_id);
+  assert.equal(current().live.tool_uses, 1);
+  assert.equal(current().inFlight(), message);
+
+  const busy = await h.owner.submit("busy", task("Hold", { name: "bob" }));
+  await h.started(busy);
+  const queued = await h.owner.submit("next", { resume: original.agent_id, prompt: "Next" });
+  assert.equal(current().view.status, "queued");
+  assert.equal(current().live.tool_uses, 0);
+  assert.equal(current().inFlight(), undefined);
+  h.widget.wake();
+  assert.equal(
+    h.widget.snapshot.runs.find((row) => row.agent_id === original.agent_id).tool_uses,
+    0,
+  );
+  h.owner.stop(queued.run_id);
+  await h.settle(queued);
+  assert.equal(current().view.status, "stopped");
+  assert.equal(current().live.tool_uses, 0);
+  assert.equal(current().inFlight(), undefined);
+  assert.deepEqual(current().entries(), entries);
+});
 
 const questionNotes = (detail) =>
   getDetailAttentionNotes(detail).filter((note) => note.severity === "question");

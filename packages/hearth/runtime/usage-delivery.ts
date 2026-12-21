@@ -44,86 +44,40 @@ const reportedUsage = (ledger: UsageLedger, row: Record<UsageComponent, number>)
   return usage;
 };
 
-/** One record per ledger row, in insertion order, keyed for the remainder
- * split on partial delivery. An attempted Run that reported nothing has no
- * rows at all; its empty ledger still owes the completeness warning, so it
- * becomes one unattributed record rather than nothing. */
-export function childUsageRecords(
-  ledger: UsageLedger,
-): { readonly key: string; readonly record: UsageRecord }[] {
-  const rows = Object.entries(ledger.byModel).map(([key, row]) => ({
+type ChildUsageRow = { readonly key: string; readonly record: UsageRecord };
+
+/** One record per model, in insertion order. An attempted Run with no
+ * reported figures still owes one unattributed completeness warning. */
+export function childUsageRecords(ledger: UsageLedger): ChildUsageRow[] {
+  const rows = Object.entries(ledger.byModel);
+  if (!rows.length && ledger.partial.length) rows.push(["unknown/unknown", emptyLedger().total]);
+  return rows.map(([key, row]) => ({
     key,
-    record: {
-      kind: KIND,
-      ...splitModelKey(key),
-      usage: reportedUsage(ledger, row),
-    } satisfies UsageRecord,
+    record: { kind: KIND, ...splitModelKey(key), usage: reportedUsage(ledger, row) },
   }));
-  if (rows.length || !ledger.partial.length) return rows;
-  return [
-    {
-      key: "unknown/unknown",
-      record: {
-        kind: KIND,
-        provider: "unknown",
-        model: "unknown",
-        // The empty ledger's own totals: nothing was reported, so nothing
-        // is invented. The core's zero row, not a second copy of it.
-        usage: reportedUsage(ledger, emptyLedger().total),
-      },
-    },
-  ];
 }
 
-/** A ledger holding only what a partial delivery never reached, so a failed
- * handover hands back exactly the undelivered money. */
-const remainderLedger = (ledger: UsageLedger, deliveredKeys: readonly string[]): UsageLedger => {
-  const byModel = { ...ledger.byModel };
-  for (const key of deliveredKeys) delete byModel[key];
-  return { byModel, total: totalOf(byModel), partial: [...ledger.partial] };
-};
+type UsageJournal = Pick<ExtensionContext["sessionManager"], "getEntries">;
 
-/** Delivery needs the session leaf to tell a stored row from a refused
- * one: Pi's `appendUsage` persists the entry and only then emits
- * `entry_appended` to listeners, and a throwing listener throws after the
- * write. */
-export type SessionLeaf = Pick<ExtensionContext["sessionManager"], "getLeafId" | "getLeafEntry">;
-
-/** True when Pi already stored this record: the leaf moved onto a usage
- * entry with this record's identity. Without a session to read, a throw is
- * treated as a refusal, which either under-reports a refused row or re-bills
- * a stored one; production callers always pass the session leaf. */
-const storedRow = (
-  session: SessionLeaf | undefined,
-  record: UsageRecord,
-  leafBefore: string | null | undefined,
-): boolean => {
-  if (!session) return false;
+/** Pi 1.10.0 stores the exact fresh usage object before emitting entry_appended.
+ * A listener may have moved the leaf again before throwing. Check the journal
+ * only on failure; another row for the same model is not a receipt. */
+const storedRow = (session: UsageJournal, record: UsageRecord): boolean => {
   try {
-    if (session.getLeafId() === leafBefore) return false;
-    const entry = session.getLeafEntry();
-    return (
-      entry?.type === "usage" &&
-      entry.kind === record.kind &&
-      entry.provider === record.provider &&
-      entry.model === record.model
-    );
+    return session
+      .getEntries()
+      .some((entry) => entry.type === "usage" && entry.usage === record.usage);
   } catch {
     return false;
   }
 };
 
-/** Drain the Owner's settled, unreported child usage and record each row on
- * the parent session through Pi's `appendUsage`. Pi's footer and session
- * totals count `usage` entries; Lantern's Cost panel groups them by
- * `provider/model`, which is the ledger's row key split. Delivery never
- * reaches the model: usage entries stay out of the LLM context. A Pi that
- * refuses mid-delivery gets the remainder back, so the Owner retries at the
- * next drain; a closed Owner keeps what it was given. */
+/** Append settled child charges to the parent session, outside model context.
+ * The Owner retries only the undelivered suffix on its next drain. */
 export function recordChildUsage(
-  pi: ExtensionAPI,
-  binding: SessionRuntimeBinding,
-  session?: SessionLeaf,
+  pi: Pick<ExtensionAPI, "appendUsage">,
+  binding: Pick<SessionRuntimeBinding, "drainUsage" | "returnUsage">,
+  session: UsageJournal,
 ): void {
   let ledger: UsageLedger | undefined;
   try {
@@ -134,37 +88,29 @@ export function recordChildUsage(
     return;
   }
   if (!ledger) return;
-  const delivered: string[] = [];
-  let produced = 0;
+  let rows: ChildUsageRow[] = [];
+  let delivered = 0;
   try {
-    for (const { key, record } of childUsageRecords(ledger)) {
-      produced++;
-      const leafBefore = session?.getLeafId();
-      try {
-        pi.appendUsage(record);
-      } catch (error) {
-        // A throw after the write still delivered the row; only a refusal
-        // gives it back.
-        if (storedRow(session, record, leafBefore)) delivered.push(key);
-        throw error;
-      }
-      delivered.push(key);
+    rows = childUsageRecords(ledger);
+    for (const { record } of rows) {
+      pi.appendUsage(record);
+      delivered++;
     }
+    return;
   } catch {
-    // Pi stopped taking rows, or a hostile ledger row stopped the mapping:
-    // hand the Owner back exactly what was not delivered. A mapping that
-    // never produced records returns the ledger whole.
-    try {
-      const remainder = remainderLedger(ledger, delivered);
-      // Every delivered record carries the bill-wide warning, so once all
-      // produced records landed, nothing is owed: not even the remainder's
-      // markers, and an empty hand-back would arm a phantom drain.
-      const complete = produced > 0 && delivered.length === produced;
-      if (Object.keys(remainder.byModel).length || (remainder.partial.length && !complete))
-        binding.returnUsage(remainder);
-    } catch {
-      // The remainder could not be returned: a closed Owner, or a ledger
-      // that cannot even be copied. It is lost with this drain.
-    }
+    // Mapping can fail before the first append. Otherwise check the one row
+    // whose append threw: the listener may have failed after storage.
+    const pending = rows[delivered];
+    if (pending && storedRow(session, pending.record)) delivered++;
+  }
+  try {
+    const byModel = { ...ledger.byModel };
+    for (const { key } of rows.slice(0, delivered)) delete byModel[key];
+    // Every delivered row carries the warning, including the synthetic row
+    // for an empty, incomplete bill. Never retry that warning on its own.
+    if (Object.keys(byModel).length || (!delivered && ledger.partial.length))
+      binding.returnUsage({ byModel, total: totalOf(byModel), partial: [...ledger.partial] });
+  } catch {
+    // A closed Owner or an unreadable ledger cannot take the remainder back.
   }
 }

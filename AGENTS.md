@@ -39,11 +39,11 @@ before changing ownership or dependencies. Read `docs/development.md`,
   Agents supervision view (`supervision.ts`, `ui/`), the Delegation panel and
   this session's routing choices (`runtime/session-routing.ts`), and an
   explicit host entry (`@pi-alehouse/steward/host`) with no UI. Requires `@pi-alehouse/hearth`,
-  `@pi-alehouse/joinery` and `yaml@2.9.0`, with zero
+  `@pi-alehouse/joinery` and `yaml@2.9.1`, with zero
   `@gotgenes/pi-permission-system` or `pi-web-access` dependency.
 - `packages/lantern`: Session activity, Context, Cost and optional `ui.footer`
   monitoring plugin (`@pi-alehouse/lantern`). Requires `@pi-alehouse/joinery`
-  and `yaml@2.9.0`.
+  and `yaml@2.9.1`.
 - `packages/joinery`: Non-autoloading TUI panel library; use its
   root (`@pi-alehouse/joinery`) for text panels or
   `@pi-alehouse/joinery/controls` for custom views. Product consumers must not

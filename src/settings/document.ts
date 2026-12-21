@@ -191,7 +191,7 @@ export function parseSettingsYaml(
   }
   const invalidChar = NON_PRINTABLE_YAML.exec(text);
   if (invalidChar) fail("expected printable UTF-8 YAML text", invalidChar.index);
-  // yaml 2.9.0 logs tokens/CST under these flags regardless of logLevel.
+  // yaml logs tokens/CST under these flags regardless of logLevel.
   if (process.env.LOG_TOKENS || process.env.LOG_STREAM) {
     fail("YAML debug logging must be disabled (LOG_TOKENS and LOG_STREAM)");
   }

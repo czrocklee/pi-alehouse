@@ -22,6 +22,7 @@ const stubSession = (messages) => {
   };
   return {
     sessionId: "stub-session",
+    sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
     isIdle: true,
     isStreaming: false,
     subscribe: (listener) => {
@@ -176,6 +177,33 @@ const priced = (cost) => ({
   cacheRead: 0,
   cacheWrite: 0,
   cost: { total: cost },
+});
+
+test("tool charges partition their own totals, never the assistant's; keep bill-wide uncertainty", async () => {
+  const share = {
+    model: "other/nested",
+    input: 50,
+    output: 10,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: 1,
+    partial: ["output"],
+  };
+  const facts = await run([
+    { role: "toolResult", usage: { ...priced(3), alehouseModels: [share] } },
+    {
+      role: "toolResult",
+      usage: { ...priced(1), alehouseModels: [{ ...share, cost: 2, model: "over/claim" }] },
+    },
+    { provider: "p", model: "assistant", usage: priced(1) },
+  ]);
+  assert.equal(facts.usage.total.cost, 5);
+  assert.equal(facts.usage.total.input, 300);
+  assert.equal(facts.usage.byModel["other/nested"].cost, 1);
+  assert.equal(facts.usage.byModel["unknown/tools"].cost, 3);
+  assert.equal(facts.usage.byModel["unknown/tools"].input, 150);
+  assert.equal(facts.usage.byModel["over/claim"], undefined);
+  assert.deepEqual(facts.usage.partial, ["output"]);
 });
 
 for (const [label, started, result] of [
@@ -670,9 +698,30 @@ test("prompt and drain failures retain both causes and the billed responses", as
   });
 });
 
+for (const method of ["getEntryCount", "getEntries"]) {
+  test(`a failed ${method} preserves observed charges as a floor and still unsubscribes`, async () => {
+    const session = stubSession([{ provider: "p", model: "m", usage: priced(1) }]);
+    session.sessionManager.getEntries = () => [
+      { type: "usage", id: "old", provider: "p", model: "m", usage: priced(5) },
+    ];
+    session.sessionManager[method] = () => {
+      throw new Error("journal unavailable");
+    };
+    const port = new SdkRunPort({ session, gate: new RunInputGate(), readiness() {} });
+    const facts = await port.run("go", silentCallbacks());
+    assert.equal(facts.kind, "success");
+    assert.equal(facts.usage.total.cost, 1);
+    assert.deepEqual(facts.usage.partial, ["input", "output", "cache_read", "cache_write", "cost"]);
+    assert.equal(session.listenerCount(), 0);
+  });
+}
+
 test("the Controller accounts a drain failure exactly once and releases the unavailable agent", async (t) => {
   const session = stubSession([{ provider: "p", model: "m", usage: priced(1) }]);
   session.waitForIdle = async () => {
+    session.sessionManager.getEntries = () => [
+      { type: "usage", id: "late", provider: "p", model: "helper", usage: priced(2) },
+    ];
     throw new Error("drain failed");
   };
   const port = new SdkRunPort({
@@ -698,8 +747,9 @@ test("the Controller accounts a drain failure exactly once and releases the unav
   // releases the Agent.
   assert.equal(view.unavailable_reason, "sdk_drain_failed");
   assert.match(view.outcome.error, /sdk_drain_failed.*drain failed/);
-  assert.equal(view.usage.total.cost, 1);
-  assert.equal(controller.drainUsage().total.cost, 1);
+  assert.equal(view.usage.byModel["p/helper"].cost, 2);
+  assert.equal(view.usage.total.cost, 3);
+  assert.deepEqual(controller.drainUsage(), view.usage);
   assert.equal(controller.drainUsage(), undefined);
   assert.equal(disposed, 1);
 });

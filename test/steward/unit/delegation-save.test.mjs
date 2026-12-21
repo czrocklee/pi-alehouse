@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmodSync,
   existsSync,
   lstatSync,
@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -164,7 +165,7 @@ test("saving to the user file changes only the reviewed values", (t) => {
     { label: "team d3 effort", from: "medium", to: "inherit" },
   ]);
   assert.equal(f.read(), USER, "planning a save writes nothing");
-  assert.equal(saveDelegation(plan, f.routing, f.location), f.user);
+  assert.deepEqual(saveDelegation(plan, f.routing, f.location), { path: f.user });
   assert.equal(
     f.read(),
     USER.replace(
@@ -179,6 +180,35 @@ test("saving to the user file changes only the reviewed values", (t) => {
   assert.equal(f.routing.edited("team"), false);
   assert.equal(f.routing.slot("team", "d3").model, "other/fast");
   assert.deepEqual(planDelegationSave(f.routing, f.location, "user").lines, []);
+});
+
+test("a committed save with a cleanup warning still resets to the saved slot", (t) => {
+  const f = fixture(t, { workspace: "version: 1\ndelegation:\n  mode: manual\n" });
+  f.routing.setMode("supervisor");
+  f.routing.setModel("team", "d3", "other/fast");
+  const plan = planDelegationSave(f.routing, f.location, "user");
+  assert.deepEqual(plan.overridden, ["mode"]);
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, "unlinkSync", (path) => {
+    if (path.endsWith(".saving")) throw Object.assign(new Error("marker busy"), { code: "EBUSY" });
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  let saved;
+  try {
+    saved = saveDelegation(plan, f.routing, f.location);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(saved.path, f.user);
+  assert.match(saved.cleanupWarning, /could not remove .*\.saving \(EBUSY\)/);
+  assert.equal(f.read(`${f.user}.saving`), USER);
+  assert.match(f.read(), /model: other\/fast/);
+  assert.deepEqual(f.routing.choices(), { mode: "supervisor", slots: {} });
+  f.routing.setModel("team", "d3", "other/later");
+  f.routing.resetSlot("team", "d3");
+  assert.equal(f.routing.slot("team", "d3").model, "other/fast");
 });
 
 test("a plan and write keep a long preset name intact", (t) => {
@@ -247,7 +277,7 @@ test("a workspace save writes only that file, and a user plan names what the wor
   assert.equal(projectPlan.path, f.project);
   assert.deepEqual(projectPlan.lines, [{ label: "mode", from: "manual", to: "supervisor" }]);
   const savedWorkspace = workspace.replace("manual", "supervisor");
-  assert.equal(saveDelegation(projectPlan, f.routing, f.location), f.project);
+  assert.deepEqual(saveDelegation(projectPlan, f.routing, f.location), { path: f.project });
   assert.equal(f.read(f.project), savedWorkspace);
   assert.equal(f.read(), USER);
 
@@ -256,7 +286,7 @@ test("a workspace save writes only that file, and a user plan names what the wor
   const userPlan = planDelegationSave(f.routing, f.location, "user");
   assert.deepEqual(userPlan.lines, [{ label: "mode", from: "lead", to: "manual" }]);
   assert.deepEqual(userPlan.overridden, ["mode"]);
-  assert.equal(saveDelegation(userPlan, f.routing, f.location), f.user);
+  assert.deepEqual(saveDelegation(userPlan, f.routing, f.location), { path: f.user });
   assert.match(f.read(), /\n {2}mode: manual\n/);
   assert.equal(f.read(f.project), savedWorkspace);
 });
@@ -315,6 +345,9 @@ test("a change in the layer below a reviewed workspace save refuses the write", 
   assert.throws(() => saveDelegation(plan, f.routing, f.location), /review it again/);
   assert.equal(f.read(f.project), workspace);
   assert.equal(f.read(), changed);
+  assert.equal(f.routing.edited("team"), true);
+  f.routing.resetSlot("team", "d3");
+  assert.equal(f.routing.slot("team", "d3").model, "cloud/mid");
 });
 
 test("a save refuses even a comment-only edit to its target or the layer below", (t) => {
@@ -588,7 +621,7 @@ test("the plan and receipt escape controls but the writer uses the original path
   const plan = planDelegationSave(f.routing, location, "workspace");
   const shown = `${f.base}/two  spaces\\u{1b}[31m\\u{202e}\\u{5c}/.pi/alehouse.yaml`;
   assert.equal(plan.path, shown);
-  assert.equal(saveDelegation(plan, f.routing, location), shown);
+  assert.deepEqual(saveDelegation(plan, f.routing, location), { path: shown });
   assert.equal(f.read(file), "version: 1\ndelegation:\n  mode: manual\n");
   assert.equal(f.read(f.project), "version: 1\n");
 });

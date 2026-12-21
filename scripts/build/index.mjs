@@ -12,6 +12,11 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+if (process.argv.length > 2) {
+  console.error("Usage: node scripts/build/index.mjs");
+  process.exit(1);
+}
+
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 function copyCheckedLeaves(sourceDir, compiled) {

@@ -30,7 +30,7 @@ const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const recipe = { left: ["model", "context"], right: ["cost", "health"] };
 const reordered = { left: ["cost"], right: ["context", "model"] };
 const settingsFile = "alehouse.yaml";
-const yamlVersion = "2.9.0";
+const yamlVersion = readJson(join(repo, "package.json")).dependencies.yaml;
 const invalidFooter = Symbol("invalid footer");
 
 function run(command, args, cwd, env) {
@@ -396,9 +396,18 @@ async function observeInPi(
       const contextScreen = paint();
       assert.match(contextScreen, /\bContext\b/iu);
       if (fromSettings) assertPanelLabel(contextScreen, /\bContext\b/u);
+      for (const [name, open, close] of [
+        ["cost", "", "close"],
+        ["alehouse", "cost", "cost close"],
+      ]) {
+        await command(name, open);
+        assert.match(paint(), /\bcost by model\b/iu);
+        assert.match(paint(), /\bfixture-model\b[^\n]*\b0\.125\b/u);
+        await command(name, close);
+        assert.doesNotMatch(paint(), /\bcost by model\b/iu);
+        assert.match(paint(), /\bContext\b/iu, "closing Cost leaves Context open");
+      }
       await command("cost");
-      assert.match(paint(), /\bcost by model\b/iu);
-      assert.match(paint(), /\bfixture-model\b[^\n]*\b0\.125\b/u);
       await runner.emit({ type: "session_shutdown", reason: "quit" });
       assert.equal(widgets.size, 0, "session shutdown releases the widget host");
       await command("context");

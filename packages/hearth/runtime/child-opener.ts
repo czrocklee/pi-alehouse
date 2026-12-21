@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import {
   AgentSession,
   type ExtensionContext,
-  type ExtensionAPI,
   type ExtensionFactory,
   type ToolDefinition,
   type ToolRenderers,
@@ -73,7 +72,7 @@ export interface HearthChildObserver {
     lookup: (name: string) => ToolRenderers | undefined,
   ) => (() => void) | void;
   /** A Run was handed to this child, before it can report that Run's activity. */
-  readonly beginRun?: () => void;
+  readonly beginRun?: (task: number) => void;
   /** That Run's execution settled. `error` includes a Run refused before SDK work. */
   readonly endRun?: (kind: ExecutionFacts["kind"]) => void;
   /** The child's disposal was confirmed, or its handoff failed. No later hook
@@ -83,18 +82,13 @@ export interface HearthChildObserver {
 
 /** Call one synchronous observer hook. A broken observer loses its view, never
  * the child, and an async hook's later work is not awaited. */
-function observe(hook: () => unknown): void {
+export function observe(hook: () => unknown): void {
   try {
     const result = hook();
     if (result !== undefined) discardNativePromise(result);
   } catch {
     // Observation is display only.
   }
-}
-
-function observeExtension(observer: HearthChildObserver | undefined, pi: ExtensionAPI): void {
-  const extension = observer?.extension;
-  if (typeof extension === "function") observe(() => extension(pi));
 }
 
 export function requireSync(result: unknown, message: string): void {
@@ -117,8 +111,7 @@ export async function openAgentSessionPort(
   const release = () => {
     if (released) return;
     released = true;
-    const hook = observer?.release;
-    if (typeof hook === "function") observe(() => hook.call(observer));
+    observe(() => observer?.release?.());
   };
   try {
     return await bindAgentSessionPort(spec, openChild, assertParentCurrent, observer, release);
@@ -165,7 +158,7 @@ async function bindAgentSessionPort(
         observed = { manager, id: manager.getSessionId() };
       }
     });
-    observeExtension(observer, pi);
+    observe(() => observer?.extension?.(pi));
     return gate.extension(pi);
   };
   let unbindRenderers: (() => void) | undefined;
@@ -176,7 +169,10 @@ async function bindAgentSessionPort(
     if (unbind) observe(unbind);
     release();
   };
-  const recordInput = observer?.recordInput;
+  let recordInput: HearthChildObserver["recordInput"];
+  observe(() => {
+    recordInput = observer?.recordInput;
+  });
 
   // If opening throws, no handle has transferred. Do not guess at cleanup
   // or replace an uncertain initialization error from the host.
@@ -235,31 +231,22 @@ async function bindAgentSessionPort(
       dispose,
       ...(typeof recordInput === "function" && {
         observeInput(message: object, origin: InputOrigin) {
-          try {
-            recordInput(message, origin);
-          } catch {
-            // Attribution is display only.
-          }
+          observe(() => recordInput?.call(observer, message, origin));
         },
       }),
     });
     assert(adapter.session_id === sessionId, "Child session identity changed");
-    const bindRenderers = observer?.bindToolRenderers;
-    if (typeof bindRenderers === "function")
-      try {
-        const unbind = bindRenderers(createChildToolRendererLookup(session));
-        if (typeof unbind === "function") unbindRenderers = unbind;
-      } catch {
-        // The UI falls back to its own raw tool rendering.
-      }
+    observe(() => {
+      const unbind = observer?.bindToolRenderers?.(createChildToolRendererLookup(session));
+      if (typeof unbind === "function") unbindRenderers = unbind;
+      return unbind;
+    });
     return {
       session_id: sessionId,
       run: async (prompt, callbacks, identity) => {
         if (activeRun) throw new Error("SESSION_NOT_IDLE");
         activeRun = { callbacks, task: identity.task };
-        const beginRun = observer?.beginRun,
-          endRun = observer?.endRun;
-        if (typeof beginRun === "function") observe(() => beginRun.call(observer));
+        observe(() => observer?.beginRun?.(identity.task));
         let kind: ExecutionFacts["kind"] = "error";
         try {
           const facts = await adapter.run(prompt, callbacks, identity);
@@ -267,7 +254,7 @@ async function bindAgentSessionPort(
           return facts;
         } finally {
           activeRun = undefined;
-          if (typeof endRun === "function") observe(() => endRun.call(observer, kind));
+          observe(() => observer?.endRun?.(kind));
         }
       },
       canInput: () => adapter.canInput(),

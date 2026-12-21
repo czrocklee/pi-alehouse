@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { resolveDelegationSettings } from "../../../packages/steward/settings/delegation.ts";
 import { packagedModes } from "../../../packages/steward/runtime/packaged-modes.ts";
@@ -48,8 +49,19 @@ const models = [
   { ref: "local/d5", levels: ["off", "low", "high"] },
   { ref: "cloud/d5", levels: ["off", "minimal", "max"] },
 ];
-const panelFor = (routing, unfinished = 0) =>
-  new DelegationPanel({ routing, models: () => models, unfinished: () => unfinished });
+const unpaintedPanel = (routing, overrides = {}) =>
+  new DelegationPanel({
+    routing,
+    models: () => models,
+    parentThinking: () => "medium",
+    unfinished: () => 0,
+    ...overrides,
+  });
+const panelFor = (routing, overrides) => {
+  const panel = unpaintedPanel(routing, overrides);
+  panel.render(80, 40);
+  return panel;
+};
 /** A row's text; a divider reads as a rule. */
 const flat = (row) =>
   typeof row === "string"
@@ -452,9 +464,7 @@ test("a guideline word wider than the panel wraps across rows", () => {
   const word = "x".repeat(48);
   const routing = fresh(`  modes:
     lead: { guideline: Read ${word} first. }`);
-  const screen = new DelegationPanel({ routing, models: () => models, unfinished: () => 0 })
-    .render(30, 40)
-    .map(flat);
+  const screen = panelFor(routing).render(30, 40).map(flat);
   const at = screen.findIndex((row) => row.startsWith("▎ Read"));
   assert(at > 0);
   assert.deepEqual(screen.slice(at, at + 3), [
@@ -508,6 +518,143 @@ test("a press on the slider drags a preview of the nearest stop and its release 
   assert.equal(routing.enabled, false, "held at Off");
   click(panel, cell(panel, "›", 30));
   assert.deepEqual([routing.enabled, routing.mode], [true, "manual"]);
+});
+
+test("clipped mode and effort rows arm neither the ellipsis nor the corresponding keys", () => {
+  const routing = fresh();
+  routing.setMode("manual");
+  const panel = panelFor(routing);
+  const inert = (width, expected) => {
+    const rows = panel
+      .render(width, 40)
+      .map(flat)
+      .map((line) => stripTerminalSequences(truncateToWidth(line, width, "…")));
+    const row = rows.indexOf(expected);
+    assert(row >= 0, `${expected} is on screen`);
+    const at = { row, column: width - 1 };
+    assert.equal(pointer(panel, "press", at), false);
+    pointer(panel, "release", at);
+    pointer(panel, "click", at);
+    panel.handleInput("\x1b[D", rows.length);
+  };
+  inert(6, "Mode …");
+  panel.handleInput("o");
+  assert.deepEqual([routing.enabled, routing.mode], [true, "manual"]);
+  panel.handleInput("e");
+  inert(7, "▸ d5  …");
+  assert.equal(routing.slot("team", "d5").effort, "high");
+  // Even with the arrow in view there is no editable slot if the model is hidden.
+  assert.equal(pointer(panel, "press", cell(panel, "‹ high", 16)), false);
+  panel.handleInput("\x1b[D");
+  assert.equal(routing.slot("team", "d5").effort, "high");
+  click(panel, cell(panel, "‹ high", 30));
+  assert.equal(routing.slot("team", "d5").effort, "low");
+});
+
+test("edits need a paint, and old effort arrows cannot edit a different preset", () => {
+  const routing = fresh();
+  const panel = unpaintedPanel(routing);
+  panel.handleInput("o");
+  assert.equal(routing.enabled, true);
+  panel.handleInput("e");
+  const arrow = cell(panel, "‹ high");
+  panel.handleInput("\t");
+  panel.handleInput("\x1b[B"); // wide is highlighted but its slots have not been painted
+  click(panel, arrow);
+  assert.equal(routing.slot("wide", "d5").effort, "inherit");
+  assert.equal(routing.slot("team", "d5").effort, "high");
+  assert.match(text(panel), /Enlarge the panel/);
+});
+
+test("a model picker painted for one slot cannot change another", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  panel.handleInput("m");
+  const model = cell(panel, "cloud/d5");
+  panel.handleInput("\t");
+  panel.handleInput("1");
+  click(panel, model);
+  assert.equal(routing.edited("team"), false);
+  assert.match(text(panel), /Enlarge the panel/);
+});
+
+test("a narrow stepper keeps both arrows and the mode before the Mode prefix", () => {
+  const routing = fresh();
+  routing.setMode("manual");
+  const panel = panelFor(routing);
+  const stepper = cell(panel, "‹ Manual ›", 10);
+  click(panel, stepper);
+  assert.equal(routing.enabled, false);
+  const rows = panel.render(10, 40).map(flat);
+  assert(rows.includes("‹ Off ›"));
+  panel.handleInput("\x1b[C", rows.length);
+  assert.equal(routing.enabled, true);
+  panel.render(9, 40);
+  assert.equal(pointer(panel, "press", stepper), false, "the mode no longer fits");
+  panel.handleInput("\x1b[D");
+  assert.equal(routing.enabled, true);
+});
+
+test("a visible slot ID can take focus without exposing edits to a hidden model", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  click(panel, cell(panel, "d4", 16));
+  const rows = panel.render(16, 40).map(flat);
+  assert(rows.some((row) => row.startsWith("▸ d4")));
+  panel.handleInput("\x1b[D", rows.length);
+  assert.equal(routing.slot("team", "d4").effort, "high");
+  assert.equal(pointer(panel, "press", cell(panel, "‹ high", 16)), false);
+  click(panel, cell(panel, "d3  local/d3"));
+  assert.match(text(panel), /▸ d3 {2}local\/d3/);
+});
+
+test("only complete key hints before a clipped row's ellipsis can act", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  panel.handleInput("\x1b[B");
+  const enter = cell(panel, "Enter", 11);
+  assert.equal(pointer(panel, "press", enter), false, "the last letter would be clipped");
+  assert.equal(pointer(panel, "press", { row: enter.row, column: 10 }), false);
+  assert.equal(routing.preset, "team");
+  click(panel, cell(panel, "Enter", 12));
+  assert.equal(routing.preset, "wide");
+});
+
+test("model ellipses do not fall through to whole-row clicks", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  panel.handleInput("m");
+  panel.handleInput("cloud");
+  const label = cell(panel, "▸ cl…", 5);
+  assert.equal(pointer(panel, "press", { row: label.row, column: 4 }), false);
+  const hidden = cell(panel, "▸ …", 3);
+  assert.equal(pointer(panel, "press", hidden), false);
+  panel.handleInput("\r");
+  assert.equal(routing.slot("team", "d5").model, "local/d5");
+  click(panel, cell(panel, "cloud/d5"));
+  assert.equal(routing.slot("team", "d5").model, "cloud/d5");
+});
+
+test("the same painted model cell selects a literal ellipsis but not a truncation marker", () => {
+  const label = "▸ local/model…";
+  for (const ref of ["local/model…", "local/model-extra"]) {
+    const routing = fresh();
+    const panel = panelFor(routing, { models: () => [{ ref, levels: ["high"] }] });
+    panel.handleInput("e");
+    panel.handleInput("m");
+    const { row } = cell(panel, label, label.length);
+    const last = { row, column: label.length - 1 };
+    if (ref === "local/model…") click(panel, last);
+    else {
+      assert.equal(pointer(panel, "press", last), false);
+      assert.equal(routing.slot("team", "d5").model, "local/d5");
+      click(panel, { row, column: last.column - 1 });
+    }
+    assert.equal(routing.slot("team", "d5").model, ref);
+  }
 });
 
 test("clicks toggle delegation, use a preset, edit slots and pick a model", () => {
@@ -592,10 +739,77 @@ test("the panel edits a slot's effort within its model and picks a scoped model"
   });
 });
 
+test("a model that cannot inherit warns for both retained and reset effort, without silently choosing off", () => {
+  for (const effort of ["inherit", "high"]) {
+    const routing = fresh();
+    routing.setEffort("team", "d5", effort);
+    let parent = "off";
+    const panel = panelFor(routing, {
+      models: () => [...models, { ref: "local/plain", levels: ["off"] }],
+      parentThinking: () => parent,
+    });
+    panel.handleInput("e");
+    panel.handleInput("m");
+    panel.handleInput("plain");
+    const at = cell(panel, "local/plain");
+    parent = "high";
+    if (effort === "inherit") click(panel, at);
+    else panel.handleInput("\r");
+    assert.equal(routing.slot("team", "d5").model, "local/plain");
+    assert.equal(routing.slot("team", "d5").effort, "inherit");
+    assert.equal(colorOf(panel, "new Agents cannot start"), "warning");
+    const warning = text(panel).replaceAll("\n", " ");
+    assert.match(warning, /cannot inherit parent thinking \(high\)\. Set effort to off/);
+    if (effort === "high") assert.match(warning, /Changed high to inherit/);
+    panel.handleInput("\x1b[C");
+    assert.equal(routing.slot("team", "d5").effort, "off");
+    assert.doesNotMatch(text(panel), /cannot start/);
+    click(panel, cell(panel, "‹ off"));
+    assert.equal(colorOf(panel, "new Agents cannot start"), "warning");
+    parent = "off";
+    panel.handleInput("\x1b[C");
+    panel.handleInput("\x1b[D");
+    assert.equal(routing.slot("team", "d5").effort, "inherit");
+    assert.doesNotMatch(text(panel), /cannot start/);
+  }
+});
+
+test("reset confirms the change even when the restored model cannot inherit", () => {
+  const routing = fresh();
+  routing.usePreset("wide");
+  routing.setEffort("wide", "d5", "off");
+  const panel = panelFor(routing, { models: () => [{ ref: "cloud/d5", levels: ["off"] }] });
+  panel.handleInput("e");
+  click(panel, cell(panel, "R reset"));
+  assert.equal(routing.slot("wide", "d5").effort, "inherit");
+  assert.equal(colorOf(panel, "Reset to settings"), "warning");
+  assert.match(text(panel).replaceAll("\n", " "), /wide d5: new Agents cannot start/);
+});
+
+test("inherit warns for unsupported parent off, not for enabled rounding or capping", () => {
+  for (const parent of ["off", "minimal", "max"]) {
+    const routing = fresh();
+    routing.setEffort("team", "d5", "inherit");
+    const panel = panelFor(routing, {
+      models: () => [{ ref: "local/reasoning", levels: ["high"] }],
+      parentThinking: () => parent,
+    });
+    panel.handleInput("e");
+    panel.handleInput("m");
+    click(panel, cell(panel, "local/reasoning"));
+    assert.equal(routing.slot("team", "d5").model, "local/reasoning");
+    assert.equal(routing.slot("team", "d5").effort, "inherit");
+    if (parent === "off") {
+      assert.equal(colorOf(panel, "new Agents cannot start"), "warning");
+      assert.match(text(panel).replaceAll("\n", " "), /Choose a fixed effort/);
+    } else assert.equal(colorOf(panel, "uses local/reasoning"), "success");
+  }
+});
+
 test("Enter uses the last painted model identity after the live catalogue moves", () => {
   const routing = fresh();
   let catalogue = [models[1], models[2]];
-  const panel = new DelegationPanel({ routing, models: () => catalogue, unfinished: () => 0 });
+  const panel = panelFor(routing, { models: () => catalogue });
   panel.handleInput("e");
   panel.handleInput("m");
   panel.handleInput("\x1b[B");
@@ -609,7 +823,7 @@ test("Enter requires a visible model that is still in scope", () => {
   const routing = fresh();
   routing.setEnabled(false);
   let catalogue = [models[2]];
-  const panel = new DelegationPanel({ routing, models: () => catalogue, unfinished: () => 0 });
+  const panel = panelFor(routing, { models: () => catalogue });
   panel.handleInput("e");
   panel.handleInput("m");
   assert.deepEqual(panel.render(80, 0), [], "nothing painted");
@@ -629,14 +843,18 @@ test("Enter requires a visible model that is still in scope", () => {
 
 test("the slider turns delegation off only when no work is unfinished, and O toggles it", () => {
   const busy = fresh();
-  const panel = panelFor(busy, 2);
+  const panel = panelFor(busy, { unfinished: () => 2 });
   assert.equal(colorOf(panel, "Off"), "dim", "unfinished work dims Off");
   panel.handleInput("o");
   assert.equal(busy.enabled, true);
-  assert.match(
-    text(panel),
-    /\nCan't turn off: 2 unfinished .*\n.*Agent Detail \(Alt\+A\) or wait\.\n/,
-    "the note wraps",
+  const warning = text(panel).split("\n").slice(-4, -1); // Three lines before the key hints.
+  assert(
+    warning.every((line) => line.length <= 80),
+    "the note wraps within the panel",
+  );
+  assert.equal(
+    warning.join(" "),
+    "Can't turn off: 2 unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).",
   );
   assert.equal(colorOf(panel, "Can't turn off"), "warning");
   panel.handleInput("\x1b[D"); // left to Manual
@@ -646,7 +864,7 @@ test("the slider turns delegation off only when no work is unfinished, and O tog
   const stop = cell(panel, "○ Off");
   pointer(panel, "press", stop);
   assert.match(guidelineRows(text(panel).split("\n"))[0], /^Can't turn off: 2 unfinished/);
-  assert.equal(colorOf(panel, "(running, queued"), "warning");
+  assert.equal(colorOf(panel, "agent_answer"), "warning");
   pointer(panel, "release", stop);
   assert.deepEqual([busy.enabled, busy.mode], [true, "manual"]);
   assert.match(text(panel), /^○ Off ╌+ ● Manual/);
@@ -667,6 +885,20 @@ test("the slider turns delegation off only when no work is unfinished, and O tog
   off.handleInput("\x1b[C"); // right from Off turns on in the first mode
   assert.deepEqual([idle.enabled, idle.mode], [true, "manual"]);
   assert.equal(idle.preset, "team");
+});
+
+test("a short Off refusal marks omitted advice and keeps the key hints", () => {
+  const routing = fresh();
+  const panel = panelFor(routing, { unfinished: () => 2 });
+  panel.render(30, 5);
+  panel.handleInput("o", 5);
+  const rows = panel.render(30, 5).map(flat);
+  assert.equal(routing.enabled, true);
+  assert(rows.some((row) => row.includes("Can't turn off: 2 unfinished")));
+  assert.match(rows.at(-2), /…$/);
+  assert.match(rows.at(-1), /Enter E O$/);
+  const full = panel.render(30, 40).map(flat).join(" ");
+  assert.match(full, /Agent Detail \(Alt\+A\).*agent_answer.*agent_kill/);
 });
 
 test("the panel fits a short body by scrolling the preset list", () => {
@@ -735,7 +967,7 @@ test("a narrow panel shortens the model and its tag, never the effort it changes
 
 test("a short panel keeps the selected slot, the hints and the note, and edits only painted rows", () => {
   const routing = fresh();
-  const panel = panelFor(routing, 2);
+  const panel = panelFor(routing, { unfinished: () => 2 });
   const paint = (rows) => panel.render(60, rows).map(flat);
   panel.handleInput("e");
   panel.handleInput("1");

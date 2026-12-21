@@ -390,7 +390,7 @@ rule.
   and registers no model tools. Only the plugin entry owns the gated
   [settings save](#settings-changes). The artifact ships no CLI, role catalogue
   or permission assets, and requires only
-  `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and `yaml@2.9.0`.
+  `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and `yaml@2.9.1`.
 - **Host boundary, not a ready-made permission integration:** Pi does not
   automatically run a parent's tool-call hooks in its child. A parent
   `ctx.executeTool()` call runs as the parent. Installing a plugin only on the

@@ -326,7 +326,7 @@ test("a save that stopped part way leaves its marker, and reading refuses until 
     () => readSettingsFiles({ agentDir: f.agentDir, cwd: f.cwd, projectTrusted: true }),
     {
       message:
-        "Cannot read settings: a save is writing them, or one stopped part way (alehouse.yaml.saving beside the file holds its previous text; check the file, then delete it)",
+        "Cannot read settings: a save is in progress or left a marker behind. Once no save is active, check the settings and alehouse.yaml.saving beside them before removing alehouse.yaml.saving; the backup may be incomplete.",
     },
   );
   // Untrusted, the workspace is not read, so its marker does not matter.

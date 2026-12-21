@@ -14,8 +14,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 // YAML interpretation, deployment defaults, writes, or import-time I/O.
 const MAX_BYTES = 1024 * 1024;
 const NAME = "alehouse.yaml";
-/** Beside a settings file while a save writes it, holding its previous text.
- * Only a save that stopped part way leaves it behind. */
+/** A save marker can outlast a successful write or contain only part of a backup. */
 const SAVING = `${NAME}.saving`;
 /** How long a read waits for a save to finish, in steps. */
 const WAIT_MS = 20;
@@ -133,7 +132,7 @@ function bytesOf({ fd, stat, expected }) {
     return undefined;
   return bytes.subarray(0, length);
 }
-/** Whether a save is writing the file, or stopped part way through it.
+/** Whether a save is in progress or left a marker behind.
  * @param {ReturnType<typeof openFile>} file */
 function saving(file) {
   return file !== undefined && lstatSync(file.saving, { throwIfNoEntry: false }) !== undefined;
@@ -185,7 +184,7 @@ export function readSettingsFiles(options) {
     if (files) return files;
     if (step === WAIT_STEPS)
       invalid(
-        `Cannot read settings: a save is writing them, or one stopped part way (${SAVING} beside the file holds its previous text; check the file, then delete it)`,
+        `Cannot read settings: a save is in progress or left a marker behind. Once no save is active, check the settings and ${SAVING} beside them before removing ${SAVING}; the backup may be incomplete.`,
       );
     sleep(WAIT_MS);
   }

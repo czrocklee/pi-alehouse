@@ -1,6 +1,6 @@
 import type { readSettingsFiles } from "./settings-files.mjs";
 
-/** Why a save was refused, in words for the user. */
+/** Save refusal or failure, including any rollback and cleanup diagnostics. */
 export class SettingsWriteError extends Error {}
 /** The destination and exact admitted text used for a save review. */
 export interface ReviewedSettingsTarget {
@@ -25,10 +25,11 @@ export function settingsTarget(
  * previous text and readers wait. A final symlink or read-only destination is
  * an error. When given `reviewed`, checks the destination and exact contents
  * under the save locks before changing the file. Each locked directory is
- * held open through lock release. The file is changed through its directory. */
+ * held open through lock release. The file is changed through its directory.
+ * A committed write returns a receipt even if cleanup needs attention. */
 export function writeSettingsFile(
   location: { agentDir: string; cwd: string; projectTrusted: boolean },
   scope: "user" | "workspace",
   update: (files: { user: string | undefined; workspace: string | undefined }) => string,
   reviewed?: ReviewedSettingsTarget,
-): { path: string; target: string };
+): { path: string; target: string; cleanupWarning?: string };

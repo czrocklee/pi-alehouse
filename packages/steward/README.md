@@ -38,7 +38,7 @@ history or permission backend.
 
 This is a private `0.1.0-preview.0` local preview. Install the **prebuilt npm
 tarball** alongside the matching `@pi-alehouse/hearth` and
-`@pi-alehouse/joinery` tarballs and pinned `yaml@2.9.0`. Do not point Pi at the uncompiled source directory or install a
+`@pi-alehouse/joinery` tarballs and pinned `yaml@2.9.1`. Do not point Pi at the uncompiled source directory or install a
 second Pi runtime. See the [product guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/products.md#pack-and-install-locally)
 for offline packaging and install commands.
 
@@ -193,6 +193,6 @@ for resource isolation, exact tool checks, rollback and drain requirements.
 (`.`, with the supervision view in `supervision.ts`, `ui/` and
 `presentation/`) and explicit host (`./host`, router and settings only)
 closures, pinning `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and
-`yaml@2.9.0` with no `@gotgenes/pi-permission-system` or `pi-web-access`
+`yaml@2.9.1` with no `@gotgenes/pi-permission-system` or `pi-web-access`
 dependency. Site permission
 assembly lives outside this repository.

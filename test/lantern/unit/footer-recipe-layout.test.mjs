@@ -73,6 +73,18 @@ test("wildcard consumes only remaining ordinary statuses across both sides; hits
   ]);
 });
 
+test("unknown context occupancy is not an empty bar, even during compaction", () => {
+  const context = { tokens: null, contextWindow: 200_000, percent: null };
+  for (const progress of [undefined, { text: "⣿ 1s", frame: "⣿", duration: "1s" }]) {
+    const { row, hits } = paint(["context"], [], { context, progress });
+    const label = `?/200k ${progress?.text ?? "?"}`;
+    assert.equal(plain(row).trim(), label);
+    assert.deepEqual(hits, [{ x: 0, width: visibleWidth(label), context: true }]);
+  }
+  const zero = paint(["context"], [], { context: { ...context, tokens: 0, percent: 0 } });
+  assert.equal(plain(zero.row).trim(), "0/200k ░░░░░░ 0.0%");
+});
+
 test("named status before wildcard, optional absences and no implicit status tray", () => {
   const { row, hits } = paint(
     ["status:job", "context", "status:missing"],

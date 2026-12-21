@@ -445,7 +445,7 @@ test("installed Steward reports saved settings and restores the session preset w
   const standaloneArtifacts = standalonePreviews.map(packPreview);
   // Supply the one registry dependency from the locked dev install. npm itself
   // installs the actual product tarballs, with an empty cache and no scripts.
-  const runtimeVersions = { yaml: "2.9.0" };
+  const runtimeVersions = { yaml: readJson(manifestPath(repo)).dependencies.yaml };
   const seeded = supplyDependencies(consumer, runtimeVersions);
   runNpm("install", ["--omit=dev", ...standaloneArtifacts.map(({ tarball }) => tarball)]);
   const { packages } = readJson(join(consumer, "package-lock.json"));

@@ -40,7 +40,7 @@ export const PANEL_MIN_ROWS = 3;
 /** @typedef {{ columns: number | undefined, rows: number, inlaid: boolean }} Viewport */
 /** @typedef {{ height: number, measuredAt?: Viewport, preferredWidth?: () => number, placement?: object }} Slot */
 /** @typedef {{ component?: object, options?: object, hidden?: boolean, bounds?: { row: number, height: number } }} PaintEntry */
-/** @typedef {{ [REVEAL_ENTRY]?(placement: object): PaintEntry | null | undefined, [DOCK_HOST]?: object }} RevealProbe */
+/** @typedef {{ [REVEAL_ENTRY]?(placement: object): PaintEntry | null | undefined, [DOCK_HOST]?: StackHost }} RevealProbe */
 /** @typedef {{ entry: PaintEntry, row: number, col: number, width: number, height: number }} ComposedEntry */
 /** @typedef {StackMember & { readonly predecessorsMeasured: boolean, isPainted(): boolean | undefined }} MountedStackMember */
 
@@ -90,7 +90,8 @@ export function inLastFrame(host, component) {
  * @typedef {{ root: LayoutBox, height: number, width: number }} LayoutFrame
  * @typedef {(this: FrameHost, screen: string[], layout: LayoutFrame, width: number) => string[]} Indicator
  * @typedef {StackHost & { layoutRoot?: ChatComponent, currentLayout?: LayoutFrame, compositeScrollToEndIndicator?: Indicator }} FrameHost
- * @typedef {Slot[] & { hook?: ReturnType<typeof observeFrames>, paint?: { previous?: WeakRef<LayoutFrame>, next: WeakRef<LayoutFrame> } }} Column
+ * @typedef {{ reveal: () => void, priority: number }} DialogFocus
+ * @typedef {Slot[] & { dialogFocus?: DialogFocus[], hook?: ReturnType<typeof observeFrames>, paint?: { previous?: WeakRef<LayoutFrame>, next: WeakRef<LayoutFrame> } }} Column
  */
 
 /** Pi publishes currentLayout *after* compositing overlays. Observe the final
@@ -436,12 +437,40 @@ export function keyboardOnDialog(host, self) {
   return !(/** @type {{ options?: { nonCapturing?: boolean } }} */ (entry).options?.nonCapturing);
 }
 
-/** @param {object} host @returns {{ component: unknown, preFocus?: unknown }[] | undefined} */
+/** @param {object} host @returns {{ component: unknown, preFocus?: unknown, focusOrder?: number }[] | undefined} */
 function overlayEntries(host) {
   // Pi's renderers keep their overlays here; the field is not public API, so
   // without it only the first link of a focus origin is ever used.
   const stack = /** @type {{ overlayStack?: unknown }} */ (host).overlayStack;
   return Array.isArray(stack) ? stack : undefined;
+}
+
+/** Pi queries visibility before sorting overlays for paint. Let captures
+ * opened during a dialog ask for focus front to back, before restoring the
+ * former owner. Each callback still checks live visibility and focus.
+ * @param {StackHost} host @param {() => void} reveal @param {object} [opening]
+ */
+export function queueDialogFocus(host, reveal, opening) {
+  const slots = column(host);
+  if (!slots.dialogFocus) {
+    /** @type {DialogFocus[]} */
+    const pending = [];
+    slots.dialogFocus = pending;
+    queueMicrotask(() => {
+      delete slots.dialogFocus;
+      pending.sort((a, b) => b.priority - a.priority);
+      for (const request of pending) {
+        try {
+          request.reveal();
+        } catch {
+          // One failed host focus operation must not strand the other panels.
+        }
+      }
+    });
+  }
+  const order =
+    opening && overlayEntries(host)?.find((entry) => entry.component === opening)?.focusOrder;
+  slots.dialogFocus.push({ reveal, priority: order ?? 0 });
 }
 
 /**
@@ -534,33 +563,29 @@ export function stackedOverlayOptions(member, layout) {
    * there. Return it with the frame that shows the member. */
   const returnKeyboard = () => {
     returnQueued = false;
-    try {
-      /** @typedef {{ component: unknown, options?: unknown, hidden?: boolean }} NativeEntry */
-      const renderer =
-        /** @type {{ overlayStack?: NativeEntry[], setFocus?: (component: unknown) => void,
-         *   requestRender?: () => void, overlayFocusRestore?: { status?: string,
-         *   resume?: { status?: string }, overlay: NativeEntry, blockedBy?: unknown } }} */ (host);
-      const restore = renderer?.overlayFocusRestore;
-      const focused = host && focusedComponent(host);
-      if (
-        !host ||
-        restore?.status !== "blocked" ||
-        restore.resume?.status !== "restore-overlay" ||
-        restore.overlay?.options !== placement ||
-        restore.overlay.hidden ||
-        restore.blockedBy === focused ||
-        dialogHoldsKeyboard(host) ||
-        !hasRoom() ||
-        !renderer.overlayStack?.includes(restore.overlay) ||
-        renderer.overlayStack.some((entry) => entry.component === focused) ||
-        typeof renderer.setFocus !== "function"
-      )
-        return;
-      renderer.setFocus(restore.overlay.component);
-      renderer.requestRender?.();
-    } catch {
-      // Unknown renderer details: Pi returns the keyboard on the next key.
-    }
+    if (!host) return;
+    /** @typedef {{ component: unknown, options?: unknown, hidden?: boolean }} NativeEntry */
+    const renderer =
+      /** @type {{ overlayStack?: NativeEntry[], setFocus?: (component: unknown) => void,
+       *   requestRender?: () => void, overlayFocusRestore?: { status?: string,
+       *   resume?: { status?: string }, overlay: NativeEntry, blockedBy?: unknown } }} */ (host);
+    const restore = renderer.overlayFocusRestore;
+    const focused = focusedComponent(host);
+    if (
+      restore?.status !== "blocked" ||
+      restore.resume?.status !== "restore-overlay" ||
+      restore.overlay?.options !== placement ||
+      restore.overlay.hidden ||
+      restore.blockedBy === focused ||
+      dialogHoldsKeyboard(host) ||
+      !hasRoom() ||
+      !renderer.overlayStack?.includes(restore.overlay) ||
+      renderer.overlayStack.some((entry) => entry.component === focused) ||
+      typeof renderer.setFocus !== "function"
+    )
+      return;
+    renderer.setFocus(restore.overlay.component);
+    renderer.requestRender?.();
   };
   /** @type {{entry?: PaintEntry, reveal: () => void, queued: boolean} | undefined} */
   let pending;
@@ -594,10 +619,9 @@ export function stackedOverlayOptions(member, layout) {
     visible() {
       const dialog = !!host && dialogHoldsKeyboard(host);
       if (dialog) layout.onDialog?.();
-      if (asideForDialog && !dialog && !returnQueued) {
+      if (host && asideForDialog && !dialog && !returnQueued) {
         returnQueued = true;
-        // Pi asks during layout and input dispatch; focus changes after it.
-        queueMicrotask(returnKeyboard);
+        queueDialogFocus(host, returnKeyboard);
       }
       asideForDialog = dialog;
       const room = hasRoom();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fs, {
   chmodSync,
   linkSync,
   lstatSync,
@@ -15,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -429,12 +430,334 @@ test("a user review and save do not inspect an untrusted workspace's linked .pi"
   assert.deepEqual(readdirSync(elsewhere), [NAME]);
 });
 
+const fdPath = (fd) => fs.readlinkSync(`/proc/self/fd/${fd}`);
+const ioError = (code) => Object.assign(new Error(code), { code });
+
+function withFs(t, overrides, run) {
+  const mocks = Object.entries(overrides).map(([name, wrap]) =>
+    t.mock.method(fs, name, wrap(fs[name])),
+  );
+  syncBuiltinESMExports();
+  try {
+    run();
+  } finally {
+    for (const mock of mocks) mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+function assertFailedSave(t, f, path, message, afterPartialWrite, overrides = {}) {
+  const writeSync = (write) => (fd, buffer, offset, length, position) => {
+    if (fdPath(fd) !== path) return write(fd, buffer, offset, length, position);
+    write(fd, buffer, offset, 1, position);
+    afterPartialWrite?.();
+    throw ioError("ENOSPC");
+  };
+  withFs(t, { writeSync, ...overrides }, () => {
+    assert.throws(() => writeSettingsFile(f.location(), "user", () => "changed"), { message });
+  });
+}
+
+test("a partial backup failure removes its marker and leaves settings readable", (t) => {
+  const f = fixture(t);
+  const original = "version: 1\n";
+  writeFileSync(f.user, original);
+  assertFailedSave(t, f, `${f.user}.saving`, `Cannot save ${f.user} (ENOSPC); target unchanged`);
+  assert.deepEqual(readdirSync(f.agentDir), [NAME]);
+  assert.equal(readFileSync(f.user, "utf8"), original);
+  assert.equal(readSettingsFiles(f.location()).user, original);
+});
+
+test("a partial backup failure keeps a replacement marker", (t) => {
+  const f = fixture(t);
+  const original = "version: 1\n";
+  const marker = `${f.user}.saving`;
+  const replacement = join(f.base, "replacement");
+  writeFileSync(f.user, original);
+  writeFileSync(replacement, "other backup");
+  assertFailedSave(
+    t,
+    f,
+    marker,
+    `Cannot save ${f.user} (ENOSPC); target unchanged, but could not verify ${marker}; the backup may be incomplete`,
+    () => renameSync(replacement, marker),
+  );
+  assert.equal(readFileSync(f.user, "utf8"), original);
+  assert.equal(readFileSync(marker, "utf8"), "other backup");
+});
+
+test("a marker that appears before the backup is opened is not removed", (t) => {
+  const f = fixture(t);
+  const marker = `${f.user}.saving`;
+  assert.throws(
+    () =>
+      writeSettingsFile(f.location(), "user", () => {
+        writeFileSync(marker, "other backup");
+        return "changed";
+      }),
+    /marker already exists/,
+  );
+  assert.equal(readFileSync(marker, "utf8"), "other backup");
+  assert.deepEqual(readdirSync(f.agentDir), [`${NAME}.saving`]);
+});
+
+test("a failed target write and rollback keep the complete backup for recovery", (t) => {
+  const f = fixture(t);
+  const original = "version: 1\n";
+  writeFileSync(f.user, original);
+  assertFailedSave(
+    t,
+    f,
+    f.user,
+    `Cannot save ${f.user} (ENOSPC); rollback failed (ENOSPC); its previous text is in ${f.user}.saving`,
+  );
+  // The failed rollback still overwrote the first byte of "changed" with the original one.
+  assert.equal(readFileSync(f.user, "utf8"), original);
+  assert.equal(readFileSync(`${f.user}.saving`, "utf8"), original);
+});
+
+test("a failed rollback never recommends a replacement marker for recovery", (t) => {
+  const f = fixture(t);
+  const marker = `${f.user}.saving`;
+  const other = join(f.base, "other");
+  writeFileSync(f.user, "version: 1\n");
+  writeFileSync(other, "other backup");
+  let replaced = false;
+  assertFailedSave(
+    t,
+    f,
+    f.user,
+    `Cannot save ${f.user} (ENOSPC); rollback failed (ENOSPC); could not verify ${marker}`,
+    () => {
+      if (!replaced) renameSync(other, marker);
+      replaced = true;
+    },
+  );
+  assert.equal(readFileSync(marker, "utf8"), "other backup");
+});
+
+for (const method of ["lstatSync", "unlinkSync"]) {
+  test(`a partial backup and failed ${method} report both errors without losing either file`, (t) => {
+    const f = fixture(t);
+    const marker = `${f.user}.saving`;
+    const original = "version: 1\n";
+    writeFileSync(f.user, original);
+    const before = statSync(f.user);
+    const verify = method === "lstatSync";
+    const advice = verify
+      ? ""
+      : ". After checking the settings and that no save is active, you can remove this marker.";
+    let partial = false;
+    assertFailedSave(
+      t,
+      f,
+      marker,
+      `Cannot save ${f.user} (ENOSPC); target unchanged, but could not ${verify ? "verify" : "remove"} ${marker} (EACCES); the backup may be incomplete${advice}`,
+      () => {
+        partial = true;
+      },
+      {
+        [method]:
+          (original) =>
+          (path, ...args) => {
+            if (partial && path.endsWith(".saving")) throw ioError("EACCES");
+            return original(path, ...args);
+          },
+      },
+    );
+    assert.equal(statSync(f.user).ino, before.ino);
+    assert.equal(readFileSync(f.user, "utf8"), original);
+    assert.equal(readFileSync(marker, "utf8"), original[0]);
+    assert.deepEqual(readdirSync(f.agentDir), [NAME, `${NAME}.saving`]);
+  });
+}
+
+for (const stage of ["saved", "restored", "removed"]) {
+  test(`failed marker removal reports the ${stage} target and still syncs its directory`, (t) => {
+    const f = fixture(t);
+    const original = "version: 1\n# original\n";
+    const marker = `${f.workspace}.saving`;
+    writeFileSync(f.user, "version: 1\n");
+    const dir = join(f.cwd, ".pi");
+    mkdirSync(dir);
+    if (stage !== "removed") writeFileSync(f.workspace, original);
+    let failWrite = stage !== "saved";
+    let cleanup = false;
+    let synced = false;
+    const outcome =
+      stage === "saved"
+        ? `Saved ${f.workspace}`
+        : `Cannot save ${f.workspace} (ENOSPC); ${stage === "removed" ? "new file removed" : "previous text restored"}`;
+    const overrides = {
+      fsyncSync: (sync) => (fd) => {
+        if (failWrite && fdPath(fd) === f.workspace) {
+          failWrite = false;
+          throw ioError("ENOSPC");
+        }
+        if (cleanup && fdPath(fd) === dir) synced = true;
+        sync(fd);
+      },
+      unlinkSync: (unlink) => (path) => {
+        if (!path.endsWith(".saving")) return unlink(path);
+        cleanup = true;
+        throw ioError("EBUSY");
+      },
+    };
+    withFs(t, overrides, () => {
+      const save = () => writeSettingsFile(f.location(), "workspace", () => "changed");
+      const message = `${outcome}, but could not remove ${marker} (EBUSY). After checking the settings and that no save is active, you can remove this marker.`;
+      if (stage === "saved") {
+        assert.deepEqual(save(), {
+          path: f.workspace,
+          target: f.workspace,
+          cleanupWarning: message,
+        });
+      } else assert.throws(save, { message });
+    });
+    assert(synced);
+    assert.deepEqual(readdirSync(f.agentDir), [NAME]);
+    assert.deepEqual(
+      readdirSync(dir),
+      stage === "removed" ? [`${NAME}.saving`] : [NAME, `${NAME}.saving`],
+    );
+    assert.equal(readFileSync(marker, "utf8"), stage === "removed" ? "" : original);
+    const expected = { saved: "changed", restored: original, removed: undefined }[stage];
+    if (expected) assert.equal(readFileSync(f.workspace, "utf8"), expected);
+    rmSync(marker);
+    assert.equal(readSettingsFiles(f.location()).workspace, expected);
+  });
+}
+
+test("a failed rollback of a newly created file does not suggest restoring the empty backup", (t) => {
+  const f = fixture(t);
+  assertFailedSave(
+    t,
+    f,
+    f.user,
+    `Cannot save ${f.user} (ENOSPC); rollback failed (EIO); the file did not exist before; check the partial file and empty marker ${f.user}.saving`,
+    undefined,
+    {
+      unlinkSync: (unlink) => (path) => {
+        if (path.endsWith(`/${NAME}`)) throw ioError("EIO");
+        return unlink(path);
+      },
+    },
+  );
+  assert.equal(readFileSync(f.user, "utf8"), "c");
+  assert.equal(readFileSync(`${f.user}.saving`, "utf8"), "");
+  assert.deepEqual(readdirSync(f.agentDir), [NAME, `${NAME}.saving`]);
+});
+
+for (const stage of ["backup", "new file", "existing file"]) {
+  test(`${stage} close failure preserves ENOSPC and releases locks`, (t) => {
+    const f = fixture(t);
+    const original = stage === "new file" ? undefined : "version: 1\n";
+    if (original) writeFileSync(f.user, original);
+    const path = stage === "backup" ? `${f.user}.saving` : f.user;
+    const outcome = {
+      backup: "close failed (EIO); target unchanged",
+      "new file": "close failed (EIO); new file removed",
+      "existing file": `rollback failed (ENOSPC); its previous text is in ${f.user}.saving; close failed (EIO)`,
+    }[stage];
+    let partial = false;
+    assertFailedSave(
+      t,
+      f,
+      path,
+      `Cannot save ${f.user} (ENOSPC); ${outcome}`,
+      () => {
+        partial = true;
+      },
+      {
+        closeSync: (close) => (fd) => {
+          const fail = partial && fdPath(fd) === path;
+          close(fd);
+          if (fail) throw ioError("EIO");
+        },
+      },
+    );
+    if (stage === "existing file") {
+      assert.equal(readFileSync(`${f.user}.saving`, "utf8"), original);
+      rmSync(`${f.user}.saving`);
+    }
+    assert.deepEqual(readdirSync(f.agentDir), original ? [NAME] : []);
+    assert.equal(readSettingsFiles(f.location()).user, original);
+  });
+}
+
+test("a new target close failure rolls back instead of returning a save receipt", (t) => {
+  const f = fixture(t);
+  const closeSync = (close) => (fd) => {
+    const fail = fdPath(fd) === f.user;
+    close(fd);
+    if (fail) throw ioError("EIO");
+  };
+  withFs(t, { closeSync }, () => {
+    assert.throws(() => writeSettingsFile(f.location(), "user", () => "changed"), {
+      message: `Cannot save ${f.user} close failed (EIO); new file removed`,
+    });
+  });
+  assert.deepEqual(readdirSync(f.agentDir), []);
+});
+
+test("an existing target close failure after saving does not undo the save or leak a lock", (t) => {
+  const f = fixture(t);
+  writeFileSync(f.user, "version: 1\n");
+  let updated = false;
+  const closeSync = (close) => (fd) => {
+    const fail = updated && fdPath(fd) === f.user;
+    close(fd);
+    if (fail) throw ioError("EIO");
+  };
+  withFs(t, { closeSync }, () => {
+    const saved = writeSettingsFile(f.location(), "user", () => {
+      updated = true;
+      return "changed";
+    });
+    assert.equal(saved.cleanupWarning, `Saved ${f.user}, but close failed (EIO)`);
+  });
+  assert.deepEqual(readdirSync(f.agentDir), [NAME]);
+  assert.equal(readSettingsFiles(f.location()).user, "changed");
+});
+
+test("a committed save reports both close and marker verification issues", (t) => {
+  const f = fixture(t);
+  const marker = `${f.user}.saving`;
+  const other = join(f.base, "other");
+  writeFileSync(f.user, "version: 1\n");
+  writeFileSync(other, "other backup");
+  let replaced = false;
+  const overrides = {
+    fsyncSync: (sync) => (fd) => {
+      sync(fd);
+      if (fdPath(fd) === f.user) {
+        renameSync(other, marker);
+        replaced = true;
+      }
+    },
+    closeSync: (close) => (fd) => {
+      const fail = replaced && fdPath(fd) === f.user;
+      close(fd);
+      if (fail) throw ioError("EIO");
+    },
+  };
+  withFs(t, overrides, () => {
+    const saved = writeSettingsFile(f.location(), "user", () => "changed");
+    assert.equal(
+      saved.cleanupWarning,
+      `Saved ${f.user}, but close failed (EIO); could not verify ${marker}`,
+    );
+  });
+  assert.equal(readFileSync(f.user, "utf8"), "changed");
+  assert.equal(readFileSync(marker, "utf8"), "other backup");
+});
+
 test("a save that stopped part way blocks the next save until it is resolved", (t) => {
   const f = fixture(t);
   writeFileSync(f.user, "version: 1\n");
   writeFileSync(join(f.agentDir, `${NAME}.saving`), "version: 1\n");
   assert.throws(() => writeSettingsFile(f.location(), "user", () => "version: 1\n# saved\n"), {
-    message: /^Cannot read settings: a save is writing them, or one stopped part way/,
+    message: /^Cannot read settings: a save is in progress or left a marker behind/,
   });
   assert.equal(readFileSync(f.user, "utf8"), "version: 1\n");
 });

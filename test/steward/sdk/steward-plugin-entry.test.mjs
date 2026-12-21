@@ -89,8 +89,6 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     "No saved role can run here: each lists a tool that is not active in this session or that a child cannot load (MCP, or from -e or an SDK host).";
   const delegationUsage =
     "Usage: /alehouse-delegation [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings inspects saved alehouse.yaml values (--json prints machine-readable status).";
-  // A pending promise holds every child response until a case releases it.
-  let held = Promise.resolve();
   const unexpected = (operation) => () => assert.fail(`Unexpected ${operation}`);
 
   const settings = () =>
@@ -106,6 +104,9 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       noTools,
       sessionManager = sdk.SessionManager.inMemory(cwd),
       plugin = steward,
+      setWidget,
+      holdResponses = false,
+      streamChild,
     } = {},
   ) {
     await writeFile(userYaml, yaml);
@@ -113,6 +114,9 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const notices = [];
     const errors = [];
     const requests = [];
+    const firstRequest = Promise.withResolvers();
+    const responses = Promise.withResolvers();
+    if (!holdResponses) responses.resolve();
     const modelRuntime = await sdk.ModelRuntime.create({
       credentials: new ai.InMemoryCredentialStore(),
       modelsPath: null,
@@ -125,12 +129,14 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       apiKey: "synthetic-not-a-credential",
       baseUrl: "https://invalid.invalid",
       models: [{ id: "parent" }, { id: "child" }, { id: "scout-child" }],
-      streamSimple(model, context) {
+      streamSimple(model, context, options) {
+        firstRequest.resolve(model.id);
         requests.push({
           model: model.id,
           system: ai.getCurrentSystemPrompt(context.messages),
           tools: ai.getCurrentTools(context.messages).map(({ name }) => name),
         });
+        if (streamChild) return streamChild(model, context, options);
         const stream = ai.createAssistantMessageEventStream();
         const message = {
           role: "assistant",
@@ -149,8 +155,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
         };
-        const gate = held;
-        void gate.then(() => {
+        void responses.promise.then(() => {
           stream.push({ type: "start", partial: message });
           stream.push({ type: "done", reason: "stop", message });
           stream.end();
@@ -182,6 +187,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       ...(noTools === undefined ? {} : { noTools }),
     });
     t.after(async () => {
+      responses.resolve();
       try {
         await parent.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       } finally {
@@ -192,14 +198,16 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     });
     assert.deepEqual(extensionsResult.errors, []);
     await parent.bindExtensions({
-      mode: "rpc",
-      uiContext: { notify: (message) => notices.push(message) },
+      mode: setWidget ? "tui" : "rpc",
+      uiContext: { notify: (message) => notices.push(message), setWidget },
       onError: (error) => errors.push(error),
     });
     return {
       parent,
       notices,
       requests,
+      firstRequest: firstRequest.promise,
+      release: responses.resolve,
       async status(command = "/alehouse-delegation settings --json") {
         assert.deepEqual(notices, []);
         const dispositions = [];
@@ -217,6 +225,128 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       },
     };
   }
+
+  test("waiting spawns paint running and queued rows before a child response or tool result", async (t) => {
+    // Neither admission can rely on animation ticks or incidental input to refresh the roster.
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const theme = { fg: (_color, text) => text, bold: (text) => text };
+    const repaint = Promise.withResolvers();
+    let component;
+    const tui = {
+      mode: "fullscreen",
+      terminal: { columns: 120, rows: 40 },
+      requestRender: () => repaint.resolve(component.render(120)),
+    };
+    const mounts = [];
+    const f = await fixture(t, {
+      yaml: `${configured}  capacity: { concurrencyPerProvider: 1 }\n`,
+      holdResponses: true,
+      setWidget(key, factory) {
+        if (factory && key === "alehouse-agents") {
+          component = factory(tui, theme);
+          mounts.push(component.render(120));
+        }
+      },
+    });
+    assert.deepEqual(mounts, []);
+    const spawn = (agent) =>
+      f.call(
+        "agent_spawn",
+        {
+          agent,
+          role: "fixture",
+          reasoning_difficulty: 1,
+          prompt: "Wait for release.",
+          label: `Held ${agent}`,
+          wait: true,
+        },
+        `spawn-${agent}`,
+      );
+    const running = spawn("finch");
+    let queued;
+    try {
+      assert.equal(await Promise.race([f.firstRequest, running]), "child");
+      assert.equal(mounts.length, 1);
+      assert.match(mounts[0][0], /▹1/);
+      assert.match(mounts[0][1], /finch.*Held finch/);
+      queued = spawn("robin");
+      const rows = await Promise.race([repaint.promise, running, queued]);
+      assert(Array.isArray(rows), "both spawns must still be waiting at repaint");
+      assert.match(rows.join("\n"), /◦ 1 queued/);
+      assert.equal(f.requests.length, 1, "the queued child has not started");
+    } finally {
+      f.release();
+      await Promise.all([running, queued]);
+    }
+  });
+
+  test("a real child Run resets live tool counts on reuse but retains its Agent transcript", async (t) => {
+    const { controlledProvider } = await import("../../support/controlled-provider.mjs");
+    const { SubagentsWidget } = await source.import(
+      "../../../packages/steward/ui/subagents-widget.ts",
+    );
+    const { ChildActivityRegistry } = await source.import(
+      "../../../packages/steward/runtime/activity-observer.ts",
+    );
+    // Observe the plugin's own widget; do not install a second observer or start activity by hand.
+    const ui = t.mock.method(SubagentsWidget.prototype, "setUi");
+    const tracked = t.mock.method(ChildActivityRegistry.prototype, "track");
+    const child = controlledProvider(ai);
+    const resume = Promise.withResolvers();
+    child.respond(async () => {
+      const turn = child.requests.length;
+      if (turn === 3) await resume.promise;
+      if (turn !== 1 && turn !== 3) return { text: "Read complete." };
+      return {
+        tools: [
+          { type: "toolCall", id: `read-${turn}`, name: "read", arguments: { path: userYaml } },
+        ],
+      };
+    });
+    const f = await fixture(t, { setWidget() {}, streamChild: child.config.streamSimple });
+    const widget = ui.mock.calls[0].this;
+    const detail = () => widget.presentationAgents()[0];
+    const reads = () =>
+      detail()
+        .entries()
+        .filter(({ message }) => message?.role === "toolResult" && !message.isError)
+        .map(({ message }) => message.toolCallId);
+    const agent = "finch";
+    const first = await f.call("agent_spawn", {
+      agent,
+      role: "fixture",
+      reasoning_difficulty: 1,
+      prompt: "Read the fixture settings.",
+      label: "Read settings",
+      wait: true,
+    });
+    assert.equal(first.tasks[0].status, "completed");
+    const activity = tracked.mock.calls[0].result;
+    assert.equal(activity.task, 1);
+    assert.equal(detail().live.tool_uses, 1);
+    assert.deepEqual(reads(), ["read-1"]);
+
+    const started = child.requested();
+    const next = f.call(
+      "agent_run",
+      { agent, prompt: "Read again.", continues: "its earlier read", label: "Reread", wait: true },
+      "reuse",
+    );
+    try {
+      await Promise.race([started, next.then(unexpected("early agent_run return"))]);
+      assert.equal(detail().view.task, 2);
+      assert.equal(activity.task, 2, "Hearth begins the same task Steward projects");
+      assert.equal(detail().view.status, "running");
+      assert.equal(detail().live.tool_uses, 0);
+      assert.deepEqual(reads(), ["read-1"]);
+    } finally {
+      resume.resolve();
+      await next;
+    }
+    assert.equal(detail().view.status, "completed");
+    assert.equal(detail().live.tool_uses, 1, "task #2's own activity is visible, not masked");
+    assert.deepEqual(reads(), ["read-1", "read-3"]);
+  });
 
   test("Pi with noTools: all keeps saved status without exposing parent tools", async (t) => {
     const f = await fixture(t, { noTools: "all" });
@@ -388,7 +518,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
   });
 
   test("/alehouse-delegation routes new Agents for this session only, and Off waits for unfinished work", async (t) => {
-    const f = await fixture(t, { yaml: wide });
+    const f = await fixture(t, { yaml: wide, holdResponses: true });
     const command = async (text) => {
       const dispositions = [];
       await f.parent.prompt(text, { preflightResult: (value) => dispositions.push(value) });
@@ -415,15 +545,15 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(await command("/alehouse-delegation wide"), [
       "New Agents in roles without a role preset use wide for this session.",
     ]);
-    let release;
-    held = new Promise((resolve) => (release = resolve));
-    t.after(() => release());
     await spawn("finch");
     const [refused] = await command("/alehouse-delegation off");
     assert.match(refused, /^Delegation stays on: [1-9]\d* unfinished/);
+    assert.match(
+      refused,
+      /For questions, ask the parent to answer with agent_answer or release the Agent with agent_kill/,
+    );
     assert(parentTools().includes("agent_spawn"));
-    release();
-    held = Promise.resolve();
+    f.release();
     const waited = await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 }, "wait-finch");
     assert.equal(waited.tasks[0].status, "completed");
     assert.deepEqual(

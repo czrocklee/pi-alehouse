@@ -8,7 +8,7 @@ import {
   type DelegationModels,
   type DelegationSlot,
 } from "../settings/delegation.ts";
-import type { Effort } from "./resolve-route.ts";
+import { inheritedThinking, type Effort, type ThinkingLevel } from "./resolve-route.ts";
 
 /** What choosing a default preset did: `routed` when roles that follow the
  * default now route new Agents through it; `unchanged` when every offered role
@@ -147,6 +147,11 @@ export class SessionRouting {
   /** Whether this session changed any slot of `preset`. */
   edited(preset: string): boolean {
     return (this.changes.get(preset)?.size ?? 0) > 0;
+  }
+
+  /** Preview only. The router checks the actual parent again on spawn. */
+  canInherit(parent: ThinkingLevel, levels: readonly string[]): boolean {
+    return inheritedThinking(parent, levels) !== undefined;
   }
 
   /** Route this slot to an exact `provider/model` for the rest of the session. */

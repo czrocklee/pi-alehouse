@@ -49,6 +49,8 @@ function fixture(t) {
     return [rows[y].indexOf(text), y];
   };
   const mouse = ([x, y], action, button = 0) => input(`\x1b[<${button};${x + 1};${y + 1}${action}`);
+  const press = (point) => mouse(point, "M");
+  const release = (point) => mouse(point, "m");
   return {
     tui,
     terminal,
@@ -56,9 +58,13 @@ function fixture(t) {
     paint,
     at,
     key: (data) => input(data),
-    press: (point) => mouse(point, "M"),
+    press,
+    release,
+    click(point) {
+      press(point);
+      release(point);
+    },
     drag: (point) => mouse(point, "M", 32),
-    release: (point) => mouse(point, "m"),
     wheel: (point, down = true) => mouse(point, "M", down ? 65 : 64),
   };
 }
@@ -183,6 +189,28 @@ test("a gesture the panel cannot finish is cancelled, and its rest is not report
 });
 
 for (const docked of [true, false]) {
+  test(`a ${docked ? "docked" : "centered"} body ignores stale press and wheel coordinates until the resized viewport paints`, (t) => {
+    const f = fixture(t);
+    f.terminal.columns = 120;
+    f.terminal.rows = 30;
+    const { events } = open(t, f, { docked, width: 84 });
+    for (const [axis, extent] of [
+      ["columns", 220],
+      ["rows", 40],
+    ]) {
+      const old = f.at("bravo");
+      f.terminal[axis] = extent; // Pi still dispatches against the previous overlay layout.
+      f.click(old);
+      f.wheel(old);
+      assert.deepEqual(events, []);
+
+      const next = f.at("bravo");
+      assert.notDeepEqual(next, old);
+      f.click(next);
+      assert.deepEqual(events.splice(0), ["press 1,0", "release 1,0", "click 1,0"]);
+    }
+  });
+
   test(`a terminal resize during a ${docked ? "docked" : "centered"} gesture cancels it`, (t) => {
     const f = fixture(t);
     const { events } = open(t, f, { docked });
@@ -222,6 +250,44 @@ test("a docked gesture is cancelled when the dock itself grows taller at the sam
 });
 
 for (const docked of [true, false]) {
+  test(`a ${docked ? "docked" : "centered"} body accepts the first click after focus loss without a release`, (t) => {
+    const f = fixture(t);
+    const { events } = open(t, f, { docked });
+    const point = f.at("bravo");
+    const original = f.tui.handleViewportInput;
+    f.press(point);
+    f.key("\x1b[O");
+    assert.deepEqual(events.splice(0), ["press 1,0", "cancel"]);
+    f.key("\x1b[I");
+    f.click(point);
+    assert.deepEqual(events, ["press 1,0", "release 1,0", "click 1,0"]);
+    assert.equal(f.tui.handleViewportInput, original);
+  });
+
+  test(`a ${docked ? "docked" : "centered"} body accepts the first click after a drag shrinks the frame`, (t) => {
+    const f = fixture(t);
+    const rows = ["alpha", "bravo", "charlie"];
+    const { events } = open(t, f, {
+      docked,
+      rows,
+      claim(event) {
+        if (event.type === "release") rows.splice(1);
+        return true;
+      },
+    });
+    const [x, y] = f.at("alpha");
+    const original = f.tui.handleViewportInput;
+    f.press([x, y]);
+    f.drag([x + 2, y]);
+    f.release([x + 2, y]);
+    assert.deepEqual(events.splice(0), ["press 0,0", "drag 0,2", "release 0,2"]);
+    assert.equal(f.tui.handleViewportInput, original);
+    const next = f.at("alpha");
+    assert.notEqual(next[1], y);
+    f.click(next);
+    assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+  });
+
   test(`a ${docked ? "docked" : "centered"} gesture is cancelled when the terminal loses focus`, (t) => {
     const f = fixture(t);
     const { events } = open(t, f, { docked });
@@ -256,6 +322,17 @@ for (const docked of [true, false]) {
     assert.deepEqual(dialogKeys, ["\r"]);
   });
 }
+
+test("a fresh press retires a lost gesture even without the native capture observer", (t) => {
+  const f = fixture(t);
+  Object.defineProperty(f.tui, "handleViewportInput", { value: f.tui.handleViewportInput });
+  const { events } = open(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  f.key("\x1b[O");
+  f.click(point);
+  assert.deepEqual(events, ["press 0,0", "cancel", "press 0,0", "release 0,0", "click 0,0"]);
+});
 
 test("a failing pointer handler is reported and claims nothing", (t) => {
   const f = fixture(t);

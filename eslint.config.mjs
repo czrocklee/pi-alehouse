@@ -27,10 +27,7 @@ export default defineConfig(
     basePath: import.meta.dirname,
     files: [
       "eslint.config.mjs",
-      "scripts/build/*.mjs",
-      "scripts/checks/check-pi-types.mjs",
-      "scripts/checks/steward-artifact.mjs",
-      "scripts/stage-package.mjs",
+      "scripts/**/*.mjs",
       "test/**/*.mjs",
       "src/shared/**/*.mjs",
       "packages/joinery/internal/*.mjs",

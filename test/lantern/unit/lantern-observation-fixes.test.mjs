@@ -11,7 +11,8 @@ const { SourceStatsObserver } = await jiti.import(
 const { SourceStats } = await jiti.import("../../../packages/lantern/source-stats.ts");
 const { SessionStats } = await jiti.import("../../../packages/lantern/session-stats.ts");
 const { StatsView, statsSummary } = await jiti.import("../../../packages/lantern/stats-view.ts");
-const { sessionSource, usageReader, sumUsage } = await jiti.import(
+const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
+const { sessionSource, usageReader, sumUsage, cacheHitRate } = await jiti.import(
   "../../../packages/lantern/session-usage.ts",
 );
 const { costTable, createCostFramePainter, costSummary, formatUsageCost } = await jiti.import(
@@ -225,6 +226,21 @@ test("fullscreen Cost qualifies duplicate displayed model names, keeping distinc
     assert.doesNotMatch(frame, /openai\/unique/u);
   }
   assert.match(costSummary(rows), /^openai\/unique:/mu);
+  const clipped = costTable(rows, 1);
+  assert.equal(clipped.hidden, 2);
+  assert.deepEqual(
+    clipped.body.map(({ key }) => key),
+    ["openai/same", "total"],
+  );
+  assert.equal(clipped.qualifiedWidth, "openai/same".length);
+  const tools = costTable(
+    [
+      { key: "unknown/tools", ...usageFor(1, 0.2) },
+      { key: "tools", ...usageFor(1, 0.1) },
+    ],
+    1,
+  );
+  assert.equal(tools.body[0].key, "unknown/tools");
 });
 
 function accountedToolRows(usage) {
@@ -233,6 +249,76 @@ function accountedToolRows(usage) {
 }
 
 const model = (name, input, cost) => ({ model: `fixture/${name}`, ...usageFor(input, cost) });
+
+test("partial prompt components keep cache hits unknown across model, total and footer", () => {
+  const entry = (model, usage) => ({ type: "usage", provider: "fixture", model, usage });
+  const read = (flag) => {
+    const entries = [
+      entry("child", {
+        ...usageFor(0, { total: 0.25 }),
+        cacheRead: 100,
+        output: 10,
+        alehousePartial: [flag],
+      }),
+      entry("other", usageFor(10, { total: 0.1 })),
+    ];
+    return usageReader()({ manager: { getEntries: () => entries } });
+  };
+  for (const flag of ["input", "cache_read", "cache_write"]) {
+    const rows = read(flag);
+    const totals = sumUsage(rows);
+    assert.equal(cacheHitRate(rows[0]), null);
+    assert.equal(cacheHitRate(rows[1]), 0);
+    assert.equal(cacheHitRate(totals), null);
+    const cache = flag === "cache_read" ? "100+?" : "100";
+    assert.ok(
+      costSummary(rows).includes(
+        `child: prompt 100+? · output 10 · cache read ${cache} · cache hit ? · $0.250`,
+      ),
+    );
+    const panel = createCostFramePainter().paint(costTable(rows, 1), theme, 90).join("\n");
+    assert.ok(panel.replace(/\s+/gu, " ").includes(`total 110+? ${cache} ? 10 0.350`));
+    const { row } = paintFooter(
+      { width: 90, theme, totals, statuses: [] },
+      { left: ["cost"], right: [] },
+    );
+    assert.equal(row.trim(), "↑110+? (?) ↓10 $0.350");
+  }
+  const outputOnly = read("output");
+  assert.equal(cacheHitRate(outputOnly[0]), 100);
+  assert.match(costSummary(outputOnly), /output 10\+\? · cache read 100 · cache hit 100\.0%/u);
+  assert.equal(cacheHitRate(read("cost")[0]), 100);
+});
+
+test("a legacy row warning applies to every share and the tools remainder, including zero observations", () => {
+  const rows = accountedToolRows({
+    ...usageFor(3, { total: 1 }),
+    alehouseModels: [{ ...model("zero", 0, 0), partial: ["cache_read"] }, model("paid", 2, 0.5)],
+  });
+  assert.equal(rows.length, 3);
+  for (const row of rows) {
+    assert.equal(cacheHitRate(row), null);
+    assert.match(costSummary([row]), /cache read \? · cache hit \?/u);
+  }
+  assert.match(costSummary(rows), /zero: prompt \? · output 0/u);
+  const missing = accountedToolRows({ ...usageFor(2, { total: 0 }), cacheWrite: undefined });
+  assert.equal(cacheHitRate(missing[0]), null);
+});
+
+test("a fully split floating-point cost has no phantom tools row, but a real tiny remainder survives", () => {
+  const total = 0.1 + 0.2;
+  const rows = (cost) =>
+    accountedToolRows({
+      ...usageFor(0, { total: cost }),
+      alehouseModels: [model("a", 0, 0.1), model("b", 0, 0.2)],
+    });
+  assert.deepEqual(
+    rows(total).map(({ key }) => key),
+    ["fixture/b", "fixture/a"],
+  );
+  assert.equal(sumUsage(rows(total)).cost, total);
+  assert.ok(rows(total + 1e-10).some((row) => row.key === "tools" && row.cost > 0));
+});
 
 test("accepted rounding excess stays within Pi's flat tool-result usage", () => {
   const rawCost = 0.0004999998;

@@ -4,6 +4,7 @@ import {
   dialogHoldsKeyboard,
   focusedComponent,
   joinDock as joinColumn,
+  queueDialogFocus,
   type StackHost,
 } from "./internal/dock.mjs";
 import { mountOverlay as mountNativeOverlay } from "./internal/overlay-mount.mjs";
@@ -38,9 +39,14 @@ function guardOverlay(host: Renderer, component: Component) {
   let wantsFocus = false;
   let queued = false;
   let released = false;
+  let covers: Set<Component> | undefined;
   const onDialog = (): boolean => {
     try {
-      return dialogHoldsKeyboard(host);
+      if (!dialogHoldsKeyboard(host)) return false;
+      // Pi removes an overlay before it asks the others where focus can go.
+      // The outgoing focus is still a Joinery overlay, not an inline dialog.
+      const focused = host.getFocusedComponent?.();
+      return !focused || !covers?.has(focused);
     } catch {
       return false; // Unknown host state is no dialog.
     }
@@ -96,8 +102,7 @@ function guardOverlay(host: Renderer, component: Component) {
         if (now && !aside) dropGesture();
         if (aside && !now && !queued) {
           queued = true;
-          // Pi asks during layout and input dispatch; focus changes after it.
-          queueMicrotask(reveal);
+          queueDialogFocus(host, reveal, wantsFocus ? component : undefined);
         }
         aside = now;
         if (now) return false;
@@ -125,7 +130,8 @@ function guardOverlay(host: Renderer, component: Component) {
         throw error;
       }
       handle = mounted;
-      coordinator.covers.add(component);
+      covers = coordinator.covers;
+      covers.add(component);
       const release = () => {
         if (released) return;
         released = true;
@@ -136,9 +142,9 @@ function guardOverlay(host: Renderer, component: Component) {
         ...mounted,
         hide() {
           try {
-            release();
-          } finally {
             mounted.hide();
+          } finally {
+            release();
           }
         },
       };

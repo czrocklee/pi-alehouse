@@ -21,6 +21,7 @@ function adapter(events, outputChars, { gate = new ChildRunGate(), abort = async
   let listener;
   const session = {
     sessionId: "stream-fixture",
+    sessionManager: { getEntryCount: () => 0, getEntries: () => [] },
     isIdle: true,
     isStreaming: false,
     subscribe(fn) {

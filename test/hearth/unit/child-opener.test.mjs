@@ -312,27 +312,35 @@ test("a child observer sees events, input origins and live renderers until confi
   const order = [];
   const origins = [];
   let lookup;
-  const port = await openAgentSessionPort(spec, open, noop, {
+  const receivers = [];
+  const observer = {
     extension(pi) {
+      receivers.push(this);
       pi.on("tool_execution_start", (event) => order.push(`observer:${event.toolName}`));
     },
     recordInput(message, origin) {
+      receivers.push(this);
       origins.push([message.role, origin]);
     },
     bindToolRenderers(next) {
+      receivers.push(this);
       lookup = next;
       return () => order.push("unbind");
     },
     beginRun() {
+      receivers.push(this);
       order.push("begin");
     },
     endRun(kind) {
+      receivers.push(this);
       order.push(`end:${kind}`);
     },
     release() {
+      receivers.push(this);
       order.push("release");
     },
-  });
+  };
+  const port = await openAgentSessionPort(spec, open, noop, observer);
   assert.equal(typeof lookup, "function");
   assert.equal(lookup("agent_spawn"), undefined, "parent tool names never resolve");
   const running = port.run("task prompt", { ...callbacks, update: noop }, { task: 1 });
@@ -347,6 +355,7 @@ test("a child observer sees events, input origins and live renderers until confi
   assert.deepEqual(origins[0], ["user", "parent"]);
   assert.deepEqual(await Promise.all([port.dispose(), port.dispose()]), [clean, clean]);
   assert.deepEqual(order, [...ran, "unbind", "release"]);
+  assert.ok(receivers.length >= 6 && receivers.every((receiver) => receiver === observer));
 });
 
 for (const [name, report] of [
@@ -371,6 +380,28 @@ for (const [name, report] of [
     assert.deepEqual(await port.dispose(), report, "disposal is not retried");
     assert.deepEqual(order, [], "an Agent whose cleanup is uncertain keeps its live view");
   });
+
+test("async observer rejection never escapes a child input or renderer binding", async (t) => {
+  const { open } = await fixture(t);
+  const seen = [];
+  const port = await openAgentSessionPort(spec, open, noop, {
+    async recordInput(_message, origin) {
+      seen.push(origin);
+      throw new Error("input observer rejected");
+    },
+    async bindToolRenderers() {
+      seen.push("bind");
+      throw new Error("binding rejected");
+    },
+    beginRun(task) {
+      seen.push(task);
+    },
+  });
+  const facts = await port.run("task prompt", { ...callbacks, update: noop }, { task: 3 });
+  assert.equal(facts.kind, "success");
+  assert.deepEqual(seen.slice(0, 3), ["bind", 3, "parent"]);
+  assert.deepEqual(await port.dispose(), clean);
+});
 
 test("a throwing child observer loses its view without blocking the child", async (t) => {
   const { open } = await fixture(t);

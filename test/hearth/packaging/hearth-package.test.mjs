@@ -24,7 +24,7 @@ const entryStems = ["packages/hearth/index", "packages/hearth/core/index"];
 const hostPeers = {
   "@earendil-works/pi-ai": piVersion,
   "@earendil-works/pi-coding-agent": piVersion,
-  typebox: "1.3.27",
+  typebox: JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).devDependencies.typebox,
 };
 
 function inside(directory, file) {

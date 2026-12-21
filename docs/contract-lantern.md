@@ -29,7 +29,7 @@
 ## Entries and host effects
 
 - Load the verified prebuilt Lantern plugin in Pi. The host supplies Pi AI, the coding
-  agent SDK and TUI; Lantern depends on matching Joinery and pinned `yaml@2.9.0`, not Hearth or
+  agent SDK and TUI; Lantern depends on matching Joinery and pinned `yaml@2.9.1`, not Hearth or
   Steward.
 - Use fullscreen views where supported and local text summaries in regular mode. The views may
   publish a health status and use their own widgets, but monitoring must not require replacing

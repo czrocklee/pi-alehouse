@@ -34,18 +34,20 @@ authorize a Stop or consume a notification.
 
 ## Reproducible offline benchmark
 
-For the fullscreen Cost panel and footer layout benchmark, install locked
+For the fullscreen Cost panel benchmark, install locked
 development dependencies (`npm ci --ignore-scripts`) in the checkout (and in
 any comparison checkout if supplied):
 
 ```sh
+node scripts/bench-cost-panel.mjs --check  # compare frames without timing
 node scripts/bench-cost-panel.mjs
 node scripts/bench-cost-panel.mjs /path/to/other/checkout
 ```
 
 The synthetic compositor measures stable and changing usage in wide and tight
-viewports. Before timing, it verifies complete styled rows against uncached
-frames. Each workload's `frameSha256` covers those full frames in variant
+viewports. It does not exercise the footer. Before timing, it verifies complete
+styled rows against uncached frames. Preferred width uses the full viewport;
+only the painted table loses the rows reserved by the dock. Each workload's `frameSha256` covers those full frames in variant
 order; compare hashes between revisions before comparing medians, and describe
 any intentional render change separately. Verification and hashing are not
 timed.

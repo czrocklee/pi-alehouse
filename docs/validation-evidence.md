@@ -26,7 +26,7 @@ pack and verify the four preview tarballs on Linux:
 
 ```sh
 pack_root=$(mktemp -d)
-previews="$pack_root/previews"
+previews="$(realpath -- "$pack_root")/previews"
 node scripts/pack-previews.mjs "$previews"
 (cd "$previews" && sha256sum -c SHA256SUMS)
 npm run check:products -- "$previews"
@@ -49,7 +49,7 @@ synthetic guards exercise a real SDK child, refusals and confirmed drain for
 that consumer, not Pi plugin delegation or any external permission plugin.
 
 `npm run check:plugin-delegation -- "$previews"` installs only Steward, Hearth,
-Joinery and `yaml@2.9.0` beside Pi. A local test extension supplies scripted
+Joinery and `yaml@2.9.1` beside Pi. A local test extension supplies scripted
 model responses, not tools, policy or a host adapter. No roles and saved Off
 must expose no parent tools to the model. With delegation on, the parent must spawn
 an Agent, wait for and read its `task: 1` result (containing a nonce read

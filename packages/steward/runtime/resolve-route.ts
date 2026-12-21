@@ -76,6 +76,19 @@ interface ModelRouteInput<M extends ModelRef> {
   supportedThinking: (model: M) => readonly string[];
 }
 
+/** Shared by routing and the panel's preview. Preserve exact support, else
+ * round up to an enabled level, capped at the highest. Never cross Off. */
+export function inheritedThinking(
+  parent: ThinkingLevel,
+  supported: readonly string[],
+): ThinkingLevel | undefined {
+  if (supported.includes(parent)) return parent;
+  if (parent === "off") return;
+  const rank = thinkingLevels.indexOf(parent);
+  const enabled = thinkingLevels.filter((level) => level !== "off" && supported.includes(level));
+  return enabled.find((level) => thinkingLevels.indexOf(level) > rank) ?? enabled.at(-1);
+}
+
 /** Resolve one configured model and effort, without selecting or storing a preset.
  * Inherit uses the versioned automatic policy only when identity is unsupported;
  * fixed effort never maps or falls back. */
@@ -95,19 +108,6 @@ export function resolveModelRoute<M extends ModelRef>(
   // advertises the level.
   const model = selectPhysicalModel(input.models, input.exact);
   const supported = [...input.supportedThinking(model)];
-  const incompatible = (reason: string): never => {
-    const resolution =
-      reason === "no_supported_thinking_level" && supported.includes("off")
-        ? "Ask the user to set this slot's fixed effort to \"off\", or change the parent Pi thinking level or the role's preset."
-        : "Ask the user to change the parent Pi thinking level or the role's preset.";
-    throw new OrchestrationError("THINKING_INCOMPATIBLE", {
-      key: "parent_thinking",
-      reason,
-      parent_thinking: String(parentThinking).slice(0, 512),
-      resolution: `${resolution} Do not change reasoning_difficulty to bypass settings errors.`,
-    });
-  };
-  const parent = parentValid ? (parentThinking as ThinkingLevel) : undefined;
   if (effort !== "inherit") {
     if (!supported.includes(effort))
       throw new OrchestrationError("THINKING_INCOMPATIBLE", {
@@ -117,22 +117,18 @@ export function resolveModelRoute<M extends ModelRef>(
       });
     return { provider: model.provider, model: model.id, thinking: effort };
   }
-  // Preserve exact support first. Otherwise round enabled thinking upward,
-  // capped at the model's highest positive level. SDK order/duplicates/unknown
-  // names do not affect this canonical policy. Never cross the off boundary.
-  const inherited = parent!;
-  let thinking: ThinkingLevel;
-  if (supported.includes(inherited)) thinking = inherited;
-  else {
-    if (inherited === "off") return incompatible("off_unsupported");
-    const enabled = thinkingLevels.filter((level) => level !== "off" && supported.includes(level));
-    const highest = enabled.at(-1);
-    if (highest === undefined) return incompatible("no_supported_thinking_level");
-    thinking =
-      enabled.find((level) => thinkingLevels.indexOf(level) > thinkingLevels.indexOf(inherited)) ??
-      highest;
-  }
-  return { provider: model.provider, model: model.id, thinking };
+  const thinking = inheritedThinking(parentThinking as ThinkingLevel, supported);
+  if (thinking !== undefined) return { provider: model.provider, model: model.id, thinking };
+
+  const resolution = supported.includes("off")
+    ? "Ask the user to set this slot's fixed effort to \"off\", or change the parent Pi thinking level or the role's preset."
+    : "Ask the user to change the parent Pi thinking level or the role's preset.";
+  throw new OrchestrationError("THINKING_INCOMPATIBLE", {
+    key: "parent_thinking",
+    reason: parentThinking === "off" ? "off_unsupported" : "no_supported_thinking_level",
+    parent_thinking: String(parentThinking).slice(0, 512),
+    resolution: `${resolution} Do not change reasoning_difficulty to bypass settings errors.`,
+  });
 }
 
 /** Resolve only the role's fresh YAML preset and requested slot in an admitted

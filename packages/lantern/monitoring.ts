@@ -79,6 +79,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
     compactionPainted,
     toggleContext: () => panels?.toggleContext(),
     toggleCost: () => panels?.toggleCost(),
+    closeCost: () => panels?.closeCost(),
     inspectContext() {
       if (!active || !ctx.hasUI) return;
       reader.reconcileIdleCompaction(ctx);
@@ -163,14 +164,16 @@ export function registerMonitoring(
       },
     });
     registrar.registerCommand("cost", {
-      description: "Inspect Pi-accounted cost and tokens by model for this session",
+      description: "Inspect Pi-accounted cost and tokens by model; /cost close unpins the panel",
       handler: async (args, ctx) => {
-        if (args.trim() === "--help")
+        const action = args.trim();
+        if (!action) current?.inspectCost();
+        else if (action === "close") current?.closeCost();
+        else
           ctx.ui.notify(
-            "Usage: /cost\nInspect Pi-accounted cost and tokens by model for this session.",
+            "Usage: /cost [close]\nInspect Pi-accounted cost and tokens by model for this session. In fullscreen, /cost pins the panel without taking focus; /cost close unpins it.",
             "info",
           );
-        else current?.inspectCost();
       },
     });
   } catch (error) {

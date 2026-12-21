@@ -117,6 +117,10 @@ that Run; admission is not delivery, and a Run that cannot take input refuses
 it. Neither notifies the parent model; a UI that wants the parent to know says
 so itself.
 
+Use the `onRunAdmitted` session option to refresh the roster from `reader`.
+Hearth notifies you after the synchronous admission step, even for queued Runs.
+The notification confirms neither execution nor delivery.
+
 Pass `observeChild` in the session options to watch each actual child. Hearth
 calls it with the child's frozen identity (Agent ID, name, role, cwd and the
 role's admitted tool names) after the Agent's spec is validated and before the
@@ -124,7 +128,8 @@ child opens. A returned observer can install a synchronous `extension` (run
 with Hearth's Run gate, before the gate's own handlers), receive each delivered
 message's input origin (`recordInput`), and bind a fresh lookup of the child's
 live tool renderers (`bindToolRenderers`), which Hearth unbinds after confirmed
-disposal. `beginRun()` and `endRun(kind)` bracket each Run handed to the child;
+disposal. `beginRun(task)` and `endRun(kind)` bracket each Run handed to the child;
+`task` counts admissions on that Agent from 1, including tasks that never ran.
 `kind` is the settled execution kind, and `error` includes a Run refused before
 SDK work. `release()` follows confirmed disposal or a failed open, exactly once,
 and no hook follows it. The observer never receives the session, and a throwing

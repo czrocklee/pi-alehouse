@@ -25,11 +25,12 @@ import {
   type FrameEdges,
 } from "../joinery/controls.ts";
 import { formatTokenCount } from "../../src/shared/token-format.mjs";
-import type {
-  SessionErrorStats,
-  SessionModelStats,
-  SessionStatsSnapshot,
-  SessionToolStats,
+import {
+  selectRecentErrors,
+  type RecentError,
+  type SessionModelStats,
+  type SessionStatsSnapshot,
+  type SessionToolStats,
 } from "./session-stats.ts";
 import type { SourceStatsSnapshot } from "./source-stats.ts";
 import { sanitizeSingleLine as oneLine } from "./stats-model-projection.ts";
@@ -86,7 +87,8 @@ const BLOCK_GAP = 4;
 const MIN_KEY = 20;
 const LEGEND = "— not reported · 0 observed zero · * partial";
 const TOOL_TIME_LEGEND = "Tool time: — not reported · ≥ measured lower bound.";
-const TOOL_TRACKING_NOTE = "Some tool calls were not tracked; rows include only tracked calls.";
+const TOOL_TRACKING_NOTE =
+  "Some tool calls were not tracked; tool rows omit ambiguous calls, including their errors and timing.";
 const SOURCE_BUSY_NOTE = "Source busy time is incomplete; ≥ is a lower bound.";
 const ERROR_LEGEND =
   "Errors: ! warning active, · warning cleared. Clearing only changes the display; it does not confirm result delivery.";
@@ -125,7 +127,6 @@ const styledHint = (theme: StatsTheme, pieces: readonly HintPiece[]): string =>
     .map(([label, key]) => shortcutHint(theme, label, key, { color: "dim" }))
     .join(theme.fg("dim", " · "));
 /** Recent errors: the message is why anyone looks, so it gets the room. */
-const ERROR_ROWS = 5;
 const ERROR_LINES = 3;
 const ERROR_MESSAGE_MAX = 72;
 const ERROR_MESSAGE_MIN = 24;
@@ -451,35 +452,23 @@ function beside(blocks: readonly string[][], width: number): string[] {
   return lines;
 }
 
-interface ErrorRow {
-  where: string;
-  error: SessionErrorStats;
-}
-
-/** Main and source failures, newest first. */
-function recentErrors(snapshot: StatsDashboardSnapshot): ErrorRow[] {
-  return [
-    ...list(snapshot.recentErrors).map((error) => ({ where: "main", error })),
-    ...list(snapshot.sources?.recentErrors).map((error) => ({
-      where: oneLine(error.sourceId) || "source",
-      error,
-    })),
-  ]
-    .sort((a, b) => (nonNegative(a.error.ageMs) ?? 0) - (nonNegative(b.error.ageMs) ?? 0))
-    .slice(0, ERROR_ROWS);
-}
-
 /**
  * Where, when, which model and what the provider said. `!` marks an active
  * warning; `·` marks a warning cleared from the health display.
  */
-function errorTable(theme: StatsTheme, width: number, rows: readonly ErrorRow[]): string[] {
-  const cells = rows.map(({ where, error }) => {
+function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSnapshot): string[] {
+  const { recentErrors, hiddenActiveWarnings = 0 } = selectRecentErrors<RecentError>([
+    ...list(snapshot.recentErrors),
+    ...list(snapshot.sources?.recentErrors),
+  ]);
+  if (!recentErrors.length) return [];
+  const hidden = hiddenActiveWarnings + (snapshot.sources?.hiddenActiveWarnings ?? 0);
+  const cells = recentErrors.map((error) => {
     const provider = oneLine(error.provider);
     const model = oneLine(error.model);
     return {
       cleared: error.cleared === true,
-      where,
+      where: error.sourceId === undefined ? "main" : oneLine(error.sourceId) || "source",
       when: formatAge(error.ageMs),
       model: model ? `${provider ? `${provider}/` : ""}${model}` : "—",
       message: oneLine(error.message) || "No error text reported.",
@@ -531,6 +520,7 @@ function errorTable(theme: StatsTheme, width: number, rows: readonly ErrorRow[])
     );
     for (const line of rest) lines.push(" ".repeat(lead()) + theme.fg(tone, line));
   }
+  if (hidden) lines.push(theme.fg("error", `${INDENT}! Active warnings not shown: ${hidden}`));
   return lines;
 }
 
@@ -686,12 +676,12 @@ export function statsSummary(snapshot: StatsDashboardSnapshot): string[] {
     bold: (text) => text,
     bg: (_color, text) => text,
   };
-  const errors = recentErrors(snapshot);
+  const errors = errorTable(plain, 100, snapshot);
   return [
     ...grid(plain, 60, overviewGrids(snapshot)[0]!),
     ...timeNotes(snapshot),
     ...(snapshot.sources ? ["", connectionScope(snapshot.sources)] : []),
-    ...(errors.length > 0 ? ["", ...errorTable(plain, 100, errors), ERROR_LEGEND] : []),
+    ...(errors.length > 0 ? ["", ...errors, ERROR_LEGEND] : []),
   ].map((line) => line.trimEnd());
 }
 
@@ -1073,14 +1063,14 @@ export class StatsView {
     if (!snapshot)
       return { figures: [theme.fg("error", "Statistics are unavailable.")], notes: [LEGEND] };
     if (tab === 0) {
-      const errors = recentErrors(snapshot);
+      const errors = errorTable(theme, width, snapshot);
       return {
         figures: [
           ...beside(
             overviewGrids(snapshot).map((table) => grid(theme, width, table)),
             width,
           ),
-          ...(errors.length > 0 ? ["", ...errorTable(theme, width, errors)] : []),
+          ...(errors.length > 0 ? ["", ...errors] : []),
         ],
         notes: [
           ...(errors.length > 0 ? [ERROR_LEGEND] : []),
@@ -1154,6 +1144,25 @@ export class StatsView {
   }
 
   private tools(snapshot: StatsDashboardSnapshot, width: number): string[] {
+    const sections: Section<SessionToolStats>[] = [
+      {
+        title: "Main",
+        rows: list(snapshot.tools),
+        empty: snapshot.toolTrackingPartial
+          ? "No matched tool calls."
+          : "No observed tool calls yet.",
+      },
+    ];
+    const { sources } = snapshot;
+    if (sources) {
+      sections.push({
+        title: sourceSectionTitle(width),
+        rows: list(sources.tools),
+        empty: sources.toolTrackingPartial
+          ? "No matched source tool calls."
+          : "No observed source tool calls yet.",
+      });
+    }
     return grid(this.options.theme, width, {
       header: "Tool",
       key: (entry) => ({
@@ -1161,18 +1170,7 @@ export class StatsView {
         partial: entry.partial === true,
       }),
       columns: TOOL_COLUMNS,
-      sections: [
-        { title: "Main", rows: list(snapshot.tools), empty: "No observed tool calls yet." },
-        ...(snapshot.sources
-          ? [
-              {
-                title: sourceSectionTitle(width),
-                rows: list(snapshot.sources.tools),
-                empty: "No observed source tool calls yet.",
-              },
-            ]
-          : []),
-      ],
+      sections,
     });
   }
 

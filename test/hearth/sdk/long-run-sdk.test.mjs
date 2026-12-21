@@ -16,6 +16,7 @@ import {
   PiAgentSessionAdapter,
 } from "../../../dist/packages/hearth/runtime/agent-session.js";
 import { until } from "../../support/controller-fixture.mjs";
+import { recordChildUsage } from "../../../dist/packages/hearth/runtime/usage-delivery.js";
 
 const usage = (cost) => ({
   input: 10,
@@ -42,6 +43,7 @@ async function fixture(
     controllerOptions = {},
     beforeCreateSession,
     extensions = [],
+    tools = ["blob"],
     toolExecute,
   } = {},
 ) {
@@ -170,7 +172,7 @@ async function fixture(
     sessionManager: manager,
     modelRuntime: runtime,
     model: runtime.getModel("alehouse-long-run", "controlled"),
-    tools: ["blob"],
+    tools,
     customTools: [
       {
         name: "blob",
@@ -243,6 +245,119 @@ async function fixture(
   };
 }
 const blob = { tools: [{ type: "toolCall", id: "large-output", name: "blob", arguments: {} }] };
+
+test("real SDK: standalone and nested tool bills count once, only during their Run", async (t) => {
+  const f = await fixture(t, ({ index }) => (index === 1 ? blob : { text: "ok" }), {
+    tools: ["blob", "inner_billed"],
+    extensions: [
+      (pi) => {
+        pi.on("agent_start", () => {
+          pi.appendUsage({
+            kind: "fixture",
+            provider: "other",
+            model: "helper",
+            usage: { ...usage(3), alehousePartial: ["cache_read"] },
+          });
+        });
+        pi.registerTool({
+          name: "inner_billed",
+          label: "Inner",
+          description: "Nested fixture",
+          parameters: { type: "object", properties: {} },
+          execute: async () => ({ content: [], usage: usage(5) }),
+        });
+      },
+    ],
+    toolExecute: async (_id, _args, _signal, _update, ctx) => {
+      await ctx.executeTool("inner_billed", {});
+      return { content: [{ type: "text", text: "done" }] };
+    },
+  });
+  const first = await f.end(await f.submit());
+  assert.equal(first.status, "completed");
+  const bill = f.controller.drainUsage();
+  assert.equal(f.session.getSessionStats().cost, 10);
+  assert.equal(bill.total.cost, 10);
+  assert.equal(bill.total.input, 40);
+  assert.deepEqual(first.usage, bill);
+  assert.equal(bill.byModel["alehouse-long-run/controlled"].cost, 2);
+  assert.equal(bill.byModel["other/helper"].cost, 3);
+  assert.equal(bill.byModel["unknown/tools"].cost, 5);
+  assert.deepEqual(bill.partial, ["cache_read"]);
+  const reused = await f.end(await f.submit({ resume: first.agent_id, prompt: "Next" }));
+  assert.equal(reused.usage.total.cost, 4);
+  assert.equal(f.controller.drainUsage().total.cost, 4);
+  assert.equal(f.session.getSessionStats().cost, 14);
+});
+
+test("real SDK: a missed standalone notification is reconciled once, even off the active branch", async (t) => {
+  let starts = 0,
+    liveCost;
+  const f = await fixture(t, () => ({ text: "ok" }), {
+    extensions: [
+      (pi) => {
+        pi.on("agent_start", () => {
+          if (++starts !== 1) return;
+          const row = { kind: "fixture", provider: "other", model: "helper", usage: usage(3) };
+          pi.appendUsage(row);
+          liveCost = f.controller.view(f.controller.listAgents()[0].run_id).usage?.total.cost;
+          pi.appendUsage(row); // Same usage object, distinct journal entry.
+        });
+      },
+    ],
+  });
+  const ids = [];
+  const unsubscribe = f.session.subscribe(({ type, entry }) => {
+    if (type !== "entry_appended" || entry.type !== "usage") return;
+    ids.push(entry.id);
+    if (ids.length === 2) {
+      f.manager.branch(ids[0]);
+      throw new Error("listener failed after storage, before Hearth");
+    }
+  });
+  const first = await f.end(await f.submit(f.task("First")));
+  unsubscribe();
+  assert.equal(first.status, "completed");
+  assert.equal(liveCost, 3, "the first notification still updates the live Run");
+  assert.equal(ids.length, 2);
+  assert.equal(f.manager.getEntry(ids[1]).usage.cost.total, 3);
+  assert(!f.manager.getBranch().some((entry) => entry.id === ids[1]));
+  assert.equal(first.usage.byModel["other/helper"].cost, 6);
+  assert.equal(first.usage.total.cost, 7);
+  assert.deepEqual(first.usage.partial, []);
+  assert.deepEqual(f.controller.drainUsage(), first.usage);
+  assert.equal(f.controller.drainUsage(), undefined);
+
+  const next = await f.end(await f.submit({ resume: first.agent_id, prompt: "Next" }));
+  assert.equal(next.status, "completed");
+  assert.equal(next.usage.total.cost, 1);
+  assert.deepEqual(f.controller.drainUsage(), next.usage);
+  assert.equal(f.controller.drainUsage(), undefined);
+});
+
+test("real SDK: a listener advancing the leaf then throwing does not rebill a stored row", async (t) => {
+  let api;
+  const f = await fixture(t, () => ({ text: "ok" }), {
+    extensions: [
+      (pi) => {
+        api = pi;
+      },
+    ],
+  });
+  await f.end(await f.submit());
+  const unsubscribe = f.session.subscribe((event) => {
+    if (event.type !== "entry_appended" || event.entry.type !== "usage") return;
+    api.appendEntry("fixture-audit", {});
+    throw new Error("after storage");
+  });
+  const before = f.session.getSessionStats().cost;
+  recordChildUsage(api, f.controller, f.manager);
+  unsubscribe();
+  assert.equal(f.manager.getLeafEntry().type, "custom");
+  recordChildUsage(api, f.controller, f.manager);
+  assert.equal(f.manager.getEntries().filter((entry) => entry.type === "usage").length, 1);
+  assert.equal(f.session.getSessionStats().cost - before, 1);
+});
 
 test(
   "real SDK: delayed initialization and a held response have no task deadline or injected warning",
@@ -841,7 +956,7 @@ test(
     assert.equal(
       f.session.isStreaming,
       true,
-      "Pi 1.2 counts the run as started during pre-prompt compaction",
+      "Pi counts the run as started during pre-prompt compaction",
     );
     f.controller.stop(run.run_id);
     await new Promise((r) => setImmediate(r));

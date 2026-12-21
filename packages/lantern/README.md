@@ -4,13 +4,13 @@ Lantern leaves Pi’s footer in place by default. It adds a health indicator and
 
 - `/stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
 - `/context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
-- `/cost` shows cost and tokens by model from the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. These are Pi’s accounted amounts, not an invoice; attached-source observations are not added again.
+- `/cost` shows cost and tokens by model from the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. These are Pi’s accounted amounts, not an invoice; attached-source observations are not added again. `?` marks an unknown token count, `N+?` a partial count. Incomplete prompt counts give no cache hit percentage.
 
 `/alehouse` lists these as `stats`, `context` and `cost` without opening a view. For example, `/alehouse stats footer` calls the same handler as `/stats footer`.
 
-In fullscreen, Context and Cost can stay pinned together. `/context` requests keyboard focus; `/cost` leaves the editor focused. In regular mode the commands report text instead of painting overlays into scrollback.
+In fullscreen, Context and Cost can stay pinned together. `/context` requests keyboard focus; `/cost` leaves the editor focused. Use `/cost close` or `/alehouse cost close` to unpin Cost even when hidden. In regular mode the commands report text instead of painting overlays into scrollback.
 
-Lantern creates no agents and registers no tools. The host supplies Pi AI, the coding agent SDK and TUI. Lantern uses the matching Joinery library for its fullscreen panels and `yaml@2.9.0` for settings. Neither Hearth, Steward nor a routing preset is required.
+Lantern creates no agents and registers no tools. The host supplies Pi AI, the coding agent SDK and TUI. Lantern uses the matching Joinery library for its fullscreen panels and `yaml@2.9.1` for settings. Neither Hearth, Steward nor a routing preset is required.
 
 Lantern starts with the main session only. A compatible in-process producer, such as Steward, can attach a source to that session. Stats then shows source observations alongside the main session. Disconnecting leaves measurements in that session's totals; a new Pi session starts a fresh window. Source timings can overlap and do not measure main-session wall time.
 

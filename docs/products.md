@@ -14,8 +14,8 @@ plugins. The **[product contracts](contracts.md)** are normative for their
 responsibilities, allowed dependencies and prohibitions.
 
 - **`@pi-alehouse/hearth`**: a non-autoloading, typed ESM library: the Pi subagent runtime at its root (`@pi-alehouse/hearth`) and the SDK-free Owner core at `@pi-alehouse/hearth/core`. Pi and TypeBox are optional peers that only the root needs.
-- **`@pi-alehouse/steward`**: saved roles, per-role preset routing and work guidance for Hearth, as a Pi plugin and an explicit host entry (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`) depending on Hearth, Joinery and `yaml@2.9.0`. The plugin shows the Agents supervision view; the host entry has no UI.
-- **`@pi-alehouse/lantern`**: a standalone Pi monitoring plugin using Joinery and `yaml@2.9.0`. It does not depend on Hearth or Steward; compatible source observations are optional.
+- **`@pi-alehouse/steward`**: saved roles, per-role preset routing and work guidance for Hearth, as a Pi plugin and an explicit host entry (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`) depending on Hearth, Joinery and `yaml@2.9.1`. The plugin shows the Agents supervision view; the host entry has no UI.
+- **`@pi-alehouse/lantern`**: a standalone Pi monitoring plugin using Joinery and `yaml@2.9.1`. It does not depend on Hearth or Steward; compatible source observations are optional.
 - **`@pi-alehouse/joinery`**: a non-autoloading, typed ESM library for Pi terminal layout, decoration and interaction (`@pi-alehouse/joinery`, `@pi-alehouse/joinery/controls`).
 
 Canonical product source directories are `packages/hearth`, `packages/steward`,
@@ -190,7 +190,7 @@ parent tools and owns teardown. The explicit host entry does not write YAML.
 and explicit host closures, plus the packaged mode defaults
 (`lib/packages/steward/defaults.yaml`) their settings reader loads. The tarball
 contains no CLI, role catalogue or permission implementation. It pins `@pi-alehouse/hearth`, `@pi-alehouse/joinery`
-and `yaml@2.9.0`, with no `@gotgenes/pi-permission-system` or `pi-web-access`
+and `yaml@2.9.1`, with no `@gotgenes/pi-permission-system` or `pi-web-access`
 dependency.
 The host supplies Pi and TypeBox. See
 [`packages/steward/README.md`](../packages/steward/README.md).
@@ -210,7 +210,7 @@ Run `/context` or `/cost` for the current session's context composition or
 Pi-accounted cost and tokens. Fullscreen commands open pinned Joinery panels; regular mode
 gives a text summary. Changing the footer does not reset accounting or close
 those panels. The host supplies Pi AI, the coding agent SDK and TUI; Lantern
-depends on `@pi-alehouse/joinery` for panel controls and on `yaml@2.9.0` for its
+depends on `@pi-alehouse/joinery` for panel controls and on `yaml@2.9.1` for its
 [footer recipe](joinery-footer.md) and panel label placement. Set `ui.footer`
 in the Pi agent directory's `alehouse.yaml`; absent a recipe, Lantern leaves
 the host footer alone. `/stats footer` prints a read-only report of saved
@@ -238,7 +238,7 @@ trusted `SHA256SUMS` before installing; for the full set, use
 `(cd "$previews" && sha256sum -c SHA256SUMS)` after setting `previews` below.
 
 For an offline install of all four tarballs into a new consumer, supply
-`yaml@2.9.0` for Steward and Lantern from a prepopulated npm cache or a
+`yaml@2.9.1` for Steward and Lantern from a prepopulated npm cache or a
 verified local tarball. Use Bash and replace the example paths. Choose a new
 consumer directory; do not proceed if `mkdir` fails:
 
@@ -250,7 +250,7 @@ trial=$(mktemp -d)
 mkdir "$consumer" "$trial/npm-home" &&
   touch "$trial/user.npmrc" "$trial/global.npmrc" &&
   printf '%s\n' '{"private":true,"type":"module"}' > "$consumer/package.json"
-yaml_input=yaml@2.9.0
+yaml_input=yaml@2.9.1
 ```
 
 Use a scratch copy of the cache if it must remain unchanged. The `yaml_input`
@@ -259,7 +259,7 @@ you have the exact YAML tarball instead, set the input as below:
 
 ```bash
 runtime=/absolute/path/to/verified-runtime-tarballs
-yaml_input="$runtime/yaml-2.9.0.tgz"
+yaml_input="$runtime/yaml-2.9.1.tgz"
 ```
 
 Install the local artifacts together so npm can satisfy Steward's exact Hearth
@@ -279,8 +279,8 @@ env -i PATH="$PATH" HOME="$trial/npm-home" COREPACK_ENABLE_NETWORK=0 \
 
 If npm reports `ENOTCACHED`, the offline install did **not** complete. Do not
 retry online as part of this procedure. Pass only the tarballs you need:
-Lantern needs Joinery and `yaml@2.9.0`, and Steward needs Hearth, Joinery and
-`yaml@2.9.0`. Hearth and Joinery
+Lantern needs Joinery and `yaml@2.9.1`, and Steward needs Hearth, Joinery and
+`yaml@2.9.1`. Hearth and Joinery
 alone can install with an empty scratch cache. `--legacy-peer-deps` keeps
 automatic peer installation off. Use your separately installed compatible Pi
 host, and make its peers resolvable from your consumer if importing a
@@ -325,12 +325,13 @@ From the source checkout with locked development inputs already installed
 
 ```sh
 pack_root=$(mktemp -d)
-previews="$pack_root/previews"
+previews="$(realpath -- "$pack_root")/previews"
 node scripts/pack-previews.mjs "$previews"
 (cd "$previews" && sha256sum -c SHA256SUMS)
 ```
 
-The destination must not yet exist. The packer runs npm offline with lifecycle
+Use a new destination under a canonical parent path, with no symlink
+components or leading `-` in the argument. The packer runs npm offline with lifecycle
 scripts disabled, an isolated cache and no workspace, ancestor, user or global
 `.npmrc`. It outputs four tarballs and `SHA256SUMS`, not their npm dependencies.
 See [development](development.md#local-product-previews) for stage-only

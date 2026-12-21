@@ -27,16 +27,14 @@ import { fileURLToPath } from "node:url";
 import { assertStewardEntrypoints, assertStewardTarball } from "./steward-artifact.mjs";
 
 const version = "0.1.0-preview.0";
-const yamlVersion = "2.9.0";
 const pi = "@earendil-works/pi-coding-agent";
 const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
 const inside = (parent, path) => path === parent || path.startsWith(parent + sep);
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const manifest = (path) => join(path, "package.json");
-// The root devDependencies are the single Pi pin; the three
-// @earendil-works packages move together, and test/repo/packaging holds
-// every other version label to this baseline.
-const devPin = (name) => readJson(join(repo, "package.json")).devDependencies[name];
+// Both plugins use the root YAML pin; Pi's own dependencies come from the lockfile.
+const { dependencies, devDependencies } = readJson(manifest(repo));
+const yamlVersion = dependencies.yaml;
 // pi-agent-core is not a root devDependency; it is a dependency of the
 // pinned Pi, read from the committed lockfile so the script loads without
 // node_modules.
@@ -44,11 +42,11 @@ const lockedPi = readJson(join(repo, "package-lock.json")).packages[`node_module
 const agentCorePin = lockedPi?.dependencies?.["@earendil-works/pi-agent-core"];
 assert(agentCorePin, "pi-agent-core is missing from the locked Pi dependencies");
 const hostPins = {
-  [pi]: devPin(pi),
-  "@earendil-works/pi-ai": devPin("@earendil-works/pi-ai"),
+  [pi]: devDependencies[pi],
+  "@earendil-works/pi-ai": devDependencies["@earendil-works/pi-ai"],
   "@earendil-works/pi-agent-core": agentCorePin,
-  "@earendil-works/pi-tui": devPin("@earendil-works/pi-tui"),
-  typebox: "1.3.27",
+  "@earendil-works/pi-tui": devDependencies["@earendil-works/pi-tui"],
+  typebox: devDependencies.typebox,
 };
 const products = {
   hearth: {},
@@ -99,7 +97,7 @@ export function snapshotPreviews(input, snapshot) {
   const list = readPlainFile(join(input, sums), 8192);
   const expected = new Map();
   for (const line of list.toString("utf8").replace(/\n$/, "").split("\n")) {
-    const match = /^([0-9a-f]{64})  (\S+)$/.exec(line);
+    const match = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
     assert(
       match && archives.includes(match[2]) && !expected.has(match[2]),
       "SHA256SUMS must list each expected tarball exactly once in packer format",

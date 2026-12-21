@@ -47,6 +47,8 @@ export function joinDock(host: StackHost): StackMember & {
   isPainted(): boolean | undefined;
 };
 export function focusedComponent(host: object): unknown;
+/** Consult newly opened captures before the former focus owner on dialog reveal. */
+export function queueDialogFocus(host: StackHost, reveal: () => void, opening?: object): void;
 /** Whether the keyboard is on a component Pi shows in the editor's place
  * (a confirmation, a selector, another extension's dialog). A dock steps aside
  * for it. False when the host does not say. */

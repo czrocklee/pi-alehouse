@@ -4,6 +4,7 @@ import type {
   AgentSession,
   AgentSessionEventListener,
   ExtensionFactory,
+  SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { DrainWait, ExecutionFacts, Output, RunExecutionIdentity } from "../core/contracts.ts";
 import {
@@ -13,8 +14,13 @@ import {
   type RunCallbacks,
 } from "../core/ports.ts";
 import { boundedOutput, OutputBuffer } from "../core/result-text.ts";
-import { addToLedger, normalizeUsage, type UsageLedger } from "../core/usage-ledger.ts";
-import { COMPACTION_MODEL_PREFIX } from "../../../src/shared/usage-attribution.mjs";
+import { addToLedger, USAGE_COMPONENTS, type UsageLedger } from "../core/usage-ledger.ts";
+import {
+  COMPACTION_MODEL_PREFIX,
+  splitToolUsage,
+  usagePartial,
+  usageTotals,
+} from "../../../src/shared/usage-attribution.mjs";
 import { DiscardedSteering } from "./discarded-steering.ts";
 import { InputOriginCapture } from "./input-origin.ts";
 
@@ -366,29 +372,44 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     let compaction: { model: string; retried: boolean } | undefined;
     let retrying = false;
     const tools = new Set<string>();
-    const accrue = (
-      raw:
-        | {
-            input?: number;
-            output?: number;
-            cacheRead?: number;
-            cacheWrite?: number;
-            cost?: { total?: number };
-          }
-        | undefined,
-      model: string,
-    ): void => {
-      usage = addToLedger(
-        usage,
-        normalizeUsage({
-          input: raw?.input,
-          output: raw?.output,
-          cache_read: raw?.cacheRead,
-          cache_write: raw?.cacheWrite,
-          cost: raw?.cost?.total,
-        }),
-        model,
-      );
+    const accrue = (raw: unknown, model?: string): void => {
+      // Only tool results can split a bill across models. Assistant and
+      // standalone charges belong to their responding model.
+      const partial = usagePartial(raw);
+      const rows =
+        model === undefined
+          ? splitToolUsage(raw, "unknown/tools")
+          : [{ model, ...usageTotals(raw) }];
+      for (const row of rows) {
+        usage = addToLedger(
+          usage,
+          {
+            input: row.input,
+            output: row.output,
+            cache_read: row.cacheRead,
+            cache_write: row.cacheWrite,
+            cost: row.cost,
+          },
+          row.model,
+          partial,
+        );
+      }
+    };
+    // Pi stores standalone usage before notifying listeners. Keep live updates,
+    // then reconcile just this Run's appends in case an earlier listener threw.
+    const journal = session.sessionManager;
+    let firstEntry: number | undefined;
+    try {
+      firstEntry = journal.getEntryCount();
+    } catch {
+      // Without a boundary we can report a floor, never replay a previous Run.
+    }
+    const seenUsage = new Set<string>();
+    const accrueStandalone = (entry: SessionEntry): boolean => {
+      if (entry.type !== "usage" || seenUsage.has(entry.id)) return false;
+      accrue(entry.usage, `${entry.provider}/${entry.model}`);
+      seenUsage.add(entry.id);
+      return true;
     };
     const publish = (): void => {
       // This is SDK context occupancy, not the Run's cumulative billed tokens.
@@ -436,6 +457,14 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       // returning its removal handle. Keep it inert unless registration succeeded.
       if (!unsubscribe) return;
       if (event.type === "queue_update") this.steering.observe(event.steering);
+      if (event.type === "entry_appended" && accrueStandalone(event.entry)) publish();
+      // Nested tools are already rolled into the final tool result by Pi.
+      if (
+        event.type === "message_end" &&
+        event.message.role === "toolResult" &&
+        event.message.usage
+      )
+        accrue(event.message.usage);
       if (event.type === "compaction_start") {
         // SDK summary usage does not expose responseModel. Use an explicit
         // operation/requested-model bucket, never pretend it is a routed model.
@@ -684,6 +713,19 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
         }
       }
     }
+    // After input and SDK drain, even on failure. Branch changes move the leaf,
+    // not the append boundary. Messages and compactions keep their own accounting.
+    let reconciled = false;
+    try {
+      if (firstEntry !== undefined && session.sessionId === this.session_id) {
+        const entries = journal.getEntries();
+        for (let i = firstEntry; i < entries.length; i++) accrueStandalone(entries[i]!);
+        reconciled = entries.length >= firstEntry;
+      }
+    } catch {
+      // Journal failure must not discard observed usage or mask a Run failure.
+    }
+    if (!reconciled && usage) usage = { ...usage, partial: [...USAGE_COMPONENTS] };
     // Whatever the responses billed before the session went bad is still owed;
     // the throw path returns no facts, so it rides out on the error instead.
     if (this.unavailable) {

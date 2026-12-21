@@ -7,8 +7,8 @@ Pi Alehouse is a Linux repository of four private `0.1.0-preview.0` packages for
 ## Four products
 
 - **Hearth** (`@pi-alehouse/hearth`, `@pi-alehouse/hearth/core`): Pi subagent runtime library. The root binds plain (in the parent's environment) or host-bound Pi child sessions, the parent tools and their lifecycle to one Owner per parent session; `/core` is the SDK-free Owner for Agents, Runs, scheduling, cooperative stop, bounded result paging and cleanup.
-- **Steward** (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`): saved roles, per-role preset routing and work guidance for Hearth. Its Pi plugin contributes [`/alehouse-delegation`](docs/commands.md#alehouse-delegation) (session switching, the Delegation panel and read-only `settings [--json]` inspection) plus [configured plugin delegation](docs/contract-steward.md#plugin-installation-target) with children that load the parent's installed extensions; its [explicit host entry](docs/contract-steward.md#explicit-host-integration) (`openStewardSession`, `createStewardRouter`) serves trusted hosts. With delegation open in the TUI, the plugin also shows the Subagents widget and Agent Detail (`Alt+A`). Requires `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and `yaml@2.9.0`.
-- **Lantern** (`@pi-alehouse/lantern`): Session activity (`/stats`, plus `/stats footer` for read-only footer and panel-label settings inspection), context occupancy (`/context`), cost and tokens by model (`/cost`) and optional [`ui.footer`](docs/joinery-footer.md) monitoring plugin. Requires `@pi-alehouse/joinery` and `yaml@2.9.0`.
+- **Steward** (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`): saved roles, per-role preset routing and work guidance for Hearth. Its Pi plugin contributes [`/alehouse-delegation`](docs/commands.md#alehouse-delegation) (session switching, the Delegation panel and read-only `settings [--json]` inspection) plus [configured plugin delegation](docs/contract-steward.md#plugin-installation-target) with children that load the parent's installed extensions; its [explicit host entry](docs/contract-steward.md#explicit-host-integration) (`openStewardSession`, `createStewardRouter`) serves trusted hosts. With delegation open in the TUI, the plugin also shows the Subagents widget and Agent Detail (`Alt+A`). Requires `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and `yaml@2.9.1`.
+- **Lantern** (`@pi-alehouse/lantern`): Session activity (`/stats`, plus `/stats footer` for read-only footer and panel-label settings inspection), context occupancy (`/context`), cost and tokens by model (`/cost`) and optional [`ui.footer`](docs/joinery-footer.md) monitoring plugin. Requires `@pi-alehouse/joinery` and `yaml@2.9.1`.
 - **Joinery** (`@pi-alehouse/joinery`, `@pi-alehouse/joinery/controls`): Non-autoloading TUI library for centered and docked panels, focus handoff and body-bounded text selection.
 
 ## Delegate and supervise work
@@ -29,7 +29,7 @@ Pack all four tarballs offline from a checkout with locked development dependenc
 
 ```sh
 pack_root=$(mktemp -d)
-previews="$pack_root/previews"
+previews="$(realpath -- "$pack_root")/previews"
 node scripts/pack-previews.mjs "$previews"
 (cd "$previews" && sha256sum -c SHA256SUMS)
 ```
