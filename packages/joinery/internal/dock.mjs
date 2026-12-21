@@ -580,6 +580,8 @@ export function stackedOverlayOptions(member, layout) {
       restore?.status !== "blocked" ||
       restore.resume?.status !== "restore-overlay" ||
       restore.overlay?.options !== placement ||
+      !restore.overlay.component ||
+      typeof restore.overlay.component !== "object" ||
       restore.overlay.hidden ||
       restore.blockedBy === focused ||
       dialogHoldsKeyboard(host) ||
