@@ -32,6 +32,13 @@ can be reused. Preserve the terminal-protocol filter and Unicode width
 behavior; an ASCII fast path is not valid for all styled text. UI caches never
 authorize a Stop or consume a notification.
 
+The [three-panel fixture](../test/repo/sdk/panel-column.test.mjs) opens Cost,
+Context and Delegation in all six orders with both border styles. For each
+stable input it drives one Pi paint, then allows at most four further render
+requests, counting deferred focus work and coalescing requests per pass. An
+extra paint must reproduce the screen without requesting another. This is a
+fixture bound, not a timing target or a guarantee for arbitrary extensions.
+
 ## Reproducible offline benchmark
 
 For the fullscreen Cost panel benchmark, install locked

@@ -181,6 +181,12 @@ function column(host) {
   return slots;
 }
 
+/** @param {Viewport} stamp @param {StackHost} host */
+function sameViewport(stamp, host) {
+  const { columns, rows } = host.terminal;
+  return stamp.columns === columns && stamp.rows === rows && stamp.inlaid === borderLabelsEnabled();
+}
+
 /**
  * Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames.
@@ -272,13 +278,11 @@ export function joinDock(host) {
       const layouts = composedEntries(renderer);
       if (columns === undefined || !layouts) return false;
       const actualWidth = Math.min(columns, width());
-      const inlaid = borderLabelsEnabled();
       let bottom = footerRows(renderer, slots);
       for (const other of slots) {
         if (other === slot) return true;
         const stamp = other.measuredAt;
-        if (!stamp || stamp.columns !== columns || stamp.rows !== rows || stamp.inlaid !== inlaid)
-          return false;
+        if (!stamp || !sameViewport(stamp, renderer)) return false;
         const layout = layouts.find(({ entry }) => entry.options === other.placement);
         if (
           !layout ||
@@ -560,8 +564,9 @@ export function stackedOverlayOptions(member, layout) {
   /** Pi returns the keyboard to an overlay a dialog took it from when the
    * dialog ends, unless the overlay is not visible then, as a member stepped
    * aside is: it waits for the next key, which the screen does not show going
-   * there. Return it with the frame that shows the member. */
-  const returnKeyboard = () => {
+   * there. Return it with the frame that shows the member.
+   * @param {number} previousBottom */
+  const returnKeyboard = (previousBottom) => {
     returnQueued = false;
     if (!host) return;
     /** @typedef {{ component: unknown, options?: unknown, hidden?: boolean }} NativeEntry */
@@ -584,6 +589,16 @@ export function stackedOverlayOptions(member, layout) {
       typeof renderer.setFocus !== "function"
     )
       return;
+    // A lower dock can shrink after Pi filters the overlays. Even a painted
+    // dock can then be sitting in a gap a sibling will fill next pass. Wait
+    // for that pass and recheck Pi's restore, not just the available rows.
+    if (
+      member.bottom !== previousBottom ||
+      inLastFrame(host, restore.overlay.component) === false
+    ) {
+      asideForDialog = true;
+      return;
+    }
     renderer.setFocus(restore.overlay.component);
     renderer.requestRender?.();
   };
@@ -620,14 +635,25 @@ export function stackedOverlayOptions(member, layout) {
       const dialog = !!host && dialogHoldsKeyboard(host);
       if (dialog) layout.onDialog?.();
       if (host && asideForDialog && !dialog && !returnQueued) {
+        // Reset stale reservations together before Pi filters the returning
+        // overlays. A new viewport must lay out like a freshly opened column.
+        for (const slot of column(host)) {
+          if (slot.measuredAt && !sameViewport(slot.measuredAt, host)) {
+            slot.height = 0;
+            delete slot.measuredAt;
+          }
+        }
         returnQueued = true;
-        queueDialogFocus(host, returnKeyboard);
+        const previousBottom = member.bottom;
+        queueDialogFocus(host, () => returnKeyboard(previousBottom));
       }
       asideForDialog = dialog;
       const room = hasRoom();
-      // Off screen it covers no rows, so nothing above should leave a gap for it.
       if (!room) {
-        member.measure(0);
+        // All docks step aside together for a dialog. Keep their reservations
+        // so Pi can restore them in focus order, even when it paints the top
+        // dock first. Only a dock that no longer fits gives up its rows.
+        if (!dialog) member.measure(0);
         pending = undefined;
       } else if (!shown && layout.onReveal) {
         const entry = nativeEntry();
