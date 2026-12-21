@@ -43,6 +43,15 @@ function numberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/** A missing label or timing sample must not drop the start or end itself. */
+function optionalMetric<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Construct a new metadata-only object; never give the parent an SDK message. */
 function assistantMetadata(
   message: unknown,
@@ -93,7 +102,8 @@ export class SourceStatsObserver {
   private sink: SourceStatsSink | undefined;
   private readonly tools: ReadonlySet<string>;
   // Provider call IDs are untrusted correlation keys, not public labels.
-  private readonly calls = new Map<string, string | null>();
+  private readonly calls = new Map<string, { token: string; pending: number }>();
+  private inActivity = false;
   private overflow = false;
   private ordinal = 0;
 
@@ -106,8 +116,29 @@ export class SourceStatsObserver {
     this.tools = new Set(admittedTools);
   }
 
+  /** Share a local token until every overlapping call ends. An empty ID tells
+   * the sink to mark tracking partial without inventing an attributable call. */
+  private startCall(id: string | undefined): string {
+    if (!id || id.length > 1024) return "";
+    const group = this.calls.get(id);
+    if (group) {
+      group.pending++;
+      return group.token;
+    }
+    if (this.overflow || this.calls.size >= 128) {
+      this.overflow = true; // A dropped ID might recur before settlement.
+      return "";
+    }
+    // The sink ignores starts before agent_start. Drain those IDs too, so a
+    // late end cannot be mistaken for the first call of the activity.
+    const token = this.inActivity ? `call:${++this.ordinal}` : "";
+    this.calls.set(id, { token, pending: 1 });
+    return token;
+  }
+
   private clearCalls(): void {
     this.calls.clear();
+    this.inActivity = false;
     this.overflow = false;
     this.ordinal = 0;
   }
@@ -118,7 +149,14 @@ export class SourceStatsObserver {
   }
 
   readonly extension: ExtensionFactory = (pi) => {
-    observeDisplay(() => pi.on("agent_start", () => this.observe((sink) => sink.startActivity())));
+    observeDisplay(() =>
+      pi.on("agent_start", () =>
+        this.observe((sink) => {
+          this.inActivity = true;
+          return sink.startActivity();
+        }),
+      ),
+    );
     observeDisplay(() =>
       pi.on("agent_settled", () => {
         this.clearCalls();
@@ -164,16 +202,9 @@ export class SourceStatsObserver {
     observeDisplay(() =>
       pi.on("tool_execution_start", (event) =>
         this.observe((sink) => {
-          const id = stringValue(event.toolCallId);
-          const name = stringValue(event.toolName);
-          const token = `call:${++this.ordinal}`;
-          // Unknown or ambiguous calls still count as starts. Never match an
-          // end speculatively; the sink settles unmatched starts as untimed.
-          if (id && id.length <= 1024) {
-            if (this.calls.has(id)) this.calls.set(id, null);
-            else if (!this.overflow && this.calls.size < 128) this.calls.set(id, token);
-            else this.overflow = true; // A dropped ID might recur before settlement.
-          }
+          const token = this.startCall(stringValue(event.toolCallId));
+          if (!this.inActivity) return;
+          const name = optionalMetric(() => stringValue(event.toolName));
           return sink.toolStart(
             token,
             name !== undefined && this.tools.has(name) ? name : "(unknown)",
@@ -187,10 +218,14 @@ export class SourceStatsObserver {
         this.observe((sink) => {
           const id = stringValue(event.toolCallId);
           if (!id || id.length > 1024) return;
-          const token = this.calls.get(id);
-          if (!token || typeof event.isError !== "boolean") return;
-          this.calls.delete(id);
-          return sink.toolEnd(token, event.isError, numberValue(event.durationMs));
+          const group = this.calls.get(id);
+          if (!group) return;
+          const isError = event.isError;
+          if (typeof isError !== "boolean") return;
+          if (--group.pending === 0) this.calls.delete(id);
+          if (!group.token) return;
+          const duration = optionalMetric(() => numberValue(event.durationMs));
+          return sink.toolEnd(group.token, isError, duration);
         }),
       ),
     );

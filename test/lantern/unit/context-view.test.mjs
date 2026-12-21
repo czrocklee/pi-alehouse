@@ -1489,8 +1489,19 @@ test("41-round signed Anthropic + opaque collector snapshots retain known raw an
   assert.equal(JSON.stringify(f.entries), before, "synthetic input JSON remains identical");
 });
 
-test("regular Context keeps available raw estimates separate from unknown or unattributed SDK occupancy", () => {
+test("regular and fullscreen Context separate raw estimates from SDK occupancy", () => {
   const { baseline, raw, main } = anthropicFixture();
+  for (const data of [baseline, raw, main]) {
+    const occupancy = data === raw ? "?/200k" : "52k/200k";
+    const mounted = mount({ data });
+    const overview = paint(mounted);
+    mounted.view.dispose();
+    assert.equal(contextSummary(data, "Regular mode").split("\n")[1], occupancy);
+    assert(overview[1].includes(occupancy), overview[1]);
+    assert.match(overview[2], data === baseline ? /≈tok +%used/ : /≈raw/);
+    if (data === main) assert.match(overview[3], /Other \(unattributed\).*— +52k/);
+    if (data === raw) assert.doesNotMatch(overview[2], /SDK tok|%used/);
+  }
   const summary = contextSummary(raw, "Regular mode");
   assert.match(summary, /^\?\/200k$/m);
   for (const row of raw.categories.filter((row) => row.rawTokens > 0)) {

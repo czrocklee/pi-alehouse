@@ -697,28 +697,37 @@ test("both Stats surfaces disclose active warnings beyond the merged row limit",
 });
 
 test("ambiguous source calls qualify tool times and errors in regular and fullscreen Stats", () => {
-  const sources = new SourceStats(() => 0);
-  const sink = sources.attach("source");
-  sink.beginRun();
-  sink.startActivity();
-  sink.toolStart("shared", "read");
-  sink.toolStart("shared", "write");
-  sink.toolEnd("shared", true, 42);
-  sink.toolEnd("shared", false, 100);
-  sink.settleActivity();
-  sink.endRun("success");
-  sink.dispose();
-  const data = snapshot({ sources: sources.snapshot() });
-  const mounted = mount({ rows: 60, data });
-  for (const text of overviewTexts(mounted)) {
-    assert.match(text, /Tools Σ +18s +—/);
-    assert.match(text, /omit ambiguous calls, including their errors and timing/);
+  for (const reuse of [false, true]) {
+    const sources = new SourceStats(() => 0);
+    const sink = sources.attach("source");
+    sink.beginRun();
+    sink.startActivity();
+    sink.toolStart("shared", "read");
+    sink.toolStart("shared", "write");
+    sink.toolEnd("shared", true, 42);
+    sink.toolEnd("shared", false, 100);
+    if (reuse) {
+      sink.toolStart("shared", "write");
+      sink.toolEnd("shared", true, 13);
+      sink.toolStart("shared", "write");
+      sink.toolEnd("shared", false, 21);
+    }
+    sink.settleActivity();
+    sink.endRun("success");
+    sink.dispose();
+    const data = snapshot({ sources: sources.snapshot() });
+    const mounted = mount({ rows: 60, data });
+    for (const text of overviewTexts(mounted)) {
+      assert.match(text, reuse ? /Tools Σ +18s +≥34ms/ : /Tools Σ +18s +—/);
+      assert.match(text, /omit ambiguous calls, including their errors and timing/);
+    }
+    mounted.view.handleInput("3");
+    const tools = paint(mounted, 140).join("\n");
+    assert.match(tools, reuse ? /write +2 +1 +34ms +17ms +21ms/ : /No matched source tool calls/);
+    assert.match(tools, /omit ambiguous calls, including their errors and timing/);
+    assert.doesNotMatch(tools, /42ms|100ms/);
+    mounted.view.dispose();
   }
-  mounted.view.handleInput("3");
-  const tools = paint(mounted, 140).join("\n");
-  assert.match(tools, /No matched source tool calls/);
-  assert.match(tools, /omit ambiguous calls, including their errors and timing/);
-  assert.doesNotMatch(tools, /42ms|100ms/);
 });
 
 test("the plain summary and dashboard use the same source scope, including detached history", () => {

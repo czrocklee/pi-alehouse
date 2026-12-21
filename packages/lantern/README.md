@@ -60,6 +60,8 @@ sink?.dispose(); // disconnect when the source is done reporting
 
 Send only metrics and producer-authored, safe diagnostic summaries. A bounded string is not necessarily safe: do not send raw provider errors, headers, prompts or response bodies. Steward labels requests with the configured child model, not a provider-supplied response label, and reports provider failures without forwarding their diagnostic text.
 
+Use local tool call IDs, not raw provider IDs. If overlapping calls cannot be told apart, send the same local ID for their starts and ends. Lantern marks tracking partial and omits those calls, errors and times from tool rows. Once all calls in the group end, the ID can be reused. An empty ID reports an untrackable start.
+
 Attaching the same ID while it is open returns the same sink. Reattaching after disposal opens a new connection and increments the session's total.
 
 This is a local, private preview, not a registry release. Install the prebuilt tarball as described in [the product guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/products.md#pack-and-install-locally); load the installed directory, not this source directory. Do not load a second Stats extension into the same Pi session.
