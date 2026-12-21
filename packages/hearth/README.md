@@ -373,6 +373,11 @@ even if `stop()` returned or an idle wait timed out. `stop()` requests stop;
 execution slot on exit even while finalization continues. `dispose()` must
 return `{ shutdownExited: true, errors: [] }` to confirm session shutdown.
 
+`clearInputs()` must synchronously return an array of discarded message
+strings. If even one element is invalid, Hearth adds nothing from that array
+to `discarded_inputs` (not even a valid prefix), records a cleanup error and
+never reuses that Agent.
+
 Report ordinary execution errors as `kind: "error"` or reject after exit;
 neither is an Owner fault by itself. Ordinary session history failures are
 local to the affected Agent. The exported error classes have specific scopes:

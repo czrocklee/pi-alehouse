@@ -39,13 +39,14 @@ any trusted host without Pi.
   observer failures cannot undo admission. A child observer (`observeChild`) receives the task ordinal when
   a Run starts and the execution kind when it settles. Hearth releases the observer
   once, after confirmed disposal or a failed open, never on uncertain cleanup.
-- **Inputs from a router.** Hearth takes roles (ID, description, literal
-  instructions, exact tool list) and an optional `HearthRouter` from its caller.
-  The router may contribute validated `agent_spawn` fields. Its hooks are
-  synchronous: optional `routable` filters roles at open; `route` chooses
-  an exact physical model and thinking level at spawn. A malformed result
-  fails that operation. Without a router, new Agents use the parent's current
-  model and thinking level. Hearth never reads `alehouse.yaml` or chooses a preset.
+- **[Routing and live policy](../packages/hearth/README.md#routing-and-live-policy).**
+  The caller supplies roles (ID, description, literal instructions, exact tool
+  list). An optional `HearthRouter` can filter roles, contribute validated
+  `agent_spawn` fields and choose each new Agent's physical model and thinking
+  level. Without a router, Hearth uses the parent's current model and thinking
+  level. An optional `HearthPolicy` controls admission, tool visibility and
+  work guidance. Disabling admission does not stop accepted work, and guidance
+  grants no authority. Hearth never reads `alehouse.yaml` or chooses a preset.
 
 ## Allowed interactions
 
@@ -84,14 +85,6 @@ any trusted host without Pi.
   members withdraws the rest and refuses calls without closing the Owner;
   re-enabling the whole set restores them. A member replaced by another
   extension closes the Owner.
-- **[Live policy](../packages/hearth/README.md#routing-and-live-policy).**
-  `HearthPolicy` hooks are synchronous. `admission` controls new work, answers
-  and messages, not accepted work. `offered` controls group visibility;
-  `guideline` changes re-register `agent_spawn` with the same parameters and
-  grant no authority. Initial publication requires valid policy reads and, if
-  `subscribe` is supplied, an immediate unsubscribe function. Failure disables
-  the group and starts Owner shutdown. Later refresh failures are retried
-  without closing the Owner; an unreadable offer leaves the group hidden.
 - **Child usage.** Hearth uses Pi's `appendUsage` to record one `kind: "subagent"`
   entry per settled [ledger row](architecture.md#accounting) on the parent session.
   Rows cover responses, standalone usage, child compactions and tool results

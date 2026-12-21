@@ -101,6 +101,8 @@ async function binding(t, { offered = () => true, guideline, subscribe, notify =
   await events.get("resources_discover")({}, ctx);
   return {
     active: pi.getActiveTools,
+    names: session.tools.map((tool) => tool.name),
+    guidance: () => tools.get("agent_spawn").promptGuidelines,
     reads: () => policy.offered.mock.callCount(),
     spawn: () => spawn(pi.getAllTools(), ctx),
     refresh,
@@ -136,18 +138,23 @@ for (const hook of ["offered", "guideline"]) {
         return wanted;
       },
       guideline() {
+        const text = visible ? "On" : "Off";
         if (hook === "guideline") interrupt?.();
+        return text;
       },
     });
-    visible = true;
-    interrupt = () => {
-      interrupt = undefined;
-      visible = false;
+    for (const latest of [false, true]) {
+      visible = !latest;
+      interrupt = () => {
+        interrupt = undefined;
+        visible = latest;
+        group.refresh();
+      };
       group.refresh();
-    };
-    group.refresh();
-    assert.deepEqual(group.active(), []);
-    await assert.rejects(group.spawn(), /Parent tools unavailable/);
+      assert.deepEqual(group.active(), latest ? group.names : []);
+      assert.deepEqual(group.guidance(), [latest ? "On" : "Off"]);
+      if (!latest) await assert.rejects(group.spawn(), /Parent tools unavailable/);
+    }
     await group.shutdown();
   });
 }

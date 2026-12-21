@@ -350,7 +350,6 @@ export function bindAgentTools(
             if (sealed || waiting.signal.aborted) return;
             await (opening = attempt(ctx));
             await publish(ctx);
-            if (published && !sealed) notify(ctx, "Delegation is available.", "info");
           })
           .catch(() => undefined);
         return;
