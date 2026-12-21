@@ -2175,7 +2175,14 @@ export class OwnerController<Extra extends object = object> {
     // on a reused session.
     if (run.session && run.executionStartedMono !== undefined) {
       try {
-        run.record.discarded_inputs.push(...run.session.clearInputs());
+        // Validate a single snapshot before recording any discarded messages.
+        const cleared = run.session.clearInputs();
+        const messages = Array.isArray(cleared) ? [...cleared] : undefined;
+        if (!messages || messages.some((message) => typeof message !== "string")) {
+          discardNativePromise(cleared);
+          throw new Error("INVALID_CLEARED_INPUTS");
+        }
+        run.record.discarded_inputs.push(...messages);
       } catch (error) {
         if (this.noteSessionFailure(run, error) !== "SESSION_UNAVAILABLE")
           run.quarantine = "input_cleanup_uncertain";
@@ -2915,13 +2922,15 @@ export class OwnerController<Extra extends object = object> {
    * parent model, with the same admission and health inputs publication uses.
    * Consumes and commits nothing. */
   hasOutstandingCommunication(): boolean {
-    return owesObservation({
-      agents: [...this.agents.values()],
-      runs: [...this.runs.values()],
-      pending: this.updates,
-      admissionEnabled: this.readAdmissionState().enabled,
-      ownerHealthy: this.communicationHealthy() && this.observationLeaseHeld(),
-    });
+    return this.observations.guardRead(() =>
+      owesObservation({
+        agents: [...this.agents.values()],
+        runs: [...this.runs.values()],
+        pending: this.updates,
+        admissionEnabled: this.readAdmissionState().enabled,
+        ownerHealthy: this.communicationHealthy() && this.observationLeaseHeld(),
+      }),
+    );
   }
   /** The exact unanswered question, not necessarily the Agent's latest Run:
    * stopping an answer before input can reopen an earlier Run. Lookup is not

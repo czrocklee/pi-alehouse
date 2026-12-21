@@ -411,6 +411,28 @@ test("telemetry failures and hostile getters cannot affect child events", () => 
   });
 });
 
+test("a Stats sink's late failures do not escape child events or teardown", (t) => {
+  const late = Promise.withResolvers();
+  const observe = t.mock.fn(async () => late.promise);
+  const { observer, emit } = boundObserver({
+    emit(_name, attachment) {
+      attachment.sink = {
+        beginRun: observe,
+        requestStart: observe,
+        endRun: observe,
+        dispose: observe,
+      };
+    },
+  });
+  observer.beginRun();
+  emit("turn_start", {}, { model: { id: "fixture" } });
+  observer.endRun("success");
+  observer.dispose();
+  observer.dispose();
+  assert.equal(observe.mock.callCount(), 4);
+  late.reject(new Error("Stats retired"));
+});
+
 test("session shutdown and late callbacks retire the observer exactly once", () => {
   const { sink, calls } = recordingSink();
   const { observer, emit } = boundObserver({

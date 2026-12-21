@@ -16,7 +16,7 @@ export async function projectPortResult<T, R>(
  * Neither operation reads the value's `then` or adopts an arbitrary thenable.
  * Discard fulfillment too, so there is no value to forward to the derived Promise.
  */
-export function discardNativePromise(value: unknown): boolean {
+export function discardNativePromise(value: unknown): value is Promise<unknown> {
   if (!isPromise(value)) return false;
   try {
     // eslint-disable-next-line @typescript-eslint/no-floating-promises -- both handlers return undefined; the intrinsic bypasses a shadowed then

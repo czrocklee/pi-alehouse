@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
+import { headingClick, theme, viewOf } from "../../support/widget-fixture.mjs";
 import { userStopMessage } from "../../../dist/packages/steward/runtime/user-stop.js";
 import { StewardSupervision } from "../../../dist/packages/steward/supervision.js";
 import { applyPanelAppearance, panelAppearance } from "../../../dist/packages/joinery/controls.js";
@@ -108,6 +110,261 @@ test("supervision attaches once and leaves child usage delivery to Hearth", () =
   // A tool result never carries supervision output; usage belongs to Hearth.
   assert.deepEqual(h.fire("tool_result", { toolName: "agent_spawn" }), [undefined]);
   supervision.detach();
+});
+
+function roster(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const ctx = context(PARENT, true);
+  const frames = [];
+  let component,
+    generation = 0,
+    scans = 0;
+  const tui = {
+    mode: "fullscreen",
+    terminal: { columns: 120, rows: 40 },
+    requestRender: () => frames.push(component.render(120).join("\n")),
+  };
+  ctx.ui.setWidget = (key, factory) => {
+    if (key !== "alehouse-agents") return;
+    component = factory?.(tui, theme);
+    if (component) tui.requestRender();
+    else frames.push("");
+  };
+  function attach(...views) {
+    const { pi, fire, sent } = host();
+    const supervision = new StewardSupervision(pi);
+    const open = session();
+    const { reader, calls } = open;
+    reader.identity.generation = `g${++generation}`;
+    reader.presentationRevision = 0;
+    reader.listAgents = () => {
+      scans++;
+      return views;
+    };
+    reader.stats = () => ({ resident: views.length, cleanup_uncertain: false });
+    t.after(() => supervision.detach());
+    assert.equal(supervision.attach(ctx, open), true);
+    function set(...next) {
+      views = next;
+      reader.presentationRevision++;
+    }
+    function admit(view) {
+      set(...views, view);
+      supervision.onRunAdmitted();
+    }
+    return { supervision, set, admit, fire, calls, sent };
+  }
+  return { attach, frames, component: () => component, tui, scans: () => scans };
+}
+
+test("an admission burst projects the latest roster once, even across microtasks", async (t) => {
+  const { attach, frames, scans } = roster(t);
+  const { admit } = attach();
+  const before = scans();
+  admit(viewOf("finch", "running"));
+  await Promise.resolve();
+  admit(viewOf("robin", "queued"));
+  t.mock.timers.tick(0);
+  assert.equal(scans(), before + 1);
+  assert.equal(frames.length, 1);
+  assert.match(frames[0], /▹1/);
+  assert.match(frames[0], /◦ 1 queued/);
+});
+
+test("a parent result refresh supersedes its pending admission refresh", (t) => {
+  const { attach, frames } = roster(t);
+  const { admit, fire, set } = attach();
+  admit(viewOf("finch", "running"));
+  set(viewOf("finch", "completed"));
+  fire("tool_result", { toolName: "agent_spawn" });
+  assert.match(frames[0], /✓1/);
+  t.mock.timers.tick(800);
+  assert.equal(frames.length, 1);
+});
+
+for (const mounted of [false, true]) {
+  test(`a failed tool result paint preserves the queued admission (mounted=${mounted})`, (t) => {
+    const { attach, frames, tui } = roster(t);
+    const { admit, fire } = mounted ? attach(viewOf("finch", "completed")) : attach();
+    const before = frames.length;
+    const schedule = t.mock.method(globalThis, "setTimeout");
+    admit({ ...viewOf("robin", "running"), name: "robin" });
+    const paint = t.mock.method(tui, "requestRender", () => {
+      throw new Error("transient render failure");
+    });
+    fire("tool_result", { toolName: "agent_spawn" });
+    assert.equal(paint.mock.callCount(), 1);
+    paint.mock.restore();
+    t.mock.timers.tick(0);
+    assert.equal(frames.length, before + 1);
+    assert.match(frames.at(-1), /robin/);
+    assert.equal(schedule.mock.callCount(), 1, "only the original admission scheduled a paint");
+  });
+}
+
+test("a tool result paint cannot consume a newer admission made during rendering", (t) => {
+  const { attach, frames, tui } = roster(t);
+  const { admit, fire } = attach();
+  admit(viewOf("finch", "running"));
+  const paint = tui.requestRender;
+  tui.requestRender = () => {
+    tui.requestRender = paint;
+    paint();
+    admit(viewOf("robin", "queued"));
+  };
+  fire("tool_result", { toolName: "agent_spawn" });
+  assert.equal(frames.length, 1);
+  t.mock.timers.tick(0);
+  assert.equal(frames.length, 2);
+  assert.match(frames[1], /◦ 1 queued/);
+});
+
+test("paint failures stay isolated during parent events and deferred admissions", (t) => {
+  const { attach, frames, tui } = roster(t);
+  const { fire, calls, admit } = attach(viewOf("finch", "running"));
+  const repaint = t.mock.method(tui, "requestRender", () => {
+    throw new Error("renderer retired");
+  });
+  for (const event of ["tool_call", "tool_result", "turn_start"])
+    assert.deepEqual(fire(event, { toolName: "agent_spawn" }), [undefined]);
+  assert.equal(repaint.mock.callCount(), 3);
+  admit(viewOf("robin", "queued"));
+  t.mock.timers.tick(800);
+  assert.equal(repaint.mock.callCount(), 4, "a failed admission paint does not retry itself");
+  assert.equal(frames.length, 1);
+  assert.deepEqual(calls, []);
+
+  repaint.mock.restore();
+  admit(viewOf("jay", "queued"));
+  t.mock.timers.tick(0);
+  assert.match(frames.at(-1), /◦ 2 queued/);
+});
+
+test("animation follows queued and running work, stops at settlement and restarts on admission", (t) => {
+  const { attach, frames, scans } = roster(t);
+  const { supervision, fire, set, admit } = attach();
+  fire("tool_call", { toolName: "agent_spawn" });
+  const empty = scans();
+  t.mock.timers.tick(800);
+  assert.equal(scans(), empty);
+  assert.equal(frames.length, 0);
+
+  admit(viewOf("finch", "queued"));
+  t.mock.timers.tick(0);
+  assert.match(frames.at(-1), /◦ 1 queued/);
+  set(viewOf("finch", "running"));
+  t.mock.timers.tick(80);
+  assert.match(frames.at(-1), /▹1/);
+  const running = frames.length;
+  t.mock.timers.tick(80);
+  assert.equal(frames.length, running + 1, "one spinner tick");
+  set(viewOf("finch", "completed"));
+  t.mock.timers.tick(80);
+  assert.match(frames.at(-1), /✓1/);
+
+  const idle = [frames.length, scans()];
+  set(viewOf("finch", "running", "finch-2"));
+  t.mock.timers.tick(800);
+  assert.deepEqual([frames.length, scans()], idle, "no background polling of idle residents");
+  supervision.onRunAdmitted();
+  t.mock.timers.tick(0);
+  assert.match(frames.at(-1), /▹1/);
+  t.mock.timers.tick(80);
+  assert.equal(frames.length, idle[0] + 2, "the new Run animates");
+});
+
+test("teardown cancels pending refreshes; stale callbacks cannot affect a replacement Owner", (t) => {
+  const { attach, frames, component, scans } = roster(t);
+  const pending = [];
+  for (const name of ["setInterval", "setTimeout"]) {
+    const schedule = globalThis[name];
+    t.mock.method(globalThis, name, (callback, delay) => {
+      const task = t.mock.fn(callback);
+      pending.push(task);
+      return schedule(task, delay);
+    });
+  }
+  const running = viewOf("finch", "running");
+  const first = attach(running);
+  const old = component();
+  const { stopRun, steerRun } = first.supervision.panels.options;
+  first.admit(viewOf("robin", "queued"));
+  assert.equal(pending.length, 2, "animation and admission refresh");
+  first.supervision.detach();
+  assert.equal(component(), undefined);
+
+  const next = attach(viewOf("finch", "completed"));
+  const current = component();
+  const counts = [scans(), frames.length];
+  t.mock.timers.tick(800);
+  for (const task of pending.slice()) {
+    assert.equal(task.mock.callCount(), 0, "teardown cancelled the timer");
+    task(); // A host may still deliver a callback it already dequeued.
+  }
+  first.supervision.onRunAdmitted();
+  first.fire("tool_result", { toolName: "agent_spawn" });
+  first.fire("turn_start");
+  assert.equal(old.handleMouse({ ...headingClick, y: 1 }), undefined);
+  assert.deepEqual(old.render(120), []);
+  assert.throws(() => stopRun(running.run_id), /closed/);
+  assert.throws(() => steerRun(running.run_id, "late"), /closed/);
+  t.mock.timers.tick(800);
+  assert.equal(pending.length, 2, "retired callbacks scheduled no more work");
+  assert.equal(component(), current);
+  assert.match(current.render(120)[0], /✓1/);
+  assert.deepEqual([scans(), frames.length], counts);
+  assert.deepEqual(first.calls, []);
+  assert.deepEqual(next.calls, []);
+  assert.deepEqual(first.sent, []);
+});
+
+test("panel host installation and removal tolerate late failures", async (t) => {
+  const supervision = new StewardSupervision(host().pi);
+  const ctx = context(PARENT, true);
+  const late = Promise.withResolvers();
+  ctx.ui.setWidget = t.mock.fn(async () => late.promise);
+  assert.equal(supervision.attach(ctx, session()), true);
+  supervision.detach();
+  assert.deepEqual(
+    ctx.ui.setWidget.mock.calls.map(({ arguments: [key, factory] }) => [key, typeof factory]),
+    [
+      ["alehouse-panel-host", "function"],
+      ["alehouse-panel-host", "undefined"],
+    ],
+  );
+  late.reject(new Error("retired panel host"));
+  await nextTurn();
+});
+
+test("reentrant unsubscribe and late status failure cannot revive a retired display", async () => {
+  const supervision = new StewardSupervision(host().pi);
+  const ctx = context(PARENT, true);
+  const statuses = [];
+  const late = Promise.withResolvers();
+  ctx.ui.setStatus = (_key, status) => {
+    statuses.push(status);
+    if (status) return late.promise;
+  };
+  let refresh,
+    removals = 0;
+  const routing = {
+    status: () => "on",
+    subscribe(listener) {
+      if (refresh) return () => {}; // Separate Delegation panel subscription.
+      refresh = listener;
+      return () => {
+        if (++removals === 1) supervision.detach();
+        throw new Error("listener already gone");
+      };
+    },
+  };
+  assert.equal(supervision.attach(ctx, session(), {}, routing), true);
+  supervision.detach();
+  refresh();
+  late.reject(new Error("old status failed"));
+  await nextTurn();
+  assert.equal(removals, 1);
+  assert.deepEqual(statuses, ["on", undefined]);
 });
 
 test("only a UI attach applies the Owner snapshot's panel appearance and beer mugs", (t) => {

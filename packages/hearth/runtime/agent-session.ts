@@ -7,6 +7,7 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { DrainWait, ExecutionFacts, Output, RunExecutionIdentity } from "../core/contracts.ts";
+import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
   SessionUnavailableError,
   type AgentSessionPort,
@@ -21,6 +22,7 @@ import {
   usagePartial,
   usageTotals,
 } from "../../../src/shared/usage-attribution.mjs";
+import { assertUnsubscribe, checkSync, observe } from "./callbacks.ts";
 import { DiscardedSteering } from "./discarded-steering.ts";
 import { InputOriginCapture } from "./input-origin.ts";
 
@@ -28,6 +30,13 @@ interface Ticket {
   prefix: string;
   valid(): boolean;
   passed: boolean;
+}
+
+/** Unlike a host assertion, a Run callback may return an incidental value. */
+function callRunCallback(invoke: () => unknown): void {
+  const result = invoke();
+  if (result !== undefined && discardNativePromise(result))
+    throw new Error("Run callbacks must be synchronous");
 }
 
 /** Diagnostics must not skip drain when an extension throws an opaque object. */
@@ -175,7 +184,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
   private assertReady(): void {
     if (this.unavailable) throw this.unavailable;
     try {
-      this.options.readiness();
+      checkSync(this.options.readiness(), "Readiness");
     } catch (cause) {
       this.unavailable = new SessionUnavailableError("readiness_failed", cause);
       this.options.gate.accepting = false;
@@ -421,7 +430,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       } catch {
         /* Telemetry is optional; it cannot break execution or accounting. */
       }
-      try {
+      observe(() =>
         callbacks.runtime?.({
           activity: retrying
             ? "retrying"
@@ -432,16 +441,14 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
                 : "generating",
           ...(context ? { context } : {}),
           ...(usage ? { usage } : {}),
-        });
-      } catch {
-        /* A telemetry observer cannot prevent unsubscribe/idle cleanup. */
-      }
+        }),
+      );
     };
     let callbackFailed = false;
-    const control = (invoke: () => void): void => {
+    const control = (invoke: () => unknown): void => {
       if (callbackFailed) return;
       try {
-        invoke();
+        callRunCallback(invoke);
       } catch (error) {
         // Unlike optional telemetry, these callbacks maintain Owner state.
         // Do not let SDK error recovery turn their failure into a reusable Run,
@@ -540,7 +547,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
         control(() => {
           stream.append(delta);
           output = stream;
-          callbacks.outputDelta({ type: "append", revision, text: delta });
+          return callbacks.outputDelta({ type: "append", revision, text: delta });
         });
       }
       if (event.type === "message_end" && event.message.role === "assistant") {
@@ -598,7 +605,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     gate.stopped = false;
     try {
       const remove = session.subscribe(onEvent);
-      if (typeof remove !== "function") throw new Error("SDK_SUBSCRIBE_NO_UNSUBSCRIBE");
+      assertUnsubscribe(remove, "SDK_SUBSCRIBE_NO_UNSUBSCRIBE");
       unsubscribe = remove;
     } catch (caught) {
       try {
@@ -639,11 +646,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       const reportDrain = (next: DrainWait): void => {
         if (waitingFor === next) return;
         waitingFor = next;
-        try {
-          callbacks.drain?.(next);
-        } catch {
-          /* Observation cannot bypass drain. */
-        }
+        observe(() => callbacks.drain?.(next));
       };
       while (this.deliveries.size) {
         reportDrain("deliveries");
@@ -704,7 +707,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
         const remove = unsubscribe;
         unsubscribe = undefined;
         try {
-          remove();
+          callRunCallback(remove);
         } catch (caught) {
           this.quarantine("sdk_unsubscribe_failed", caught);
         } finally {

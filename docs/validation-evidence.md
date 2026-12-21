@@ -82,6 +82,21 @@ in the parent. A missing tool is a failing acceptance check, not an
 expected-failure pass. This lane says nothing about other extension tools or
 permission plugins in children.
 
+## Owner transitions and supervision
+
+The [Owner fixture](../test/hearth/unit/owner-transitions.test.mjs) interleaves
+Runs on two providers. It checks reservations, slots and settlement after each
+step and verifies that inspection leaves updates and completion notices for the
+parent. Failures report the seed and first failing prefix. The fixture uses an
+in-memory lease and tests separate module instances, not separate processes.
+
+The [Steward SDK fixture](../test/steward/sdk/steward-plugin-entry.test.mjs)
+holds child responses and freezes animation. The widget must show running and
+queued work before the waiting tools return, with one paint per admission burst.
+[Supervision tests](../test/steward/unit/supervision.test.mjs) check that idle
+and retired widgets stop refreshing and stale callbacks cannot affect a
+replacement Owner. Neither fixture measures terminal latency.
+
 ## Observed usage
 
 The [Hearth SDK fixture](../test/hearth/sdk/usage-accounting.test.mjs) uses

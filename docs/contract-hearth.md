@@ -39,12 +39,14 @@ any trusted host without Pi.
   observer failures cannot undo admission. A child observer (`observeChild`) receives the task ordinal when
   a Run starts and the execution kind when it settles. Hearth releases the observer
   once, after confirmed disposal or a failed open, never on uncertain cleanup.
-- **Inputs from a router.** Hearth takes roles (ID, description, literal
-  instructions, exact tool list) and a `HearthRouter` from its caller. The
-  router may contribute validated `agent_spawn` fields, say which roles are
-  routable, and choose an exact physical model and thinking level for each new
-  Agent. Without a router, new Agents use the parent's current model and
-  thinking level. Hearth never reads `alehouse.yaml` or chooses a preset.
+- **[Routing and live policy](../packages/hearth/README.md#routing-and-live-policy).**
+  The caller supplies roles (ID, description, literal instructions, exact tool
+  list). An optional `HearthRouter` can filter roles, contribute validated
+  `agent_spawn` fields and choose each new Agent's physical model and thinking
+  level. Without a router, Hearth uses the parent's current model and thinking
+  level. An optional `HearthPolicy` controls admission, tool visibility and
+  work guidance. Disabling admission does not stop accepted work, and guidance
+  grants no authority. Hearth never reads `alehouse.yaml` or chooses a preset.
 
 ## Allowed interactions
 
@@ -82,12 +84,7 @@ any trusted host without Pi.
   handle to add a shutdown wrapper while preserving the internal binding. Deactivating some
   members withdraws the rest and refuses calls without closing the Owner;
   re-enabling the whole set restores them. A member replaced by another
-  extension closes the Owner. An optional `policy` (`HearthPolicy`) carries
-  live `admission` (refusing new work, answers and messages while accepted work
-  continues), `offered` (keeping the group hidden across tool registry refreshes
-  without closing the Owner),
-  `guideline` (re-registering `agent_spawn` with the same parameters when it
-  changes) and `subscribe`.
+  extension closes the Owner.
 - **Child usage.** Hearth uses Pi's `appendUsage` to record one `kind: "subagent"`
   entry per settled [ledger row](architecture.md#accounting) on the parent session.
   Rows cover responses, standalone usage, child compactions and tool results

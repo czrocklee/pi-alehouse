@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { assertUnsubscribe, observe, requireDecision, requireGuideline } from "./callbacks.ts";
 import { registerCompactionReminder } from "./compaction-reminder.ts";
 import { isParentClaimed, isParentHostReserved, whenParentReleased } from "./parent-claims.ts";
 import { readSessionBinding, type SessionRuntimeBinding } from "./session-binding.ts";
@@ -19,11 +20,7 @@ const sameTools = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((name, index) => name === b[index]);
 
 function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" = "warning") {
-  try {
-    ctx.ui.notify(message, level);
-  } catch {
-    // The UI may already be stale. Never publish underlying errors here.
-  }
+  observe(() => ctx.ui.notify(message, level));
 }
 
 const codeOf = (error: unknown): unknown =>
@@ -54,6 +51,7 @@ export function bindAgentTools(
   /** The guideline agent_spawn actually carries; a failed update is retried. */
   let publishedGuideline: string | undefined;
   let policyNotice = false;
+  let policyRefresh = 0;
 
   // Pi projects the winning schema in both getAllTools and prepareLoadout.
   // A fresh schema object distinguishes the wrapper even if a peer uses the
@@ -94,14 +92,11 @@ export function bindAgentTools(
   function close(ctx: ExtensionContext): Promise<boolean> {
     sealed = true;
     retry?.abort();
-    try {
-      unsubscribe?.();
-    } catch {
-      // A sealed binding ignores later notifications anyway.
-    }
-    unsubscribe = undefined;
     return (closing ??= Promise.resolve()
       .then(async () => {
+        // Let subscribe return its handle first. Reentrant closes share this promise.
+        if (unsubscribe) observe(unsubscribe);
+        unsubscribe = undefined;
         withdraw();
         await opening;
         if (!owner) return true;
@@ -166,20 +161,38 @@ export function bindAgentTools(
     return false;
   }
 
+  function readOffer(fallback: boolean): boolean {
+    const read = policy?.offered;
+    return read === undefined ? fallback : requireDecision(read.call(policy), "INVALID_POLICY");
+  }
+
+  function setOffered(wanted: boolean): void {
+    offered = wanted;
+    if (!wanted) return withdraw();
+    pi.setActiveTools([...new Set([...pi.getActiveTools(), ...definitions.keys()])]);
+    if (!sealed && activeMembers() !== definitions.size)
+      throw new Error("Parent tools not active in Pi");
+  }
+
   /** Apply the opener's current policy. Pi announces the changed tools and
    * guideline to the model on its next request. A failed update is retried on
    * the next notification or agent start. */
   function present(ctx: ExtensionContext): void {
     if (sealed || !published || !policy) return;
+    // Either policy callback can synchronously publish a newer choice.
+    const refresh = ++policyRefresh;
+    const current = () => !sealed && refresh === policyRefresh;
+    const previousOffer = offered;
+    let wanted: boolean | undefined;
     try {
-      const wanted = policy.offered?.() ?? offered;
-      if (!wanted) {
-        offered = false;
-        withdraw();
-      }
+      wanted = readOffer(previousOffer);
+      if (!current()) return;
+      if (!wanted) setOffered(false);
       const spawn = definitions.get(SPAWN);
-      if (policy.guideline && spawn) {
-        const guideline = policy.guideline();
+      const guidance = policy.guideline;
+      if (guidance && spawn) {
+        const guideline = requireGuideline(guidance.call(policy));
+        if (!current()) return;
         if (guideline !== publishedGuideline) {
           const active = pi.getActiveTools();
           const previous = publishedGuideline;
@@ -188,27 +201,20 @@ export function bindAgentTools(
             // Refresh Pi's cached guidance using the same definition and schema.
             pi.registerTool(spawn);
           } catch (error) {
-            publishedGuideline = previous;
+            if (current()) publishedGuideline = previous;
             throw error;
           }
+          if (!current()) return;
           // A registry refresh can reactivate allowlisted tools.
           if (!sameTools(pi.getActiveTools(), active)) pi.setActiveTools(active);
         }
       }
-      if (wanted && !offered) {
-        offered = true;
-        try {
-          pi.setActiveTools([...new Set([...pi.getActiveTools(), ...definitions.keys()])]);
-          if (activeMembers() !== definitions.size)
-            throw new Error("Parent tools not active in Pi");
-        } catch (error) {
-          offered = false;
-          withdraw();
-          throw error;
-        }
-      }
-      policyNotice = false;
+      if (current() && wanted && !offered) setOffered(true);
+      if (current()) policyNotice = false;
     } catch {
+      if (!current()) return;
+      // An unreadable offer or a failed activation must leave the group hidden.
+      if (wanted === undefined || !previousOffer) setOffered(false);
       if (!policyNotice) {
         policyNotice = true;
         notify(ctx, "Delegation could not update its tools; it will retry before the next turn.");
@@ -231,7 +237,7 @@ export function bindAgentTools(
       )
         throw new Error("Parent tool group cannot be registered");
 
-      publishedGuideline = policy?.guideline?.();
+      publishedGuideline = requireGuideline(policy?.guideline?.());
       for (const tool of owner.tools) {
         const prepareArguments = tool.prepareArguments;
         definitions.set(tool.name, {
@@ -277,18 +283,19 @@ export function bindAgentTools(
       if (sealed) return;
       if (pi.getAllTools().filter(owns).length !== definitions.size)
         throw new Error("Parent tools filtered by Pi");
-      offered = policy?.offered?.() ?? true;
-      if (offered) {
-        pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);
-        if (sealed) return;
-        if (activeMembers() !== definitions.size) throw new Error("Parent tools not active in Pi");
-      } else withdraw();
-      published = true;
+      const wanted = readOffer(true);
+      if (sealed) return;
+      setOffered(wanted);
+      if (sealed) return;
       if (policy?.subscribe) {
-        unsubscribe = policy.subscribe(() => present(ctx));
-        // Catch up with a change made while the group was being registered.
-        present(ctx);
+        const remove = policy.subscribe(() => present(ctx));
+        assertUnsubscribe(remove, "Missing policy unsubscribe");
+        unsubscribe = remove;
       }
+      if (sealed) return;
+      published = true;
+      // Catch up with changes during registration, once the removal handle is known.
+      if (unsubscribe) present(ctx);
     } catch {
       const cleanup = close(ctx);
       notify(ctx, "Delegation could not publish its complete tool set and is disabled.");
@@ -343,7 +350,6 @@ export function bindAgentTools(
             if (sealed || waiting.signal.aborted) return;
             await (opening = attempt(ctx));
             await publish(ctx);
-            if (published) notify(ctx, "Delegation is available.", "info");
           })
           .catch(() => undefined);
         return;

@@ -93,7 +93,9 @@ const supervisionClosure = Object.freeze([
       "source-stats",
       "user-stop",
     ].map(runtime),
-    ...["display-data", "plain-text", "tool-argument-text", "tool-identity"].map(presentation),
+    ...["display-data", "observe-display", "plain-text", "tool-argument-text", "tool-identity"].map(
+      presentation,
+    ),
   ]),
   ...[
     "overlay-protocol",
@@ -126,6 +128,7 @@ const localEdges = new Map([
     [
       delegationSettings,
       supervision,
+      presentation("observe-display"),
       commandEntry,
       router,
       runtime("session-handoff"),
@@ -189,6 +192,7 @@ const localEdges = new Map([
       runtime("activity-observer"),
       delegationSave,
       delegationSettings,
+      presentation("observe-display"),
       runtime("session-routing"),
       runtime("source-stats"),
       runtime("user-stop"),
@@ -212,7 +216,7 @@ const localEdges = new Map([
     ],
   ],
   [runtime("line-preview"), [presentation("plain-text")]],
-  [runtime("source-stats"), [shared("stats-protocol")]],
+  [runtime("source-stats"), [presentation("observe-display"), shared("stats-protocol")]],
   [presentation("tool-identity"), [presentation("plain-text"), presentation("tool-argument-text")]],
   [
     ui("agent-detail"),
@@ -242,7 +246,13 @@ const localEdges = new Map([
   ],
   [
     ui("subagents-widget"),
-    [runtime("activity-observer"), runtime("activity-types"), ui("format"), ui("widget-render")],
+    [
+      presentation("observe-display"),
+      runtime("activity-observer"),
+      runtime("activity-types"),
+      ui("format"),
+      ui("widget-render"),
+    ],
   ],
   [ui("communication-bubble"), [ui("text")]],
   [ui("detail-actions-menu"), [ui("format"), ui("panel-frame"), ui("text")]],
@@ -260,6 +270,7 @@ const localEdges = new Map([
   [
     ui("panel-coordinator"),
     [
+      presentation("observe-display"),
       shared("overlay-protocol"),
       shared("ui-prompt-observer"),
       ui("agent-detail"),
@@ -363,6 +374,7 @@ const externals = new Map([
   [runtime("settings-report"), [sdk, path]],
   [runtime("source-stats"), [sdk]],
   [runtime("user-stop"), [sdk, hearth]],
+  [presentation("observe-display"), ["node:util/types"]],
   [presentation("plain-text"), [tui]],
   [ui("agent-detail"), [tui, hearth, hearthCore, joineryControls]],
   [ui("agent-detail-fields"), [tui, hearth, hearthCore, joineryControls]],

@@ -154,6 +154,8 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   const settledSequences = [];
   for (const run of runs.values()) {
     const settled = terminal(run.record.status);
+    const shouldReserveOutput = !settled;
+    if (run.outputReserved !== shouldReserveOutput) bad(`output reservation ${run.record.run_id}`);
     if (typeof run.finished_presented !== "boolean") bad(`finished bit ${run.record.run_id}`);
     if (run.finished_presented && !settled) bad(`presented unsettled ${run.record.run_id}`);
     if (settled !== (run.settled_seq !== undefined))

@@ -5,6 +5,7 @@ import {
   type SourceStatsMessage,
   type SourceStatsSink,
 } from "../../../src/shared/stats-protocol.mjs";
+import { observeDisplay } from "../presentation/observe-display.ts";
 
 type RunKind = "success" | "error" | "aborted";
 
@@ -111,27 +112,14 @@ export class SourceStatsObserver {
     this.ordinal = 0;
   }
 
-  private observe(operation: (sink: SourceStatsSink) => void): void {
-    if (this.disposed) return;
-    try {
-      const sink = this.sink;
-      if (sink) operation(sink);
-    } catch {
-      // Stats is observational only, including across independently bundled code.
-    }
-  }
-
-  private register(subscription: () => unknown): void {
-    try {
-      subscription();
-    } catch {
-      // A missing or hostile optional event channel cannot block child startup.
-    }
+  private observe(operation: (sink: SourceStatsSink) => unknown): void {
+    const sink = this.sink;
+    if (!this.disposed && sink) observeDisplay(() => operation(sink));
   }
 
   readonly extension: ExtensionFactory = (pi) => {
-    this.register(() => pi.on("agent_start", () => this.observe((sink) => sink.startActivity())));
-    this.register(() =>
+    observeDisplay(() => pi.on("agent_start", () => this.observe((sink) => sink.startActivity())));
+    observeDisplay(() =>
       pi.on("agent_settled", () => {
         this.clearCalls();
         this.observe((sink) => sink.settleActivity());
@@ -139,18 +127,18 @@ export class SourceStatsObserver {
     );
     // turn_start is the SDK attempt boundary. before_provider_request also sees
     // cache warming, which is deliberately outside a Run.
-    this.register(() =>
+    observeDisplay(() =>
       pi.on("turn_start", (_event, ctx) =>
         this.observe((sink) => {
           const model = ctx.model;
           const id = stringValue(model?.id);
           if (id === undefined) return;
           const provider = stringValue(model?.provider);
-          sink.requestStart(id, provider);
+          return sink.requestStart(id, provider);
         }),
       ),
     );
-    this.register(() =>
+    observeDisplay(() =>
       pi.on("message_update", (event) =>
         this.observe((sink) => {
           const update = event.assistantMessageEvent;
@@ -160,19 +148,20 @@ export class SourceStatsObserver {
             update.type !== "toolcall_delta"
           )
             return;
-          if (typeof update.delta === "string" && update.delta.length > 0) sink.delta(update.type);
+          if (typeof update.delta === "string" && update.delta.length > 0)
+            return sink.delta(update.type);
         }),
       ),
     );
-    this.register(() =>
+    observeDisplay(() =>
       pi.on("message_end", (event, ctx) =>
         this.observe((sink) => {
           const message = assistantMetadata(event.message, ctx.model);
-          if (message) sink.messageEnd(message);
+          if (message) return sink.messageEnd(message);
         }),
       ),
     );
-    this.register(() =>
+    observeDisplay(() =>
       pi.on("tool_execution_start", (event) =>
         this.observe((sink) => {
           const id = stringValue(event.toolCallId);
@@ -185,12 +174,15 @@ export class SourceStatsObserver {
             else if (!this.overflow && this.calls.size < 128) this.calls.set(id, token);
             else this.overflow = true; // A dropped ID might recur before settlement.
           }
-          sink.toolStart(token, name !== undefined && this.tools.has(name) ? name : "(unknown)");
+          return sink.toolStart(
+            token,
+            name !== undefined && this.tools.has(name) ? name : "(unknown)",
+          );
         }),
       ),
     );
     // An unexecuted Pi tool has no timing sample; never average it as a timed zero.
-    this.register(() =>
+    observeDisplay(() =>
       pi.on("tool_execution_end", (event) =>
         this.observe((sink) => {
           const id = stringValue(event.toolCallId);
@@ -198,11 +190,11 @@ export class SourceStatsObserver {
           const token = this.calls.get(id);
           if (!token || typeof event.isError !== "boolean") return;
           this.calls.delete(id);
-          sink.toolEnd(token, event.isError, numberValue(event.durationMs));
+          return sink.toolEnd(token, event.isError, numberValue(event.durationMs));
         }),
       ),
     );
-    this.register(() => pi.on("session_shutdown", () => this.dispose()));
+    observeDisplay(() => pi.on("session_shutdown", () => this.dispose()));
   };
 
   beginRun(): void {
@@ -214,20 +206,13 @@ export class SourceStatsObserver {
         sessionId: this.parentId,
         sourceId: this.sourceId,
       };
-      try {
-        this.parentBus.emit(STATS_SOURCE_ATTACH, attachment);
-      } catch {
-        // Stats may not be loaded, and its bus must never become Run authority.
-      }
-      try {
+      observeDisplay(() => this.parentBus.emit(STATS_SOURCE_ATTACH, attachment));
+      observeDisplay(() => {
         const sink = attachment.sink;
-        // The synchronous handoff may itself retire the child. Do not leave an
-        // attached source behind after dispose() already completed.
-        if (this.disposed) sink?.dispose();
-        else this.sink = sink;
-      } catch {
-        // A hostile attachment getter is equivalent to no Stats extension.
-      }
+        // The synchronous handoff may itself retire the child.
+        if (this.disposed) return sink?.dispose();
+        this.sink = sink;
+      });
     }
     this.observe((sink) => sink.beginRun());
   }
@@ -243,10 +228,6 @@ export class SourceStatsObserver {
     this.clearCalls();
     const sink = this.sink;
     this.sink = undefined;
-    try {
-      sink?.dispose();
-    } catch {
-      // Cleanup cannot replace child session teardown.
-    }
+    observeDisplay(() => sink?.dispose());
   }
 }

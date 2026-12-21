@@ -16,12 +16,8 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { SessionInitializationError } from "../core/ports.ts";
-import {
-  requireSync,
-  type ChildHandle,
-  type ChildOpener,
-  type ChildRequest,
-} from "./child-opener.ts";
+import { checkSync } from "./callbacks.ts";
+import type { ChildHandle, ChildOpener, ChildRequest } from "./child-opener.ts";
 
 export interface PiChildIdentity {
   readonly parentSessionId: string;
@@ -94,10 +90,6 @@ function diagnostic(error: unknown): string {
   } catch {
     return "Unprintable child failure";
   }
-}
-
-function checkSync(result: unknown, operation: string): void {
-  requireSync(result, `${operation} must return synchronous undefined`);
 }
 
 /** Capture one Pi parent context and verify its live physical model route on demand. */

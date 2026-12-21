@@ -614,12 +614,11 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
     assert.match(f.notices[0][0], /reserved this session but did not open/);
   });
 
-  test("after reload, the plugin waits for the previous Owner of the session and then publishes", async (t) => {
-    const shutdown = t.mock.fn(async () => closed);
+  async function reload(t, policy, warning) {
     let lease;
     const open = t.mock.fn(async () => {
       if (lease) throw Object.assign(new Error("locked"), { code: "OWNER_LOCKED" });
-      return openHandle(undefined, shutdown);
+      return openHandle(undefined, undefined, { policy });
     });
     const f = await fixture(t, open);
     lease = await claimParent(f.session.sessionId);
@@ -629,15 +628,40 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
     const previous = lease;
     lease = undefined;
     previous.close();
-    for (let i = 0; i < 50 && !f.registered().includes(names[0]); i++)
-      await new Promise((resolve) => setImmediate(resolve));
+    const active = () => f.active().filter((name) => names.includes(name));
+    if (warning) {
+      await t.waitFor(() => assert(f.notices.some(([message]) => warning.test(message))));
+      assert.deepEqual(active(), []);
+      await assert.rejects(f.call(f.current(names[0])), /Parent tools unavailable/);
+    } else {
+      await t.waitFor(() => assert.deepEqual(active(), names));
+      assert.equal(await f.call(f.current(names[0])), success);
+    }
     assert.equal(open.mock.callCount(), 2);
-    assert.deepEqual(
-      f.active().filter((name) => names.includes(name)),
-      names,
-    );
-    assert.equal(await f.call(f.current(names[0])), success);
-    assert.match(f.notices.at(-1)[0], /Delegation is available/);
+    assert(!f.notices.some(([message]) => message.includes("Delegation is available")));
+    return f;
+  }
+
+  test("after reload, the plugin waits for the previous Owner of the session and then publishes", async (t) => {
+    await reload(t);
+  });
+
+  test("reload disables the tools after a failed policy subscription", async (t) => {
+    await reload(t, { subscribe: () => undefined }, /could not publish/);
+  });
+
+  test("reload never announces availability when the post-subscription offer is invalid", async (t) => {
+    const live = presented({ offered: true });
+    const policy = {
+      ...live.policy,
+      subscribe(listener) {
+        live.state.offered = undefined;
+        return live.policy.subscribe(listener);
+      },
+    };
+    const f = await reload(t, policy, /could not update its tools/);
+    live.change({ offered: true });
+    assert.equal(await f.call(f.current(names[0])), success, "the next notification recovers");
   });
 
   test("settled child usage is recorded as session usage entries, not tool-result usage", async (t) => {

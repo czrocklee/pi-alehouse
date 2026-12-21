@@ -25,6 +25,7 @@ import {
   type SdkPromptObserver,
 } from "../../../src/shared/ui-prompt-observer.mjs";
 import { USER_STEER_MAX_UNITS } from "../../hearth/index.ts";
+import { discardDisplayResult, observeDisplay } from "../presentation/observe-display.ts";
 import {
   DetailPane,
   FLOATING_PANE_HEIGHT_PCT,
@@ -196,8 +197,11 @@ export class PanelCoordinator {
   /** The session routing this host's Delegation panel changes. */
   attachDelegation(source: DelegationPanelSource, save?: DelegationSavePort): void {
     this.delegation = { source, save };
-    // Repaint an open panel after a change from elsewhere, such as a command.
-    this.unwatchDelegation = source.routing.subscribe(() => this.tui?.requestRender());
+    // A command can change routing outside the panel. A custom host's repaint
+    // may reject after the synchronous routing notification has returned.
+    this.unwatchDelegation = source.routing.subscribe(() =>
+      discardDisplayResult(this.tui?.requestRender()),
+    );
   }
 
   /** Open the Delegation panel, or close it if it is open. */
@@ -214,12 +218,7 @@ export class PanelCoordinator {
   ): boolean {
     if (this.delegationPanel) return true;
     const notice = (message: string) => {
-      if (quiet) return;
-      try {
-        ctx?.ui.notify(message, "info");
-      } catch {
-        // A stale UI cannot show why nothing opened.
-      }
+      if (!quiet) observeDisplay(() => ctx?.ui.notify(message, "info"));
     };
     const host = this.host;
     const delegation = this.delegation;
@@ -381,11 +380,13 @@ export class PanelCoordinator {
     // Capture the host independently, without a visible row, timer or roster.
     if (ctx.mode === "tui" && typeof ctx.ui.setWidget === "function") {
       // Own cleanup before invoking a setter that could partially apply.
-      this.clearHostWidget = () => ctx.ui.setWidget("alehouse-panel-host", undefined);
-      ctx.ui.setWidget("alehouse-panel-host", (tui) => {
+      this.clearHostWidget = () =>
+        discardDisplayResult(ctx.ui.setWidget("alehouse-panel-host", undefined));
+      const result = ctx.ui.setWidget("alehouse-panel-host", (tui) => {
         if (this.host === ctx) this.tui = tui;
         return { render: () => [], invalidate() {} };
       });
+      discardDisplayResult(result);
     }
   }
 
@@ -478,12 +479,14 @@ export class PanelCoordinator {
       return;
     const agents = this.options.widget.agents();
     if (!agents.length) {
-      ctx.ui.notify("No agents are available to inspect.", "info");
+      discardDisplayResult(ctx.ui.notify("No agents are available to inspect.", "info"));
       return;
     }
     const floatingTui = this.floatingTui();
     if (ctx.mode !== "tui" || (!floatingTui && typeof ctx.ui.custom !== "function")) {
-      ctx.ui.notify("The agent detail pane needs the interactive TUI.", "warning");
+      discardDisplayResult(
+        ctx.ui.notify("The agent detail pane needs the interactive TUI.", "warning"),
+      );
       return;
     }
     // A new opening supersedes an older permission-reopen intent. Otherwise
@@ -840,9 +843,11 @@ export class PanelCoordinator {
   }
 
   private mount(agent_id?: string): Promise<void> {
-    // Shortcut callers return this to Pi, including notification failures.
+    // Shortcut callers return this to Pi, including synchronous notification failures.
     return this.openDetail(agent_id).catch((error: unknown) => {
-      this.host?.ui.notify(`The agent detail pane could not open: ${String(error)}`, "error");
+      discardDisplayResult(
+        this.host?.ui.notify(`The agent detail pane could not open: ${String(error)}`, "error"),
+      );
     });
   }
 
@@ -850,11 +855,7 @@ export class PanelCoordinator {
    * Formatting and notification are both fallible; nothing may escape here. */
   private detailNotice(message: string, kind: "info" | "warning" | "error", ctx = this.host): void {
     if (ctx !== this.host) return;
-    try {
-      ctx?.ui.notify(message, kind);
-    } catch {
-      /* notification failure cannot change command acceptance */
-    }
+    observeDisplay(() => ctx?.ui.notify(message, kind));
   }
 
   private observeDetailError(error: unknown, ctx = this.host): void {
@@ -863,11 +864,7 @@ export class PanelCoordinator {
   }
 
   private reportDetailError(error: unknown, ctx = this.host): void {
-    try {
-      ctx?.ui.notify(`Steward panel failed: ${String(error)}`, "error");
-    } catch {
-      /* even error reporting is best-effort at a void host boundary */
-    }
+    observeDisplay(() => ctx?.ui.notify(`Steward panel failed: ${String(error)}`, "error"));
   }
 
   private async activateFromWidget(agent_id: string): Promise<void> {

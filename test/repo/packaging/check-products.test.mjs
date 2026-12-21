@@ -143,7 +143,11 @@ test("Steward inventory requires both entries and their exact closures", () => {
     ].sort(),
   );
   for (const member of [
-    ...members(["packages/steward/supervision", "packages/steward/ui/subagents-widget"]),
+    ...members([
+      "packages/steward/supervision",
+      "packages/steward/presentation/observe-display",
+      "packages/steward/ui/subagents-widget",
+    ]),
     "lib/src/shared/usage-figures.d.mts",
     "lib/src/shared/usage-figures.mjs",
     ...review,

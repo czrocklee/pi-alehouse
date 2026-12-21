@@ -517,6 +517,102 @@ test("usage is attributed to the model that answered, not to the alias asked for
   assert.equal(summed, facts.usage.total.cost);
 });
 
+test("runtime and drain observations neither block a Run nor leak late failures", async () => {
+  const session = stubSession([{ provider: "p", model: "m", usage: priced(1) }]);
+  const port = new SdkRunPort({ session, gate: new RunInputGate(), readiness() {} });
+  const runtime = deferred(),
+    drain = deferred();
+  const seen = [];
+  const facts = await port.run("go", {
+    ...silentCallbacks(),
+    runtime(snapshot) {
+      if (!snapshot.usage) throw new Error("display unavailable");
+      seen.push(snapshot.usage.total.cost);
+      return runtime.promise;
+    },
+    drain(waitingFor) {
+      seen.push(waitingFor);
+      return drain.promise;
+    },
+  });
+  assert.deepEqual(seen, [1, "sdk_idle"]);
+  assert.equal(facts.kind, "success");
+  assert.equal(facts.usage.total.cost, 1);
+  assert.equal(session.listenerCount(), 0);
+  assert.deepEqual(port.clearInputs(), []);
+  runtime.reject(new Error("late telemetry"));
+  drain.reject(new Error("late drain observation"));
+});
+
+for (const [hook, reason] of [
+  ["readiness", "readiness_failed"],
+  ["subscribe", "sdk_subscribe_failed"],
+  ["outputDelta", "run_callback_failed"],
+  ["unsubscribe", "sdk_unsubscribe_failed"],
+]) {
+  test(`async ${hook} quarantines the session and leaves no live listener`, async (t) => {
+    const late = deferred();
+    const session = stubSession([{ provider: "p", model: "m", usage: priced(1) }]);
+    const prompt = t.mock.method(session, "prompt");
+    const turnStart = t.mock.fn();
+    const { subscribe } = session;
+    let listener;
+    session.subscribe = (callback) => {
+      listener = callback;
+      if (hook === "subscribe") return late.promise;
+      const remove = subscribe(callback);
+      return () => {
+        remove();
+        listener({ type: "turn_start" }); // Already inert during removal.
+        if (hook === "unsubscribe") return late.promise;
+      };
+    };
+    const port = new SdkRunPort({
+      session,
+      gate: new RunInputGate(),
+      readiness() {
+        if (hook === "readiness") return late.promise;
+      },
+    });
+    const callbacks = { ...silentCallbacks(), turnStart };
+    if (hook === "outputDelta") callbacks.outputDelta = () => late.promise;
+    const started = hook === "outputDelta" || hook === "unsubscribe";
+    await assert.rejects(port.run("go", callbacks), (error) => {
+      assert.equal(error.reason, reason);
+      if (started) assert.equal(error.usage.total.cost, 1);
+      return true;
+    });
+    late.reject(new Error(`late ${hook}`));
+    listener?.({ type: "turn_start" });
+    assert.equal(turnStart.mock.callCount(), 0);
+    assert.equal(prompt.mock.callCount(), started ? 1 : 0);
+    await assert.rejects(port.run("again", silentCallbacks()), { reason });
+  });
+}
+
+test("reentrant disposal shares the host's pending cleanup and retains its rejection", async () => {
+  const cleanup = deferred();
+  let nested,
+    attempts = 0;
+  const port = new SdkRunPort({
+    session: stubSession([]),
+    gate: new RunInputGate(),
+    readiness() {},
+    dispose() {
+      attempts++;
+      nested = port.dispose();
+      return cleanup.promise;
+    },
+  });
+  const first = port.dispose();
+  await assert.rejects(port.run("go", silentCallbacks()), /SESSION_DISPOSING/);
+  const failure = new Error("child cleanup unconfirmed");
+  cleanup.reject(failure);
+  for (const attempt of [first, nested, port.dispose()])
+    await assert.rejects(attempt, (error) => error === failure);
+  assert.equal(attempts, 1);
+});
+
 test("a throwing SDK subscription quarantines before delivery without wedging teardown", async () => {
   const session = stubSession([]);
   const gate = new RunInputGate();

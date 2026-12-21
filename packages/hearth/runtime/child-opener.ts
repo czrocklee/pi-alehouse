@@ -8,7 +8,6 @@ import {
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import type { ExecutionFacts } from "../core/contracts.ts";
-import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
   SessionInitializationError,
   type AgentSessionPort,
@@ -17,6 +16,7 @@ import {
 } from "../core/ports.ts";
 import { communicationToolNames, createCommunicationTools } from "../tools/communication-tools.ts";
 import { ChildRunGate, PiAgentSessionAdapter } from "./agent-session.ts";
+import { checkSync, observe } from "./callbacks.ts";
 import { requireChildSpec } from "./child-spec.ts";
 import { createChildToolRendererLookup } from "./child-tool-renderers.ts";
 
@@ -80,23 +80,6 @@ export interface HearthChildObserver {
   readonly release?: () => void;
 }
 
-/** Call one synchronous observer hook. A broken observer loses its view, never
- * the child, and an async hook's later work is not awaited. */
-export function observe(hook: () => unknown): void {
-  try {
-    const result = hook();
-    if (result !== undefined) discardNativePromise(result);
-  } catch {
-    // Observation is display only.
-  }
-}
-
-export function requireSync(result: unknown, message: string): void {
-  if (result === undefined) return;
-  discardNativePromise(result);
-  throw new Error(message);
-}
-
 /** Open the Agent's child through the child opener, check it, and bind it to
  * Hearth's existing Run and communication adapters as the Owner's
  * AgentSessionPort. An observer's release follows confirmed disposal or any
@@ -128,8 +111,7 @@ async function bindAgentSessionPort(
   observer: HearthChildObserver | undefined,
   release: () => void,
 ): Promise<AgentSessionPort> {
-  const checkParent = () =>
-    requireSync(assertParentCurrent(), "The parent assertion must return synchronous undefined");
+  const checkParent = () => checkSync(assertParentCurrent(), "The parent assertion");
   checkParent();
   assert(
     !spec.tools.some((tool) => communicationToolNames.includes(tool)),
@@ -169,10 +151,7 @@ async function bindAgentSessionPort(
     if (unbind) observe(unbind);
     release();
   };
-  let recordInput: HearthChildObserver["recordInput"];
-  observe(() => {
-    recordInput = observer?.recordInput;
-  });
+  const recordInput = observe(() => observer?.recordInput);
 
   // If opening throws, no handle has transferred. Do not guess at cleanup
   // or replace an uncertain initialization error from the host.
@@ -205,7 +184,7 @@ async function bindAgentSessionPort(
     const expected = { ...admitted, sessionId };
     const readiness = () => {
       checkParent();
-      requireSync(checkHost(), "The child assertion must return synchronous undefined");
+      checkSync(checkHost(), "The child assertion");
       assert(session.sessionId === sessionId, "Child session identity changed");
       assert(
         installs === 1 &&
@@ -231,16 +210,15 @@ async function bindAgentSessionPort(
       dispose,
       ...(typeof recordInput === "function" && {
         observeInput(message: object, origin: InputOrigin) {
-          observe(() => recordInput?.call(observer, message, origin));
+          observe(() => recordInput.call(observer, message, origin));
         },
       }),
     });
     assert(adapter.session_id === sessionId, "Child session identity changed");
-    observe(() => {
-      const unbind = observer?.bindToolRenderers?.(createChildToolRendererLookup(session));
-      if (typeof unbind === "function") unbindRenderers = unbind;
-      return unbind;
-    });
+    const unbind = observe(() =>
+      observer?.bindToolRenderers?.(createChildToolRendererLookup(session)),
+    );
+    if (typeof unbind === "function") unbindRenderers = unbind;
     return {
       session_id: sessionId,
       run: async (prompt, callbacks, identity) => {
