@@ -139,12 +139,11 @@ function run(label, command, args, cwd, env) {
   return result.stdout;
 }
 
-// Use only the host's installed, lock-matched runtime closure, preserving
-// nested versions. Do not copy the full development node_modules, a prior
-// trial, or symlink anything back to the checkout.
-function stageHost(consumer, locked) {
+// Copy only the requested lock-matched closure, preserving nested versions.
+// Do not copy the full development node_modules, a prior trial, or symlink
+// anything back to the checkout.
+function stageDependencies(consumer, locked, pins, copied) {
   const modules = join(repo, "node_modules");
-  const copied = new Set();
   function copyPackage(source, name) {
     if (copied.has(source)) return;
     const { version, dependencies, optionalDependencies, peerDependencies, peerDependenciesMeta } =
@@ -168,6 +167,8 @@ function stageHost(consumer, locked) {
     } else {
       cpSync(source, target, {
         recursive: true,
+        force: false,
+        errorOnExist: true,
         filter(path) {
           if (path === join(source, "node_modules")) return false;
           assert(!lstatSync(path).isSymbolicLink(), `Unexpected dependency symlink: ${path}`);
@@ -193,9 +194,9 @@ function stageHost(consumer, locked) {
         );
     }
   }
-  for (const [name, pin] of Object.entries(hostPins)) {
+  for (const [name, pin] of Object.entries(pins)) {
     const source = join(modules, name);
-    assert.equal(readJson(manifest(source)).version, pin, `Host pin for ${name}`);
+    assert.equal(readJson(manifest(source)).version, pin, `Pin for ${name}`);
     copyPackage(source, name);
   }
 }
@@ -350,7 +351,8 @@ function checkProducts(args) {
       locked,
       delegation ? ["hearth", "joinery", "steward"] : names,
     );
-    stageHost(consumer, locked);
+    const copied = new Set();
+    stageDependencies(consumer, locked, hostPins, copied);
     for (const file of ["product-smoke.mjs", "product-offline-guard.mjs"])
       copyFileSync(join(import.meta.dirname, file), join(consumer, file));
     const fixture = delegation ? "steward-plugin-consumer.mjs" : "steward-host-consumer.mjs";
@@ -366,6 +368,23 @@ function checkProducts(args) {
     );
     for (const [name, { sha256 }] of digests) console.log(`${sha256}  ${name}`);
     process.stdout.write(stdout);
+    if (!delegation) {
+      // Verify the Node types pin and stage any missing compile-only inputs after runtime.
+      stageDependencies(
+        consumer,
+        locked,
+        { "@types/node": devDependencies["@types/node"] },
+        copied,
+      );
+      const types = run(
+        "Installed Steward host declarations",
+        process.execPath,
+        [join(repo, "test/support/steward-host-types.mjs")],
+        consumer,
+        env,
+      );
+      process.stdout.write(types);
+    }
     console.log(`${label} passed on Pi ${hostPins[pi]} (Node ${process.versions.node})`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });

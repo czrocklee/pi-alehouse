@@ -64,11 +64,21 @@ active branch, not On/Off, mode or slot edits. Choosing the YAML default
 clears the override. New sessions, forks and clones start from YAML.
 A command in your own extension, such as a `/clear`, can start a new session
 that keeps the unsaved choices through Steward's
-[session handoff](https://github.com/czrocklee/pi-alehouse/blob/main/docs/contract-steward.md#session-handoff):
+[session handoff](https://github.com/czrocklee/pi-alehouse/blob/main/docs/contract-steward.md#session-handoff).
+If Steward isn't loaded, the command starts a normal Pi session:
 
 ```ts
-const handoff = globalThis[Symbol.for("pi-alehouse:steward:session-handoff:v1")];
-await (handoff ? handoff.newSession(ctx) : ctx.newSession());
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+
+const key = Symbol.for("pi-alehouse:steward:session-handoff:v1");
+type Handoff = {
+  newSession(ctx: ExtensionCommandContext): Promise<{ cancelled: boolean }>;
+};
+
+export function clearSession(ctx: ExtensionCommandContext) {
+  const handoff = (globalThis as { [key]?: Handoff })[key];
+  return handoff ? handoff.newSession(ctx) : ctx.newSession();
+}
 ```
 
 To save startup defaults from the plugin's fullscreen Pi 1.10.0 Delegation

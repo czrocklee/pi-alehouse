@@ -114,8 +114,18 @@ and calls `ctx.newSession(options)` itself when the key is absent (Steward not
 loaded):
 
 ```ts
-const handoff = globalThis[Symbol.for("pi-alehouse:steward:session-handoff:v1")];
-await (handoff ? handoff.newSession(ctx, options) : ctx.newSession(options));
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+
+const key = Symbol.for("pi-alehouse:steward:session-handoff:v1");
+type Options = Parameters<ExtensionCommandContext["newSession"]>[0];
+type Handoff = {
+  newSession(ctx: ExtensionCommandContext, options?: Options): Promise<{ cancelled: boolean }>;
+};
+
+export function clearSession(ctx: ExtensionCommandContext, options?: Options) {
+  const handoff = (globalThis as { [key]?: Handoff })[key];
+  return handoff ? handoff.newSession(ctx, options) : ctx.newSession(options);
+}
 ```
 
 - **What it carries:** what the calling session changed from its settings:
