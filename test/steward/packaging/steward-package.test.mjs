@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -400,7 +400,11 @@ function packageFixture(t) {
   const hostVersions = Object.fromEntries(
     hostPackages.map((name) => [name, root.devDependencies[name]]),
   );
-  supplyDependencies(host, hostVersions, { host: true });
+  supplyDependencies(
+    host,
+    { ...hostVersions, "@types/node": root.devDependencies["@types/node"] },
+    { host: true },
+  );
   return {
     scratch,
     consumer,
@@ -440,7 +444,7 @@ test("the stager rejects unknown products, flags and invalid arity without creat
   }
 });
 
-test("installed Steward reports saved settings and restores the session preset with pi -c", async (t) => {
+test("installed Steward reports settings, restores the preset and supplies host types", async (t) => {
   const { consumer, host, home, env, runNpm, packPreview, hostVersions } = packageFixture(t);
   const standaloneArtifacts = standalonePreviews.map(packPreview);
   // Supply the one registry dependency from the locked dev install. npm itself
@@ -636,7 +640,93 @@ test("installed Steward reports saved settings and restores the session preset w
   assert.deepEqual(readFileSync(yamlPath), yamlBytes);
   await checkContinue(pinnedPi, cwd, home, env);
   assert.deepEqual(readFileSync(yamlPath), yamlBytes);
+  await checkInstalledTypes(t, consumer, host, env);
 });
+
+async function checkInstalledTypes(t, consumer, host, env) {
+  // Only after the standalone CLI checks, give the isolated SDK host a copy
+  // of the npm install. Faults below never touch the archives or checkout.
+  const modules = join(host, "node_modules");
+  for (const name of ["@pi-alehouse", "yaml"])
+    cpSync(join(consumer, "node_modules", name), join(modules, name), {
+      recursive: true,
+      force: false,
+      errorOnExist: true,
+    });
+  const steward = join(modules, nameOf("steward"));
+  const hostTypes = join(steward, "lib/packages/steward/host.d.ts");
+  const script = join(repo, "test/support/steward-host-types.mjs");
+  function verify(expectedExit) {
+    const result = spawnSync(process.execPath, [script], {
+      cwd: host,
+      env,
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, expectedExit, result.stdout + result.stderr);
+    return result;
+  }
+  await t.test("the strict consumer compiles against the installed host and handoff", () => {
+    assert.match(verify(0).stdout, /both session handoff examples passed/);
+  });
+
+  function reject(name, path, change, ...diagnostics) {
+    return t.test(name, (t) => {
+      const original = readFileSync(path, "utf8");
+      const changed = change(original);
+      assert.notEqual(changed, original, `No mutation in ${path}`);
+      t.after(() => writeFileSync(path, original));
+      writeFileSync(path, changed);
+      const { stderr } = verify(1);
+      for (const diagnostic of diagnostics) assert.match(stderr, diagnostic);
+    });
+  }
+
+  await reject(
+    "a second guide example cannot silently replace the handoff under test",
+    join(steward, "README.md"),
+    (guide) => `${guide}\n${guide}`,
+    /Expected one TypeScript handoff example/,
+  );
+  await reject(
+    "an adjacent declaration cannot mask a missing /host types target",
+    manifestPath(steward),
+    (source) => {
+      const pkg = JSON.parse(source);
+      pkg.exports["./host"].types = "./lib/missing.d.ts";
+      return JSON.stringify(pkg);
+    },
+    /Did not consume installed steward \.\/host declaration: .*missing\.d\.ts/,
+  );
+  const external = join(host, "outside.d.ts");
+  writeFileSync(external, "export {};", { flag: "wx" });
+  await reject(
+    "installed declarations cannot pull in types from the consumer root",
+    hostTypes,
+    (source) => `/// <reference path="${relative(dirname(hostTypes), external)}" />\n${source}`,
+    /Unexpected compiler input: .*outside\.d\.ts/,
+  );
+  await reject(
+    "the compiler rejects broken declarations, dual bindings and tools Pi cannot register",
+    hostTypes,
+    (source) =>
+      source
+        .replace("host: HearthHost", "host: unknown")
+        .replace(/tools: readonly .+\[\];/u, "tools: readonly string[];") +
+      "\nexport type Broken = MissingType;\n",
+    /host\.d\.ts[^\n]*TS2304[^\n]*MissingType/,
+    /steward-host-consumer\.mts[^\n]*TS2322/,
+    /steward-host-consumer\.mts[^\n]*TS2345[^\n]*string/,
+  );
+  await reject(
+    "both handoff examples must accept the installed result",
+    join(steward, "lib/packages/steward/runtime/session-handoff.d.ts"),
+    (source) => source.replace("cancelled: boolean", "cancelled: string"),
+    /handoff-guide\.mts[^\n]*TS2322/,
+    /handoff-contract\.mts[^\n]*TS2322/,
+  );
+}
 
 async function checkContinue(pinnedPi, cwd, home, env) {
   // Real CLI restarts, no model requests. A user message makes the fixture a

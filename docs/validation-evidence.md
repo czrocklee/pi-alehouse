@@ -38,15 +38,37 @@ Use a real temporary directory outside the checkout without a surrounding
 they do not authenticate an untrusted publisher.
 
 `npm run check:products -- "$previews"` installs those exact bytes offline and
-starts pinned Pi in a clean workspace. It checks the public Hearth and
-Joinery entries, discovers Steward and Lantern from their manifests, and
-invokes `/alehouse-delegation settings --json` first with no roles and then with
-user roles and a named route (plus text `/alehouse-delegation settings`
-and `/stats footer`). The expected `state: "configured"` describes saved settings,
-**not** a successful Run or an authority binding. The same gate separately
-runs an installed `@pi-alehouse/steward/host` consumer. Its scripted model and
-synthetic guards exercise a real SDK child, refusals and confirmed drain for
-that consumer, not Pi plugin delegation or any external permission plugin.
+checks the public Hearth and Joinery entries. Fresh Pi RPC processes load
+Steward and Lantern from their manifests in both orders. The first plugin
+must own the single `/alehouse` menu. `/alehouse delegation settings --json`
+and `/alehouse stats footer` must match the respective direct commands
+without starting work, changing the session or appending history. Separate
+sessions check that a host keeps `/alehouse` and that duplicate `/stats`
+commands remain callable by their Pi suffixes but absent from the menu.
+The delegation report covers no roles, saved Off, invalid settings and a
+named route. `state: "configured"` describes saved settings, **not** a
+successful Run or an authority binding.
+
+The same gate separately runs an installed `@pi-alehouse/steward/host`
+consumer. Its scripted model and synthetic guards exercise a real SDK child,
+refusals and confirmed drain, not Pi plugin delegation or any external
+permission plugin. After the runtime checks, a strict TypeScript consumer
+uses installed declarations for Hearth's root and `/core` and Steward's
+`/host`. It checks a child opener, compatibility of the returned tools with
+Pi's `registerTool`, shutdown and rejection of a host supplying both bindings.
+It also compiles the optional session handoff examples from the packed guide
+and the [contract](contract-steward.md#session-handoff), verifying that the
+packaged handoff accepts each example's arguments and returns the documented
+result. It uses TypeScript's `Node16` ESM resolution,
+not `NodeNext`: Pi's declarations import JSON without the attributes
+`NodeNext` requires.
+
+`npm run check` runs the same type checker in the Steward packaging fixture.
+It also verifies failures on disposable copies: a missing `/host` types
+target, a reference to a declaration in the consumer root, a broken declaration,
+acceptance of both bindings, tools Pi cannot register, duplicate guide
+examples and a changed handoff result.
+These tests never modify the verified previews.
 
 `npm run check:plugin-delegation -- "$previews"` installs only Steward, Hearth,
 Joinery and `yaml@2.9.1` beside Pi. A local test extension supplies scripted

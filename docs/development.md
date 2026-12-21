@@ -81,18 +81,22 @@ npm ci --ignore-scripts
 Dependency installation may use a populated npm cache; the build, repository
 gate and product gates are offline and make no live provider calls.
 
-- `npm run build` compiles TypeScript offline and copies the shared and Joinery
-  `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml` into `dist/` for local
-  test execution. There is no `generated/` directory or dependency patching.
+- `npm run build` compiles Hearth, Joinery, Steward, the shared command entry
+  and settings TypeScript with the root `tsconfig.json`. It copies the shared
+  and Joinery `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml` into `dist/`
+  for local test execution. There is no `generated/` directory or dependency
+  patching.
 - `npm run lint` checks typed TypeScript, `.mjs` helpers, `scripts/**/*.mjs`
   and tests with zero warnings allowed and no autofix. The repository unit
   suite also runs `node --check` on every `.mjs` file under `scripts/`
   without executing it.
 - `npm run format:check` runs `prettier --check .` without modifying files;
   `npm run format` writes formatting across non-ignored files.
-- `npm run typecheck:packages` (`scripts/checks/check-pi-types.mjs`) verifies
-  package TypeScript configs and checks the JavaScript/declaration pairs in
-  `packages/joinery/internal` and `src/shared`.
+- `npm run typecheck:packages` (`scripts/checks/check-pi-types.mjs`) checks
+  JavaScript against the paired declarations in `src/shared` and
+  `packages/joinery/internal`, then checks Lantern's `index.ts` and its
+  imports with Lantern's own `tsconfig.json`. It does not run the other
+  three package configs.
 - `npm run check` is the full repository gate: `lint`, `format:check`, `build`,
   `typecheck:packages` and `test:built`.
 - `npm test` builds `dist/` and runs `npm run test:built`. Focused suites build
@@ -102,6 +106,18 @@ gate and product gates are offline and make no live provider calls.
   `npm run test:settings`, `npm run test:repo`). Against a
   fresh `dist/` build, run an individual file directly with
   `node --test test/hearth/unit/core-performance.test.mjs`.
+
+[Type gate tests](../test/repo/packaging/type-gate.test.mjs) inject errors in
+scratch copies to verify the build, package checks and staging. Staging checks
+all four products separately, following each product's entries and imports
+rather than the root file list. Hearth's packaging test compiles a strict
+consumer of `/core` without the Pi SDK. Joinery's compiles a consumer of its
+panel APIs with Pi TUI. The [Steward packaging test](../test/steward/packaging/steward-package.test.mjs)
+checks the installed host APIs and both handoff examples, then injects faults
+into a temporary copy of the install. The [standalone product gate](#standalone-product-gate)
+repeats the positive check against the exact verified archives. Lantern ships
+a Pi plugin, not a TypeScript library; its installed checks exercise the
+plugin at runtime.
 
 ### Local product previews
 
@@ -158,10 +174,11 @@ Verify the packed archives and exercise them offline in an isolated consumer:
 ```
 
 - `npm run check:products -- "$previews"` installs the exact four tarballs
-  offline in a clean consumer and checks public Hearth and Joinery entries plus
-  Pi discovery and command behavior for Steward and Lantern. It separately
-  runs an explicit Steward host fixture with a real SDK child, a scripted
-  model and synthetic guards.
+  offline in a clean consumer. It checks public Hearth and Joinery entries,
+  both plugin load orders in Pi RPC, host command collisions and an explicit
+  Steward host Run with a real SDK child, a scripted model and synthetic guards.
+  It also compiles a [strict host consumer](../test/support/steward-host-consumer.mts)
+  and the guide and contract examples of Steward's session handoff.
 - `npm run check:plugin-delegation -- "$previews"` installs Steward, Hearth,
   Joinery and `yaml@2.9.1` beside Pi, verifies that no roles and saved Off expose no
   parent tools to the model, and verifies a configured Run where a child loads the

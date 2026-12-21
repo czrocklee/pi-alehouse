@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const gate = join(root, "scripts/checks/check-pi-types.mjs");
@@ -30,10 +32,21 @@ function put(cwd, name, text) {
   writeFileSync(path, text);
 }
 
-function checkFixture(t, files, overrides = {}) {
+function injectTypeError(cwd, file) {
+  const original = readFileSync(join(cwd, file), "utf8");
+  put(cwd, file, `${original}\nexport const typeGateProbe: string = 42;`);
+  return original;
+}
+
+function copyFixture(t, files) {
   const cwd = temporary(t);
   for (const file of files) cpSync(join(root, file), join(cwd, file), { recursive: true });
   symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"), "dir");
+  return cwd;
+}
+
+function checkFixture(t, files, overrides = {}) {
+  const cwd = copyFixture(t, files);
   // Exercise the real npm check pipeline without recursively running the full
   // lint/format/test suites; the built-test stand-in records completion.
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -85,17 +98,19 @@ test("check rejects product type errors without publishing a failed build", (t) 
     "src/shared",
     "tsconfig.json",
   ]);
+  // Unreferenced sources must be included by the root build, not just reachable via imports.
   for (const product of ["hearth", "steward"])
     put(cwd, `packages/${product}/probe.ts`, "export const x: string = 42;");
-  put(cwd, "src/commands/entry.ts", "export const x: string = 42;");
-  const adapter = "packages/joinery/internal/centered-panel.ts";
-  put(cwd, adapter, `${readFileSync(join(cwd, adapter), "utf8")}\nexport const x: string = 42;`);
+  injectTypeError(cwd, "packages/joinery/internal/centered-panel.ts");
+  injectTypeError(cwd, "src/commands/entry.ts");
+  injectTypeError(cwd, "src/settings/document.ts");
   const result = check(cwd);
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /packages\/hearth\/probe\.ts[^\n]*TS2322/);
   assert.match(result.output, /packages\/steward\/probe\.ts[^\n]*TS2322/);
   assert.match(result.output, /packages\/joinery\/internal\/centered-panel\.ts[^\n]*TS2322/);
   assert.match(result.output, /src\/commands\/entry\.ts[^\n]*TS2322/);
+  assert.match(result.output, /src\/settings\/document\.ts[^\n]*TS2322/);
   for (const file of ["dist", "ran-tests.json"]) assert(!existsSync(join(cwd, file)), file);
 });
 
@@ -133,8 +148,13 @@ test("check rejects declaration drift and Lantern type errors before running bui
     { build: "true" },
   );
   const lantern = "packages/lantern/index.ts";
-  const originalLantern = readFileSync(join(cwd, lantern), "utf8");
-  put(cwd, lantern, `${originalLantern}\nexport const x: string = 42;`);
+  const originalLantern = injectTypeError(cwd, lantern);
+
+  const shared = "src/shared/stats-protocol.d.mts";
+  const protocol = readFileSync(join(cwd, shared), "utf8");
+  const changed = protocol.replace("stats-source-attach:v1", "stats-source-attach:v2");
+  assert.notEqual(changed, protocol, "The fixture must mutate an actual shared declaration");
+  put(cwd, shared, changed);
 
   const stack = "packages/joinery/internal/dock.d.mts";
   const declaration = readFileSync(join(cwd, stack), "utf8");
@@ -143,6 +163,11 @@ test("check rejects declaration drift and Lantern type errors before running bui
   put(cwd, stack, drifted);
   const drift = check(cwd);
   assert.notEqual(drift.status, 0, drift.output);
+  assert.match(drift.output, /FAIL: src\/shared JavaScript implementation\/declaration/);
+  assert.match(
+    drift.output,
+    /contracts\.mts[^\n]*TS2344:[^\n]*\n[^\n]*implementation\/stats-protocol\.mjs/,
+  );
   assert.match(
     drift.output,
     /FAIL: packages\/joinery\/internal JavaScript implementation\/declaration/,
@@ -151,6 +176,7 @@ test("check rejects declaration drift and Lantern type errors before running bui
   assert.doesNotMatch(drift.output, /packages\/lantern\/index\.ts/);
   assert(!existsSync(join(cwd, "ran-tests.json")));
 
+  put(cwd, shared, protocol);
   put(cwd, stack, declaration);
   const brokenLantern = check(cwd);
   assert.notEqual(brokenLantern.status, 0, brokenLantern.output);
@@ -163,3 +189,31 @@ test("check rejects declaration drift and Lantern type errors before running bui
   assert.match(fixed.output, /^PASS: src\/shared:/m);
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, "ran-tests.json"), "utf8")), []);
 });
+
+for (const product of ["hearth", "joinery", "lantern", "steward"]) {
+  test(`staging rejects a type error in ${product}'s entry without writing any files`, (t) => {
+    const cwd = copyFixture(t, [
+      "package.json",
+      "packages",
+      "scripts/stage-package.mjs",
+      "scripts/checks/steward-artifact.mjs",
+      "src",
+      "tsconfig.json",
+    ]);
+    const entry = `packages/${product}/index.ts`;
+    injectTypeError(cwd, entry);
+    const result = spawnSync(process.execPath, ["scripts/stage-package.mjs", product, "stage"], {
+      cwd,
+      encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    const output = stripVTControlCharacters(result.stderr);
+    assert.equal(result.status, 1, output);
+    assert(
+      output.split("\n").some((line) => line.includes(entry) && line.includes("TS2322")),
+      output,
+    );
+    const stage = join(cwd, "stage");
+    if (existsSync(stage)) assert.deepEqual(readdirSync(stage), [], product);
+  });
+}

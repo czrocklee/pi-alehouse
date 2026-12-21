@@ -64,16 +64,6 @@ writeFileSync(
   }),
   { flag: "wx" },
 );
-writeFileSync(
-  join(agentDir, "settings.json"),
-  JSON.stringify({
-    packages: plugins.map(productDir),
-    extensions: ["-builtin:mcp", "-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
-    defaultProjectTrust: "never",
-    cacheWarming: "off",
-  }),
-  { flag: "wx" },
-);
 
 const yamlPath = join(agentDir, "alehouse.yaml");
 const yaml = `version: 1
@@ -105,65 +95,149 @@ const {
   SettingsManager,
 } = await import("@earendil-works/pi-coding-agent");
 const cwd = process.cwd();
-const rpc = new RpcClient({
-  cliPath,
-  cwd,
-  model,
-  args: ["--offline", "--no-session", "--no-skills", "--no-mcp", "--no-approve"],
-  env: {
-    NODE_OPTIONS: `--import=${pathToFileURL(join(import.meta.dirname, "product-offline-guard.mjs"))}`,
-  },
-});
-const events = [];
-rpc.onEvent((event) => events.push(event));
-try {
-  await rpc.start();
-  const commands = await rpc.getCommands();
-  const commandOwners = {
-    alehouse: plugins,
-    "alehouse-delegation": ["steward"],
-    context: ["lantern"],
-    cost: ["lantern"],
-    stats: ["lantern"],
-  };
-  assert.deepEqual(commands.map(({ name }) => name).sort(), Object.keys(commandOwners).sort());
-  for (const { name, source, sourceInfo } of commands) {
+// Load order decides who owns the root. Pi's registration order is not menu order.
+function checkRegistrations(commands, order, hostCommand, hostPath) {
+  const expected = [];
+  if (hostCommand) expected.push([hostCommand === "stats" ? "stats:1" : "alehouse", hostPath]);
+  for (const product of order) {
+    const names = product === "steward" ? ["alehouse-delegation"] : ["stats", "context", "cost"];
+    if (product === order[0] && hostCommand !== "alehouse") names.push("alehouse");
+    for (const name of names)
+      expected.push([name === hostCommand ? `${name}:2` : name, entries.get(product)]);
+  }
+  assert.deepEqual(
+    commands.map(({ name, sourceInfo }) => [name, sourceInfo.path]).sort(),
+    expected.sort(),
+    `Command names and owners in ${order.join(" then ")} order (host: ${hostCommand ?? "none"})`,
+  );
+  for (const { source, sourceInfo } of commands) {
     assert.equal(source, "extension");
+    if (sourceInfo.path === hostPath) continue;
     assert.equal(sourceInfo.origin, "package");
     assert.equal(sourceInfo.scope, "user");
-    assert(
-      commandOwners[name].some(
-        (product) =>
-          sourceInfo.path === entries.get(product) && sourceInfo.baseDir === productDir(product),
-      ),
-      `/${name} must come from an installed package manifest`,
-    );
+    const product = order.find((name) => entries.get(name) === sourceInfo.path);
+    assert.equal(sourceInfo.baseDir, productDir(product));
   }
-  const before = await rpc.getState();
-  assert.equal(`${before.model?.provider}/${before.model?.id}`, model);
-  const sessionEntries = await rpc.getEntries();
-  assert(!sessionEntries.entries.some(({ customType }) => customType?.startsWith("pi-alehouse:")));
+}
 
-  async function notify(command) {
-    const start = events.length;
-    // RPC prompt will fall through to the model on an unrecognized command.
-    // Only send discovered commands; the process also has a network tripwire.
-    const invocation = command.slice(1).split(" ")[0];
-    assert(
-      commands.some(({ name }) => name === invocation),
-      command,
-    );
-    assert.equal(await rpc.prompt(command), "handled", command);
-    const requests = events.slice(start).filter(({ type }) => type === "extension_ui_request");
-    assert.equal(requests.length, 1, command);
-    assert.equal(requests[0].method, "notify");
-    return requests[0].message;
-  }
-  const menu = await notify("/alehouse");
-  assert.deepEqual(
-    [...menu.matchAll(/^ {2}(\S+) {2}\S/gm)].map(([, name]) => name),
-    ["context", "cost", "delegation", "stats"],
+async function inspectInPi(order, inspect, hostCommand) {
+  writeFileSync(
+    join(agentDir, "settings.json"),
+    JSON.stringify({
+      packages: order.map(productDir),
+      extensions: [
+        "-builtin:mcp",
+        "-builtin:llama.cpp",
+        "-builtin:codemode",
+        "-builtin:tool-search",
+      ],
+      defaultProjectTrust: "never",
+      cacheWarming: "off",
+    }),
   );
+  const args = ["--offline", "--no-session", "--no-skills", "--no-mcp", "--no-approve"];
+  let hostPath;
+  if (hostCommand) {
+    hostPath = join(import.meta.dirname, `host-${hostCommand}.mjs`);
+    writeFileSync(
+      hostPath,
+      `export default function host(pi) {
+        pi.registerCommand("${hostCommand}", {
+          handler: async (args, ctx) => ctx.ui.notify("host ${hostCommand}:" + args, "info"),
+        });
+      }`,
+      { flag: "wx" },
+    );
+    args.push("-e", hostPath);
+  }
+  const rpc = new RpcClient({
+    cliPath,
+    cwd,
+    model,
+    args,
+    env: {
+      NODE_OPTIONS: `--import=${pathToFileURL(join(import.meta.dirname, "product-offline-guard.mjs"))}`,
+    },
+  });
+  const events = [];
+  rpc.onEvent((event) => events.push(event));
+  let result;
+  try {
+    await rpc.start();
+    const commands = await rpc.getCommands();
+    checkRegistrations(commands, order, hostCommand, hostPath);
+    const before = await rpc.getState();
+    assert.equal(`${before.model?.provider}/${before.model?.id}`, model);
+    const sessionEntries = await rpc.getEntries();
+    assert(
+      !sessionEntries.entries.some(({ customType }) => customType?.startsWith("pi-alehouse:")),
+    );
+
+    async function notify(command, level = "info") {
+      const start = events.length;
+      // An unrecognized prompt falls through to the model. Only send discovered
+      // commands; the process also has a network tripwire.
+      const invocation = command.slice(1).split(" ")[0];
+      assert(
+        commands.some(({ name }) => name === invocation),
+        command,
+      );
+      assert.equal(await rpc.prompt(command), "handled", command);
+      const requests = events.slice(start).filter(({ type }) => type === "extension_ui_request");
+      assert.equal(requests.length, 1, command);
+      assert.equal(requests[0].method, "notify", command);
+      assert.equal(requests[0].notifyType, level, command);
+      return requests[0].message;
+    }
+    result = await inspect(notify);
+    assert.deepEqual(await rpc.getEntries(), sessionEntries, "Inspection appended history");
+    assert.deepEqual(await rpc.getState(), before, "Inspection changed the live Pi session");
+    assert.deepEqual(
+      events.filter(({ type }) =>
+        /^(extension_error|agent_start|turn_start|message_start|tool_execution_start)$/.test(type),
+      ),
+      [],
+    );
+  } finally {
+    await rpc.stop();
+  }
+  assert.equal(rpc.getStderr().trim(), "", "Pi must not report startup or runtime diagnostics");
+  assert.equal(readFileSync(yamlPath, "utf8"), yaml, "Inspection must leave YAML untouched");
+  return result;
+}
+
+async function menuFor(notify, expected) {
+  const menu = await notify("/alehouse");
+  const [usage, ...rows] = menu.split("\n");
+  assert.equal(usage, "Usage: /alehouse <subcommand> [arguments]");
+  assert.deepEqual(
+    rows.map((row) => /^ {2}(\S+) {2}\S/.exec(row)?.[1]),
+    expected,
+  );
+  return menu;
+}
+
+const roles = ["reader", "scout"];
+async function reports(notify) {
+  const menu = await menuFor(notify, ["context", "cost", "delegation", "stats"]);
+  const delegation = await notify("/alehouse-delegation settings --json");
+  // The slots name an unknown provider. This is a settings projection, not a
+  // model availability or authority check.
+  assert.deepEqual(JSON.parse(delegation), {
+    state: "configured",
+    enabled: true,
+    roles,
+    preset: "team",
+  });
+  assert.equal(await notify("/alehouse delegation settings --json"), delegation);
+  const footer = await notify("/stats footer");
+  assert.match(footer, /^Lantern settings \|/u);
+  assert.match(footer, /ui\.footer \(user-only\):/u);
+  assert.equal(await notify("/alehouse stats footer"), footer);
+  return { menu, delegation, footer };
+}
+
+const first = await inspectInPi(plugins, async (notify) => {
   // No Owner is open here, so there is no session choice to make.
   assert.equal(
     await notify("/alehouse-delegation off"),
@@ -177,7 +251,6 @@ try {
   assert(!existsSync(yamlPath), "Empty settings inspection must not seed settings");
 
   // Fresh settings inspection must see user-authored settings in the same already-open Pi.
-  const roles = ["reader", "scout"];
   const off = yaml.replace("enabled: true", "enabled: false");
   writeFileSync(yamlPath, off, { flag: "wx" });
   assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
@@ -190,35 +263,43 @@ try {
   assert.match(textReport, /^Delegation settings \|/u);
   assert.match(textReport, /enabled: false \(user\)/u);
   assert.match(textReport, /roles: reader, scout \(user-only\)/u);
-  const footerReport = await notify("/stats footer");
-  assert.match(footerReport, /^Lantern settings \|/u);
-  assert.match(footerReport, /ui\.footer \(user-only\):/u);
   assert.equal(readFileSync(yamlPath, "utf8"), off);
   const invalid = yaml.replace("defaultPreset: team", "defaultPreset: missing");
   writeFileSync(yamlPath, invalid);
-  assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
+  assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json", "error")), {
     state: "invalid_settings",
   });
   assert.equal(readFileSync(yamlPath, "utf8"), invalid);
   writeFileSync(yamlPath, yaml);
-  // The slots deliberately name a provider Pi does not have. This is a
-  // local settings projection, not a model availability or authority check.
-  const configured = { state: "configured", enabled: true, roles, preset: "team" };
-  assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), configured);
-  assert.deepEqual(JSON.parse(await notify("/alehouse delegation settings --json")), configured);
-  assert.deepEqual(await rpc.getEntries(), sessionEntries, "Status does not append history");
-  assert.deepEqual(await rpc.getState(), before, "Status does not change the live Pi session");
-  assert.deepEqual(
-    events.filter(({ type }) =>
-      /^(extension_error|agent_start|turn_start|message_start|tool_execution_start)$/.test(type),
-    ),
-    [],
-  );
-} finally {
-  await rpc.stop();
-}
-assert.equal(rpc.getStderr().trim(), "", "Pi must not report startup or runtime diagnostics");
-assert.equal(readFileSync(yamlPath, "utf8"), yaml, "Status must leave YAML untouched");
+  return reports(notify);
+});
+// New RPC processes, same installation and saved settings. This time a configured
+// session must return the very same menu and reports, with Lantern owning the root.
+assert.deepEqual(await inspectInPi(plugins.toReversed(), reports), first);
+await inspectInPi(
+  plugins,
+  async (notify) => {
+    assert.equal(await notify("/alehouse"), "host alehouse:");
+    assert.equal(await notify("/alehouse stats footer"), "host alehouse:stats footer");
+    assert.equal(await notify("/alehouse-delegation settings --json"), first.delegation);
+    assert.equal(await notify("/stats footer"), first.footer);
+  },
+  "alehouse",
+);
+await inspectInPi(
+  plugins,
+  async (notify) => {
+    const menu = await menuFor(notify, ["context", "cost", "delegation"]);
+    assert.equal(
+      await notify("/alehouse stats footer", "warning"),
+      `Unknown or unavailable Alehouse subcommand.\n${menu}`,
+    );
+    assert.equal(await notify("/stats:1 footer"), "host stats:footer");
+    assert.equal(await notify("/stats:2 footer"), first.footer);
+    assert.equal(await notify("/alehouse delegation settings --json"), first.delegation);
+  },
+  "stats",
+);
 
 // A fresh startup now admits the configured YAML. Inspect publication only.
 // This parent keeps only read active, so a child can get "reader"'s tools but
@@ -283,7 +364,7 @@ try {
   session.dispose();
 }
 console.log(
-  "Installed libraries and Pi manifests passed; saved delegation status and configured parent tool publication (no Run in this check)",
+  "Installed libraries and Pi manifests passed; both plugin orders, command collisions and configured parent tool publication (no Run in this check)",
 );
 
 const { checkStewardHostConsumer } = await import("./steward-host-consumer.mjs");
