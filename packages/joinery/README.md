@@ -95,9 +95,10 @@ terminal sequences from every string, so a caller's own escape codes are not
 painted. A malformed row is reported through `onError` like any other body
 failure. Joinery fits visible rows and clips long lines, keeping their styles;
 your callback owns pagination or scrolling. Joinery removes Unicode
-bidirectional controls but preserves joiners used in emoji and written scripts. Optional `handleInput(data)` receives
-keys not reserved by the frame. Optional `width` is the preferred width in
-columns. An omitted `footer` defaults to `Esc close`; a blank footer gives a
+bidirectional controls but preserves joiners used in emoji and written scripts.
+Optional `handleInput(data, paintedBodyRows)` receives keys not reserved by
+the frame. Optional `width` is the preferred width in columns. An omitted
+`footer` defaults to `Esc close`; a blank footer gives a
 plain bottom edge without an Inset footer band. A blank title displays `Panel`
 in framed and compact layouts.
 
@@ -106,29 +107,46 @@ if either throws or its returned promise rejects, the optional `onError(error)`
 receives the failure, even after close. Errors thrown or returned as rejections
 by `onError` itself are ignored. Call `tui.requestRender()` when async work
 changes data in a still-open panel. `handleInput` also receives the number of body
-rows in the latest paint, which is zero for a title-only panel. A failing body
+rows that actually fit in the latest paint. Blank filler added by a resize
+is not a body row and cannot be selected. A title-only panel or a layout
+awaiting repaint after resize or reflow reports zero rows. A failing body
 renderer is replaced by a plain status until the panel closes; that status is
 not a body row, so the count stays zero. The panel reports
 the error through `onError`.
 
-Optional `handlePointer(event)` makes body cells clickable. Joinery reports a
-press or wheel over a painted body cell as `{ type, button, row, column, shift,
-alt, ctrl, wheelDelta? }`, where `row` counts the body rows of the latest paint
-and `column` the body cells, both from 0. Return `true` to claim it. A claimed
+Optional `handlePointer(event, paintedBodyRows)` makes body cells clickable.
+The row count is the same as for `handleInput`, or zero on cancellation.
+A press or wheel over a painted body cell reports
+`{ type, button, row, column, shift, alt, ctrl, wheelDelta? }`. Both `row` and
+`column` start at 0 inside the body. Return `true` to claim it. A claimed
 press receives the rest of its gesture wherever the pointer goes: each `drag`,
 the `release`, and a `click` if the pointer did not move. It starts no text
-selection, and a dock takes the keyboard. If the terminal resizes or loses
-focus, or the frame moves, grows or reflows, before the release, Joinery sends
-`{ type: "cancel" }` and reports nothing more from that gesture. A press while
+selection, and a dock takes the keyboard. Joinery sends `{ type: "cancel" }`
+instead of the release if the terminal resizes or loses focus, the frame moves
+or reflows, a dialog takes the keyboard, or another overlay covers the pressed
+cell or the pointer's destination in the body. A dialog opened by the release
+also prevents the following click. Pi's `ProcessTerminal` reports
+resize events even when two changes coalesce before paint. On other terminals
+Joinery can only observe size changes at paint or input. A press while
 a dialog or another capturing overlay has the keyboard is not reported and
 takes nothing. An unclaimed press selects text as before, and
 chrome, the gutter and unpainted rows are never body cells. A throw is reported
 through `onError` and claims nothing.
 
+By default, changing the fitted rows (including styles) cancels a held press.
+For a drag preview, supply `pointerRevision(paintedBodyRows)` returning a
+string or finite number synchronously. Keep it stable while only the preview
+changes, and change it when the visible targets, their positions or their
+meaning change, even if two clipped labels look alike. It cannot override a
+resize or keep a text selection across a content change. A broken revision
+is reported once and disables pointer handling until close; keys and native
+selection still work. Recheck that an action is still allowed when it runs.
+
 ```ts
-handlePointer: (event) => {
-  if (event.type !== "press" || event.row !== 0) return false;
-  pinned = !pinned; // A click on the first row toggles it.
+handlePointer(event, paintedBodyRows) {
+  if (event.type === "cancel" || event.button !== "left") return false;
+  if (event.row !== paintedBodyRows - 1) return false;
+  if (event.type === "click") pinned = !pinned; // Toggle on a click in the last row.
   return true;
 },
 ```

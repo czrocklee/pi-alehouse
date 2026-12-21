@@ -250,6 +250,7 @@ for (const [name, rows] of [
   ["a span without text", [[{ color: "accent" }]]],
   ["a non-boolean bold", [[{ text: "x", bold: "yes" }]]],
   ["a number row", [42]],
+  ["a missing array element", new Array(1)],
 ]) {
   test(`a body row with ${name} is reported, not painted`, (t) => {
     const { tui, paint } = fixture(t);
@@ -648,6 +649,33 @@ test("Joinery preserves native selection fallback to an unrelated overlay", (t) 
   assert.equal(f.tui.selectionPressActive, false);
   assert.deepEqual(f.closed, []);
 });
+
+for (const when of ["before release", "during release"]) {
+  test(`a dialog taking a Container's focus ${when} interrupts its child's gesture`, (t) => {
+    const f = fixture(t, NestedTui);
+    const events = [];
+    const interrupt = () => {
+      const dialog = f.tui.showOverlay({ render: () => ["Allow?"], invalidate() {} });
+      t.after(() => dialog.hide());
+    };
+    const handle = openCenteredPanel(f.tui, theme, {
+      title: "Nested",
+      renderBody: () => ["action"],
+      handlePointer({ type }) {
+        events.push(type);
+        if (type === "release" && when === "during release") interrupt();
+        return true;
+      },
+    });
+    t.after(() => handle.close());
+    const point = f.glyph("action", "action");
+    f.press(point);
+    if (when === "before release") interrupt();
+    // Pi still targets the child, which never owned the Container's keyboard.
+    f.release(point);
+    assert.deepEqual(events, ["press", when === "before release" ? "cancel" : "release"]);
+  });
+}
 
 const buttons = [
   ["✕", "close"],

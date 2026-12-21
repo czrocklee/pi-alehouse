@@ -242,6 +242,8 @@ try {
   assert.deepEqual(other.panelAppearance(), inlaidLabels);
   checkCenteredLayouts();
   const panelInput: string[] = [];
+  const pointerInput: [string, number][] = [];
+  let revision = 1;
   const errors: unknown[] = [];
   const closeFailure = new Error("Fixture async close failed");
   const centerOptions: PanelOptions = {
@@ -256,6 +258,11 @@ try {
     },
     handleInput(data) {
       panelInput.push(data);
+    },
+    pointerRevision: (rows) => `${revision}:${rows}`,
+    handlePointer(event, rows) {
+      pointerInput.push([event.type, rows]);
+      return true;
     },
     async onClose() {
       closed.push("center");
@@ -278,6 +285,22 @@ try {
   assert.ok(inlaid.some((row) => row.includes("Centered body")));
   assert.ok(inlaid.some((row) => row.includes("Styled body")));
   assert.ok(inlaid.some((row) => row.includes("Fixture footer")));
+
+  const press = `\x1b[<0;${initial.col + 3};${initial.row + 2}`;
+  input(`${press}M`);
+  revision++;
+  paint();
+  input(`${press}m`);
+  input(`${press}M`);
+  paint();
+  input(`${press}m`);
+  assert.deepEqual(pointerInput, [
+    ["press", 2],
+    ["cancel", 0],
+    ["press", 2],
+    ["release", 2],
+    ["click", 2],
+  ]);
 
   const beforeInset = tui.rendersRequested;
   other.applyPanelAppearance({ borderLabels: false });

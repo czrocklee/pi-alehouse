@@ -29,10 +29,14 @@
   bidirectional controls from all text, and reports a malformed row; the consumer owns
   scrolling or pagination. Do not treat that rendering as redaction or trust validation.
   A row can be a divider joined to the frame. An optional pointer handler receives presses
-  and wheel events over painted body cells in body coordinates and owns what they do; a
-  claimed press keeps the rest of its gesture, starts no selection and is cancelled if the
-  terminal resizes or loses focus, or the frame moves, grows or reflows, first. A press while a
-  dialog or another capturing overlay has the keyboard reaches no panel and takes nothing.
+  and wheel events over painted body cells in body coordinates and owns what they do.
+  Keys, pointer hits and native selection use the same fitted rows, excluding resize filler.
+  A claimed press starts no selection. A change of viewport, frame geometry or visible
+  targets, loss of capture or a covered press or body destination cancels it. By default
+  the fitted rows identify the targets; consumers with drag previews can supply a
+  `pointerRevision` for the visible controls instead. Consumers still recheck live
+  eligibility before acting. While a dialog or another capturing overlay has the
+  keyboard, panel presses neither act nor take focus.
   Joinery keeps the chrome, close control and selection.
   Custom views own their rendering, input and teardown. `mountOverlay` from `./controls` mounts
   one as Pi's `showOverlay` does, with a centered panel's dialog priority unless it is
