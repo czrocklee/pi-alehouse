@@ -604,9 +604,15 @@ for (const stage of ["saved", "restored", "removed"]) {
       },
     };
     withFs(t, overrides, () => {
-      assert.throws(() => writeSettingsFile(f.location(), "workspace", () => "changed"), {
-        message: `${outcome}, but could not remove ${marker} (EBUSY). After checking the settings and that no save is active, you can remove this marker.`,
-      });
+      const save = () => writeSettingsFile(f.location(), "workspace", () => "changed");
+      const message = `${outcome}, but could not remove ${marker} (EBUSY). After checking the settings and that no save is active, you can remove this marker.`;
+      if (stage === "saved") {
+        assert.deepEqual(save(), {
+          path: f.workspace,
+          target: f.workspace,
+          cleanupWarning: message,
+        });
+      } else assert.throws(save, { message });
     });
     assert(synced);
     assert.deepEqual(readdirSync(f.agentDir), [NAME]);
@@ -679,6 +685,21 @@ for (const stage of ["backup", "new file", "existing file"]) {
   });
 }
 
+test("a new target close failure rolls back instead of returning a save receipt", (t) => {
+  const f = fixture(t);
+  const closeSync = (close) => (fd) => {
+    const fail = fdPath(fd) === f.user;
+    close(fd);
+    if (fail) throw ioError("EIO");
+  };
+  withFs(t, { closeSync }, () => {
+    assert.throws(() => writeSettingsFile(f.location(), "user", () => "changed"), {
+      message: `Cannot save ${f.user} close failed (EIO); new file removed`,
+    });
+  });
+  assert.deepEqual(readdirSync(f.agentDir), []);
+});
+
 test("an existing target close failure after saving does not undo the save or leak a lock", (t) => {
   const f = fixture(t);
   writeFileSync(f.user, "version: 1\n");
@@ -689,17 +710,46 @@ test("an existing target close failure after saving does not undo the save or le
     if (fail) throw ioError("EIO");
   };
   withFs(t, { closeSync }, () => {
-    assert.throws(
-      () =>
-        writeSettingsFile(f.location(), "user", () => {
-          updated = true;
-          return "changed";
-        }),
-      { message: `Saved ${f.user}, but close failed (EIO)` },
-    );
+    const saved = writeSettingsFile(f.location(), "user", () => {
+      updated = true;
+      return "changed";
+    });
+    assert.equal(saved.cleanupWarning, `Saved ${f.user}, but close failed (EIO)`);
   });
   assert.deepEqual(readdirSync(f.agentDir), [NAME]);
   assert.equal(readSettingsFiles(f.location()).user, "changed");
+});
+
+test("a committed save reports both close and marker verification issues", (t) => {
+  const f = fixture(t);
+  const marker = `${f.user}.saving`;
+  const other = join(f.base, "other");
+  writeFileSync(f.user, "version: 1\n");
+  writeFileSync(other, "other backup");
+  let replaced = false;
+  const overrides = {
+    fsyncSync: (sync) => (fd) => {
+      sync(fd);
+      if (fdPath(fd) === f.user) {
+        renameSync(other, marker);
+        replaced = true;
+      }
+    },
+    closeSync: (close) => (fd) => {
+      const fail = replaced && fdPath(fd) === f.user;
+      close(fd);
+      if (fail) throw ioError("EIO");
+    },
+  };
+  withFs(t, overrides, () => {
+    const saved = writeSettingsFile(f.location(), "user", () => "changed");
+    assert.equal(
+      saved.cleanupWarning,
+      `Saved ${f.user}, but close failed (EIO); could not verify ${marker}`,
+    );
+  });
+  assert.equal(readFileSync(f.user, "utf8"), "changed");
+  assert.equal(readFileSync(marker, "utf8"), "other backup");
 });
 
 test("a save that stopped part way blocks the next save until it is resolved", (t) => {

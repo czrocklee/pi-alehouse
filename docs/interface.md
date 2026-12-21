@@ -293,6 +293,12 @@ not write a final symlink, hard-linked file or read-only destination. You can
 also [edit the YAML directly](contract-steward.md#settings-changes). A saved
 value is for future Owners; no watcher applies it to the open Owner.
 
+If the panel reports that the save succeeded but cleanup failed, it still
+clears `*` for saved slots that the workspace does not override. `R` resets
+those slots to their newly saved values. A leftover [save marker](limitations.md#release-position)
+blocks settings reads. Before removing it, confirm no save is active and
+check both the settings file and the marker.
+
 ## Settings inspection
 
 Steward's `/alehouse-delegation settings` and Lantern's `/stats footer` print

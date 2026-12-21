@@ -42,7 +42,7 @@ import {
   paneYieldHandlers,
 } from "./permission-dialog-yield.ts";
 import { createTranscriptMessageCache, createTranscriptMounts } from "./detail-transcript-cache.ts";
-import type { DelegationSave } from "../runtime/delegation-save.ts";
+import type { DelegationSave, DelegationSaveReceipt } from "../runtime/delegation-save.ts";
 import { DelegationPanel, type DelegationPanelSource } from "./delegation-panel.ts";
 import { canReviewDelegationSave, openDelegationSaveReview } from "./delegation-save-review.ts";
 import { TranscriptContent } from "./transcript.ts";
@@ -83,7 +83,7 @@ export interface PanelCoordinatorOptions {
 
 interface DelegationSavePort {
   plan(scope: DelegationSave["scope"]): DelegationSave;
-  write(save: DelegationSave): string;
+  write(save: DelegationSave): DelegationSaveReceipt;
 }
 
 type PaneTheme = ExtensionContext["ui"]["theme"];
@@ -303,14 +303,15 @@ export class PanelCoordinator {
           if (blocked())
             return notice("Not saved: the review was interrupted. Press G or W again.", "warning");
           try {
-            const path = port.write(save);
+            const { path, cleanupWarning } = port.write(save);
+            const separator = cleanupWarning ? "\n" : " ";
             const overrides = save.overridden.length
-              ? ` Workspace settings still decide: ${save.overridden.join(", ")}.`
+              ? `${separator}Workspace settings still decide: ${save.overridden.join(", ")}.`
               : "";
-            notice(`Saved to ${path}.${overrides}`, "info");
+            if (cleanupWarning) notice(`${cleanupWarning}${overrides}`, "warning");
+            else notice(`Saved to ${path}.${overrides}`, "info");
           } catch (error) {
-            // Only the writer knows whether the target was changed, restored,
-            // or already saved before cleanup failed.
+            // The writer knows whether a failed write was rolled back.
             notice(detail(error), "warning");
           }
         },

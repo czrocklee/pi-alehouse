@@ -58,15 +58,17 @@ const presetPath = (name: string) => ["delegation", "models", "presets", name] a
 /** Strongest first, as the panel lists them. */
 const SLOTS = [...DELEGATION_SLOTS].reverse();
 
-/** A path as the user would type it, `~/…` under the home directory, with any
- * control or format character escaped so that it shows as it is. */
-function shown(path: string): string {
-  const home = homedir();
-  const short = home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
-  return short.replace(
+function escapeControls(text: string): string {
+  return text.replace(
     /[\p{Cc}\p{Cf}\\]/gu,
     (character) => `\\u{${character.codePointAt(0)!.toString(16)}}`,
   );
+}
+
+/** A path as the user would type it, `~/…` under the home directory. */
+function shown(path: string): string {
+  const home = homedir();
+  return escapeControls(home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
 }
 
 /** The session's definition, written as the file has it: an effort the file
@@ -186,21 +188,24 @@ export function planDelegationSave(
   };
 }
 
-/** Write a reviewed save to the file it was reviewed for, then take the values
- * that file now decides here as this session's settings, so the panel no
- * longer marks them changed; no route changes. Refuses changed choices,
- * a different destination, or changed settings text since review. Throws
- * an error that says why; returns the file saved, `~/…` under the home
- * directory. */
+/** Only committed saves have a receipt, even when cleanup needs attention. */
+export interface DelegationSaveReceipt {
+  readonly path: string;
+  readonly cleanupWarning?: string;
+}
+
+/** Write a reviewed save and adopt only the values this file now decides
+ * here, without changing routes. Refuse a change to the reviewed choices,
+ * destination or settings text. */
 export function saveDelegation(
   save: DelegationSave,
   routing: SessionRouting,
   location: Location,
-): string {
+): DelegationSaveReceipt {
   const { scope } = save;
   if (!isDeepStrictEqual(reviewed(plan(routing, save.baseline, scope)), reviewed(save)))
     throw new Error("The choices changed since you reviewed this save; review it again.");
-  const { path } = writeSettingsFile(
+  const { path, cleanupWarning } = writeSettingsFile(
     location,
     scope,
     (files) =>
@@ -225,5 +230,8 @@ export function saveDelegation(
     save.destination,
   );
   routing.adoptSaved(save.settled);
-  return shown(path);
+  return {
+    path: shown(path),
+    ...(cleanupWarning && { cleanupWarning: escapeControls(cleanupWarning) }),
+  };
 }

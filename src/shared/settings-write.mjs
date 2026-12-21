@@ -30,8 +30,7 @@ const MAX_BYTES = 1024 * 1024;
 const CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 const DIR = constants.O_RDONLY | constants.O_DIRECTORY;
 
-/** Save, rollback or cleanup diagnostic for the user. A cleanup error may
- * follow a completed write; show the outcome without assuming no change. */
+/** Save refusal or failure, including any rollback and cleanup diagnostics. */
 export class SettingsWriteError extends Error {}
 /** @param {string} message @returns {never} */
 function fail(message) {
@@ -243,13 +242,13 @@ function lock(layer, held, at) {
  * previous text and the reader waits. A final symlink or read-only destination
  * is an error. If `reviewed` is supplied, refuse a different destination or
  * changed contents before calling `update`. The destination's directory is
- * held open and every change goes through it. Returns the path saved and the
- * file it names.
+ * held open and every change goes through it. A committed write returns the
+ * path and target even if marker removal or a final close needs attention.
  * @param {{agentDir: string, cwd: string, projectTrusted: boolean}} location
  * @param {"user" | "workspace"} scope
  * @param {(files: {user: string | undefined, workspace: string | undefined}) => string} update
  * @param {ReviewedSettingsTarget} [reviewed]
- * @returns {{path: string, target: string}} */
+ * @returns {{path: string, target: string, cleanupWarning?: string}} */
 export function writeSettingsFile(location, scope, update, reviewed) {
   const { agentDir, cwd } = checked(location, scope);
   const own = destination(agentDir, cwd, scope);
@@ -281,6 +280,7 @@ export function writeSettingsFile(location, scope, update, reviewed) {
   /** @type {number | undefined} */ let at;
   /** @type {number | undefined} */ let otherAt;
   let saved = false;
+  let markerWarning;
   let failure;
   const closeIssues = [];
   try {
@@ -337,7 +337,7 @@ export function writeSettingsFile(location, scope, update, reviewed) {
     if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_BYTES)
       fail("Expected at most 1 MiB of settings text");
     unchanged();
-    write(own, at, fd, Buffer.from(before ?? "", "utf8"), Buffer.from(text, "utf8"));
+    markerWarning = write(own, at, fd, Buffer.from(before ?? ""), Buffer.from(text));
     saved = true;
   } catch (error) {
     // Refusals carry their own words; a file system error names the file.
@@ -363,11 +363,14 @@ export function writeSettingsFile(location, scope, update, reviewed) {
       }
     }
   }
-  const issues = closeIssues.filter(Boolean).join("; ");
-  if (issues && saved) fail(`Saved ${shown}, but ${issues}`);
-  if (issues && failure instanceof SettingsWriteError) fail(`${failure.message}; ${issues}`);
-  if (!saved) throw failure;
-  return { path, target };
+  const issues = [...closeIssues, markerWarning].filter(Boolean).join("; ");
+  if (!saved) {
+    if (issues && failure instanceof SettingsWriteError) fail(`${failure.message}; ${issues}`);
+    throw failure;
+  }
+  return issues
+    ? { path, target, cleanupWarning: `Saved ${shown}, but ${issues}` }
+    : { path, target };
 }
 
 /** Write `bytes` to the destination: in place through `fd`, or as a new file
@@ -402,20 +405,18 @@ function write({ dir, shown }, at, fd, previous, bytes) {
       return `${issue} (${code(error) ?? "I/O error"})`;
     }
   }
-  /** @param {string} outcome @param {boolean} [incomplete] */
-  function removeMarker(outcome, incomplete = false) {
+  // Cleanup reports an issue, never decides whether the target was committed.
+  function removeMarker(incomplete = false) {
     const warning = incomplete ? "; the backup may be incomplete" : "";
     const issue = markerIssue();
     try {
-      if (!issue) unlinkSync(markerPath);
+      if (issue) return `${issue}${warning}`;
+      unlinkSync(markerPath);
     } catch (error) {
-      fail(
-        `${outcome}, but could not remove ${marker} (${code(error) ?? "I/O error"})${warning}. After checking the settings and that no save is active, you can remove this marker.`,
-      );
+      return `could not remove ${marker} (${code(error) ?? "I/O error"})${warning}. After checking the settings and that no save is active, you can remove this marker.`;
     } finally {
       syncDirectory(at);
     }
-    if (issue) fail(`${outcome}, but ${issue}${warning}`);
   }
   try {
     writeAndClose(out, () => {
@@ -424,8 +425,8 @@ function write({ dir, shown }, at, fd, previous, bytes) {
     });
   } catch (error) {
     const outcome = `${refusal(error)}; target unchanged`;
-    removeMarker(outcome, true);
-    fail(outcome);
+    const issue = removeMarker(true);
+    fail(issue ? `${outcome}, but ${issue}` : outcome);
   }
   syncDirectory(at);
   let created = false;
@@ -455,9 +456,10 @@ function write({ dir, shown }, at, fd, previous, bytes) {
           : `its previous text is in ${marker}`);
       fail(`${failed}; rollback failed (${code(rollback) ?? "I/O error"}); ${recovery}`);
     }
-    removeMarker(outcome);
+    const issue = removeMarker();
+    if (issue) fail(`${outcome}, but ${issue}`);
     if (code(error) === "EEXIST") fail(`${shown} appeared during the save; try again`);
     fail(outcome);
   }
-  removeMarker(`Saved ${shown}`);
+  return removeMarker();
 }

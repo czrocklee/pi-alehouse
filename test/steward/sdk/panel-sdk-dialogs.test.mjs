@@ -636,7 +636,7 @@ function dockedSaveFixture(t, { firstTranscriptRow, plan = () => SAVE_REVIEW } =
       plan,
       write(review) {
         saved.push(review);
-        return review.path;
+        return { path: review.path };
       },
     },
   });
@@ -1021,7 +1021,7 @@ test("Delegation save review through the dock writes only the reviewed plan", as
 
 test("Delegation saves use warnings for failures and interruption, info for nothing, and no notice for Cancel", async (t) => {
   let outcome = "planning failure";
-  const cleanup = `Saved ${SAVE_REVIEW.path}, but could not remove ${SAVE_REVIEW.path}.saving (EBUSY).`;
+  const cleanup = `Saved ${SAVE_REVIEW.path}, but close failed (EIO)`;
   const f = fixture(t, {
     manualPaint: true,
     save: {
@@ -1030,7 +1030,8 @@ test("Delegation saves use warnings for failures and interruption, info for noth
         return outcome === "nothing" ? { ...SAVE_REVIEW, lines: [] } : SAVE_REVIEW;
       },
       write() {
-        if (outcome === "cleanup failure") throw new Error(cleanup);
+        if (outcome === "cleanup failure")
+          return { path: SAVE_REVIEW.path, cleanupWarning: cleanup };
         assert.equal(outcome, "write failure", "canceled reviews must never write");
         throw new Error("The settings changed; review again.");
       },
@@ -1070,6 +1071,6 @@ test("Delegation saves use warnings for failures and interruption, info for noth
   outcome = "cleanup failure";
   await selectPaintedSave(startDockedReview(f, "g"));
   f.input("\r");
-  assert.equal(f.notices.at(-1), cleanup, "a cleanup warning must not claim the write failed");
+  assert.equal(f.notices.at(-1), `${cleanup}\nWorkspace settings still decide: delegation.mode.`);
   assert.equal(f.noticeLevels.at(-1), "warning");
 });
