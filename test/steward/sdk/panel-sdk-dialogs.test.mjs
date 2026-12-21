@@ -220,6 +220,18 @@ function fixture(
     return tui.getScreenLines().map(stripTerminalSequences);
   };
   const shows = (text) => paint().some((line) => line.includes(text));
+  const at = (text) => {
+    const screen = paint();
+    const y = screen.findIndex((line) => line.includes(text));
+    assert(y >= 0, `${text} is on screen`);
+    return [screen[y].indexOf(text), y];
+  };
+  const mouse = ([x, y], action, button = 0) =>
+    tui.handleTerminalInput(`\x1b[<${button};${x + 1};${y + 1}${action}`);
+  const click = (position) => {
+    mouse(position, "M");
+    mouse(position, "m");
+  };
   const confirm = (title = "Allow fixture?", opts) =>
     prompt(() => mode.showExtensionConfirm(title, "A tool asks to run.", opts));
   const select = (title, opts) =>
@@ -239,6 +251,9 @@ function fixture(
     sent,
     paint,
     shows,
+    at,
+    mouse,
+    click,
     confirm,
     select,
     input: (data) => tui.handleTerminalInput(data),
@@ -285,14 +300,7 @@ test("the Delegation panel docks at the bottom right, in sections, over the mode
 test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
   const f = fixture(t);
   assert.equal(f.panels.openDelegation(f.ctx), true);
-  const at = (text) => {
-    const screen = f.paint();
-    const y = screen.findIndex((line) => line.includes(text));
-    assert(y >= 0, `${text} is on screen`);
-    return [screen[y].indexOf(text), y];
-  };
-  const mouse = ([x, y], action, button = 0) =>
-    f.input(`\x1b[<${button};${x + 1};${y + 1}${action}`);
+  const { at, mouse, click } = f;
   // Press on Supervisor, drag out of the panel past Off, back to Manual, then release.
   mouse(at("○ Supervisor"), "M");
   assert(f.shows("◉ Supervisor"), "the press previews Supervisor");
@@ -309,15 +317,70 @@ test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
   assert.equal(f.tui.hasActiveSelection(), false, "the drag selected no text");
 
   const off = at("O off");
-  mouse(off, "M");
-  mouse(off, "m");
+  click(off);
   assert(f.shows("● Off ╌"), "the O hint turns delegation off");
   assert(f.shows("Off: the agent_* tools are hidden until you choose a mode or press O."));
   const lead = at("○ Lead");
-  mouse(lead, "M");
-  mouse(lead, "m");
+  click(lead);
   assert(f.shows("● Lead ─"), "a mode turns it on again");
   assert(f.shows("On: new Agents can start in this session."));
+});
+
+test("crossing the stacked/split threshold or losing capture cancels a Delegation drag", (t) => {
+  const f = fixture(t);
+  f.terminal.columns = 61; // 57 body cells: one below the split threshold.
+  assert(f.panels.openDelegation(f.ctx));
+  const split = () => f.paint().some((line) => /PRESETS +│ SLOTS · team/.test(line));
+  assert(!split());
+  const off = f.at("○ Off");
+  f.mouse(off, "M");
+  assert(f.shows("◉ Off"));
+  f.terminal.columns++;
+  assert(split());
+  f.mouse(off, "m");
+  assert(f.shows("● Lead"));
+  const next = f.at("○ Off");
+  f.mouse(next, "M");
+  f.input("\x1b[O");
+  f.input("\x1b[I");
+  f.mouse(next, "m");
+  assert(f.shows("● Lead"));
+  f.click(next);
+  assert(f.shows("● Off"));
+});
+
+test("an approval span clears a visible Delegation preview without waiting for input", (t) => {
+  const f = fixture(t);
+  assert(f.panels.openDelegation(f.ctx));
+  const off = f.at("○ Off");
+  f.mouse(off, "M");
+  assert(f.shows("◉ Off"));
+  const render = t.mock.method(f.tui, "requestRender");
+  showApproval(f.bus, "preview");
+  assert.equal(render.mock.callCount(), 1);
+  assert(f.shows("○ Off"));
+  closeApproval(f.bus, "preview");
+  f.mouse(off, "m");
+  assert(f.shows("● Lead"));
+});
+
+test("an approval span interrupts held Delegation controls even without a Pi focus change", (t) => {
+  const f = fixture(t);
+  assert(f.panels.openDelegation(f.ctx));
+  const off = f.at("O off");
+  f.mouse(off, "M");
+  showApproval(f.bus, "interruption");
+  closeApproval(f.bus, "interruption");
+  f.mouse(off, "m");
+  assert(f.shows("● Lead"));
+  showApproval(f.bus, "still-open");
+  f.input("o");
+  assert(f.shows("● Lead"));
+  f.click(off);
+  assert(f.shows("● Lead"));
+  closeApproval(f.bus, "still-open");
+  f.click(off);
+  assert(f.shows("● Off"));
 });
 
 test("a Pi dialog takes the Delegation panel's place, and the panel returns when it is answered", async (t) => {

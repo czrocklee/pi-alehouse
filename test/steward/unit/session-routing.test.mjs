@@ -371,12 +371,15 @@ const cell = (panel, needle, width = 80) => {
   assert(row >= 0, `${needle} is painted`);
   return { row, column: rows[row].indexOf(needle) };
 };
-const pointer = (panel, type, at) =>
-  panel.handlePointer({ type, button: "left", shift: false, alt: false, ctrl: false, ...at });
-const click = (panel, at) => {
-  assert.equal(pointer(panel, "press", at), true, "the press is claimed");
-  pointer(panel, "release", at);
-  pointer(panel, "click", at);
+const pointer = (panel, type, at, paintedBodyRows) =>
+  panel.handlePointer(
+    { type, button: "left", shift: false, alt: false, ctrl: false, ...at },
+    paintedBodyRows,
+  );
+const click = (panel, at, paintedBodyRows) => {
+  assert.equal(pointer(panel, "press", at, paintedBodyRows), true, "the press is claimed");
+  pointer(panel, "release", at, paintedBodyRows);
+  pointer(panel, "click", at, paintedBodyRows);
 };
 const DIVIDER = "─".repeat(8);
 /** The guideline rows under the mode row, without padding. */
@@ -566,6 +569,41 @@ test("edits need a paint, and old effort arrows cannot edit a different preset",
   assert.match(text(panel), /Enlarge the panel/);
 });
 
+test("keys and clicks use only the rows Joinery fitted, including on release", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const wide = cell(panel, "  wide");
+  panel.handleInput("\x1b[B");
+  panel.handleInput("\r", wide.row);
+  assert.equal(pointer(panel, "press", wide, wide.row), false);
+  assert.equal(pointer(panel, "press", wide, wide.row + 1), true);
+  pointer(panel, "release", wide, wide.row);
+  pointer(panel, "click", wide, wide.row);
+  assert.equal(routing.preset, "team");
+  click(panel, wide, wide.row + 1);
+  assert.equal(routing.preset, "wide");
+
+  const off = cell(panel, "○ Off");
+  assert.equal(pointer(panel, "press", off), true);
+  pointer(panel, "release", off, 0);
+  assert.equal(routing.enabled, true);
+  click(panel, off, 1);
+  assert.equal(routing.enabled, false);
+});
+
+test("a held hint cannot reverse a newer delegation choice", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const off = cell(panel, "O off");
+  assert.equal(pointer(panel, "press", off), true);
+  routing.setEnabled(false);
+  pointer(panel, "release", off);
+  pointer(panel, "click", off);
+  assert.equal(routing.enabled, false, "the stale Off control cannot turn delegation on");
+  click(panel, cell(panel, "O on"));
+  assert.equal(routing.enabled, true);
+});
+
 test("a model picker painted for one slot cannot change another", () => {
   const routing = fresh();
   const panel = panelFor(routing);
@@ -636,6 +674,23 @@ test("model ellipses do not fall through to whole-row clicks", () => {
   assert.equal(routing.slot("team", "d5").model, "local/d5");
   click(panel, cell(panel, "cloud/d5"));
   assert.equal(routing.slot("team", "d5").model, "cloud/d5");
+});
+
+test("identically clipped model labels do not give different choices the same pointer revision", () => {
+  const routing = fresh();
+  let ref = "local/aaaaaaaa-one";
+  const panel = panelFor(routing, { models: () => [{ ref, levels: ["high"] }] });
+  panel.handleInput("e");
+  panel.handleInput("m");
+  const rows = panel.render(12, 40).map(flat);
+  const first = panel.pointerRevision(rows.length);
+  const model = rows.indexOf("▸ local/aaa…");
+  assert(model >= 0);
+  const beforeModel = panel.pointerRevision(model);
+  ref = "local/aaaaaaaa-two";
+  assert.deepEqual(panel.render(12, 40).map(flat), rows);
+  assert.notEqual(panel.pointerRevision(rows.length), first);
+  assert.equal(panel.pointerRevision(model), beforeModel, "only the fitted prefix matters");
 });
 
 test("the same painted model cell selects a literal ellipsis but not a truncation marker", () => {

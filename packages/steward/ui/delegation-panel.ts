@@ -285,16 +285,18 @@ export class DelegationPanel {
   private slotRow = 0;
   private filter = "";
   private modelRef: string | undefined;
-  /** Body row of each changeable row in the latest paint, by key. */
-  private painted = new Map<string, number>();
-  /** What each body row of the latest paint does under the pointer. */
-  private targets = new Map<number, { readonly hits: readonly Hit[]; readonly whole?: Target }>();
-  /** The mode bar's stop cells in the latest paint. */
-  private nodes: readonly { mode: string; start: number; end: number }[] = [];
+  /** Joinery may fit only a prefix of these rows. Keep keys and hit ranges
+   * together so both paths consult the same paint. */
+  private paint?: {
+    readonly width: number;
+    readonly mode: string;
+    readonly focus: Focus;
+    readonly rows: readonly Pick<Line, "keys" | "hits" | "whole">[];
+  };
   /** A drag along the mode bar: the stop a release would choose. */
-  private drag: { preview: string } | undefined;
+  private preview: string | undefined;
   /** The target a press landed on; its click acts. */
-  private pressed: Target | undefined;
+  private pressed: { row: number; column: number; target: Target } | undefined;
   private note: Note | undefined;
 
   constructor(
@@ -349,9 +351,23 @@ export class DelegationPanel {
   }
 
   /** Whether the row to be changed was on screen in the latest paint. */
-  private visible(key: string, paintedBodyRows: number): boolean {
-    const row = this.painted.get(key);
-    return row !== undefined && row < paintedBodyRows;
+  private visible(key: string | number, paintedBodyRows: number): boolean {
+    const rows = this.paint?.rows;
+    if (!rows) return false;
+    if (typeof key === "number") return key >= 0 && key < rows.length && key < paintedBodyRows;
+    return rows.some(
+      ({ keys, hits }, row) =>
+        row < paintedBodyRows &&
+        (keys?.includes(key) ||
+          hits?.some(({ target }) => target?.kind === "key" && target.data === key)),
+    );
+  }
+
+  /** A preview changes the slider glyphs and guideline, not the controls.
+   * Track identities even when two clipped labels happen to look identical. */
+  pointerRevision(paintedBodyRows: number): string {
+    const paint = this.paint;
+    return JSON.stringify([paint?.focus, paint?.mode, paint?.rows.slice(0, paintedBodyRows)]);
   }
 
   render(width: number, maxRows: number): PanelRow[] {
@@ -413,7 +429,7 @@ export class DelegationPanel {
       });
     }
     add(this.hints(width), FIRST);
-    return this.keep(lines, maxRows);
+    return this.keep(lines, maxRows, width);
   }
 
   /** The full-width slider, then the active or previewed stop's guideline
@@ -439,7 +455,7 @@ export class DelegationPanel {
     );
     // A quiet breath row between the slider and guideline when everything fits.
     if (stripe) add("", 75);
-    const shown = this.drag?.preview ?? this.current();
+    const shown = this.preview ?? this.current();
     const text = wrap(meaning(shown), room);
     const blockedPreview = shown === OFF && blocking > 0;
     const barStyle: Style = blockedPreview ? WARNING : shown === OFF ? DIM : ACCENT;
@@ -464,11 +480,10 @@ export class DelegationPanel {
    * steps between modes change only guidance. Undefined when the track between
    * neighbours would vanish. */
   private slider(width: number, blocked: boolean): Row | undefined {
-    this.nodes = [];
     const stops = this.stops();
     if (stops.length < 2) return undefined;
     const current = this.current();
-    const preview = this.drag?.preview;
+    const preview = this.preview;
     const enabled = this.routing.enabled;
     const glyph = (stop: string) => (stop === current ? "●" : stop === preview ? "◉" : "○");
     const cells = stops.map((stop) => `${glyph(stop)} ${modeLabel(stop)}`);
@@ -479,7 +494,6 @@ export class DelegationPanel {
     const extra = room % gaps;
 
     const row = new Row();
-    const nodes: { mode: string; start: number; end: number }[] = [];
     stops.forEach((stop, index) => {
       if (index) {
         const gap = baseGap + (index <= extra ? 1 : 0);
@@ -487,20 +501,18 @@ export class DelegationPanel {
         row.add(` ${(index === 1 ? "╌" : "─").repeat(gap - 2)} `, DIM);
       }
       const start = row.width;
-      const target: Target = { kind: "mode", mode: stop };
       if (stop === current) {
         const style: Style = stop === OFF ? { color: "warning", bold: true } : KEY;
-        row.add(cells[index]!, style, target);
+        row.add(cells[index]!, style);
       } else if (stop === preview) {
         const style: Style = stop === OFF && blocked ? WARNING : ACCENT;
-        row.add(cells[index]!, style, target);
+        row.add(cells[index]!, style);
       } else {
         const labelStyle: Style = stop === OFF ? (blocked ? DIM : MUTED) : enabled ? MUTED : DIM;
-        row.add("○", DIM, target).add(` ${modeLabel(stop)}`, labelStyle, target);
+        row.add("○", DIM).add(` ${modeLabel(stop)}`, labelStyle);
       }
-      nodes.push({ mode: stop, start, end: row.width });
+      row.cover(start, row.width, { kind: "mode", mode: stop });
     });
-    this.nodes = nodes;
     return row;
   }
 
@@ -888,15 +900,13 @@ export class DelegationPanel {
 
   /** Keep the most important rows that fit, in screen order, and record what
    * each painted row does. */
-  private keep(lines: readonly Line[], maxRows: number): PanelRow[] {
-    const kept = new Set(
-      lines
-        .map((line, index) => ({ rank: line.rank, index }))
-        .sort((a, b) => a.rank - b.rank || a.index - b.index)
-        .slice(0, Math.max(0, maxRows))
-        .map(({ index }) => index),
-    );
-    const order = [...kept].sort((a, b) => a - b);
+  private keep(lines: readonly Line[], maxRows: number, width: number): PanelRow[] {
+    const order = lines
+      .map((line, index) => ({ rank: line.rank, index }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .slice(0, Math.max(0, maxRows))
+      .map(({ index }) => index)
+      .sort((a, b) => a - b);
     // No divider first, last or next to another one.
     const shown = order.filter(
       (index, at) =>
@@ -904,34 +914,33 @@ export class DelegationPanel {
         (at > 0 && at < order.length - 1 && !isDivider(lines[order[at - 1]!]!.row)),
     );
     const rows: PanelRow[] = [];
-    const painted = new Map<string, number>();
-    const targets = new Map<number, { hits: readonly Hit[]; whole?: Target }>();
-    shown.forEach((index, at) => {
-      const line = lines[index]!;
-      if (line.keys) {
-        for (const key of line.keys) painted.set(key, rows.length);
-      }
-      if (line.hits?.length || line.whole)
-        targets.set(rows.length, {
-          hits: line.hits ?? [],
-          ...(line.whole && { whole: line.whole }),
-        });
+    const targets = shown.map((index, at) => {
+      const { row, cut, keys, hits, whole } = lines[index]!;
       // A guideline or note whose continuation was dropped ends in an ellipsis.
-      rows.push(line.cut && shown[at + 1] !== index + 1 ? line.cut : line.row);
+      rows.push(cut && shown[at + 1] !== index + 1 ? cut : row);
+      return { keys, hits, whole };
     });
-    this.painted = painted;
-    this.targets = targets;
+    this.paint = { width, mode: this.current(), focus: this.focus, rows: targets };
     return rows;
   }
 
-  handleInput(data: string, paintedBodyRows = Infinity): void {
-    // A key ends a drag or press without choosing anything.
-    this.drag = undefined;
+  /** End without choosing. A discarded preview needs a repaint. */
+  cancelGesture(): boolean {
+    const hadPreview = this.preview !== undefined;
+    this.preview = undefined;
     this.pressed = undefined;
+    return hadPreview;
+  }
+
+  handleInput(data: string, paintedBodyRows = this.paint?.rows.length ?? 0): void {
+    this.cancelGesture();
     if (this.focus !== "models" && this.requestSave) {
-      if (matchesKey(data, "g") || matchesKey(data, "shift+g")) return this.requestSave("user");
-      if (matchesKey(data, "w") || matchesKey(data, "shift+w"))
-        return this.requestSave("workspace");
+      for (const key of ["g", "w"] as const) {
+        if (!matchesKey(data, key) && !matchesKey(data, `shift+${key}`)) continue;
+        if (!this.visible(key, paintedBodyRows)) this.note = HIDDEN;
+        else this.requestSave(key === "g" ? "user" : "workspace");
+        return;
+      }
     }
     if (this.focus === "models") this.modelInput(data, paintedBodyRows);
     else if (this.focus === "slots") this.slotInput(data, paintedBodyRows);
@@ -941,62 +950,71 @@ export class DelegationPanel {
   /** Joinery's body pointer. A press claims what it can act on: the mode bar
    * starts a drag that a release ends on the nearest stop; anything else acts
    * on its click. The wheel moves the list under it. */
-  handlePointer(event: PanelPointerEvent): boolean {
+  handlePointer(event: PanelPointerEvent, paintedBodyRows = this.paint?.rows.length ?? 0): boolean {
     if (event.type === "cancel") {
-      this.drag = undefined;
-      this.pressed = undefined;
+      this.cancelGesture();
       return true;
     }
-    if (event.type === "wheel")
-      return this.wheel(event.row, event.column, Math.sign(event.wheelDelta ?? 0));
-    if (event.type === "press") {
-      this.drag = undefined;
-      this.pressed = undefined;
+    const { type, row, column } = event;
+    if (type === "wheel") {
+      const target = this.targetAt(row, column, paintedBodyRows);
+      return this.wheel(target, Math.sign(event.wheelDelta ?? 0));
+    }
+    if (type === "press") {
+      this.cancelGesture();
       if (event.button !== "left") return false;
-      const target = this.targetAt(event.row, event.column);
+      const target = this.targetAt(row, column, paintedBodyRows);
       if (!target) return false;
       if (target.kind === "slider" || target.kind === "mode") {
-        const preview = target.kind === "mode" ? target.mode : this.nearest(event.column);
-        if (preview === undefined) return false;
-        this.drag = { preview };
-      } else this.pressed = target;
+        this.preview = target.kind === "mode" ? target.mode : this.nearest(column);
+        return this.preview !== undefined;
+      }
+      this.pressed = { row, column, target };
       return true;
     }
-    if (event.type === "drag") {
-      if (this.drag) this.drag.preview = this.nearest(event.column) ?? this.drag.preview;
+    if (type === "drag") {
+      if (this.preview !== undefined) this.preview = this.nearest(column) ?? this.preview;
       return true;
     }
-    if (event.type === "release") {
-      const drag = this.drag;
-      this.drag = undefined;
-      if (drag) this.choose(drag.preview);
+    if (type === "release") {
+      const preview = this.preview;
+      this.preview = undefined;
+      if (preview !== undefined && this.modeVisible(paintedBodyRows)) this.choose(preview);
+      if (this.pressed && !this.visible(this.pressed.row, paintedBodyRows))
+        this.pressed = undefined;
       return true;
     }
-    // A click: its press did not move.
-    const target = this.pressed;
+    // A click cannot transfer the press to a different control.
+    const press = this.pressed;
     this.pressed = undefined;
-    if (target) this.act(target);
+    if (press && row === press.row && column === press.column && this.visible(row, paintedBodyRows))
+      this.act(press.target, paintedBodyRows);
     return true;
   }
 
-  private targetAt(row: number, column: number): Target | undefined {
-    const painted = this.targets.get(row);
-    const hit = painted?.hits.find(({ start, end }) => column >= start && column < end);
+  private targetAt(row: number, column: number, paintedBodyRows: number): Target | undefined {
+    const paint = this.paint;
+    if (!paint || column < 0 || column >= paint.width || !this.visible(row, paintedBodyRows))
+      return undefined;
+    const painted = paint.rows[row];
+    const hit = painted?.hits?.find(({ start, end }) => column >= start && column < end);
     return hit ? hit.target : painted?.whole;
   }
 
   /** The mode stop nearest a column. */
   private nearest(column: number): string | undefined {
     let best: { mode: string; distance: number } | undefined;
-    for (const { mode, start, end } of this.nodes) {
+    const slider = this.paint?.rows.find((row) => row.whole?.kind === "slider");
+    for (const { target, start, end } of slider?.hits ?? []) {
+      if (target?.kind !== "mode") continue;
+      const { mode } = target;
       const distance = column < start ? start - column : column >= end ? column - end + 1 : 0;
       if (!best || distance < best.distance) best = { mode, distance };
     }
     return best?.mode;
   }
 
-  private wheel(row: number, column: number, delta: number): boolean {
-    const target = this.targetAt(row, column);
+  private wheel(target: Target | undefined, delta: number): boolean {
     if (!delta || !target) return false;
     this.note = undefined;
     if (target.kind === "preset") {
@@ -1016,11 +1034,17 @@ export class DelegationPanel {
     return true;
   }
 
-  private act(target: Target): void {
+  private modeVisible(paintedBodyRows: number): boolean {
+    return this.paint?.mode === this.current() && this.visible("mode", paintedBodyRows);
+  }
+
+  private act(target: Target, paintedBodyRows: number): void {
     switch (target.kind) {
       case "mode-step":
+        if (!this.modeVisible(paintedBodyRows)) return;
         return this.choose(this.stepped(target.delta));
       case "preset":
+        if (!this.visible(`preset:${target.name}`, paintedBodyRows)) return;
         this.focus = "presets";
         this.row = Math.max(0, this.rows().indexOf(target.name));
         return this.apply(target.name);
@@ -1030,7 +1054,10 @@ export class DelegationPanel {
         const preset = this.shown();
         if (preset === undefined) return;
         // A key may have moved the preset highlight since these slots were painted.
-        if (target.kind !== "slot" && !this.visible(`slot:${preset}:${target.slot}`, Infinity)) {
+        if (
+          target.kind !== "slot" &&
+          !this.visible(`slot:${preset}:${target.slot}`, paintedBodyRows)
+        ) {
           this.note = HIDDEN;
           return;
         }
@@ -1043,9 +1070,11 @@ export class DelegationPanel {
       }
       case "model":
         this.modelRef = target.ref;
-        return this.chooseModel(Infinity);
+        return this.chooseModel(paintedBodyRows);
       case "key":
-        return this.handleInput(target.data);
+        if (this.paint?.focus !== this.focus) return;
+        if (target.data === "o" && this.paint.mode !== this.current()) return;
+        return this.handleInput(target.data, paintedBodyRows);
       case "slider":
       case "mode":
         return; // A press there starts a drag; its release chooses.
