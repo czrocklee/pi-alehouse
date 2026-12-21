@@ -408,13 +408,13 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       selection.reset();
       cancelGesture();
     };
-    const resetDockPaint = () => {
+    const resetBodyAndTitle = () => {
       dockTitleY = undefined;
       resetBody();
     };
     const currentFrame = () => {
       // Pi still dispatches against the last overlay between resize and paint.
-      if (frame && frame.viewport !== viewport()) resetDockPaint();
+      if (frame && frame.viewport !== viewport()) resetBodyAndTitle();
       return frame;
     };
     const canContinue = (body: BodyFrame) => sameTargets(body, currentFrame()) && !dialogActive();
@@ -534,7 +534,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           stack.measure(chrome.rows + naturalHeight);
           dockPaintedAt = height >= 1 ? paintedViewport : null;
           if (height < 1) {
-            resetDockPaint();
+            resetBodyAndTitle();
             return [];
           }
         }
@@ -564,7 +564,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         const next = fitFrame(paintedViewport, columns, painted.length, titleRows.length, fitted);
         if (closed) return [];
         // A theme or revision callback may have invalidated this layout.
-        if (generation !== paintGeneration || paintedViewport !== viewport()) resetDockPaint();
+        if (generation !== paintGeneration || paintedViewport !== viewport()) resetBodyAndTitle();
         else {
           frame = next;
           selection.paint(next?.rect, next?.textRevision);
@@ -630,8 +630,8 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
             return { handled: true, render: true };
           }
         }
-        const resized = !closed && resize?.mouse(event);
-        if (resized) return resized;
+        const resizeResult = !closed && resize?.mouse(event);
+        if (resizeResult) return resizeResult;
         const hit = control.mouse(event, !closed);
         if (hit) {
           if (hit.close) close();
@@ -685,7 +685,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         watchResize(() => {
           if (closed || resolveTuiRenderer(tui) !== host) return;
           try {
-            resetDockPaint();
+            resetBodyAndTitle();
           } catch (error) {
             report(error); // One host failure must not block the other resize listeners.
           }
@@ -694,7 +694,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
     cleanup.push(
       onPanelAppearanceChange(() => {
         resize?.reset();
-        resetDockPaint();
+        resetBodyAndTitle();
         repaint();
       }),
     );
@@ -707,9 +707,9 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           minRows: () => chromeLayout().rows + 1,
           onHide() {
             dockPaintedAt = null;
-            resetDockPaint();
+            resetBodyAndTitle();
           },
-          onMove: resetDockPaint,
+          onMove: resetBodyAndTitle,
         })
       : undefined;
     const placement =

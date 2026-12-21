@@ -173,8 +173,8 @@ for (const borderLabels of [true, false]) {
         for (const prefix of ["first-", "last-", "guide-", "local/"])
           assert(text.includes(prefix + label), `missing ${prefix}${label}`);
 
-        // Paint Context last, independently of opening order. A shorter Cost
-        // table still uses the whole viewport to establish its preferred width.
+        // Focus Context regardless of opening order. Cost must keep its width
+        // even when its widest model is no longer visible.
         f.monitors.inspectContext(true);
         f.terminal.rows -= initial.boxes.Cost.row + (first === "Cost" ? 0 : 2);
         const short = await f.settle();
@@ -200,7 +200,10 @@ for (const borderLabels of [true, false]) {
     }
   }
 
-  for (const owner of ["Delegation", "Context"]) {
+  for (const [owner, key, expected] of [
+    ["Delegation", "\x1b[C", /● Supervisor/],
+    ["Context", "n", /Estimation note/],
+  ]) {
     test(`${appearance}: all three panels return together with focus on ${owner}`, async (t) => {
       const f = column(t, borderLabels);
       names.forEach(f.open);
@@ -215,9 +218,9 @@ for (const borderLabels of [true, false]) {
       const after = await f.settle(before.boxes);
       assert.deepEqual(after.boxes, before.boxes);
       assert.equal(f.focus(), f.components.get(owner));
-      f.input(owner === "Context" ? "n" : "\x1b[C");
+      f.input(key);
       const { screen, boxes } = await f.settle();
-      assert.match(screen.join("\n"), owner === "Context" ? /Estimation note/ : /● Supervisor/);
+      assert.match(screen.join("\n"), expected);
 
       // Drag through the right frame of the other, passive Cost panel.
       const [x, y] = f.at(`first-${label}`);
@@ -227,7 +230,8 @@ for (const borderLabels of [true, false]) {
       f.mouse(edge, "M", 32);
       f.mouse(edge, "m");
       assert.equal(await f.tui.copyActiveSelectionToClipboard(), true);
-      assert.deepEqual(f.copies, [sliceByColumn(screen[y], col + 2, width - 4).trimEnd()]);
+      const costRow = sliceByColumn(screen[y], col + 2, width - 4).trimEnd();
+      assert.deepEqual(f.copies, [costRow]);
       assert.equal(f.focus(), f.components.get(owner));
       f.click(f.at("○ Manual"));
       assert.match((await f.settle()).screen.join("\n"), /● Manual/);
@@ -240,7 +244,8 @@ for (const when of ["first paint", "stable paint"]) {
     const f = column(t, true);
     const editor = f.focus();
     f.terminal.columns = 61;
-    ["Delegation", "Cost", "Context"].forEach(f.open);
+    const visible = ["Delegation", "Cost"];
+    [...visible, "Context"].forEach(f.open);
     await f.settle();
     f.monitors.inspectContext(true);
     await f.settle();
@@ -249,12 +254,12 @@ for (const when of ["first paint", "stable paint"]) {
     if (when === "first paint") {
       f.paint();
       await tick();
-    } else stacked(await f.settle(), ["Delegation", "Cost"], f.terminal);
+    } else stacked(await f.settle(), visible, f.terminal);
     assert.equal(f.focus(), editor);
     f.input("\x1b");
     assert.deepEqual(f.editorInputs, ["\x1b"]);
     assert.equal(f.tui.overlayStack.length, 3);
-    stacked(await f.settle(), ["Delegation", "Cost"], f.terminal);
+    stacked(await f.settle(), visible, f.terminal);
   });
 }
 

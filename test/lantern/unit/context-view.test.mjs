@@ -1491,33 +1491,37 @@ test("41-round signed Anthropic + opaque collector snapshots retain known raw an
 
 test("regular and fullscreen Context separate raw estimates from SDK occupancy", () => {
   const { baseline, raw, main } = anthropicFixture();
-  for (const data of [baseline, raw, main]) {
-    const occupancy = data === raw ? "?/200k" : "52k/200k";
+  function compare(data, occupancy) {
+    const summary = contextSummary(data, "Regular mode");
     const mounted = mount({ data });
     const overview = paint(mounted);
     mounted.view.dispose();
-    assert.equal(contextSummary(data, "Regular mode").split("\n")[1], occupancy);
+    assert.equal(summary.split("\n")[1], occupancy);
     assert(overview[1].includes(occupancy), overview[1]);
-    assert.match(overview[2], data === baseline ? /≈tok +%used/ : /≈raw/);
-    if (data === main) assert.match(overview[3], /Other \(unattributed\).*— +52k/);
-    if (data === raw) assert.doesNotMatch(overview[2], /SDK tok|%used/);
+    return { summary, overview };
   }
-  const summary = contextSummary(raw, "Regular mode");
-  assert.match(summary, /^\?\/200k$/m);
+
+  const { summary, overview } = compare(raw, "?/200k");
+  assert.match(overview[2], /≈raw/);
+  assert.doesNotMatch(overview[2], /SDK tok|%used/);
   for (const row of raw.categories.filter((row) => row.rawTokens > 0)) {
     const tokens = formatTokenCount(row.rawTokens, { precision: "compact" });
     assert(summary.includes(`${row.label}: ≈${tokens} raw tokens`), summary);
   }
   assert.match(summary, /Messages: .* raw tokens \(partial\)/);
   assert.doesNotMatch(summary, /≈\?|Other:/);
-  const unattributed = contextSummary(main, "Regular mode");
-  assert.match(unattributed, /Other: 52k SDK tokens \(unattributed\)/);
-  assert.match(unattributed, /System: ≈[\d.]+k? raw tokens/);
-  const scaled = contextSummary(baseline, "Regular mode");
+
+  const unattributed = compare(main, "52k/200k");
+  assert.match(unattributed.overview[2], /≈raw/);
+  assert.match(unattributed.overview[3], /Other \(unattributed\).*— +52k/);
+  assert.match(unattributed.summary, /Other: 52k SDK tokens \(unattributed\)/);
+  assert.match(unattributed.summary, /System: ≈[\d.]+k? raw tokens/);
+
+  const scaled = compare(baseline, "52k/200k");
+  assert.match(scaled.overview[2], /≈tok +%used/);
   const system = baseline.categories.find((row) => row.id === "system");
-  assert(
-    scaled.includes(`System: ≈${formatTokenCount(system.tokens, { precision: "compact" })}\n`),
-  );
+  const tokens = formatTokenCount(system.tokens, { precision: "compact" });
+  assert(scaled.summary.includes(`System: ≈${tokens}\n`));
 });
 
 test("successful raw zero, estimator failure, unknown reasoning and Other have distinct visible semantics", () => {

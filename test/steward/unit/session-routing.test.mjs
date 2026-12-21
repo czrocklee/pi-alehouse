@@ -578,8 +578,8 @@ test("keys and clicks use only the rows Joinery fitted, including on release", (
   assert.equal(pointer(panel, "press", wide, wide.row), false);
   assert.equal(pointer(panel, "press", wide, wide.row + 1), true);
   pointer(panel, "release", wide, wide.row);
-  pointer(panel, "click", wide, wide.row);
-  assert.equal(routing.preset, "team");
+  pointer(panel, "click", wide, wide.row + 1);
+  assert.equal(routing.preset, "team", "a clipped release cannot revive on the next paint");
   click(panel, wide, wide.row + 1);
   assert.equal(routing.preset, "wide");
 

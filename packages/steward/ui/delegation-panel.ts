@@ -285,8 +285,7 @@ export class DelegationPanel {
   private slotRow = 0;
   private filter = "";
   private modelRef: string | undefined;
-  /** Joinery may fit only a prefix of these rows. Keep keys and hit ranges
-   * together so both paths consult the same paint. */
+  /** Keys and pointer hits refer to the same paint. */
   private paint?: {
     readonly width: number;
     readonly mode: string;
@@ -350,17 +349,18 @@ export class DelegationPanel {
     return ["inherit", ...levels];
   }
 
-  /** Whether the row to be changed was on screen in the latest paint. */
-  private visible(key: string | number, paintedBodyRows: number): boolean {
-    const rows = this.paint?.rows;
-    if (!rows) return false;
-    if (typeof key === "number") return key >= 0 && key < rows.length && key < paintedBodyRows;
-    return rows.some(
-      ({ keys, hits }, row) =>
-        row < paintedBodyRows &&
-        (keys?.includes(key) ||
-          hits?.some(({ target }) => target?.kind === "key" && target.data === key)),
+  /** Joinery may fit only a prefix of the rows we returned. */
+  private rowAt(row: number, paintedBodyRows: number) {
+    return row >= 0 && row < paintedBodyRows ? this.paint?.rows[row] : undefined;
+  }
+
+  private visible(key: string, paintedBodyRows: number): boolean {
+    const row = this.paint?.rows.findIndex(
+      ({ keys, hits }) =>
+        keys?.includes(key) ||
+        hits?.some(({ target }) => target?.kind === "key" && target.data === key),
     );
+    return this.rowAt(row ?? -1, paintedBodyRows) !== undefined;
   }
 
   /** A preview changes the slider glyphs and guideline, not the controls.
@@ -901,11 +901,9 @@ export class DelegationPanel {
   /** Keep the most important rows that fit, in screen order, and record what
    * each painted row does. */
   private keep(lines: readonly Line[], maxRows: number, width: number): PanelRow[] {
-    const order = lines
-      .map((line, index) => ({ rank: line.rank, index }))
-      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    const order = [...lines.keys()]
+      .sort((a, b) => lines[a]!.rank - lines[b]!.rank)
       .slice(0, Math.max(0, maxRows))
-      .map(({ index }) => index)
       .sort((a, b) => a - b);
     // No divider first, last or next to another one.
     const shown = order.filter(
@@ -980,23 +978,20 @@ export class DelegationPanel {
       const preview = this.preview;
       this.preview = undefined;
       if (preview !== undefined && this.modeVisible(paintedBodyRows)) this.choose(preview);
-      if (this.pressed && !this.visible(this.pressed.row, paintedBodyRows))
-        this.pressed = undefined;
+      if (this.pressed && !this.rowAt(this.pressed.row, paintedBodyRows)) this.pressed = undefined;
       return true;
     }
     // A click cannot transfer the press to a different control.
     const press = this.pressed;
     this.pressed = undefined;
-    if (press && row === press.row && column === press.column && this.visible(row, paintedBodyRows))
+    if (press && row === press.row && column === press.column && this.rowAt(row, paintedBodyRows))
       this.act(press.target, paintedBodyRows);
     return true;
   }
 
   private targetAt(row: number, column: number, paintedBodyRows: number): Target | undefined {
-    const paint = this.paint;
-    if (!paint || column < 0 || column >= paint.width || !this.visible(row, paintedBodyRows))
-      return undefined;
-    const painted = paint.rows[row];
+    if (!this.paint || column < 0 || column >= this.paint.width) return undefined;
+    const painted = this.rowAt(row, paintedBodyRows);
     const hit = painted?.hits?.find(({ start, end }) => column >= start && column < end);
     return hit ? hit.target : painted?.whole;
   }

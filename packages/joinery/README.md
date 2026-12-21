@@ -96,23 +96,22 @@ painted. A malformed row is reported through `onError` like any other body
 failure. Joinery fits visible rows and clips long lines, keeping their styles;
 your callback owns pagination or scrolling. Joinery removes Unicode
 bidirectional controls but preserves joiners used in emoji and written scripts.
-Optional `handleInput(data, paintedBodyRows)` receives keys not reserved by
-the frame. Optional `width` is the preferred width in columns. An omitted
-`footer` defaults to `Esc close`; a blank footer gives a
-plain bottom edge without an Inset footer band. A blank title displays `Panel`
-in framed and compact layouts.
 
-`onClose` runs once after teardown. Joinery does not wait for `handleInput` or `onClose`:
-if either throws or its returned promise rejects, the optional `onError(error)`
-receives the failure, even after close. Errors thrown or returned as rejections
-by `onError` itself are ignored. Call `tui.requestRender()` when async work
-changes data in a still-open panel. `handleInput` also receives the number of body
-rows that actually fit in the latest paint. Blank filler added by a resize
-is not a body row and cannot be selected. A title-only panel or a layout
-awaiting repaint after resize or reflow reports zero rows. A failing body
-renderer is replaced by a plain status until the panel closes; that status is
-not a body row, so the count stays zero. The panel reports
-the error through `onError`.
+`width` sets the preferred width in columns. Omit `footer` for `Esc close`
+or leave it blank for a plain bottom edge without an Inset footer band.
+A blank title displays `Panel` in framed and compact layouts.
+
+Optional `handleInput(data, paintedBodyRows)` receives keys not reserved by the
+frame and the number of body rows that fit in the latest paint. Blank rows
+added by a resize do not count and cannot be selected.
+A title-only panel or a layout awaiting repaint after resize or reflow reports
+zero rows. If the body renderer fails, Joinery reports the error through
+`onError` and shows a status with zero body rows until close.
+
+`onClose` runs once after teardown. Joinery does not wait for `handleInput` or
+`onClose`. Throws and rejected promises go to the optional `onError(error)`,
+even after close. Failures of `onError` itself are ignored. Call
+`tui.requestRender()` when async work changes data in a still-open panel.
 
 Optional `handlePointer(event, paintedBodyRows)` makes body cells clickable.
 The row count is the same as for `handleInput`, or zero on cancellation.
@@ -121,17 +120,19 @@ A press or wheel over a painted body cell reports
 `column` start at 0 inside the body. Return `true` to claim it. A claimed
 press receives the rest of its gesture wherever the pointer goes: each `drag`,
 the `release`, and a `click` if the pointer did not move. It starts no text
-selection, and a dock takes the keyboard. Joinery sends `{ type: "cancel" }`
-instead of the release if the terminal resizes or loses focus, the frame moves
-or reflows, a dialog takes the keyboard, or another overlay covers the pressed
-cell or the pointer's destination in the body. A dialog opened by the release
-also prevents the following click. Pi's `ProcessTerminal` reports
-resize events even when two changes coalesce before paint. On other terminals
-Joinery can only observe size changes at paint or input. A press while
-a dialog or another capturing overlay has the keyboard is not reported and
-takes nothing. An unclaimed press selects text as before, and
-chrome, the gutter and unpainted rows are never body cells. A throw is reported
-through `onError` and claims nothing.
+selection and focuses a dock. Unclaimed presses select text.
+Chrome, gutters and unpainted rows are not body cells. A thrown error goes to
+`onError` and leaves the event unclaimed.
+
+Joinery sends `{ type: "cancel" }` instead of the release if the terminal
+resizes or loses focus, the frame moves or reflows, a dialog takes the keyboard,
+or another overlay covers the pressed cell or the destination cell in the body.
+A dialog opened by the release also prevents the following click. While a dialog
+or another capturing overlay has the keyboard, presses neither reach the panel
+nor take focus.
+Pi's `ProcessTerminal` reports resize events even when two changes coalesce
+before paint. On other terminals Joinery observes size changes only at paint
+or input.
 
 By default, changing the fitted rows (including styles) cancels a held press.
 For a drag preview, supply `pointerRevision(paintedBodyRows)` returning a

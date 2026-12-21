@@ -27,8 +27,12 @@ const { parseSettingsLayers } = await jiti.import("../../src/settings/layers.ts"
 const { packagedModes } = await jiti.import("../../packages/steward/runtime/packaged-modes.ts");
 initTheme(undefined, false);
 
-const routing = (slotModel) =>
-  new SessionRouting(
+function routing(slotModel) {
+  const slots = [1, 2, 3, 4, 5].map((n) => {
+    const model = slotModel ?? `local/d${n}`;
+    return `          d${n}: { model: ${JSON.stringify(model)} }`;
+  });
+  return new SessionRouting(
     resolveDelegationSettings(
       parseSettingsLayers({
         user: `version: 1
@@ -41,7 +45,7 @@ delegation:
       team:
         version: "1"
         slots:
-${[1, 2, 3, 4, 5].map((n) => `          d${n}: { model: ${JSON.stringify(slotModel ?? `local/d${n}`)} }`).join("\n")}
+${slots.join("\n")}
 `,
         workspace: undefined,
       }),
@@ -49,6 +53,7 @@ ${[1, 2, 3, 4, 5].map((n) => `          d${n}: { model: ${JSON.stringify(slotMod
     ),
     ["worker"],
   );
+}
 
 // Pi's own dialog stack and overlays on the real pinned TUI. A Pi dialog
 // takes the keyboard in the editor slot; an overlay above it can still cover
