@@ -339,8 +339,8 @@ export class SubagentsWidget {
   }
   private deferRepaint(remount?: WidgetMount): void {
     if (this.repaint) {
-      // A theme change also needs a fresh component, not just a fresh roster.
-      if (remount) this.repaint.remount = remount;
+      // Share the timer, but a paint already in progress cannot consume this newer request.
+      this.repaint = { timer: this.repaint.timer, remount: remount ?? this.repaint.remount };
       return;
     }
     const timer = setTimeout(() => {
@@ -496,13 +496,13 @@ export class SubagentsWidget {
 
   update(refresh = false): void {
     if (!this.ui) return;
-    if (this.repaint && (refresh || !this.repaint.remount)) this.cancelRepaint();
     if (this.mount?.phase === "installing") {
       // Synchronous wakes share the outer setter. A competing nested factory
       // could otherwise be overwritten by the older one when that setter returns.
       this.mount.pendingWake = true;
       return;
     }
+    const pending = this.repaint;
     let snapshot: WidgetSnapshot;
     // A closed or failing owner must not take the parent UI down with it.
     try {
@@ -552,6 +552,8 @@ export class SubagentsWidget {
     const mount = this.mount;
     if (mount?.phase === "ready" && !refresh) this.requestRender(mount);
     else this.install(ui);
+    // Only a successful replacement consumes the queued refresh. A theme change needs a remount.
+    if (pending && this.repaint === pending && (refresh || !pending.remount)) this.cancelRepaint();
   }
 
   private requestRender(mount: WidgetMount): void {
@@ -568,6 +570,7 @@ export class SubagentsWidget {
     // Publish possible host ownership before a partially applying setter. The
     // token stays on failure for one eventual removal, but old callbacks die.
     const mount: WidgetMount = { phase: "installing", pendingWake: false };
+    const pending = this.repaint?.timer;
     this.mount = mount;
     try {
       const result = ui.setWidget!(
@@ -584,7 +587,7 @@ export class SubagentsWidget {
       mount.pendingWake = false;
       if (pendingWake) this.update(); // One ordinary projection, never a second factory.
     } catch (error) {
-      this.retryMount(mount);
+      this.retryMount(mount, pending);
       throw error;
     }
   }
@@ -805,7 +808,7 @@ export class SubagentsWidget {
 
   /** Keep an admission already queued before a failed render, but never let
    * the failing host schedule its own retry. */
-  private retryMount(mount: WidgetMount, pending?: ReturnType<typeof setTimeout>): void {
+  private retryMount(mount: WidgetMount, pending: ReturnType<typeof setTimeout> | undefined): void {
     if (this.mount !== mount) return;
     mount.phase = "retry";
     mount.pendingWake = false;

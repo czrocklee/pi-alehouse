@@ -182,6 +182,43 @@ test("a parent result refresh supersedes its pending admission refresh", (t) => 
   assert.equal(frames.length, 1);
 });
 
+for (const mounted of [false, true]) {
+  test(`a failed tool result paint preserves the queued admission (mounted=${mounted})`, (t) => {
+    const { attach, frames, tui } = roster(t);
+    const { admit, fire } = mounted ? attach(viewOf("finch", "completed")) : attach();
+    const before = frames.length;
+    const schedule = t.mock.method(globalThis, "setTimeout");
+    admit({ ...viewOf("robin", "running"), name: "robin" });
+    const paint = t.mock.method(tui, "requestRender", () => {
+      throw new Error("transient render failure");
+    });
+    fire("tool_result", { toolName: "agent_spawn" });
+    assert.equal(paint.mock.callCount(), 1);
+    paint.mock.restore();
+    t.mock.timers.tick(0);
+    assert.equal(frames.length, before + 1);
+    assert.match(frames.at(-1), /robin/);
+    assert.equal(schedule.mock.callCount(), 1, "only the original admission scheduled a paint");
+  });
+}
+
+test("a tool result paint cannot consume a newer admission made during rendering", (t) => {
+  const { attach, frames, tui } = roster(t);
+  const { admit, fire } = attach();
+  admit(viewOf("finch", "running"));
+  const paint = tui.requestRender;
+  tui.requestRender = () => {
+    tui.requestRender = paint;
+    paint();
+    admit(viewOf("robin", "queued"));
+  };
+  fire("tool_result", { toolName: "agent_spawn" });
+  assert.equal(frames.length, 1);
+  t.mock.timers.tick(0);
+  assert.equal(frames.length, 2);
+  assert.match(frames[1], /◦ 1 queued/);
+});
+
 test("paint failures stay isolated during parent events and deferred admissions", (t) => {
   const { attach, frames, tui } = roster(t);
   const { fire, calls, admit } = attach(viewOf("finch", "running"));
@@ -192,8 +229,8 @@ test("paint failures stay isolated during parent events and deferred admissions"
     assert.deepEqual(fire(event, { toolName: "agent_spawn" }), [undefined]);
   assert.equal(repaint.mock.callCount(), 3);
   admit(viewOf("robin", "queued"));
-  t.mock.timers.tick(0);
-  assert.equal(repaint.mock.callCount(), 4);
+  t.mock.timers.tick(800);
+  assert.equal(repaint.mock.callCount(), 4, "a failed admission paint does not retry itself");
   assert.equal(frames.length, 1);
   assert.deepEqual(calls, []);
 
