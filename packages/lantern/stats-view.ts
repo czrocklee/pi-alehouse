@@ -25,6 +25,7 @@ import {
   type FrameEdges,
 } from "../joinery/controls.ts";
 import { formatTokenCount } from "../../src/shared/token-format.mjs";
+import { formatPrice } from "../../src/shared/usage-figures.mjs";
 import {
   selectRecentErrors,
   type RecentError,
@@ -182,7 +183,7 @@ const formatTps = (value: unknown): string => {
 
 const formatCost = (value: unknown): string => {
   const cost = nonNegative(value);
-  return cost === undefined ? "—" : `$${cost.toFixed(3)}`;
+  return cost === undefined ? "—" : formatPrice(cost, false, 3);
 };
 
 // Older complete snapshots imply every call was timed; a partial snapshot
@@ -373,7 +374,7 @@ function grid<Row>(theme: StatsTheme, width: number, table: Grid<Row>): string[]
   const ambiguous = sections.some(
     ({ rows }) => new Set(rows.map(({ key }) => key.name)).size < rows.length,
   );
-  if (wanted(false) + figures() > width) {
+  if (wanted(ambiguous) + figures() > width) {
     table.columns.forEach(({ shortHeader }, index) => {
       if (shortHeader === undefined) return;
       headers[index] = shortHeader;
@@ -639,7 +640,12 @@ const MODEL_COLUMNS: readonly Column<SessionModelStats>[] = [
   },
   { header: "tok/s", drop: 6, cell: (entry) => formatRate(entry.tps) },
   { header: "Out", drop: 1, cell: (entry) => formatCount(entry.outputTokens) },
-  { header: "Cost", drop: 2, cell: (entry) => formatCost(entry.cost) },
+  {
+    header: "Reported cost",
+    shortHeader: "Rpt. $",
+    drop: 2,
+    cell: (entry) => formatCost(entry.cost),
+  },
 ];
 
 const TOOL_COLUMNS: readonly Column<SessionToolStats>[] = [

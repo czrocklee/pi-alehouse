@@ -2,7 +2,11 @@ import type { ExtensionAPI, ExtensionContext, UsageRecord } from "@earendil-work
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   emptyLedger,
-  totalOf,
+  modelShare,
+  pendingUsage,
+  setModelShare,
+  USAGE_COMPONENTS,
+  warningScope,
   type UsageComponent,
   type UsageLedger,
 } from "../core/usage-ledger.ts";
@@ -23,13 +27,15 @@ const splitModelKey = (key: string): { provider: string; model: string } => {
     : { provider: key.slice(0, separator), model: key.slice(separator + 1) };
 };
 
-/** The bill-wide completeness annotation from the session-file attribution
- * contract: Lantern reads `alehousePartial` off any usage it accounts and
- * carries the warning to the row, so an unpriced component keeps saying
- * "cost is a floor". */
+/** Missing measurements qualify the bill; an uncertain delivery qualifies
+ * only the affected model. Lantern reads their union on each session row. */
 type ReportedUsage = Usage & { alehousePartial?: UsageComponent[] };
 
-const reportedUsage = (ledger: UsageLedger, row: Record<UsageComponent, number>): ReportedUsage => {
+const reportedUsage = (
+  ledger: UsageLedger,
+  key: string,
+  row: Record<UsageComponent, number>,
+): ReportedUsage => {
   const usage: ReportedUsage = {
     input: row.input,
     output: row.output,
@@ -40,7 +46,12 @@ const reportedUsage = (ledger: UsageLedger, row: Record<UsageComponent, number>)
     // measured would be an invented number.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: row.cost },
   };
-  if (ledger.partial.length) usage.alehousePartial = [...ledger.partial];
+  const warnings = warningScope(ledger);
+  const own = warnings?.byModel.get(key);
+  const partial = warnings
+    ? USAGE_COMPONENTS.filter((part) => warnings.bill.includes(part) || own?.includes(part))
+    : ledger.partial;
+  if (partial.length) usage.alehousePartial = [...partial];
   return usage;
 };
 
@@ -53,7 +64,7 @@ export function childUsageRecords(ledger: UsageLedger): ChildUsageRow[] {
   if (!rows.length && ledger.partial.length) rows.push(["unknown/unknown", emptyLedger().total]);
   return rows.map(([key, row]) => ({
     key,
-    record: { kind: KIND, ...splitModelKey(key), usage: reportedUsage(ledger, row) },
+    record: { kind: KIND, ...splitModelKey(key), usage: reportedUsage(ledger, key, row) },
   }));
 }
 
@@ -62,15 +73,16 @@ type UsageJournal = Pick<ExtensionContext["sessionManager"], "getEntries">;
 /** Pi 1.10.0 stores the exact fresh usage object before emitting entry_appended.
  * A listener may have moved the leaf again before throwing. Check the journal
  * only on failure; another row for the same model is not a receipt. */
-const storedRow = (session: UsageJournal, record: UsageRecord): boolean => {
+function checkAppend(session: UsageJournal, record: UsageRecord): "stored" | "absent" | "unknown" {
   try {
-    return session
+    const stored = session
       .getEntries()
       .some((entry) => entry.type === "usage" && entry.usage === record.usage);
+    return stored ? "stored" : "absent";
   } catch {
-    return false;
+    return "unknown";
   }
-};
+}
 
 /** Append settled child charges to the parent session, outside model context.
  * The Owner retries only the undelivered suffix on its next drain. */
@@ -89,27 +101,48 @@ export function recordChildUsage(
   }
   if (!ledger) return;
   let rows: ChildUsageRow[] = [];
-  let delivered = 0;
+  let retryFrom = 0;
+  let disputed: string | undefined;
   try {
     rows = childUsageRecords(ledger);
     for (const { record } of rows) {
       pi.appendUsage(record);
-      delivered++;
+      retryFrom++;
     }
     return;
   } catch {
     // Mapping can fail before the first append. Otherwise check the one row
     // whose append threw: the listener may have failed after storage.
-    const pending = rows[delivered];
-    if (pending && storedRow(session, pending.record)) delivered++;
+    const pending = rows[retryFrom];
+    if (pending) {
+      const result = checkAppend(session, pending.record);
+      if (result !== "absent") retryFrom++;
+      if (result === "unknown") disputed = pending.key;
+    }
   }
   try {
     const byModel = { ...ledger.byModel };
-    for (const { key } of rows.slice(0, delivered)) delete byModel[key];
-    // Every delivered row carries the warning, including the synthetic row
-    // for an empty, incomplete bill. Never retry that warning on its own.
-    if (Object.keys(byModel).length || (!delivered && ledger.partial.length))
-      binding.returnUsage({ byModel, total: totalOf(byModel), partial: [...ledger.partial] });
+    const scope = warningScope(ledger);
+    const bill = scope?.bill ?? ledger.partial;
+    const warnings = new Map(scope?.byModel);
+    for (const { key } of rows.slice(0, retryFrom)) {
+      delete byModel[key];
+      if (key !== disputed) warnings.delete(key);
+    }
+    if (disputed !== undefined) {
+      // An unreadable receipt is not a refusal. Queue a warning after the
+      // unattempted rows, never the disputed amount. Measured zeroes stand.
+      const row = modelShare(ledger.byModel, disputed);
+      if (row) {
+        const prior = warnings.get(disputed);
+        const affected = USAGE_COMPONENTS.filter((key) => row[key] > 0 || prior?.includes(key));
+        if (affected.length) warnings.set(disputed, affected);
+        if (affected.length || bill.length) setModelShare(byModel, disputed, emptyLedger().total);
+      }
+    }
+    // A synthetic, unattributed warning has no model share to put back.
+    if (Object.keys(byModel).length || (bill.length && (!retryFrom || disputed !== undefined)))
+      binding.returnUsage(pendingUsage(byModel, bill, warnings));
   } catch {
     // A closed Owner or an unreadable ledger cannot take the remainder back.
   }

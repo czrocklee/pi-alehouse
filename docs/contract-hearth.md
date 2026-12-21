@@ -97,8 +97,11 @@ any trusted host without Pi.
   Rows drain at each tool result and turn end, and again when the binding
   closes the Owner, including at session shutdown, to count Runs stopped by
   that close. Usage entries never reach the model. If Pi refuses mid-delivery,
-  the Owner retries only unstored rows at the next drain. Undelivered usage
-  is lost when the session closes.
+  the Owner retries only known unstored rows at the next drain. If both the
+  append and the journal check throw, that row's amount is not retried. The
+  next drain flags the affected components on that model's row, with zero
+  amounts if there is no new usage for it. Missing measurements still mark
+  the whole ledger. Undelivered usage is lost when the session closes.
 - **Compaction.** When Pi compacts the parent session while communication is still owed,
   `bindAgentTools` queues one fixed, non-triggering
   `pi-alehouse:hearth:compaction-reminder:v1` reminder without consuming any

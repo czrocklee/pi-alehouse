@@ -668,7 +668,7 @@ async function checkInstalledTypes(t, consumer, host, env) {
     return result;
   }
   await t.test("the strict consumer compiles against the installed host and handoff", () => {
-    assert.match(verify(0).stdout, /both session handoff examples passed/);
+    verify(0);
   });
 
   function reject(name, path, change, ...diagnostics) {

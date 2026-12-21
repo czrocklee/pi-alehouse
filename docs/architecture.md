@@ -130,12 +130,12 @@ history: a Run's transcript and result last only while its Owner retains them.
 
 ## Accounting
 
-Child usage is an observed lower bound. The Pi adapter counts responses,
+Observed child usage sets a floor. The Pi adapter counts responses,
 compactions, standalone usage entries and tool results from this Run through
 drain, never a reused child's earlier journal. Standalone notifications update
 live usage. After drain, Hearth checks entries appended since the Run began,
 across branches, and counts any missed standalone entries by ID. If the journal
-cannot be checked, reported figures remain a lower bound marked incomplete.
+cannot be checked, Hearth marks the reported figures incomplete.
 Tool results already include nested calls. Hearth counts each result once,
 assigning validated model shares and recording the remainder as `unknown/tools`.
 Totals derive from model shares.
@@ -147,6 +147,30 @@ The root tool binding records settled usage on the parent session at each tool
 result and turn end. It drains again when it closes the Owner, including at
 session shutdown, to count Runs stopped by the close. If a listener throws,
 Hearth checks the entire Pi 1.10.0 session for the exact usage object, even if
-the listener moved the leaf. The Owner retries unstored rows (`unreported_usage`)
-at the next drain. Undelivered usage is lost when the session closes. A UI
-total does not prove complete billing.
+the listener moved the leaf. The Owner retries known unstored rows
+(`unreported_usage`) at the next drain. If the journal check itself fails,
+Hearth cannot distinguish a refusal from an already stored charge. It skips
+that amount rather than risk counting it twice. Positive components of that
+row remain incomplete for that model only. The next drain sends a zero-amount
+warning under the same model, or attaches the warning to new usage of that
+model. Missing measurements still qualify every row in the drained ledger.
+Undelivered usage is lost when the session closes. A UI total does not prove
+complete billing.
+
+### Observed figures
+
+Hearth and Lantern use [usage attribution](../src/shared/usage-attribution.mjs)
+to interpret Pi entries. Steward and Lantern use [usage figures](../src/shared/usage-figures.mjs)
+to display the selected Run and the whole session respectively. They share
+calculations, not a live ledger. A component's observed subtotal and whether
+anything was missing are separate facts:
+
+| Observed subtotal | Complete        | Incomplete     |
+| ----------------- | --------------- | -------------- |
+| Zero              | Measured zero   | Unknown (`?`)  |
+| Positive          | Observed amount | Observed floor |
+
+Prompt tokens sum input, cache reads and cache writes. A missing component
+keeps the known part of the sum but rules out a hit rate. The rate is cache
+reads divided by the complete, finite, positive prompt total. Missing output
+or cost alone does not change it. See [display conventions](interface.md#agent-detail-and-transcript).

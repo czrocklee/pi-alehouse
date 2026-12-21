@@ -82,6 +82,27 @@ in the parent. A missing tool is a failing acceptance check, not an
 expected-failure pass. This lane says nothing about other extension tools or
 permission plugins in children.
 
+## Observed usage
+
+The [Hearth SDK fixture](../test/hearth/sdk/usage-accounting.test.mjs) uses
+scripted responses, a tool with model shares, standalone usage and compaction
+across four Runs of one Agent. It checks each model and the sum of parent
+entries plus the Owner's undelivered remainder against independent expectations,
+including after a refusal and a listener failure. Token counts are exact; the
+fixture allows an absolute error of `1e-12` USD for different orders of addition.
+For those four SDK Runs, Agent Detail shows the selected Run while Lantern's
+Cost panel, footer and regular summary include off-branch and hidden rows.
+
+Separate tests in the same file simulate an unreadable journal after a failed
+append. They check both write outcomes, new usage of the disputed model and
+repeated failures that can duplicate zero-amount warnings but not the charge.
+
+Rendering tests feed synthetic ledgers to Agent Detail and the corresponding
+usage entries to Lantern. They check missing cache reads, rounded token counts,
+small positive costs and decimal cost floors. The [monitor host test](../test/lantern/sdk/lantern-monitor-host.test.mjs)
+checks that overlapping Stats observations do not change session totals. None
+of these checks establishes complete provider billing.
+
 ## Steward's fullscreen save review
 
 The [pinned Pi SDK tests](../test/steward/sdk/panel-sdk-dialogs.test.mjs)

@@ -21,7 +21,7 @@ export type UsageComponent = (typeof USAGE_COMPONENTS)[number];
 export interface UsageLedger {
   /** Derived from `byModel`, never accumulated beside it. */
   total: Record<UsageComponent, number>;
-  /** Components at least one contributing response did not report. */
+  /** Components with missing measurements or unconfirmed delivery to the parent. */
   partial: UsageComponent[];
   /** The same money split by `provider/model`. */
   byModel: Record<string, Record<UsageComponent, number>>;
@@ -97,7 +97,36 @@ export const addToLedger = (
   return ledgerOf({ ...base.byModel, [model]: share }, partial);
 };
 
-/** Rolls one settled Run's ledger into the running one. */
+/** Only the in-memory handoff needs to distinguish a disputed delivery from
+ * missing measurements. Public snapshots and ordinary copies keep the union
+ * in `partial`, never a private field or a second set of amounts. */
+const scope = Symbol("usage warning scope");
+interface PendingUsage extends UsageLedger {
+  [scope]?: { bill: UsageComponent[]; byModel: Map<string, UsageComponent[]> };
+}
+export const warningScope = (ledger: PendingUsage) => ledger[scope];
+
+/** structuredClone deliberately omits symbols. Preserve the scope only when
+ * transferring the pending ledger between the Owner and its delivery adapter. */
+export function clonePendingUsage(ledger: PendingUsage): UsageLedger {
+  const copy = structuredClone(ledger);
+  if (ledger[scope]) Object.defineProperty(copy, scope, { value: structuredClone(ledger[scope]) });
+  return copy;
+}
+
+export function pendingUsage(
+  byModel: UsageLedger["byModel"],
+  bill: UsageComponent[],
+  disputed: Map<string, UsageComponent[]>,
+): UsageLedger {
+  const partial = new Set(bill);
+  for (const components of disputed.values()) for (const key of components) partial.add(key);
+  const ledger = ledgerOf(byModel, partial);
+  if (disputed.size) Object.defineProperty(ledger, scope, { value: { bill, byModel: disputed } });
+  return ledger;
+}
+
+/** Rolls a settled Run or an undelivered remainder into the running ledger. */
 export const mergeLedgers = (
   left: UsageLedger | undefined,
   right: UsageLedger | undefined,
@@ -115,7 +144,18 @@ export const mergeLedgers = (
     for (const key of USAGE_COMPONENTS) sum[key] = seen[key] + share[key];
     setModelShare(byModel, model, sum);
   }
-  return ledgerOf(byModel, new Set([...left.partial, ...right.partial]));
+  const a = warningScope(left);
+  const b = warningScope(right);
+  const bill = new Set([...(a?.bill ?? left.partial), ...(b?.bill ?? right.partial)]);
+  if (!a && !b) return ledgerOf(byModel, bill);
+  const disputed = new Map(a?.byModel);
+  for (const [model, keys] of b?.byModel ?? [])
+    disputed.set(model, [...new Set([...(disputed.get(model) ?? []), ...keys])]);
+  return pendingUsage(
+    byModel,
+    USAGE_COMPONENTS.filter((key) => bill.has(key)),
+    disputed,
+  );
 };
 
 /** Normalizes an untrusted Run ledger without trusting its declared total. */

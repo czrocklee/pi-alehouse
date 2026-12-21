@@ -336,8 +336,8 @@ test("accepted rounding excess stays within Pi's flat tool-result usage", () => 
   const total = sumUsage(rows);
   assert.equal(total.input, 2);
   assert.equal(total.cost, rawCost);
-  assert.equal(formatUsageCost(total), "$0.000");
-  assert.match(costSummary(rows), /^Total \(all rows\): .*\$0\.000$/mu);
+  assert.equal(formatUsageCost(total), "<$0.001");
+  assert.match(costSummary(rows), /^Total \(all rows\): .*<\$0\.001$/mu);
   assert.deepEqual(usage, original, "projection does not change the journal entry or its claims");
 });
 

@@ -22,7 +22,9 @@
   owns task-specific diagnostics and observed usage, independently of Lantern. Child usage
   [settlement](architecture.md#accounting) belongs to execution; child usage reaches Pi's
   totals as `kind: "subagent"` usage entries the execution binding records, and Lantern's
-  Cost rows group them by model. Unreported child usage is not zero.
+  Cost rows group them by model. Unreported child usage is not zero. Cost and
+  the footer follow the same [observed figure rules](architecture.md#observed-figures)
+  as Agent Detail, without depending on Steward.
 - Lantern must not create an Owner, register model tools, take lifecycle or permission decisions,
   consume Run communications, write journals or settings, call models, poll accounts or send telemetry.
 

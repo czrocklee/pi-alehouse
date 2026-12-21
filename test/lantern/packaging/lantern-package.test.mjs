@@ -702,6 +702,7 @@ if (process.argv[2] === fixtureMode) {
           "token-format",
           "ui-prompt-observer",
           "usage-attribution",
+          "usage-figures",
         ].map((name) => `package/lib/src/shared/${name}.mjs`),
       ].sort(),
     );

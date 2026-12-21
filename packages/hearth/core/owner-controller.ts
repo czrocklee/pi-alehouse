@@ -36,6 +36,7 @@ import {
 } from "./ports.ts";
 import { boundedOutput, describeResult, OutputBuffer, sha256, validOutput } from "./result-text.ts";
 import {
+  clonePendingUsage,
   emptyLedger,
   mergeLedgers,
   normalizeLedger,
@@ -2801,7 +2802,7 @@ export class OwnerController<Extra extends object = object> {
   drainUsage(): UsageLedger | undefined {
     this.assertEffectAllowed();
     if (!this.unreported) return undefined;
-    const pending = structuredClone(this.unreported);
+    const pending = clonePendingUsage(this.unreported);
     this.unreported = undefined;
     this.presentationVersion++;
     return pending;
@@ -2812,7 +2813,7 @@ export class OwnerController<Extra extends object = object> {
   returnUsage(ledger: UsageLedger | undefined): void {
     this.assertEffectAllowed();
     if (!ledger) return;
-    const returned = this.observations.guardRead(() => structuredClone(ledger));
+    const returned = this.observations.guardRead(() => clonePendingUsage(ledger));
     this.unreported = mergeLedgers(this.unreported, returned);
     this.presentationVersion++;
   }

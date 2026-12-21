@@ -1,6 +1,10 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { reported, type UsageComponent } from "../../hearth/core/index.ts";
-import { formatTokenCount } from "../../../src/shared/token-format.mjs";
+import {
+  cacheHitRate,
+  formatPrompt,
+  formatUsageTokens,
+} from "../../../src/shared/usage-figures.mjs";
 import { shortcutHint, type FrameEdges } from "../../joinery/controls.ts";
 import { validDifficulty } from "../difficulty.ts";
 import type { HearthRunView } from "../../hearth/index.ts";
@@ -14,7 +18,6 @@ import {
   formatCost,
   formatDrain,
   formatMs,
-  formatTokens,
   formatTurns,
   generationLine,
   GLYPHS,
@@ -242,15 +245,8 @@ export function renderDetailFields(
     view.execution_elapsed_ms === undefined ? "not started" : formatMs(view.execution_elapsed_ms),
   );
   const u = view.usage;
-  // `?` is nothing reported at all; `≥` is a real figure that some response
-  // left out of, so it is a floor. Collapsing the two would hide either the
-  // money that WAS reported or the fact that more of it went unpriced.
-  const count = (name: UsageComponent): string => {
-    const value = reported(u, name);
-    return value === undefined
-      ? "?"
-      : `${u?.partial.includes(name) ? "≥" : ""}${formatTokens(value, "")}`;
-  };
+  const count = (name: UsageComponent): string =>
+    formatUsageTokens(u?.total[name], u?.partial.includes(name), "detailed");
   field(
     "tokens",
     u
@@ -404,39 +400,20 @@ export function renderDetailSummary(
       contextTint(percent),
     );
   const usage = view.usage;
-  // Cumulative current-Run tokens: the input figure sums plain input and both
-  // cache directions, and the hit ratio needs all three components complete
-  // and known -- a partial or unknown figure would fabricate a rate.
   const usageText = (withRatio: boolean): string | undefined => {
     if (!usage) return undefined;
-    const inputTokens = reported(usage, "input");
-    const cacheRead = reported(usage, "cache_read");
-    const cacheWrite = reported(usage, "cache_write");
-    const sum =
-      inputTokens !== undefined && cacheRead !== undefined && cacheWrite !== undefined
-        ? inputTokens + cacheRead + cacheWrite
-        : undefined;
-    const partial = (["input", "cache_read", "cache_write"] as const).some((name) =>
-      usage.partial.includes(name),
-    );
-    // An overflowed sum is unknown, not a rate: the ratio needs a finite
-    // denominator, and an invalid computed figure reads "?", never 0.0%.
-    const ratio =
-      withRatio && sum !== undefined && !partial && Number.isFinite(sum) && sum > 0
-        ? `${((cacheRead! / sum) * 100).toFixed(1)}%`
-        : undefined;
-    const output = reported(usage, "output");
-    const figure = (value: number | undefined, floor: boolean): string =>
-      value === undefined || !Number.isFinite(value) || value < 0
-        ? "?"
-        : // The footer's own compact spelling, without trimKZero: the usage
-          // figures read identically in both places. Context keeps its own
-          // trimKZero form.
-          `${floor ? "≥" : ""}${formatTokenCount(value, { precision: "compact" })}`;
-    return `↑${figure(sum, partial)}${ratio ? ` (${ratio})` : ""} ↓${figure(
-      output,
-      usage.partial.includes("output"),
-    )}`;
+    // Keep the observed subtotal even when an entire component is missing.
+    const { total, partial } = usage;
+    const prompt = {
+      input: total.input,
+      cacheRead: total.cache_read,
+      cacheWrite: total.cache_write,
+      promptPartial: partial.includes("input") || partial.includes("cache_write"),
+      cacheReadPartial: partial.includes("cache_read"),
+    };
+    const rate = withRatio ? cacheHitRate(prompt) : null;
+    const ratio = rate === null ? "" : ` (${rate.toFixed(1)}%)`;
+    return `↑${formatPrompt(prompt)}${ratio} ↓${formatUsageTokens(total.output, partial.includes("output"))}`;
   };
   const usagePlain = usageText(true);
   if (usagePlain) push("usage", usagePlain, "dim");

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatTokenCount } from "../../../src/shared/token-format.mjs";
-import { formatTokens, formatContextTokens } from "../../../dist/packages/steward/ui/format.js";
+import { formatUsageTokens } from "../../../src/shared/usage-figures.mjs";
+import { formatContextTokens } from "../../../dist/packages/steward/ui/format.js";
 
 const cases = [
   [0, "0", "0", "0"],
@@ -25,8 +26,9 @@ test("token surfaces share carry logic while keeping explicit display precision"
   for (const [value, compact, detailed, context] of cases) {
     assert.equal(formatTokenCount(value, { precision: "compact" }), compact, String(value));
     assert.equal(formatTokenCount(value, { precision: "detailed" }), detailed, String(value));
-    assert.equal(formatTokens(value, ""), detailed, `billed ${value}`);
-    assert.equal(formatTokens(value), `${detailed} token`, `unit ${value}`);
+    assert.equal(formatUsageTokens(value, false, "detailed"), detailed, `billed ${value}`);
+    assert.equal(formatUsageTokens(value, true, "detailed"), value ? `${detailed}+?` : "?");
+    assert.equal(formatUsageTokens(value, true), value ? `${compact}+?` : "?");
     assert.equal(formatContextTokens(value), context, `context ${value}`);
   }
 });

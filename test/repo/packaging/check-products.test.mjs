@@ -123,7 +123,7 @@ test("Steward inventory requires both entries and their exact closures", () => {
     /^lib\/packages\/steward\/(supervision\.|ui\/|presentation\/|runtime\/(activity-observer|activity-types|line-preview|source-stats|user-stop)\.)/.test(
       member,
     ) ||
-    /^lib\/src\/shared\/(overlay-protocol|stats-protocol|token-format|ui-prompt-observer)\./.test(
+    /^lib\/src\/shared\/(overlay-protocol|stats-protocol|token-format|ui-prompt-observer|usage-figures)\./.test(
       member,
     );
   const pluginOnly = [...plugin.difference(host)];
@@ -144,6 +144,8 @@ test("Steward inventory requires both entries and their exact closures", () => {
   );
   for (const member of [
     ...members(["packages/steward/supervision", "packages/steward/ui/subagents-widget"]),
+    "lib/src/shared/usage-figures.d.mts",
+    "lib/src/shared/usage-figures.mjs",
     ...review,
   ])
     assert(pluginOnly.includes(member), member);
