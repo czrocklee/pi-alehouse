@@ -23,9 +23,11 @@
   [Delegation panel](interface.md#delegation-panel) in
   `packages/steward/ui/`, and this session's routing choices in
   `packages/steward/runtime/session-routing.ts`. A Run's
-  result and local usage belong beside its transcript; a confirmed Stop targets
-  that Run through Hearth. Session monitoring and Pi-accounted totals belong to
-  Lantern, without adding Run usage to those totals again.
+  result and local usage belong beside its transcript. Agent Detail applies the
+  [observed figure rules](architecture.md#observed-figures) to the selected Run;
+  a confirmed Stop targets that Run through Hearth. Session monitoring and
+  Pi-accounted totals belong to Lantern, without adding Run usage to those
+  totals again.
 
 ## Allowed interactions
 

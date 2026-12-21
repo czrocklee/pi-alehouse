@@ -162,8 +162,6 @@ function activityText(parts: readonly ActivityPart[], columns: number, theme: Th
     .join(theme.fg("dim", ", "));
 }
 
-export const formatTokens = (count: number, unit = " token"): string =>
-  formatTokenCount(count, { precision: "detailed" }) + unit;
 /** One validation path; surfaces choose their own display precision. */
 export function contextPercent(
   context: NonNullable<RunView["runtime"]>["context"],

@@ -1,10 +1,14 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { formatTokenCount } from "../../src/shared/token-format.mjs";
+import {
+  formatPrice,
+  formatPrompt,
+  formatUsageTokens as formatTokens,
+  hasUsageValue,
+} from "../../src/shared/usage-figures.mjs";
 import { panelAppearance, panelChrome } from "../joinery/controls.ts";
 import {
-  promptTokens,
   cacheHitRate,
   sumUsage,
   TOOL_USAGE_KEY,
@@ -23,27 +27,13 @@ export const formatHitRate = (rate: number | null): string =>
 export const hitRateColor = (rate: number | null): ThemeColorName =>
   rate == null ? "dim" : rate > 90 ? "success" : rate > 70 ? "warning" : "error";
 
-export const formatTokens = (value: number | null | undefined, partial = false): string => {
-  const count = formatTokenCount(value, { precision: "compact" });
-  // Compact counts can round up: show the observation plus an unknown part,
-  // not a lower bound on the exact number of tokens.
-  if (!partial) return count;
-  return count === "?" || count === "0" ? "?" : `${count}+?`;
-};
-
-export const formatPrompt = (t: UsageSum) => formatTokens(promptTokens(t), t.promptPartial);
+export { formatPrompt, formatTokens };
 export const formatOutput = (t: UsageSum) => formatTokens(t.output, t.outputPartial);
 const formatCacheRead = (t: UsageSum) => formatTokens(t.cacheRead, t.cacheReadPartial);
 
 export function formatUsageCost({ cost, costPartial }: UsageSum, currency = true): string {
-  if (!Number.isFinite(cost) || cost < 0 || (costPartial && cost === 0)) {
-    return currency ? "cost ?" : "?";
-  }
-  const symbol = currency ? "$" : "";
-  if (!costPartial) return `${symbol}${cost.toFixed(3)}`;
-  // A lower bound must not round up past the cost we actually observed.
-  const floor = cost < 1e21 ? Math.floor(cost * 1_000) / 1_000 : cost;
-  return `≥${symbol}${floor.toFixed(3)}`;
+  if (!hasUsageValue(cost, costPartial)) return currency ? "cost ?" : "?";
+  return formatPrice(cost, costPartial === true, 3, currency);
 }
 
 /** Project a safe display label without altering the accounting key. Shorten

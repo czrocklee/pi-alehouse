@@ -19,7 +19,7 @@ function mutate(pairs, fixture, name, field, from, to) {
 }
 
 for (const [root, pairs, count] of [
-  ["src/shared", sharedPairs, 7],
+  ["src/shared", sharedPairs, 8],
   ["packages/joinery/internal", panelPairs],
 ])
   test(`all JS bodies and separately resolved declarations agree in ${root}`, () => {

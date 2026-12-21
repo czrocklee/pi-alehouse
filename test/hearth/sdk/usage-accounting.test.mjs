@@ -17,6 +17,8 @@ import {
   recordChildUsage,
 } from "../../../dist/packages/hearth/runtime/usage-delivery.js";
 import { ended, fixture, task, until } from "../../support/controller-fixture.mjs";
+import { detailEntry, detailView, plainTheme } from "../../support/detail-fixture.mjs";
+import { blob, longRunFixture, usage as piUsage } from "../../support/long-run-fixture.mjs";
 
 const usage = (input, output, cache_read, cache_write, cost) => ({
   input,
@@ -630,10 +632,441 @@ test("a different usage entry, even for the same model and amount, cannot acknow
   assert.deepEqual(returned, owed);
 });
 
-test("Lantern's cost rows read child usage entries with the floor warning intact", async () => {
-  const { usageReader, sumUsage } = await createJiti(import.meta.url, { fsCache: false }).import(
+const incomplete = ["input", "output", "cache_read", "cache_write", "cost"];
+
+function uncertainAppend(controller, stored) {
+  recordChildUsage(
+    {
+      appendUsage(record) {
+        stored?.appendUsage(record);
+        throw new Error("append failed");
+      },
+    },
+    controller,
+    {
+      getEntries() {
+        throw new Error("journal unavailable");
+      },
+    },
+  );
+}
+
+for (const stored of [true, false]) {
+  test(`an uncertain ${stored ? "write" : "refusal"} warns only for that model without retrying its charge`, async (t) => {
+    const { controller } = await fixture(t);
+    const parent = SessionManager.inMemory();
+    const pi = piAccepting(parent);
+    const later = components(2, 3, 4, 5, 0.25);
+    const disputed = usage(0, 1, stored ? 0 : null, 0, 0.5);
+    const warnings = stored ? ["output", "cost"] : ["output", "cache_read", "cost"];
+    controller.returnUsage(accrue([disputed], [later, "p/later"]));
+    uncertainAppend(controller, stored ? pi : undefined);
+    const pending = controller.stats().unreported_usage;
+    assert.deepEqual(pending.total, later);
+    assert.deepEqual(pending.partial, warnings);
+    recordChildUsage(pi, controller, parent);
+    recordChildUsage(pi, controller, parent);
+    const entries = parent.getEntries();
+    const own = entries.filter(({ model }) => model === "controlled");
+    assert.deepEqual(
+      own.map(({ usage }) => usage.cost.total),
+      stored ? [0.5, 0] : [0],
+    );
+    assert.deepEqual(own.at(-1).usage.alehousePartial, warnings);
+    // Missing measurements still qualify the whole bill. Delivery failures do not.
+    const other = entries.filter(({ model }) => model === "later");
+    assert.deepEqual(
+      other.map(({ usage }) => usage.alehousePartial),
+      [stored ? undefined : ["cache_read"]],
+    );
+    assert.equal(controller.stats().unreported_usage, undefined);
+    const { usageReader, sumUsage } = await jiti.import(
+      "../../../packages/lantern/session-usage.ts",
+    );
+    const rows = usageReader()({ manager: parent });
+    assert.equal(rows.length, 2);
+    assert.equal(rows.find(({ key }) => key === MODEL).costPartial, true);
+    const otherRow = rows.find(({ key }) => key === "p/later");
+    assert.equal(otherRow.cost, 0.25);
+    assert.equal(otherRow.costPartial, undefined);
+    assert.equal(sumUsage(rows).costPartial, true);
+  });
+}
+
+test("an unreadable receipt for the last warning can repeat only zero, never the disputed amount", async (t) => {
+  const { controller } = await fixture(t);
+  const parent = SessionManager.inMemory();
+  const pi = piAccepting(parent);
+  controller.returnUsage(spent(usage(0, 0, 0, 0, 0.5)));
+  uncertainAppend(controller, pi);
+  uncertainAppend(controller, pi);
+  recordChildUsage(pi, controller, parent);
+  recordChildUsage(pi, controller, parent);
+  assert.deepEqual(
+    parent
+      .getEntries()
+      .map(({ provider, model, usage: u }) => [
+        `${provider}/${model}`,
+        u.cost.total,
+        u.totalTokens,
+        u.alehousePartial,
+      ]),
+    [
+      [MODEL, 0.5, 0, undefined],
+      [MODEL, 0, 0, ["cost"]],
+      [MODEL, 0, 0, ["cost"]],
+    ],
+  );
+  assert.equal(controller.stats().unreported_usage, undefined);
+});
+
+test("an unattributed warning survives a second failed receipt without inventing a model", async (t) => {
+  const { controller } = await fixture(t);
+  const parent = SessionManager.inMemory();
+  const pi = piAccepting(parent);
+  controller.returnUsage(ledger(0, 0, 0, 0, 0, incomplete, {}));
+  uncertainAppend(controller, pi);
+  uncertainAppend(controller, pi);
+  recordChildUsage(pi, controller, parent);
+  const entries = parent.getEntries();
+  assert.equal(entries.length, 3);
+  for (const { provider, model, usage: u } of entries) {
+    assert.equal(`${provider}/${model}`, "unknown/unknown");
+    assert.deepEqual([u.totalTokens, u.cost.total, u.alehousePartial], [0, 0, incomplete]);
+  }
+  assert.equal(controller.stats().unreported_usage, undefined);
+});
+
+test("a new settlement merges with a disputed model without transferring its warning", async (t) => {
+  const { controller } = await fixture(t);
+  const parent = SessionManager.inMemory();
+  const pi = piAccepting(parent);
+  controller.returnUsage(spent(usage(0, 1, 0, 0, 0.5)));
+  uncertainAppend(controller);
+  controller.returnUsage(accrue([usage(0, 2, null, 0, 1)], [usage(0, 3, 0, 0, 2), "p/new"]));
+  recordChildUsage(
+    {
+      appendUsage() {
+        throw new Error("refused");
+      },
+    },
+    controller,
+    parent,
+  );
+  const snapshot = controller.stats().unreported_usage;
+  const pending = controller.drainUsage();
+  assert.deepEqual(pending, snapshot, "private delivery state is not a public ledger field");
+  controller.returnUsage(pending);
+  recordChildUsage(
+    {
+      appendUsage(record) {
+        if (record.model === "new") throw new Error("refused");
+        pi.appendUsage(record);
+      },
+    },
+    controller,
+    parent,
+  );
+  assert.deepEqual(controller.stats().unreported_usage, spent(usage(0, 3, null, 0, 2), "p/new"));
+  recordChildUsage(pi, controller, parent);
+  assert.deepEqual(
+    parent
+      .getEntries()
+      .map(({ model, usage: u }) => [model, u.output, u.cost.total, u.alehousePartial]),
+    [
+      ["controlled", 2, 1, ["output", "cache_read", "cost"]],
+      ["new", 3, 2, ["cache_read"]],
+    ],
+  );
+});
+
+const primary = "alehouse-long-run/controlled";
+const charge = (input, output, cacheRead, cacheWrite, cost) => ({
+  input,
+  output,
+  cacheRead,
+  cacheWrite,
+  totalTokens: input + output + cacheRead + cacheWrite,
+  cost: piUsage(cost).cost,
+});
+
+// Independent of ledger merging, attribution and display code. Tokens are exact;
+// allow $1e-12 absolute error for reordering the few decimal additions here.
+function checkAmount(actual, expected, label) {
+  const { cost, ...tokens } = actual;
+  const { cost: dollars, ...counts } = expected;
+  assert.deepEqual(tokens, counts, label);
+  assert.ok(Math.abs(cost - dollars) <= 1e-12, `${label}: $${cost} vs $${dollars}`);
+}
+
+async function mixedRuns(t) {
+  let standalone = true;
+  const retry = { reason: "error", error: "503 service unavailable" };
+  const replies = [
+    { ...blob, usage: charge(12, 3, 5, 1, 0.25) },
+    { text: "compacted", usage: charge(15, 4, 12, 1, 0.5) },
+    { ...retry, usage: piUsage(0.25) },
+    { text: "recovered", usage: charge(5, 10, 3, 2, 0.5) },
+    // Reach the fixture's output limit: a shorter reply triggers Pi's compact-and-retry.
+    { reason: "length", text: "cut short", usage: charge(2, 1024, 0, 0, 0) },
+    { ...retry, usage: piUsage(0.125) },
+  ];
+  const f = await longRunFixture(
+    t,
+    ({ summary, index }) =>
+      summary ? { text: "summary", usage: piUsage(0.5) } : replies[index - 1],
+    {
+      retry: true,
+      extensions: [
+        (pi) => {
+          pi.on("agent_start", () => {
+            if (!standalone) return;
+            standalone = false;
+            pi.appendUsage({
+              kind: "fixture",
+              provider: "other",
+              model: "controlled",
+              usage: charge(3, 0, 2, 0, undefined),
+            });
+          });
+        },
+      ],
+      // Trigger a real SDK compaction. The shares divide, not supplement, the tool bill.
+      toolExecute: async () => ({
+        content: [{ type: "text", text: "z".repeat(40000) }],
+        usage: {
+          ...charge(12, 5, 4, 2, 0.6008),
+          alehouseModels: [
+            {
+              model: "other/controlled",
+              input: 4,
+              output: 1,
+              cacheRead: 1,
+              cacheWrite: 0,
+              cost: 0.1,
+            },
+            { model: "aux/helper", input: 5, output: 3, cacheRead: 1, cacheWrite: 2, cost: 0.2 },
+          ],
+        },
+      }),
+    },
+  );
+  const first = await f.end(await f.submit());
+  const resume = async (prompt) => f.end(await f.submit({ resume: first.agent_id, prompt }));
+  const recovered = await resume("retry once");
+  const failed = await resume("hit output limit");
+  const unsubscribe = f.session.subscribe(({ type }) => {
+    if (type === "auto_retry_start") f.controller.stop(f.controller.listAgents()[0].run_id);
+  });
+  const stopped = await resume("stop before retry").finally(unsubscribe);
+  assert.deepEqual(
+    [first, recovered, failed, stopped].map((v) => v.status),
+    ["completed", "completed", "failed", "stopped"],
+  );
+  assert.equal(f.requests.filter((r) => r.summary).length, 1);
+  assert.equal(f.requests.filter((r) => !r.summary).length, replies.length);
+  checkAmount(first.usage.total, components(52, 22, 23, 4, 1.8508), "first Run");
+  assert.deepEqual(first.usage.partial, ["cost"]);
+  assert.deepEqual(recovered.usage.total, components(15, 20, 3, 2, 0.75));
+  assert.deepEqual(recovered.usage.partial, incomplete);
+  assert.equal(failed.outcome.reason, "output_limit");
+  assert.deepEqual(failed.usage.total, components(2, 1024, 0, 0, 0));
+  assert.deepEqual(failed.usage.partial, [], "a measured zero is not an unknown price");
+  assert.deepEqual(stopped.usage.total, components(10, 10, 0, 0, 0.125));
+  assert.deepEqual(stopped.usage.partial, incomplete);
+  return { controller: f.controller, parent: f.parent, first, recovered };
+}
+
+// Four Runs from a single Agent. The standalone charge and one tool share
+// use the same model ID as the Agent, but under another provider.
+const childAmounts = {
+  [primary]: components(54, 1061, 20, 4, 1.625),
+  "other/controlled": components(7, 1, 3, 0, 0.1),
+  "aux/helper": components(5, 3, 1, 2, 0.2),
+  "unknown/tools": components(3, 1, 2, 0, 0.3008),
+  [`compaction/${primary}`]: components(10, 10, 0, 0, 0.5),
+};
+
+function checkDelivery(controller, parent, count) {
+  const entries = parent.getEntries().filter((entry) => entry.type === "usage");
+  assert.equal(entries.length, count);
+  const owed = controller.stats().unreported_usage;
+  if (owed) assert.deepEqual(owed.partial, incomplete);
+  const total = { ...(owed?.total ?? components(0, 0, 0, 0, 0)) };
+  const remaining = new Set(Object.keys(childAmounts));
+  for (const { kind, provider, model, usage: u } of entries) {
+    assert.equal(kind, "subagent");
+    assert.deepEqual(u.alehousePartial, incomplete);
+    const key = `${provider}/${model}`;
+    assert.ok(remaining.delete(key), `duplicate or unexpected delivery: ${key}`);
+    const amount = components(u.input, u.output, u.cacheRead, u.cacheWrite, u.cost.total);
+    checkAmount(amount, childAmounts[key], key);
+    for (const field of Object.keys(total)) total[field] += amount[field];
+  }
+  assert.deepEqual(new Set(Object.keys(owed?.byModel ?? {})), remaining);
+  for (const key of remaining) checkAmount(owed.byModel[key], childAmounts[key], key);
+  checkAmount(total, components(79, 1076, 26, 6, 2.7258), "parent plus undelivered");
+}
+
+test("mixed SDK Runs conserve each observed component across refusals, branch changes and retry", async (t) => {
+  const { controller, parent, first, recovered } = await mixedRuns(t);
+  const base = parent.getLeafId();
+  const pi = piAccepting(parent);
+  checkDelivery(controller, parent, 0);
+  let attempts = 0;
+  recordChildUsage(
+    {
+      appendUsage(record) {
+        if (++attempts === 2) throw new Error("refused before storage");
+        pi.appendUsage(record);
+      },
+    },
+    controller,
+    parent,
+  );
+  checkDelivery(controller, parent, 1);
+  recordChildUsage(
+    {
+      appendUsage(record) {
+        pi.appendUsage(record);
+        parent.branch(base);
+        throw new Error("listener moved the leaf after storage");
+      },
+    },
+    controller,
+    parent,
+  );
+  checkDelivery(controller, parent, 2);
+  recordChildUsage(pi, controller, parent);
+  checkDelivery(controller, parent, 5);
+  const confirmed = parent.getEntries();
+  recordChildUsage(pi, controller, parent);
+  assert.deepEqual(parent.getEntries(), confirmed);
+  assert.equal(controller.stats().unreported_usage, undefined);
+  assert.equal(parent.getBranch().filter((entry) => entry.type === "usage").length, 3);
+  await t.test("Agent Detail shows the selected Run, not the latest one", () =>
+    checkAgentDetail(controller, first, recovered),
+  );
+  await t.test("Lantern includes off-branch and hidden rows in every session total", () =>
+    checkSessionUsage(parent),
+  );
+});
+
+const jiti = createJiti(import.meta.url, { fsCache: false });
+async function checkAgentDetail(controller, first, recovered) {
+  const { renderDetailFields, renderDetailSummary } = await jiti.import(
+    "../../../packages/steward/ui/agent-detail-fields.ts",
+  );
+  const selected = (run) => detailEntry(controller.reader.view(run.run_id)).input;
+  const info = renderDetailFields(selected(first), plainTheme, 120).join("\n");
+  assert.match(info, /in 52 · out 22 · cache r 23 · w 4/);
+  assert.match(info, /≥\$1\.850\/1\.850/);
+  const [summary] = renderDetailSummary(selected(recovered), plainTheme, 120);
+  assert.match(summary, /↑20\+\? ↓20\+\?/);
+  assert.match(summary, /≥\$0\.75\/2\.60/);
+}
+
+async function usageDisplays(owed) {
+  const { renderDetailFields, renderDetailSummary } = await jiti.import(
+    "../../../packages/steward/ui/agent-detail-fields.ts",
+  );
+  const { usageReader, sumUsage } = await jiti.import("../../../packages/lantern/session-usage.ts");
+  const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
+  const { costSummary } = await jiti.import("../../../packages/lantern/cost-view.ts");
+  const { input } = detailEntry(detailView("child", { usage: owed }));
+  const entries = childUsageRecords(owed).map(({ record }) => ({ type: "usage", ...record }));
+  const rows = usageReader()({ manager: { getEntries: () => entries } });
+  const { row } = paintFooter(
+    { width: 100, theme: plainTheme, totals: sumUsage(rows), statuses: [] },
+    { left: ["cost"], right: [] },
+  );
+  return {
+    summary: renderDetailSummary(input, plainTheme, 120)[0],
+    info: renderDetailFields(input, plainTheme, 120).join("\n"),
+    footer: row.trim(),
+    cost: costSummary(rows),
+  };
+}
+
+test("missing cache reads preserve known prompt tokens and zero cost, but not a hit rate", async () => {
+  const { summary, info, footer } = await usageDisplays(spent(usage(1000, 0, null, 0, 0)));
+  assert.equal(footer, "↑1.0k+? (?) ↓0 $0.000");
+  assert.match(info, /cache r \? · w 0/);
+  assert.match(info, /\$0\.000\//);
+  assert.match(summary, /↑1\.0k\+\? ↓0/);
+});
+
+test("rounded partial token counts are not floors", async () => {
+  const owed = accrue([usage(1960, 0, 0, 0, 0)], [usage(null, 0, 0, 0, 0)]);
+  const { summary, info, footer } = await usageDisplays(owed);
+  assert.match(info, /in 2\.0k\+\? · out 0/);
+  assert.match(footer, /↑2\.0k\+\? \(\?\) ↓0/);
+  assert.match(summary, /↑2\.0k\+\? ↓0/);
+});
+
+for (const [owed, price] of [
+  [spent(usage(1, 0, 0, 0, 0.0004)), "<$0.001"],
+  [accrue([usage(1, 0, 0, 0, 0.0004)], [usage(1, 0, 0, 0, null)]), ">$0.000"],
+  [accrue([usage(1, 0, 0, 0, 1.005)], [usage(1, 0, 0, 0, null)]), "≥$1.005"],
+]) {
+  test(`Agent Info, Lantern footer and Cost show ${price} for the same bill`, async () => {
+    const { info, footer, cost } = await usageDisplays(owed);
+    assert.ok(info.includes(`${price}/`), info);
+    assert.ok(footer.endsWith(` ${price}`), footer);
+    assert.ok(cost.endsWith(` ${price}`), cost);
+  });
+}
+
+async function checkSessionUsage(parent) {
+  const { usageReader, sessionSource, sumUsage } = await jiti.import(
     "../../../packages/lantern/session-usage.ts",
   );
+  const { costTable, costSummary, createCostFramePainter } = await jiti.import(
+    "../../../packages/lantern/cost-view.ts",
+  );
+  const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
+  const read = usageReader();
+  const rows = () => read(sessionSource({ sessionManager: parent }));
+  // The parent's initial assistant message used 10 input and 10 output tokens.
+  const initial = rows();
+  const expected = { ...childAmounts, [primary]: components(64, 1071, 20, 4, 1.625) };
+  assert.deepEqual(initial.map(({ key }) => key).sort(), Object.keys(expected).sort());
+  for (const { key, input, output, cacheRead, cacheWrite, cost } of initial)
+    checkAmount(components(input, output, cacheRead, cacheWrite, cost), expected[key], key);
+  const leaf = parent.getLeafId();
+  for (let i = 0; i < 4; i++)
+    parent.appendUsage("fixture", "parent", `helper-${i}`, charge(1, 0, 0, 0, 0.125));
+  parent.branch(leaf);
+  const all = rows();
+  assert.equal(all.length, 9);
+  const totals = sumUsage(all);
+  checkAmount(
+    components(totals.input, totals.output, totals.cacheRead, totals.cacheWrite, totals.cost),
+    components(93, 1086, 26, 6, 3.2258),
+    "whole session",
+  );
+  const table = costTable(all, 2);
+  assert.equal(table.hidden, 7);
+  assert.equal(table.body[0].key, primary, "a hidden namesake still requires the provider");
+  assert.equal(table.body[1].key, "Agent compact · controlled");
+  assert.equal(table.body[1].usage.key, `compaction/${primary}`);
+  const lines = createCostFramePainter().paint(table, plainTheme, 100).join("\n");
+  assert.match(lines, /total\s+125\+\?\s+26\+\?\s+\?\s+1\.1k\+\?\s+≥3\.225/);
+  const text = costSummary(all);
+  assert.match(text, /\+1 more rows/);
+  assert.match(
+    text,
+    /Total \(all rows\): prompt 125\+\? · output 1\.1k\+\? · cache read 26\+\? · cache hit \? · ≥\$3\.225/,
+  );
+  const { row } = paintFooter(
+    { width: 100, theme: plainTheme, totals, statuses: [] },
+    { left: ["cost"], right: [] },
+  );
+  assert.equal(row.trim(), "↑125+? (?) ↓1.1k+? ≥$3.225");
+}
+
+test("Lantern's cost rows read child usage entries with the floor warning intact", async () => {
+  const { usageReader, sumUsage } = await jiti.import("../../../packages/lantern/session-usage.ts");
   const owed = accrue(
     [usage(10, 2, 0, 0, 0.5), MODEL],
     [usage(20, 3, 0, 0, null), "fixture/other"],

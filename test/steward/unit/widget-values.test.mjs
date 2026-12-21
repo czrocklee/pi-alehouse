@@ -6,11 +6,7 @@ import {
   formatContextPercent,
   formatCost,
 } from "../../../dist/packages/steward/ui/format.js";
-import {
-  isObservedCost,
-  widgetCost,
-  widgetCostPair,
-} from "../../../dist/packages/steward/ui/widget-cost.js";
+import { widgetCost, widgetCostPair } from "../../../dist/packages/steward/ui/widget-cost.js";
 import {
   prepareWidgetRow,
   renderHeader,
@@ -26,10 +22,10 @@ test("partial widget costs truncate decimal observations without losing a cent t
     [1.15, "≥$1.15"],
     [0.299, "≥$0.29"],
     [0.29999999999999993, "≥$0.29"],
-    [0.009, "≥$0.00"],
-    [0, "≥$0.00"],
-    [1e-7, "≥$0.00"],
-    [Number.MIN_VALUE, "≥$0.00"],
+    [0.009, ">$0.00"],
+    [0, "?"],
+    [1e-7, ">$0.00"],
+    [Number.MIN_VALUE, ">$0.00"],
     // A formatter cannot infer the intention of an already-aggregated float.
     [0.01 + 0.06, "≥$0.06"],
   ])
@@ -66,7 +62,12 @@ test("cost pairs propagate only known partial Runs and retain honest floors", ()
     );
   }
   assert.equal(widgetCostPair(0.256, false, { amount: 0.259, partial: true }), "$0.26/≥0.25");
-  assert.equal(widgetCostPair(0.009, false, { amount: 0.009, partial: true }), "$0.01/≥0.00");
+  assert.equal(widgetCostPair(0.009, false, { amount: 0.009, partial: true }), "$0.01/>0.00");
+  assert.equal(widgetCostPair(0.001, true, { amount: 0.004, partial: true }), ">$0.00/>0.00");
+  assert.equal(widgetCostPair(0.001, true, { amount: 1.259, partial: true }), ">$0.00/≥1.25");
+  // A free Run plus an unpriced Run does not establish a zero Agent total.
+  assert.equal(widgetCostPair(0, false, { amount: 0, partial: true }), "$0.00/?");
+  assert.equal(widgetCostPair(0, true, { amount: 1, partial: true }), "?/≥$1.00");
 });
 
 test("detail formatter handles tiny, half-up, partial and invalid observations", () => {
@@ -74,7 +75,7 @@ test("detail formatter handles tiny, half-up, partial and invalid observations",
   assert.equal(formatCost(0.0001), "<$0.001");
   assert.equal(formatCost(0.0005), "$0.001");
   assert.equal(formatCost(1.2345), "$1.235");
-  assert.equal(formatCost(0.0009, true), "≥$0.000");
+  assert.equal(formatCost(0.0009, true), ">$0.000");
   assert.equal(formatCost(1.2349, true), "≥$1.234");
   for (const invalid of [NaN, Infinity, -Infinity, -1])
     assert.throws(() => formatCost(invalid), RangeError);
@@ -118,7 +119,6 @@ test("the heading never aggregates task prices; each row keeps its own cents", (
 
 test("invalid cost telemetry stays unknown without hiding valid neighboring prices", () => {
   for (const cost of [NaN, Infinity, -Infinity, -0.01, "0.29", "bad", null, {}, undefined]) {
-    assert.equal(isObservedCost(cost), false);
     const invalid = run("invalid", { status: "completed", name: "Invalid", cost });
     assert.equal(prepareWidgetRow(invalid).cells.cost.text, "");
     const total = { ...invalid, agent_cost: { amount: 1.25, partial: false } };
@@ -143,8 +143,6 @@ test("invalid cost telemetry stays unknown without hiding valid neighboring pric
       assert.doesNotMatch(mixed.join("\n"), /NaN|Infinity|-\$|\$-|\$0\.00/);
     }
   }
-  for (const cost of [0, -0, 0.29, Number.MIN_VALUE, Number.MAX_VALUE])
-    assert.equal(isObservedCost(cost), true);
 });
 
 test("tool counts stay absent while aligned prices distinguish zero from missing cost/context", () => {

@@ -143,11 +143,18 @@ selection does not verify remote availability or account entitlement.
   requests.
 - **Cost is an observation, not a bill.** The SDK does not expose all
   failed, stopped or retried work, or the physical model behind compaction.
+  An observed `cost.total` may be a provider price or a catalogue estimate.
+  Missing token counts alone do not invalidate an independently reported price.
+  A producer with an incomplete estimate should mark `cost` in `alehousePartial`;
+  an unmarked zero reports zero, not proof that a provider charged nothing.
   Child usage reaches Pi's parent totals as `kind: "subagent"` usage entries
   recorded at each tool result and turn end, and again when the binding
-  closes the Owner; a delivery failure returns what Pi did not store to the
-  Owner as `unreported_usage`, and usage still undelivered when the session
-  closes is lost with it.
+  closes the Owner. A refusal returns unstored rows to the Owner as
+  `unreported_usage`. If both the append and the journal check fail, Hearth
+  cannot safely retry the disputed amount. The next drain warns of incomplete
+  usage for that model, but the parent may undercount. Repeated failures can repeat a
+  zero-amount warning, not the disputed charge. Usage still undelivered
+  when the session closes is lost with it.
 
 ## Shared working directory and validation scope
 

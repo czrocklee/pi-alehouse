@@ -78,6 +78,7 @@ const specs = new Map([
         "token-format",
         "ui-prompt-observer",
         "usage-attribution",
+        "usage-figures",
       ].map((name) => sharedCopy(`src/shared/${name}.mjs`)),
     },
   ],

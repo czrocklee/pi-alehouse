@@ -95,9 +95,13 @@ const supervisionClosure = Object.freeze([
     ].map(runtime),
     ...["display-data", "plain-text", "tool-argument-text", "tool-identity"].map(presentation),
   ]),
-  ...["overlay-protocol", "stats-protocol", "token-format", "ui-prompt-observer"].flatMap(
-    (name) => [`${shared(name)}.mjs`, `${shared(name)}.d.mts`],
-  ),
+  ...[
+    "overlay-protocol",
+    "stats-protocol",
+    "token-format",
+    "ui-prompt-observer",
+    "usage-figures",
+  ].flatMap((name) => [`${shared(name)}.mjs`, `${shared(name)}.d.mts`]),
 ]);
 export const stewardModules = Object.freeze({
   ".": Object.freeze([
@@ -154,6 +158,7 @@ const localEdges = new Map([
   [settingsModule("save"), ["document", "layers", "source-edit"].map(settingsModule)],
   [settingsModule("source-edit"), [settingsModule("document")]],
   [settingsWrite, [settingsFiles]],
+  [shared("usage-figures"), [shared("token-format")]],
   [
     delegationSave,
     [
@@ -232,7 +237,7 @@ const localEdges = new Map([
       ui("run-presentation"),
       ui("text"),
       ui("widget-cost"),
-      shared("token-format"),
+      shared("usage-figures"),
     ],
   ],
   [
@@ -284,6 +289,7 @@ const localEdges = new Map([
     ],
   ],
   [ui("transcript-tool-card"), [presentation("display-data"), ui("tool-result-projection")]],
+  [ui("widget-cost"), [shared("usage-figures")]],
   [
     ui("widget-render"),
     [ui("subagents-widget"), ui("format"), ui("run-presentation"), ui("text"), ui("widget-row")],

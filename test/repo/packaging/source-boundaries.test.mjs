@@ -882,6 +882,7 @@ const lanternLeaves = new Set([
     "token-format",
     "ui-prompt-observer",
     "usage-attribution",
+    "usage-figures",
   ].map((name) => `${sharedArea}/${name}.mjs`),
 ]);
 

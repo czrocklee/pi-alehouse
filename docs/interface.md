@@ -37,10 +37,12 @@ admitted effort, turns used/allowed, observed context, cost and Run time), then
 panel, `$0.40/1.25` means **this Run / this Agent's total** in USD across Runs
 of that Agent in this session:
 
-- `≥$0.40/1.25`: both amounts are lower bounds. `$0.40/≥1.25`: only the total is.
-- Known amounts round to the nearest display unit; lower bounds round down.
-- `<` applies only to its side: `<$0.01/1.25` shows a nonzero Run below display
-  precision. `?` means unreported: `?/$1.25` shows only the known total.
+- `≥$0.40/1.25`: both amounts are floors. `$0.40/≥1.25`: only the total is.
+- Known amounts round to the nearest display unit; floors round down.
+- `<` and `>` apply only to their own side. `<$0.01/1.25` shows a known
+  positive Run cost that rounds to zero. `>$0.00/≥1.25` shows a positive Run
+  subtotal below one cent with more cost unknown. `?/$1.25` shows only the
+  known total.
 
 The role name comes from the [user role map](routing.md#agent-roles). Opening
 the pane can show pending updates and questions without consuming or answering
@@ -138,6 +140,12 @@ current tool observations, usage and bounded **Retained result** previews
 (**Preview clipped** means the pane shows less than Hearth retained; **Owner
 retention truncated** means Hearth may not hold the full result). Inspection
 never consumes updates or completion notices.
+
+In Agent Detail and Lantern's Cost view, `0` means a reported zero and `?`
+means unknown. `N+?` is a rounded token count plus an unknown part. For
+example, 1,960 known tokens with missing usage read `2.0k+?`, not `≥2.0k`.
+The `↑` figure keeps known input and cache tokens even if one is missing;
+only a complete, nonempty prompt can show a cache hit percentage.
 
 ### Stop a task
 
@@ -367,10 +375,12 @@ Unattributed tool usage on the parent goes in `tools`. Hearth's child tool
 remainder stays separate as `unknown/tools`, not an answering model. The
 fullscreen table shortens it to `tools` only when that label is unambiguous.
 `↑` shows input tokens with cache share and `↓` output tokens.
-`≥` marks a **partial observed cost**. For incomplete amounts, `?`
-means no positive amount was reported and `N+?` means a rounded token count
-plus an unknown part. Incomplete prompt counts leave the cache hit rate
-unknown. See [accounting](architecture.md#accounting).
+`≥` marks a **partial observed cost**, rounded down. Complete costs round to
+the nearest thousandth of a dollar; `<$0.001` distinguishes a small positive
+amount that would round to zero from `$0.000`. `>$0.000` means a positive
+subtotal below one thousandth with some cost unknown. Incomplete token counts use
+the same `N+?` and `?` notation as [Agent Detail](#agent-detail-and-transcript).
+See [accounting](architecture.md#accounting).
 
 Extension statuses (`ctx.ui.setStatus`) appear in the footer according to the
 [recipe rules](joinery-footer.md#compose-a-row).
@@ -403,6 +413,14 @@ The title then reads **Stats · main session + sources** (short:
 **Stats · main + sources**), separating main activity from **Attached sources**
 (**Open connections** and **Active runs**). Disconnecting reduces the open
 count while keeping observed timings in the session window.
+
+**Reported cost** (`Rpt. $` on narrow screens) sums the prices reported for
+that model, rounded to the nearest thousandth of a dollar. `<$0.001` means a
+positive subtotal that would round to zero, not a limit on the cost of
+unpriced requests.
+`$0.000` means a reported zero and `—` means no price was reported. A `*`
+can flag missing data other than cost.
+Stats observations are not added to the session total in `/cost`.
 
 `/stats footer` prints a read-only report of saved `ui.footer` and
 `ui.borderLabels` settings along with the user `alehouse.yaml` path to edit.

@@ -222,27 +222,35 @@ test("usage is the Run's cumulative input with its cache hit, and its output", (
   assert.match(row(), /↑80k \(75\.0%\) ↓5\.0k/);
   // One-decimal hit rate on the shared compact token spellings.
   assert.match(row({ usage: usageFor(61_200, 3_100, 19_900, 0, null) }), /↑81k \(24\.5%\) ↓3\.1k/);
-  // A partial response leaves floors, and the ratio is never fabricated.
+  // Preserve the known part without claiming the rounded count is a floor.
   const partial = addToLedger(
     usageFor(20_000, 5_000, 60_000, 0, 1.5),
     { input: null, output: 0, cache_read: null, cache_write: 100, cost: null },
     "anthropic/claude-opus-5",
   );
   const text = row({ usage: partial });
-  assert.match(text, /↑≥80k ↓5\.0k/);
+  assert.match(text, /↑80k\+\? ↓5\.0k/);
   assert.doesNotMatch(text, /%\)/);
   assert.match(text, /≥\$1\.50/);
-  // Unknown components are "?", never zero, never a ratio.
-  const unknown = row({ usage: usageFor(1_000, 50, null, null, null) });
-  assert.match(unknown, /↑\? ↓50/);
-  assert.doesNotMatch(unknown, /≥|%\)/);
-  // A partial output keeps its own floor without touching the input group.
+  // Any one observed prompt component contributes, even without the other two.
+  for (const [input, read, write] of [
+    [1_000, null, null],
+    [null, 1_000, 0],
+    [0, null, 1_000],
+  ]) {
+    const mixed = row({ usage: usageFor(input, 50, read, write, null) });
+    assert.match(mixed, /↑1\.0k\+\? ↓50/);
+    assert.doesNotMatch(mixed, /≥|%\)/);
+  }
+  assert.match(row({ usage: usageFor(0, null, null, 0, null) }), /↑\? ↓\?/);
+  assert.match(row({ usage: usageFor(0, 0, 0, 0, 0) }), /↑0 ↓0/);
+  // Missing output does not affect the prompt or its cache hit rate.
   const outputFloor = addToLedger(
     usageFor(20_000, 5_000, 60_000, 0, null),
     { input: 0, output: null, cache_read: 0, cache_write: 0, cost: null },
     "anthropic/claude-opus-5",
   );
-  assert.match(row({ usage: outputFloor }), /↑80k \(75\.0%\) ↓≥5\.0k/);
+  assert.match(row({ usage: outputFloor }), /↑80k \(75\.0%\) ↓5\.0k\+\?/);
   // An overflowed sum is unknown, not a rate: no 0.0% against Infinity.
   const overflow = row({ usage: usageFor(1e308, 5_000, 1e308, 1e308, null) });
   assert.match(overflow, /↑\? ↓5\.0k/);

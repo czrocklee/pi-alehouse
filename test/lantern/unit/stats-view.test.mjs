@@ -16,6 +16,7 @@ const jiti = createJiti(import.meta.url, {
 const { StatsView, statsSummary, statsTitle } = await jiti.import(
   join(root, "packages/lantern/stats-view.ts"),
 );
+const { SessionStats } = await jiti.import(join(root, "packages/lantern/session-stats.ts"));
 const { SourceStats } = await jiti.import(join(root, "packages/lantern/source-stats.ts"));
 const { visibleWidth } = await import(require.resolve("@earendil-works/pi-tui"));
 
@@ -309,6 +310,25 @@ test("arrows, pages, Home/End and wheel stay within the current tab's scroll bou
   assert(paint(mounted, 100).map(plain).join("\n").includes("model-0"));
 });
 
+test("the Models tab labels the reported subtotal when one request has no price", () => {
+  const stats = new SessionStats(() => 0);
+  stats.startActivity();
+  for (const usage of [{ output: 1, cost: { total: 0.0004 } }, { output: 1 }]) {
+    stats.requestStart("demo-model", "fixture");
+    stats.messageEnd({ role: "assistant", stopReason: "stop", usage });
+  }
+  const mounted = mount({ data: stats.snapshot() });
+  mounted.view.handleInput("2");
+  for (const [width, header] of [
+    [100, "Reported cost"],
+    [56, "Rpt. $"],
+  ]) {
+    const rendered = paint(mounted, width).map(plain).join("\n");
+    assert.match(rendered, /demo-model\* +2 +[^\n]*<\$0\.001 /);
+    assert.ok(rendered.includes(header), rendered);
+  }
+});
+
 test("models mark real zero, missing reports and partial figures distinctly, and sanitize labels", () => {
   const escapedModel = "evil\x1b[31m-red\nmodel";
   const escapedTool = "tool\x1b]8;;https://example.invalid\x07-name\rnext";
@@ -333,7 +353,7 @@ test("models mark real zero, missing reports and partial figures distinctly, and
           ttftSamples: 2,
           tps: undefined,
         }),
-        model("same-model", { provider: "provider-a" }),
+        model("same-model", { provider: "provider-a", cost: 0.0004 }),
         model("same-model", { provider: "provider-b" }),
       ],
       tools: [tool(escapedTool)],
@@ -342,7 +362,7 @@ test("models mark real zero, missing reports and partial figures distinctly, and
   mounted.view.handleInput("2");
   const modelLines = paint(mounted, 140).map(plain);
   const rendered = modelLines.join("\n");
-  assert.match(rendered, /Model +Req +Err +LLM Σ +TTFT +tok\/s +Out +Cost/);
+  assert.match(rendered, /Model +Req +Err +LLM Σ +TTFT +tok\/s +Out +Reported cost/);
   // Partial marks the row; zero stays a figure; no samples means no mean.
   assert.match(rendered, /evil-red model\* +0 +0 +0ms +— +0\.00 +0 +\$0\.000 /);
   assert.match(
@@ -356,7 +376,7 @@ test("models mark real zero, missing reports and partial figures distinctly, and
     ),
     `control sequence escaped into view: ${JSON.stringify(modelLines)}`,
   );
-  assert(rendered.includes("provider-a/same-model"));
+  assert.match(rendered, /provider-a\/same-model[^\n]*<\$0\.001 /);
   assert(rendered.includes("provider-b/same-model"));
 
   mounted.view.handleInput("3");
@@ -390,6 +410,22 @@ test("narrow tables drop provider prefixes on every row, then optional columns, 
   assert.match(paint(mounted, 24).map(plain).join("\n"), /Σ time/);
 });
 
+test("a compact cost header keeps both prices beside their provider-qualified models", () => {
+  const mounted = mount({
+    data: snapshot({
+      models: [
+        model("demo", { provider: "provider-a", cost: 0.012 }),
+        model("demo", { provider: "provider-b", cost: 0.034 }),
+      ],
+    }),
+  });
+  mounted.view.handleInput("2");
+  const text = paint(mounted, 64).map(plain).join("\n");
+  assert.match(text, /provider-a\/demo +[^\n]*\$0\.012 /);
+  assert.match(text, /provider-b\/demo +[^\n]*\$0\.034 /);
+  assert.match(text, /Rpt\. \$/);
+});
+
 test("same model ids from different providers keep their prefixes; optional columns give way first", () => {
   const mounted = mount({
     rows: 40,
@@ -410,7 +446,7 @@ test("same model ids from different providers keep their prefixes; optional colu
     assert.match(text, /TTFT/, "the key figure stays");
   }
   const tight = paint(mounted, 40).map(plain).join("\n");
-  assert.doesNotMatch(tight, / Out | Cost /, tight);
+  assert.doesNotMatch(tight, / Out | Reported cost |\$/, tight);
 });
 
 test("main and source metrics stay separate even for identical model/tool names", () => {

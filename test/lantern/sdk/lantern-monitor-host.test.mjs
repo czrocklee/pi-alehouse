@@ -966,18 +966,31 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.ok(attachment.sink);
     attachment.sink.beginRun();
     attachment.sink.startActivity();
-    attachment.sink.requestStart("residue-model", "fixture");
-    attachment.sink.messageEnd({
-      role: "assistant",
-      stopReason: "stop",
-      usage: { output: 9999, cost: { total: 99 } },
-    });
+    // One observation overlaps an actual journal charge and one has no journal
+    // counterpart. Neither is an additional source of tokens or cost.
+    for (const [model, output, total] of [
+      ["known-part", 0, 0.09375],
+      ["residue-model", 9999, 99],
+    ]) {
+      attachment.sink.requestStart(model, "fixture");
+      attachment.sink.messageEnd({
+        role: "assistant",
+        provider: "fixture",
+        model,
+        stopReason: "stop",
+        usage: { output, cost: { total } },
+      });
+    }
     attachment.sink.endRun("success");
     attachment.sink.dispose();
 
     await command(runner, "cost");
     const notice = f.notices.at(-1);
-    assertSummary(notice, /^Cost by model/, /Total \(all rows\): prompt 20.*≥\$0\.218/);
+    assertSummary(
+      notice,
+      /^Cost by model/,
+      /Total \(all rows\): prompt 20\+\? · output 0 · cache read \? · cache hit \? · ≥\$0\.218/,
+    );
     assert.match(notice.message, /fixture\/known-part: prompt 10.*≥\$0\.093/);
     assert.match(notice.message, /fixture\/unpriced sample: prompt 0.*cost \?/);
     assert.match(notice.message, /fixture\/free: prompt 5.* · \$0\.000/);

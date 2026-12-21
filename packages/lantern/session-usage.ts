@@ -217,13 +217,4 @@ export function sumUsage(rows: readonly ModelUsage[]): UsageSum {
   return totals;
 }
 
-/** Everything sent as prompt, cached or not. Output is not part of the rate. */
-export const promptTokens = (totals: UsageTotals): number =>
-  totals.input + totals.cacheRead + totals.cacheWrite;
-
-/** No meaningful ratio without a complete, nonempty prompt count. */
-export const cacheHitRate = (totals: UsageSum): number | null => {
-  if (totals.promptPartial) return null;
-  const prompt = promptTokens(totals);
-  return prompt > 0 ? (totals.cacheRead / prompt) * 100 : null;
-};
+export { cacheHitRate } from "../../src/shared/usage-figures.mjs";
