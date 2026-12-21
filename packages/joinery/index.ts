@@ -509,6 +509,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         const room = maxHeight - chrome.rows;
         if (!body || room < 1) {
           resetBody();
+          if (closed) return [];
           resize?.paint([], columns);
           // Pi selected visible entries before rendering the lower docks. A dock
           // that no longer fits must paint nothing, not even its compact title.
@@ -570,15 +571,17 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           selection.paint(next?.rect, next?.textRevision);
           if (gesture && (!canContinue(gesture.frame) || captureLost())) cancelGesture();
         }
-        return painted;
+        return closed ? [] : painted;
       },
       handleInput(data) {
         if (closed || resize?.input(data)) return;
         if (matchesKey(data, "escape")) close();
         else {
           try {
-            if (!("handleInput" in spec)) return;
-            observeRejection(spec.handleInput?.(data, currentFrame()?.rect.height ?? 0), report);
+            // Even without a key handler, a resize can cancel a press and close the panel.
+            const rows = currentFrame()?.rect.height ?? 0;
+            if (closed || !("handleInput" in spec)) return;
+            observeRejection(spec.handleInput?.(data, rows), report);
           } catch (error) {
             report(error);
           }
@@ -595,8 +598,10 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         }
         // Without a capture observer a new press may be the first sign of a lost one.
         const active = gesture;
-        if (active && starts) cancelGesture();
-        else if (active && !closed) {
+        if (active && starts) {
+          cancelGesture();
+          if (closed) return { handled: true };
+        } else if (active && !closed) {
           active.moved ||= event.x !== active.origin.x || event.y !== active.origin.y;
           if (
             (type === "click" && active.moved) ||

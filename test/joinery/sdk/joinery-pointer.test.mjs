@@ -7,7 +7,7 @@ import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery
 const theme = { fg: (_role, s) => s, bold: (s) => s };
 
 // Pi's native terminal input and compositor, without a TTY.
-function fixture(t, { processTerminal = false } = {}) {
+function fixture(t, { processTerminal = false, observeCapture = true } = {}) {
   let input;
   const terminal = {
     columns: 80,
@@ -25,6 +25,8 @@ function fixture(t, { processTerminal = false } = {}) {
   const previous = panelAppearance();
   applyPanelAppearance({ borderLabels: true });
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+  if (!observeCapture)
+    Object.defineProperty(tui, "handleViewportInput", { value: tui.handleViewportInput });
   // The layout root stands in for Pi's editor, which has the keyboard by default.
   const root = {
     render: () => Array(terminal.rows).fill(".".repeat(terminal.columns)),
@@ -93,6 +95,18 @@ function open(t, f, { docked = true, claim = () => true, rows, ...more } = {}) {
   t.after(() => handle.close());
   f.paint();
   return { events, keys, handle };
+}
+
+function closeOnCancel(t, f, options) {
+  const panel = open(t, f, {
+    ...options,
+    claim({ type }) {
+      if (type === "cancel") panel.handle.close();
+      return true;
+    },
+    onClose: () => panel.events.push("close"),
+  });
+  return panel;
 }
 
 for (const docked of [true, false]) {
@@ -464,8 +478,7 @@ test("a repaint notices dropped capture even outside viewport input", (t) => {
 });
 
 test("a fresh press retires a lost gesture even without the native capture observer", (t) => {
-  const f = fixture(t);
-  Object.defineProperty(f.tui, "handleViewportInput", { value: f.tui.handleViewportInput });
+  const f = fixture(t, { observeCapture: false });
   const { events } = open(t, f);
   const point = f.at("alpha");
   f.press(point);
@@ -475,8 +488,7 @@ test("a fresh press retires a lost gesture even without the native capture obser
 });
 
 test("a drag without a capture observer leaves no press for a later fallback click", (t) => {
-  const f = fixture(t);
-  Object.defineProperty(f.tui, "handleViewportInput", { value: f.tui.handleViewportInput });
+  const f = fixture(t, { observeCapture: false });
   const { events } = open(t, f);
   const point = f.at("alpha");
   f.press(point);
@@ -496,6 +508,80 @@ test("a synchronous repaint while a dock takes focus does not lose the pending c
   t.mock.method(f.tui, "requestRender", f.paint);
   f.click(point);
   assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
+for (const docked of [true, false]) {
+  const kind = docked ? "dock" : "centered panel";
+  for (const change of ["body replacement", "compact layout"]) {
+    test(`closing a ${kind} during ${change} leaves no trace in that frame`, (t) => {
+      const f = fixture(t);
+      const rows = ["alpha"];
+      const { events } = closeOnCancel(t, f, { docked, rows });
+      f.press(f.at("alpha"));
+      if (change === "compact layout") f.terminal.columns = 8;
+      else rows[0] = "bravo";
+      const first = f.paint();
+      assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+      assert.equal(f.tui.overlayStack.length, 0);
+      assert.deepEqual(first, f.paint(), "neither the title nor the body survives until repaint");
+    });
+  }
+}
+
+test("a new press that closes the panel on cancellation cannot start text selection", (t) => {
+  const f = fixture(t, { observeCapture: false });
+  const { events } = closeOnCancel(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  f.key("\x1b[O"); // Pi lost capture; the panel finds out on the next press.
+  f.key("\x1b[I");
+  f.press(point);
+  assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+  assert.equal(f.tui.selectionPressActive, false);
+  f.release(point);
+});
+
+test("a wheel that closes the panel on cancellation cannot scroll the viewport", (t) => {
+  const f = fixture(t);
+  const wheel = t.mock.method(f.tui, "routeWheel");
+  const { events } = closeOnCancel(t, f, { docked: false });
+  const point = f.at("alpha");
+  f.press(point);
+  f.wheel(point);
+  assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+  assert.equal(wheel.mock.callCount(), 0);
+});
+
+test("a key observes a resize even on a pointer-only centered panel", (t) => {
+  const f = fixture(t);
+  const events = [];
+  const handle = openCenteredPanel(f.tui, theme, {
+    title: "Pointer",
+    renderBody: () => ["alpha"],
+    handlePointer({ type }) {
+      events.push(type);
+      return true;
+    },
+  });
+  t.after(() => handle.close());
+  const point = f.at("alpha");
+  f.press(point);
+  f.terminal.rows++;
+  f.key("x");
+  f.terminal.rows--; // No paint between the two resizes.
+  f.release(point);
+  assert.deepEqual(events, ["press", "cancel"]);
+});
+
+test("a resize cancellation that closes the panel also stops the pending key", (t) => {
+  const f = fixture(t);
+  const { events, keys } = closeOnCancel(t, f, { docked: false });
+  f.key("a");
+  f.press(f.at("alpha"));
+  f.terminal.rows++; // This terminal exposes the resize only when the next key arrives.
+  f.key("b");
+  assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+  assert.deepEqual(keys, ["a"]);
 });
 
 test("a layout change during pointer revision retires the whole paint", (t) => {
