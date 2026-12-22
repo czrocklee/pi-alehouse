@@ -1384,7 +1384,7 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.deepEqual(errors, []);
   });
 
-  test("a native dialog steps both pins aside; they return in their places once it settles", async (t) => {
+  async function checkPinFocus(t, origin) {
     const f = inertHost(t);
     const { runner, errors } = await newRunner();
     runner.setUIContext(f.host.createExtensionUIContext(), "tui");
@@ -1392,6 +1392,10 @@ if (process.argv[2] === "--rpc-fixture") {
     t.after(() => shutdown(runner));
     f.text(); // Pi has painted its base layout by the time the user can open a pin.
     await command(runner, "context");
+    const renderer = f.host.renderer;
+    assert.equal(renderer.overlayStack.length, 1);
+    const context = renderer.overlayStack[0].component;
+    assert.equal(renderer.getFocusedComponent(), context, "Context takes focus");
     await command(runner, "cost");
     const rows = (screen) => [
       screen.findIndex((line) => line.includes("Context")),
@@ -1399,8 +1403,12 @@ if (process.argv[2] === "--rpc-fixture") {
     ];
     const [contextRow, costRow] = rows(f.text());
     assert.ok(costRow >= 0 && contextRow > costRow, "Context starts in the lower slot");
-    const renderer = f.host.renderer;
     assert.equal(renderer.overlayStack.length, 2);
+    assert.equal(renderer.getFocusedComponent(), context, "Cost leaves Context focused");
+    if (origin === "editor") {
+      renderer.setFocus(f.editor);
+      assert.equal(renderer.getFocusedComponent(), f.editor);
+    }
 
     const abort = new AbortController();
     const dialog = runner
@@ -1430,11 +1438,19 @@ if (process.argv[2] === "--rpc-fixture") {
 
     abort.abort();
     await dialog;
-    await tick();
     assert.deepEqual(rows(f.text()), [contextRow, costRow], "both return in their places");
-    assert.equal(renderer.getFocusedComponent(), f.editor, "the editor keeps the keyboard");
+    // Joinery restores focus after the first stable paint, not inside layout.
+    await tick();
+    assert.equal(
+      renderer.getFocusedComponent(),
+      origin === "editor" ? f.editor : context,
+      "the original owner gets the keyboard",
+    );
     assert.deepEqual(errors, []);
-  });
+  }
+  for (const origin of ["Context", "editor"])
+    test(`a native dialog steps both pins aside; they return in place with focus on ${origin}`, (t) =>
+      checkPinFocus(t, origin));
 
   test("RPC ignores malformed footer settings and sends only local non-modal summaries", () => {
     const prompts = ["/context", "/context", "/cost", "/stats"].map((message, id) =>
