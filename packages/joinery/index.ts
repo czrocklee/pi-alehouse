@@ -468,14 +468,14 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       });
       if (!rect) return undefined;
       const textRevision = JSON.stringify(rows);
-      return Object.freeze({
+      return {
         viewport,
         columns,
         height,
-        rect: Object.freeze(rect),
+        rect,
         textRevision,
         pointerRevision: pointerRevision(rows.length, textRevision),
-      });
+      };
     }
     const view: Component & Focusable = {
       get focused() {
