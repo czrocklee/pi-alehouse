@@ -883,6 +883,51 @@ test("a refused update reports both a lock release failure and the original reas
   f.check(previous, "user");
 });
 
+for (const stage of ["create", "verify"]) {
+  test(`first workspace save: failure to ${stage} .pi reports what was created`, (t) => {
+    const f = fixture(t);
+    const dir = dirname(f.workspace);
+    const reviewed = settingsTarget(f.location(), "workspace");
+    const fault = ioError("EIO");
+    const mkdirSync = (mkdir) => (path) => {
+      if (stage === "create") throw fault;
+      mkdir(path);
+    };
+    const lstatSync = (stat) => (path, options) => {
+      const found = stat(path, options);
+      if (path === dir && found) throw fault;
+      return found;
+    };
+    withFs(t, { mkdirSync, lstatSync }, () => {
+      assert.throws(() => writeSettingsFile(f.location(), "workspace", refuseEdit, reviewed), {
+        message:
+          stage === "create"
+            ? `Cannot create ${dir} (EIO)`
+            : `Created ${dir}, but could not verify it (EIO); the directory was not removed`,
+        cause: fault,
+      });
+    });
+    assert.deepEqual(readdirSync(f.agentDir), []);
+    assert.deepEqual(readdirSync(f.cwd), stage === "create" ? [] : [".pi"]);
+    if (stage === "verify") assert.deepEqual(readdirSync(dir), []);
+  });
+}
+
+test("first workspace save stops if the newly created directory is already gone", (t) => {
+  const f = fixture(t);
+  const dir = dirname(f.workspace);
+  const mkdirSync = (mkdir) => (path) => {
+    mkdir(path);
+    fs.rmdirSync(path);
+  };
+  withFs(t, { mkdirSync }, () => {
+    assert.throws(() => writeSettingsFile(f.location(), "workspace", refuseEdit), {
+      message: `Created ${dir}, but it is no longer a directory at that path`,
+    });
+  });
+  assert.deepEqual(readdirSync(f.cwd), []);
+});
+
 test("a refused save never removes a replacement workspace directory", (t) => {
   const f = fixture(t);
   const dir = dirname(f.workspace);
@@ -1000,7 +1045,7 @@ test("a retained user marker blocks partial bytes moved behind a final symlink",
   assert.equal(readFileSync(moved, "utf8"), "cersion: 1\n");
   assert.equal(readFileSync(`${f.user}.saving`, "utf8"), original);
   t.mock.method(Atomics, "wait", () => "timed-out");
-  assert.throws(() => readSettingsFiles(f.location()), /left a marker behind/);
+  assert.throws(() => readSettingsFiles(f.location()), /If alehouse\.yaml\.saving remains/);
 });
 
 test("a rollback uses the identity already checked on the open file", (t) => {
@@ -1056,7 +1101,7 @@ for (const stage of ["commit", "before rollback", "during rollback"]) {
       assert.deepEqual(readdirSync(f.agentDir), [NAME]);
       assert.deepEqual(readdirSync(join(f.cwd, ".pi")).sort(), [NAME, `${NAME}.saving`]);
       t.mock.method(Atomics, "wait", () => "timed-out");
-      assert.throws(() => readSettingsFiles(f.location()), /left a marker behind/);
+      assert.throws(() => readSettingsFiles(f.location()), /If alehouse\.yaml\.saving remains/);
     });
   }
 }
@@ -1386,7 +1431,7 @@ test("a save that stopped part way blocks the next save until it is resolved", (
   writeFileSync(f.user, "version: 1\n");
   writeFileSync(join(f.agentDir, `${NAME}.saving`), "version: 1\n");
   assert.throws(() => writeSettingsFile(f.location(), "user", () => "version: 1\n# saved\n"), {
-    message: /^Cannot read settings: a save is in progress or left a marker behind/,
+    message: /^Cannot read settings: could not obtain a stable snapshot/,
   });
   assert.equal(readFileSync(f.user, "utf8"), "version: 1\n");
 });

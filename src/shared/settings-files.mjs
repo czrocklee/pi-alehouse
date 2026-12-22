@@ -138,12 +138,35 @@ function sameFile(a, b) {
     a.ctimeNs === b.ctimeNs
   );
 }
-/** @param {number} fd @param {string} expected */
-function verifyPath(fd, expected) {
-  // Linux /proc is required. Fail closed if a parent was redirected or the
-  // opened entry was moved. Compare bytes rather than lossy filename decoding.
-  if (!readlinkSync(`/proc/self/fd/${fd}`, { encoding: "buffer" }).equals(Buffer.from(expected)))
-    invalid("Settings path changed during lookup");
+/** @param {number} fd @param {string} expected @param {string} [optionalPath] */
+function verifyPath(fd, expected, optionalPath) {
+  // Linux /proc is required. Compare bytes rather than lossy filename decoding.
+  const actual = readlinkSync(`/proc/self/fd/${fd}`, { encoding: "buffer" });
+  if (actual.equals(Buffer.from(expected))) return;
+  // A failed first save can unlink the file and remove its new .pi directory.
+  // Neither a move nor a replacement at the old name qualifies for a retry.
+  if (
+    optionalPath &&
+    actual.equals(Buffer.from(`${expected} (deleted)`)) &&
+    fstatSync(fd).nlink === 0 &&
+    !lstatSync(optionalPath, { throwIfNoEntry: false })
+  )
+    throw new PendingSave();
+  invalid("Settings path changed during lookup");
+}
+
+/** @param {string} path @param {number} flags */
+function openAfterLookup(path, flags) {
+  try {
+    return openSync(path, flags);
+  } catch (error) {
+    if (
+      /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" &&
+      !lstatSync(path, { throwIfNoEntry: false })
+    )
+      throw new PendingSave();
+    throw error;
+  }
 }
 /** @param {string} path @param {string} expected @param {number[]} held */
 function openFile(path, expected, held) {
@@ -151,28 +174,19 @@ function openFile(path, expected, held) {
   if (!entry) return undefined;
   if (!entry.isFile() || entry.size > MAX_BYTES)
     invalid("Expected a regular settings file of at most 1 MiB");
-  let fd;
-  try {
-    fd = openSync(path, READ);
-  } catch (error) {
-    // A failed creation may already have rolled back since lstat.
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") throw new PendingSave();
-    throw error;
-  }
+  const fd = openAfterLookup(path, READ);
   held.push(fd);
   const stat = fstatSync(fd, { bigint: true });
-  verifyPath(fd, expected);
-  if (!sameFile(entry, stat)) {
-    // An in-place save can finish and remove its marker between lstat and
-    // open. Retry the same inode, but refuse an actual replacement.
-    if (entry.dev === stat.dev && entry.ino === stat.ino) throw new PendingSave();
+  if (entry.dev !== stat.dev || entry.ino !== stat.ino)
     invalid("Settings file changed while opening");
-  }
+  verifyPath(fd, expected, path);
+  // An in-place save can finish and remove its marker between lstat and open.
+  if (!sameFile(entry, stat)) throw new PendingSave();
   return { fd, stat, expected, path };
 }
 /** The file's bytes from its start, or undefined when they are not the size
  * it was opened with. @param {NonNullable<ReturnType<typeof openFile>>} file */
-function bytesOf({ fd, stat, expected }) {
+function bytesOf({ fd, stat, expected, path }) {
   const bytes = Buffer.alloc(Number(stat.size) + 1);
   let length = 0;
   while (length < bytes.length) {
@@ -180,7 +194,7 @@ function bytesOf({ fd, stat, expected }) {
     if (!n) break;
     length += n;
   }
-  verifyPath(fd, expected);
+  verifyPath(fd, expected, path);
   if (length !== Number(stat.size) || !sameFile(stat, fstatSync(fd, { bigint: true })))
     return undefined;
   return bytes.subarray(0, length);
@@ -209,10 +223,14 @@ function openWorkspace(cwd, held) {
   held.push(parent);
   verifyPath(parent, cwd);
   const path = `/proc/self/fd/${parent}/.pi`;
-  if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
-  const pi = openSync(path, DIR);
+  const dir = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!dir) return undefined;
+  const pi = openAfterLookup(path, DIR);
   held.push(pi);
-  verifyPath(pi, join(cwd, ".pi"));
+  const opened = fstatSync(pi, { bigint: true });
+  if (dir.dev !== opened.dev || dir.ino !== opened.ino)
+    invalid("Workspace directory changed while opening");
+  verifyPath(pi, join(cwd, ".pi"), path);
   const target = `/proc/self/fd/${pi}/${NAME}`;
   const file = openFile(target, join(cwd, ".pi", NAME), held);
   if (!file && hasMarker(target)) throw new PendingSave();
@@ -237,7 +255,7 @@ export function readSettingsSnapshot(options) {
     if (snapshot) return snapshot;
     if (step === WAIT_STEPS)
       invalid(
-        `Cannot read settings: a save is in progress or left a marker behind. Once no save is active, check the settings and ${SAVING} beside them before removing ${SAVING}; the backup may be incomplete.`,
+        `Cannot read settings: could not obtain a stable snapshot. Try again. If ${SAVING} remains, confirm no save is active and check the settings and marker before removing it; the backup may be incomplete.`,
       );
     sleep(WAIT_MS);
   }
@@ -258,11 +276,19 @@ function readOnce({ agentDir, cwd, projectTrusted }) {
     const excluded = workspacePaths(cwd, projectTrusted);
     scope = "user settings";
     const target = userTarget(user, excluded);
-    if (
-      target !== undefined &&
-      !realpathSync.native(user, { encoding: "buffer" }).equals(Buffer.from(target))
-    )
-      invalid("User settings link resolution changed");
+    if (target !== undefined) {
+      try {
+        if (!realpathSync.native(user, { encoding: "buffer" }).equals(Buffer.from(target)))
+          invalid("User settings link resolution changed");
+      } catch (error) {
+        if (
+          /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" &&
+          userTarget(user, excluded) === undefined
+        )
+          return undefined;
+        throw error;
+      }
+    }
     const userFile = target === undefined ? undefined : openFile(target, target, held);
     if (target !== undefined && !userFile) return undefined;
     if (!projectTrusted && userFile && userFile.stat.nlink !== 1n)
@@ -278,8 +304,10 @@ function readOnce({ agentDir, cwd, projectTrusted }) {
       invalid("User and workspace settings refer to the same file");
     scope = "user settings";
     const userText = settled(userFile);
-    if (target !== userTarget(user, excluded)) {
+    const current = userTarget(user, excluded);
+    if (target !== current) {
       if (target === undefined) return undefined; // A new user file appeared; read both again.
+      if (current === undefined && userFile) verifyPath(userFile.fd, target, target);
       invalid("User settings changed during lookup");
     }
     scope = "workspace settings";

@@ -126,7 +126,7 @@ for (const scope of ["user", "linked user", "workspace"]) {
     if (scope === "linked user") symlinkSync("../agent", agentDir);
     const wait = t.mock.method(Atomics, "wait", () => "timed-out");
     const read = () => f.read({ agentDir, projectTrusted: workspace });
-    await assert.rejects(read(), /a save is in progress or left a marker behind/);
+    await assert.rejects(read(), /If alehouse\.yaml\.saving remains/);
     assert.equal(wait.mock.callCount(), 49, "50 attempts, no wait after the last one");
     assert.equal(readFileSync(marker).length, 0);
     rmSync(marker);
@@ -210,6 +210,94 @@ for (const scope of ["user", "workspace"]) {
         [scope]: action === "finish" ? "complete" : undefined,
       });
       assert.equal(wait.mock.callCount(), 1);
+    });
+  }
+}
+
+for (const [scope, stage] of [
+  ["user", "lookup"],
+  ["user", "open"],
+  ["user", "marker check"],
+  ["workspace", "directory lookup"],
+  ["workspace", "directory open"],
+  ["workspace", "open"],
+]) {
+  test(`a first ${scope} save rolled back after ${stage} restarts the whole read`, async (t) => {
+    const f = fixture(t);
+    const path = f[`${scope}Path`];
+    const marker = `${path}.saving`;
+    write(path, "part");
+    write(marker, "");
+    if (scope === "workspace") write(f.userPath, "before");
+    const watched = stage.startsWith("directory")
+      ? f.piDir
+      : stage === "marker check"
+        ? marker
+        : path;
+    let removed = false;
+    const rollback = () => {
+      removed = true;
+      rmSync(path);
+      rmSync(marker);
+      if (scope === "workspace") {
+        fs.rmdirSync(f.piDir);
+        write(f.userPath, "after");
+      }
+    };
+    mockFs(t, {
+      lstatSync: (stat) => (name, options) => {
+        const found = stat(name, options);
+        if (!removed && found && !stage.endsWith("open") && realpathSync(name) === watched)
+          rollback();
+        return found;
+      },
+      openSync: (open) => (name, flags) => {
+        const fd = open(name, flags);
+        if (
+          !removed &&
+          stage.endsWith("open") &&
+          fs.readlinkSync(`/proc/self/fd/${fd}`) === watched
+        )
+          rollback();
+        return fd;
+      },
+    });
+    const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+    assert.deepEqual(await f.read(), {
+      ...absent,
+      user: scope === "workspace" ? "after" : undefined,
+    });
+    assert(removed);
+    assert.equal(wait.mock.callCount(), 1);
+  });
+}
+
+for (const target of ["userPath", "piDir", "workspacePath"]) {
+  for (const action of ["move", "replace"]) {
+    test(`${action} of an open ${target} is not a creation rollback`, async (t) => {
+      const f = fixture(t);
+      write(f.userPath, "user");
+      write(f.workspacePath, "workspace");
+      const path = f[target];
+      const other = join(f.root, "other");
+      if (target === "piDir") rmSync(f.workspacePath);
+      if (action === "replace") {
+        if (target === "piDir") mkdirSync(other);
+        else write(other, "replacement");
+      }
+      mockFs(t, {
+        openSync: (open) => (name, flags) => {
+          const fd = open(name, flags);
+          if (fs.readlinkSync(`/proc/self/fd/${fd}`) === path) {
+            if (action === "move") fs.renameSync(path, other);
+            else fs.renameSync(other, path);
+          }
+          return fd;
+        },
+      });
+      const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+      await assert.rejects(f.read(), /Settings path changed during lookup/);
+      assert.equal(wait.mock.callCount(), 0);
     });
   }
 }
@@ -509,6 +597,30 @@ test("a file a save is writing is read only once the save ends, never part writt
   assert(Date.now() - started >= 100, "it waited for the save");
 });
 
+test("unstable metadata exhausts the retry bound without diagnosing a leftover marker", async (t) => {
+  const f = fixture(t);
+  write(f.userPath, privateMarker);
+  let attempts = 0;
+  mockFs(t, {
+    fstatSync: (stat) => (fd, options) => {
+      const result = stat(fd, options);
+      if (fs.readlinkSync(`/proc/self/fd/${fd}`) === f.userPath) {
+        attempts++;
+        result.mtimeNs += 1n;
+      }
+      return result;
+    },
+  });
+  const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+  await assert.rejects(
+    f.read(),
+    /^Error: Cannot read settings: could not obtain a stable snapshot\. Try again\. If alehouse\.yaml\.saving remains,/,
+  );
+  assert.equal(attempts, 50);
+  assert.equal(wait.mock.callCount(), 49);
+  assert.deepEqual(readdirSync(f.agentDir), [fileName]);
+});
+
 test("a save that stopped part way leaves its marker, and reading refuses until it is resolved", (t) => {
   const f = fixture(t);
   write(f.workspacePath, "version: 1\n");
@@ -517,7 +629,7 @@ test("a save that stopped part way leaves its marker, and reading refuses until 
     () => readSettingsFiles({ agentDir: f.agentDir, cwd: f.cwd, projectTrusted: true }),
     {
       message:
-        "Cannot read settings: a save is in progress or left a marker behind. Once no save is active, check the settings and alehouse.yaml.saving beside them before removing alehouse.yaml.saving; the backup may be incomplete.",
+        "Cannot read settings: could not obtain a stable snapshot. Try again. If alehouse.yaml.saving remains, confirm no save is active and check the settings and marker before removing it; the backup may be incomplete.",
     },
   );
   // Untrusted, the workspace is not read, so its marker does not matter.

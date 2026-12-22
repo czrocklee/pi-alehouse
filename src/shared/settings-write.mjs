@@ -295,10 +295,18 @@ export function writeSettingsFile(location, scope, update, reviewed) {
   if (makeDir) {
     try {
       mkdirSync(dir);
-      made = entry(dir);
-    } catch {
-      fail(`Cannot create ${dir}`);
+    } catch (cause) {
+      throw new SettingsWriteError(`Cannot create ${dir} ${ioIssue(cause)}`, { cause });
     }
+    try {
+      made = entry(dir);
+    } catch (cause) {
+      throw new SettingsWriteError(
+        `Created ${dir}, but could not verify it ${ioIssue(cause)}; the directory was not removed`,
+        { cause },
+      );
+    }
+    if (!made?.isDirectory()) fail(`Created ${dir}, but it is no longer a directory at that path`);
   }
   /** @type {ReturnType<typeof lock>[]} */ const locks = [];
   /** @type {number | undefined} */ let fd;
