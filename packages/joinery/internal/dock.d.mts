@@ -35,6 +35,8 @@ export interface StackedOverlayOptions {
   visible(): boolean;
   nonCapturing: boolean;
 }
+/** Exact placement of a live member of this renderer's dock column. */
+export function isDockPlacement(host: StackHost, placement: object | undefined): boolean;
 /** Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames. */
 export function columnInLastFrame(host: StackHost): boolean | undefined;

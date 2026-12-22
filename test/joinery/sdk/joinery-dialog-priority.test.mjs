@@ -397,6 +397,25 @@ test("a dock steps aside for a dialog, and has the keyboard again with the frame
   assert.deepEqual(keys, ["a", "b"]);
 });
 
+test("a dock that still lacks room at dismissal can recover focus once it fits", async (t) => {
+  const f = fixture(t);
+  const { keys } = panelWithKeys(t, f, openDockedPanel, "Dock", 30);
+  assert.match(f.paint(), /Dock body/);
+  const dismiss = f.dialog();
+  f.tui.terminal.rows = 3;
+  assert.doesNotMatch(f.paint(), /Dock body/);
+  dismiss();
+  assert.doesNotMatch(f.paint(), /Dock body/);
+  await tick();
+  assert.equal(f.tui.getFocusedComponent(), f.editor);
+  f.tui.terminal.rows = 24;
+  assert.match(f.paint(), /Dock body/);
+  await tick();
+  f.key("k");
+  assert.deepEqual(keys, ["k"]);
+  assert.deepEqual(f.keys, []);
+});
+
 test("a dock without the keyboard comes back without it", async (t) => {
   const f = fixture(t);
   const member = joinDock(f.tui);

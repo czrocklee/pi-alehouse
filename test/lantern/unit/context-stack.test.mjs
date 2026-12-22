@@ -158,6 +158,7 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
       return snapshot;
     },
   });
+  const editor = h.tui.getFocusedComponent();
   const lower = h.context();
   const initial = h.paint();
   assert.match(initial, /Context unavailable/);
@@ -180,6 +181,10 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.doesNotMatch(growth, /Context|Source +Kind/, "no partial Context frame is painted");
   assert.equal(lower.bounds?.height, 0);
   assert.equal(upper.bounds?.height, 3);
+  const keys = [];
+  t.mock.method(editor, "handleInput", (key) => keys.push(key));
+  h.tui.handleTerminalInput("z");
+  assert.deepEqual(keys, ["z"]);
 
   const settled = h.paintOnce();
   assert.match(settled, /Context/);
@@ -188,6 +193,22 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.equal(lower.bounds.height, 9, "temporary suppression retained the natural size");
   assert.equal(upper.bounds.row + upper.bounds.height, lower.bounds.row);
   assert.equal(lower.bounds.row + lower.bounds.height, h.terminal.rows - 1);
+  assert.equal(h.tui.getFocusedComponent(), editor, "the revealed pin stays passive");
+});
+
+test("input with no room for the focused Context pin retires its later restore", (t) => {
+  const h = fixture(t);
+  const keys = [];
+  t.mock.method(h.tui.getFocusedComponent(), "handleInput", (key) => keys.push(key));
+  h.context();
+  assert.match(h.paint(), /Context/);
+  h.terminal.rows = 3;
+  assert.doesNotMatch(h.paint(), /Context/);
+  h.tui.handleTerminalInput("x");
+  h.terminal.rows = 60;
+  assert.match(h.paint(), /Context/);
+  h.tui.handleTerminalInput("y");
+  assert.deepEqual(keys, ["x", "y"]);
 });
 
 for (const [labels, minRows] of [

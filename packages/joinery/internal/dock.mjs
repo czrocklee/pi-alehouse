@@ -204,6 +204,12 @@ function discardStaleReservations(host) {
   }
 }
 
+/** Exact placement of a live member of this renderer's dock column.
+ * @param {StackHost} host @param {object | undefined} placement */
+export function isDockPlacement(host, placement) {
+  return placement !== undefined && column(host).some((slot) => slot.placement === placement);
+}
+
 /**
  * Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames.
@@ -214,14 +220,9 @@ export function columnInLastFrame(host) {
   const renderer = stackRenderer(host);
   const layouts = composedEntries(renderer);
   if (!layouts) return undefined;
-  const slots = column(renderer);
   return layouts.some(
     (layout) =>
-      layout.height > 0 &&
-      layout.width > 0 &&
-      slots.some(
-        (slot) => slot.placement !== undefined && slot.placement === layout.entry?.options,
-      ),
+      layout.height > 0 && layout.width > 0 && isDockPlacement(renderer, layout.entry?.options),
   );
 }
 
@@ -597,7 +598,6 @@ export function stackedOverlayOptions(member, layout) {
       typeof overlay.component !== "object" ||
       overlay.hidden ||
       blockedBy === focused ||
-      !hasRoom() ||
       !renderer.overlayStack?.includes(overlay) ||
       renderer.overlayStack.some((entry) => entry.component === focused) ||
       typeof renderer.setFocus !== "function"
@@ -606,7 +606,11 @@ export function stackedOverlayOptions(member, layout) {
     // A lower dock can shrink after Pi filters the overlays. Even a painted
     // dock can then be sitting in a gap a sibling will fill next pass. Wait
     // for that pass and recheck Pi's restore, not just the available rows.
-    if (member.bottom !== previousBottom || inLastFrame(host, overlay.component) === false) {
+    if (
+      !hasRoom() ||
+      member.bottom !== previousBottom ||
+      inLastFrame(host, overlay.component) === false
+    ) {
       needsDialogRestore = true;
       return;
     }
