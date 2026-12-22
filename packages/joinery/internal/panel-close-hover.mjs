@@ -2,7 +2,7 @@
  * Both hover and gestures use this one live hit. Pi's fullscreen listener
  * consumes mouse input before extension listeners, and components receive no
  * mouse-leave event. This optional adapter observes
- * the native viewport dispatch without parsing, consuming or retargeting input.
+ * the native viewport dispatch without consuming or retargeting input.
  * Gesture observation stays attached independently of the visible highlight.
  * Missing/nonreplaceable host support leaves the existing controls unchanged.
  * Consumers provide the shared frame's hit test, so this SDK-free leaf need
@@ -14,8 +14,8 @@ const REGISTRY_KEY = Symbol.for("pi-alehouse:joinery:panel-close-hover:v1");
 const METHOD = "handleViewportInput";
 
 /** @typedef {{ hovered: boolean, seen?: object, watching?: boolean,
- * gestureSeen?: object, interrupted?(): void, clear(render?: boolean): void }} Member */
-/** @typedef {{ members: Set<Member>, active?: Member, token?: object,
+ * gestureSeen?: object, interrupted?(): void, focusLost?(): void, clear(render?: boolean): void }} Member */
+/** @typedef {{ members: Set<Member>, active?: Member, token?: object, reportsFocusLoss?: boolean,
  * original: (...args: unknown[]) => unknown, wrapper: (...args: unknown[]) => unknown,
  * descriptor?: PropertyDescriptor }} Bridge */
 /** @typedef {{ host?: object, requestRender(): void,
@@ -74,6 +74,7 @@ function join(host, member) {
         }
         return undefined;
       }
+      if (member.focusLost && !existing.reportsFocusLoss) return undefined;
       existing.members.add(member);
       return existing;
     }
@@ -88,9 +89,21 @@ function join(host, member) {
     /** @type {Bridge} */
     const bridge = {
       members: new Set([member]),
+      reportsFocusLoss: true,
       original,
       descriptor,
       wrapper: function (...args) {
+        // Pi consumes this complete focus report before later input listeners.
+        // Revoke before dispatch: native cleanup may trigger a synchronous paint.
+        if (args[0] === "\x1b[O") {
+          for (const observer of [...bridge.members]) {
+            try {
+              if (bridge.members.has(observer)) observer.focusLost?.();
+            } catch {
+              // Observation must not interrupt Pi's own focus handling.
+            }
+          }
+        }
         // Nested dispatches acknowledge their parent too: the latest pointer
         // observation wins, without clearing a freshly revalidated child hover.
         const parent = bridge.token;
@@ -136,6 +149,32 @@ function join(host, member) {
   } catch {
     return undefined;
   }
+}
+
+/** Observe only terminal focus loss reported to Pi, not component focus.
+ * @param {object} host @param {() => void} focusLost */
+export function watchTerminalFocusLoss(host, focusLost) {
+  const renderer = resolveTuiRenderer(host);
+  if (!renderer) return;
+  const member = { hovered: false, clear() {}, focusLost };
+  const bridge = join(renderer, member);
+  if (!bridge) return;
+  return {
+    current() {
+      try {
+        return (
+          bridge.members.has(member) &&
+          resolveTuiRenderer(host) === renderer &&
+          Reflect.get(renderer, METHOD) === bridge.wrapper
+        );
+      } catch {
+        return false;
+      }
+    },
+    dispose() {
+      if (bridge.members.delete(member) && !bridge.members.size) detach(renderer, bridge);
+    },
+  };
 }
 
 /** Observe the lifetime of one captured press on the same native dispatch

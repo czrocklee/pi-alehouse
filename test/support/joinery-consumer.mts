@@ -237,6 +237,19 @@ function checkCenteredLayouts() {
 const closed: string[] = [];
 tui.start();
 try {
+  assert.equal(controls.watchTerminalFocusLoss(regular, noop), undefined);
+  let losses = 0;
+  const watch = controls.watchTerminalFocusLoss(tui, () => losses++);
+  assert.ok(watch && watch.current());
+  input("\x1b[O");
+  input("\x1b[I");
+  watch.dispose();
+  assert.equal(watch.current(), false);
+  input("\x1b[O");
+  input("\x1b[I");
+  assert.equal(losses, 1);
+  assert.deepEqual(rootInput, []);
+
   const inlaidLabels: PanelAppearance = { borderLabels: true };
   applyPanelAppearance(inlaidLabels);
   assert.deepEqual(other.panelAppearance(), inlaidLabels);
