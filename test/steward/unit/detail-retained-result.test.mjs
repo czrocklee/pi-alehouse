@@ -4,29 +4,20 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
 import { renderRetainedRunResult } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
-import { spec } from "../../support/controller-fixture.mjs";
+import { detailEntry, detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
 
 initTheme(undefined, false);
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 
-test("Agent Info never reuses a cached result across Owner or generation changes", (t) => {
-  let view = {
+const settledView = (id, run_id = `run-${id}`) =>
+  detailView(id, {
     owner_id: "initial-owner",
     generation: "initial-generation",
-    agent_id: "same-agent",
-    run_id: "same-run",
-    task: 1,
-    name: "otter",
-    description: "Controlled task",
-    spec: spec,
-    status: "completed",
-    phase: "settled",
-    execution_exited: true,
-    cleanup_errors: [],
-    discarded_inputs: [],
-    result_ref: { scope: "owner_memory", run_id: "same-run" },
-  };
-  const live = { active_tools: [], tool_uses: 0, preview: "" };
+    run_id,
+    result_ref: { scope: "owner_memory", run_id },
+  });
+
+test("Agent Info never reuses a cached result across Owner or generation changes", (t) => {
+  let view = settledView("same-agent", "same-run");
   const read = t.mock.fn(({ owner_id, generation }) =>
     generation === "initial-generation"
       ? { text: `Result from ${owner_id}`, moreRetained: false, retentionTruncated: false }
@@ -36,7 +27,7 @@ test("Agent Info never reuses a cached result across Owner or generation changes
     initial: view.agent_id,
     tui: { terminal: { columns: 140, rows: 60 }, requestRender() {} },
     theme,
-    snapshot: () => [{ agent_id: view.agent_id, input: { view, live } }],
+    snapshot: () => [detailEntry(view)],
     transcript: () => undefined,
     readRetainedResult: read,
     done() {},
@@ -62,6 +53,104 @@ test("Agent Info never reuses a cached result across Owner or generation changes
       { ...identity, owner_id: "replacement-owner", generation: "replacement-generation" },
     ],
   );
+});
+
+function infoPane(t, duringRead, { frame, visible, requestRender = () => {} } = {}) {
+  const entries = [settledView("otter"), settledView("fox")].map(detailEntry);
+  const pane = new DetailPane({
+    initial: "otter",
+    tui: { terminal: { columns: 140, rows: 60 }, requestRender },
+    theme,
+    frame,
+    visible,
+    snapshot: () => entries,
+    transcript: () => undefined,
+    readRetainedResult() {
+      duringRead(pane);
+      return { text: "Retained text", moreRetained: false, retentionTruncated: false };
+    },
+    done() {},
+  });
+  t.after(() => pane.dispose());
+  return pane;
+}
+
+test("selecting another Agent during a retained read cancels the old Info frame and hits", (t) => {
+  const pane = infoPane(t, (pane) => pane.activate("fox"));
+  pane.handleInput("i");
+  const outer = pane.render(130);
+  // Docked Info's ← Transcript link starts immediately below the title.
+  const hit = pane.handleMouse({ type: "click", button: "left", x: 0, y: 1, width: 130 });
+  assert.deepEqual({ rows: outer.length, hit }, { rows: 0, hit: undefined });
+  const fresh = pane.render(130);
+  assert.match(fresh[0], /fox/);
+  assert.match(fresh.join("\n"), /No transcript available/);
+});
+
+for (const selected of ["otter", "fox"]) {
+  test(`a retained read cannot overwrite a newer paint's tabs with ${selected} selected`, (t) => {
+    let inner;
+    const pane = infoPane(t, (pane) => {
+      if (selected === "fox") pane.activate("fox");
+      inner = pane.render(100);
+    });
+    pane.handleInput("i");
+    assert.deepEqual(pane.render(130), []);
+    assert.ok(inner[0].includes(selected));
+    const other = selected === "fox" ? "otter" : "fox";
+    const footer = inner.at(-1);
+    assert.ok(footer.includes(other));
+    const x = visibleWidth(footer.slice(0, footer.indexOf(other)));
+    pane.handleMouse({ type: "click", button: "left", x, y: inner.length - 1, width: 100 });
+    assert.ok(pane.render(100)[0].includes(other));
+  });
+}
+
+test("a nested Info paint gets a refresh when the retained result arrives", (t) => {
+  let requested = false;
+  const pane = infoPane(
+    t,
+    (pane) => {
+      pane.render(100);
+      requested = false;
+    },
+    {
+      requestRender() {
+        requested = true;
+      },
+    },
+  );
+  pane.handleInput("i");
+  assert.deepEqual(pane.render(130), []);
+  assert.ok(requested);
+  assert.match(pane.render(100).join("\n"), /Retained text/);
+});
+
+test("hiding during a retained read retires the previous frame's close control", (t) => {
+  let visible = true;
+  const pane = infoPane(
+    t,
+    () => {
+      visible = false;
+    },
+    { frame: true, visible: () => visible },
+  );
+  const before = pane.render(130);
+  const y = before.findIndex((line) => line.includes("✕"));
+  assert.ok(y >= 0);
+  const x = visibleWidth(before[y].slice(0, before[y].indexOf("✕")));
+  pane.handleInput("i");
+  assert.deepEqual(pane.render(130), []);
+  visible = true;
+  for (const type of ["press", "release", "click"])
+    pane.handleMouse({ type, button: "left", x, y, width: 130 });
+  assert.ok(pane.isOpen());
+});
+
+test("disposing during a retained read cancels the frame", (t) => {
+  const pane = infoPane(t, (pane) => pane.dispose());
+  pane.handleInput("i");
+  assert.deepEqual(pane.render(130), []);
 });
 
 test("retained result display strips terminal protocols and labels local clipping separately", () => {

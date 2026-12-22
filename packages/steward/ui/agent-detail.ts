@@ -1013,6 +1013,14 @@ export class DetailPane {
     return { handled: true };
   }
 
+  private emptyFrame(width: number): string[] {
+    this.resetCloseHover(false);
+    this.clearHiddenPaint();
+    this.painted = 0;
+    this.paintedHeight = 0;
+    return this.resize?.paint([], width) ?? [];
+  }
+
   render(width: number): string[] {
     this.retireStopPaint(width);
     this.paint = undefined;
@@ -1032,12 +1040,8 @@ export class DetailPane {
       inner < 10 ||
       chrome < 8 ||
       (Number.isFinite(this.options.tui.terminal.rows) && budget < this.layout.rows + 1)
-    ) {
-      this.resetCloseHover(false);
-      this.resetStopInteraction();
-      this.painted = 0;
-      return this.resize?.paint([], width) ?? [];
-    }
+    )
+      return this.emptyFrame(width);
     const contentX = this.options.frame ? DETAIL_INSET : 0;
     const contentWidth = width - contentX * 2;
     // Reserve the maximize cells before fitting the description, so they
@@ -1108,7 +1112,15 @@ export class DetailPane {
       : undefined;
     if (info) {
       const retained = this.retainedResultRows(view, contentWidth);
-      if (retained) info.push("", ...retained);
+      if (this.closed) return [];
+      // A nested paint owns its own bands and hits, even for the same Run.
+      // It painted before the read finished, so refresh it with the result.
+      if (this.bands !== bands && this.options.visible?.() !== false) {
+        if (retained) this.options.tui.requestRender();
+        return [];
+      }
+      if (!retained) return this.emptyFrame(width);
+      if (retained.length) info.push("", ...retained);
     }
     const rows: TranscriptFrame | undefined = info
       ? { lineCount: info.length, slice: (start, count) => info.slice(start, start + count) }
@@ -1317,11 +1329,12 @@ export class DetailPane {
     return rows;
   }
 
+  /** Empty for no result, undefined if the whole Info frame was invalidated. */
   private retainedResultRows(view: HearthRunView, width: number): string[] | undefined {
     const read = this.options.readRetainedResult;
     if (!read || view.phase !== "settled" || !view.result_ref) {
       this.retainedResult = undefined;
-      return undefined;
+      return [];
     }
     let cached = this.retainedResult;
     if (!cached || !sameRun(cached.target, view)) {
