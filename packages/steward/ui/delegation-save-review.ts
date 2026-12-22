@@ -21,7 +21,6 @@ const UNSEEN =
 const IMAGES = "Inline images are on screen. Scroll them out of view, then press G or W again.";
 const RESIZED = "The terminal resized. Press G or W to review again.";
 const INTERRUPTED = "The review was interrupted. Press G or W to review again.";
-const NO_FOCUS_OBSERVER = "Terminal focus cannot be observed. Edit alehouse.yaml directly.";
 const CANCEL_HINT = "Tab: select Save   Enter / Esc: cancel";
 const SAVE_HINT = "Tab: cancel  Enter: save  Esc: cancel";
 
@@ -78,6 +77,7 @@ export function openDelegationSaveReview(
     onCancel(INTERRUPTED);
     return;
   }
+  const noFocusObserver = `Terminal focus cannot be observed. Edit ${review.path} directly.`;
   const screenHost = tui;
   const { columns, rows: height } = tui.terminal;
   const width = Math.min(columns - 2, 110);
@@ -129,7 +129,7 @@ export function openDelegationSaveReview(
     if (revoked) return revoked;
     if (!sized()) return RESIZED;
     if (blocked()) return INTERRUPTED;
-    if (!terminalFocus?.current()) return NO_FOCUS_OBSERVER;
+    if (!terminalFocus?.current()) return noFocusObserver;
   };
   const revokeAfterLayout = (reason: string) => {
     if (revoked) return;
@@ -237,7 +237,7 @@ export function openDelegationSaveReview(
   };
   const terminalFocus = watchTerminalFocusLoss(tui, () => revokeAfterLayout(INTERRUPTED));
   if (!terminalFocus?.current()) {
-    finish(false, NO_FOCUS_OBSERVER);
+    finish(false, noFocusObserver);
     return;
   }
   try {

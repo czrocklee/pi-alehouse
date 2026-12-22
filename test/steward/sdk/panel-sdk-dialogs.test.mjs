@@ -663,17 +663,24 @@ for (const [dialogKind, canceled] of [
   });
 }
 
-const NO_FOCUS_OBSERVER = "Terminal focus cannot be observed. Edit alehouse.yaml directly.";
+const noFocusObserver = (path) => `Terminal focus cannot be observed. Edit ${path} directly.`;
 
 test("a review needs terminal focus observation before it can open", (t) => {
-  const f = dockedSaveFixture(t);
+  const paths = { user: "~/agent/alehouse.yaml", workspace: "/project\\u{1b}/.pi/alehouse.yaml" };
+  const f = dockedSaveFixture(t, {
+    plan: (scope) => ({ ...SAVE_REVIEW, scope, path: paths[scope] }),
+  });
   Object.defineProperty(f.tui, "handleViewportInput", { value: f.tui.handleViewportInput });
   assert(f.panels.openDelegation(f.ctx));
   f.paint();
-  f.input("g");
+  f.input("G");
+  f.input("W");
   assert.equal(f.overlays.length, 1, "no review was mounted, even briefly");
-  assert.deepEqual(f.notices, [`Not saved: ${NO_FOCUS_OBSERVER}`]);
-  assert.deepEqual(f.noticeLevels, ["warning"]);
+  assert.deepEqual(f.notices, [
+    `Not saved: ${noFocusObserver(paths.user)}`,
+    `Not saved: ${noFocusObserver(paths.workspace)}`,
+  ]);
+  assert.deepEqual(f.noticeLevels, ["warning", "warning"]);
   assert.equal(f.focus(), f.overlays[0].component);
   assert.deepEqual(f.saved, []);
 });
@@ -685,7 +692,7 @@ test("a review cannot confirm if the terminal focus observer has been displaced"
   f.tui.handleViewportInput = replacement;
   f.input("\r");
   assert.deepEqual(f.accepts, []);
-  assert.deepEqual(f.cancels, [NO_FOCUS_OBSERVER]);
+  assert.deepEqual(f.cancels, [noFocusObserver(SAVE_REVIEW.path)]);
   assert.equal(f.tui.handleViewportInput, replacement);
 });
 
@@ -962,7 +969,7 @@ for (const [key, target, other] of [
     f.input("\r");
     await tick();
     f.checkFiles();
-    assert.match(f.notices.at(-1), /interrupted/i);
+    assert.match(f.notices.at(-1), /interrupted.*press G or W to review again/i);
     assert.equal(f.review.handle.getBounds(), undefined);
   });
 
@@ -1023,7 +1030,7 @@ for (const [event, reason] of [
   ["resize", /terminal resized/i],
   ["cover", /whole review was not on screen/i],
   ["approval", /interrupted/i],
-  ["Pi dialog", /interrupted/i],
+  ["Pi dialog", /interrupted.*press G or W to review again/i],
 ]) {
   test(`a painted Save cannot write after interruption: ${event}`, async (t) => {
     const f = startDockedReview(diskSaveFixture(t), "w");
