@@ -9,7 +9,7 @@ const theme = { fg: (_color, text) => text, bold: (text) => text };
 // Real pinned SDK rendering and SGR press/release normalization, with all terminal
 // writes discarded. The unframed case is a docked-style layout in fullscreen,
 // not a claim that regular-mode Pi forwards terminal-owned mouse input.
-function mouseFixture(t, frame, width, { status = "running" } = {}) {
+function mouseFixture(t, frame, width, { status = "running", freshView } = {}) {
   let now = 1000;
   t.mock.method(Date, "now", () => now);
   t.mock.method(performance, "now", () => now);
@@ -41,6 +41,9 @@ function mouseFixture(t, frame, width, { status = "running" } = {}) {
     cleanup_errors: [],
     discarded_inputs: [],
   };
+  const snapshot = (view) => [
+    { agent_id: "a", input: { view, live: { active_tools: [], tool_uses: 0, preview: "" } } },
+  ];
   const pane = new DetailPane({
     tui,
     theme,
@@ -48,9 +51,8 @@ function mouseFixture(t, frame, width, { status = "running" } = {}) {
     initial: "a",
     done() {},
     onStop: (id) => stopped.push(id),
-    snapshot: () => [
-      { agent_id: "a", input: { view, live: { active_tools: [], tool_uses: 0, preview: "" } } },
-    ],
+    snapshot: () => snapshot(view),
+    freshSnapshot: freshView && (() => snapshot(freshView(view))),
     transcript: () => undefined,
   });
   const receive = pane.handleMouse.bind(pane);
@@ -96,7 +98,9 @@ function mouseFixture(t, frame, width, { status = "running" } = {}) {
     send(x, y, true);
   };
   return {
+    tui,
     pane,
+    view,
     stopped,
     clicks,
     paint,
@@ -109,6 +113,55 @@ function mouseFixture(t, frame, width, { status = "running" } = {}) {
     },
   };
 }
+
+for (const change of ["settled", "reused"]) {
+  test(`Stop rechecks the live Run after a confirmation press (${change})`, (t) => {
+    let live;
+    const h = mouseFixture(t, true, 120, { freshView: (view) => live ?? view });
+    h.paint();
+    h.pane.handleInput("s");
+    const { x, y } = h.locate("confirm stop");
+    h.send(x, y, false);
+    // The presentation cache still shows run-a when Pi delivers the click.
+    live =
+      change === "settled"
+        ? { ...h.view, status: "completed", execution_exited: true }
+        : { ...h.view, run_id: "run-b" };
+    h.send(x, y, true);
+    assert.deepEqual(h.clicks, [1]);
+    assert.deepEqual(h.stopped, []);
+    assert(!h.paint().some((line) => line.includes("confirm stop")));
+
+    h.view.run_id = "run-b";
+    live = undefined;
+    h.tui.requestRender();
+    const stop = h.locateNormalStop();
+    h.advance(501);
+    h.click(stop.x, stop.y);
+    const confirm = h.locate("confirm stop");
+    h.advance(501);
+    h.click(confirm.x, confirm.y);
+    assert.deepEqual(h.stopped, ["run-b"]);
+  });
+}
+
+test("focus loss retires a held Stop confirmation, not the next press", (t) => {
+  const h = mouseFixture(t, true, 120);
+  h.paint();
+  h.pane.handleInput("s");
+  const { x, y } = h.locate("confirm stop");
+  h.send(x, y, false);
+  assert(h.pane.focused);
+  h.tui.setFocus(null);
+  assert(!h.pane.focused);
+  h.tui.setFocus(h.pane);
+  h.send(x, y, true);
+  assert.deepEqual(h.clicks, [1], "Pi still delivers the trailing click");
+  assert.deepEqual(h.stopped, []);
+  h.advance(501);
+  h.click(x, y);
+  assert.deepEqual(h.stopped, ["run-a"]);
+});
 
 for (const frame of [false, true])
   for (const width of [80, 120])

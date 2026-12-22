@@ -35,6 +35,8 @@ export interface StackedOverlayOptions {
   visible(): boolean;
   nonCapturing: boolean;
 }
+/** Exact placement of a live member of this renderer's dock column. */
+export function isDockPlacement(host: StackHost, placement: object | undefined): boolean;
 /** Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames. */
 export function columnInLastFrame(host: StackHost): boolean | undefined;
@@ -55,10 +57,10 @@ export function queueDialogFocus(host: StackHost, reveal: () => void, opening?: 
 export function dialogHoldsKeyboard(host: object): boolean;
 /** Whether the keyboard is on a dialog a panel must not take it from: one in
  * the editor's place, or a capturing overlay other than `self`. */
+export function keyboardOnDialog(host: object, self: unknown): boolean;
 /** Whether `component` had rows in the frame Pi last wrote to the terminal.
  * Undefined on a host that keeps no record of its frames. */
 export function inLastFrame(host: object, component: object): boolean | undefined;
-export function keyboardOnDialog(host: object, self: unknown): boolean;
 export function focusOrigin(host: object): unknown[] | undefined;
 export function focusRevealed(
   host: object,

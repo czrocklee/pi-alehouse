@@ -244,7 +244,9 @@ at the provider without credentials. Pi's model scope (`enabledModels`,
 keep it whatever default you choose. On a short terminal the panel keeps the
 highlighted row, the key hints and the last note, and shows as much of the rest
 as fits. A key or click changes only a row that was on screen; otherwise the
-note asks you to enlarge the panel. The model filter accepts typed or pasted
+note asks you to enlarge the panel. The `G` or `W` hint must fit before that
+key can open a save review. An interrupted press or drag changes nothing;
+start a new gesture after the panel returns. The model filter accepts typed or pasted
 text. A press anywhere else in the panel selects text as usual.
 
 If a slot uses `inherit` after an edit or reset, the panel warns when the

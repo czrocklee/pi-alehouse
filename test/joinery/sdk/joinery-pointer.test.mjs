@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stripTerminalSequences, TuiAltScreen } from "@earendil-works/pi-tui";
+import { ProcessTerminal, stripTerminalSequences, TuiAltScreen } from "@earendil-works/pi-tui";
 import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
 import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
 
 const theme = { fg: (_role, s) => s, bold: (s) => s };
 
 // Pi's native terminal input and compositor, without a TTY.
-function fixture(t) {
+function fixture(t, { processTerminal = false, observeCapture = true } = {}) {
   let input;
   const terminal = {
     columns: 80,
@@ -20,9 +20,13 @@ function fixture(t) {
     hideCursor() {},
     showCursor() {},
   };
+  // Advertise Pi's stdout resize source while keeping all terminal I/O stubbed.
+  if (processTerminal) Object.setPrototypeOf(terminal, ProcessTerminal.prototype);
   const previous = panelAppearance();
   applyPanelAppearance({ borderLabels: true });
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+  if (!observeCapture)
+    Object.defineProperty(tui, "handleViewportInput", { value: tui.handleViewportInput });
   // The layout root stands in for Pi's editor, which has the keyboard by default.
   const root = {
     render: () => Array(terminal.rows).fill(".".repeat(terminal.columns)),
@@ -78,19 +82,31 @@ function open(t, f, { docked = true, claim = () => true, rows, ...more } = {}) {
     width: 40,
     renderBody: () => rows ?? ["alpha row", "bravo row", "charlie row"],
     handleInput: (data) => keys.push(data),
-    handlePointer(event) {
+    handlePointer(event, paintedBodyRows) {
       events.push(
         event.type === "cancel"
           ? "cancel"
           : `${event.type} ${event.row},${event.column}${event.wheelDelta ? ` ${event.wheelDelta}` : ""}`,
       );
-      return claim(event);
+      return claim(event, paintedBodyRows);
     },
     ...more,
   });
   t.after(() => handle.close());
   f.paint();
   return { events, keys, handle };
+}
+
+function closeOnCancel(t, f, options) {
+  const panel = open(t, f, {
+    ...options,
+    claim({ type }) {
+      if (type === "cancel") panel.handle.close();
+      return true;
+    },
+    onClose: () => panel.events.push("close"),
+  });
+  return panel;
 }
 
 for (const docked of [true, false]) {
@@ -153,6 +169,81 @@ test("chrome, dividers' frame edges and unpainted rows are not body cells", (t) 
   f.release([x, y + 1]);
   assert.deepEqual(events, ["press 1,0", "release 1,0", "click 1,0"]);
 });
+
+test("empty bodies and extra height from a centered resize are not caller rows", (t) => {
+  const f = fixture(t);
+  const counts = [];
+  const rows = ["alpha"];
+  const { events } = open(t, f, {
+    docked: false,
+    rows,
+    handleInput: (_, count) => counts.push(count),
+    claim: (_, count) => {
+      counts.push(count);
+      return true;
+    },
+  });
+  f.key("\x1bOQ"); // F2
+  f.key("j");
+  f.key("\r");
+  const [x, y] = f.at("alpha");
+  assert(f.paint()[y + 1].includes("│"), "the frame has extra height");
+  f.key("x");
+  f.click([x, y + 1]);
+  f.wheel([x, y + 1]);
+  assert.deepEqual(events, [], "filler is not a body hit");
+  f.click([x, y]);
+  assert.deepEqual(counts, [1, 1, 1, 1]);
+  rows.length = 0;
+  f.paint();
+  f.key("x");
+  f.click([x, y]);
+  assert.deepEqual(counts, [1, 1, 1, 1, 0]);
+});
+
+for (const docked of [true, false]) {
+  const kind = docked ? "dock" : "centered panel";
+  test(`a ${kind} retires key and pointer geometry together until the next paint`, (t) => {
+    const f = fixture(t);
+    const counts = [];
+    const { events } = open(t, f, { docked, handleInput: (_, count) => counts.push(count) });
+    const point = f.at("alpha");
+    f.key("x");
+    applyPanelAppearance({ borderLabels: false });
+    f.key("x");
+    f.click(point);
+    f.wheel(point);
+    assert.deepEqual(events, []);
+    const next = f.at("alpha");
+    f.key("x");
+    f.terminal.rows++;
+    f.key("x");
+    f.terminal.rows--;
+    f.click(next);
+    assert.deepEqual(events, [], "returning to the old size does not revive invalidated geometry");
+    f.click(f.at("alpha"));
+    f.key("x");
+    // A dock without a current viewport also yields the keyboard to the editor.
+    assert.deepEqual(counts, docked ? [3, 0, 3, 3] : [3, 0, 3, 0, 3]);
+    assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+  });
+
+  test(`a ${kind} cancels a press on a same-size row replacement, not a stable paint`, (t) => {
+    const f = fixture(t);
+    const rows = ["alpha", "bravo"];
+    const { events } = open(t, f, { docked, rows });
+    const point = f.at("alpha");
+    f.press(point);
+    rows.reverse();
+    assert.deepEqual(f.at("bravo"), point);
+    f.release(point);
+    assert.deepEqual(events.splice(0), ["press 0,0", "cancel"]);
+    f.press(point);
+    f.paint();
+    f.release(point);
+    assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+  });
+}
 
 test("a divider joins both sides of the frame between body rows", (t) => {
   const f = fixture(t);
@@ -315,7 +406,17 @@ for (const docked of [true, false]) {
     f.paint();
     assert.deepEqual(f.at("alpha"), point, "the panel is still on screen");
     f.press(point);
-    f.release(point);
+    const end = [point[0] + 2, point[1]];
+    f.drag(end);
+    f.release(end);
+    assert.equal(f.tui.hasActiveSelection(), false);
+    f.wheel(point);
+    if (!docked) {
+      f.click(f.at("□"));
+      assert.deepEqual(f.at("alpha"), point, "the covered panel did not zoom");
+    }
+    f.click(f.at("✕"));
+    assert.deepEqual(f.at("alpha"), point, "the covered panel did not close");
     f.key("\r");
     assert.deepEqual(events, []);
     assert.deepEqual(keys, []);
@@ -323,15 +424,276 @@ for (const docked of [true, false]) {
   });
 }
 
-test("a fresh press retires a lost gesture even without the native capture observer", (t) => {
+function pressThenCover(t, f, offset) {
+  const { events } = open(t, f);
+  const [x, y] = f.at("alpha");
+  f.press([x, y]);
+  const cover = f.tui.showOverlay(
+    { render: () => ["cover"], invalidate() {} },
+    { col: x + offset, row: y, width: 5, nonCapturing: true },
+  );
+  t.after(() => cover.hide());
+  const point = f.at("cover");
+  assert.deepEqual(point, [x + offset, y]);
+  return { events, cover, point };
+}
+
+for (const offset of [0, 5]) {
+  const cell = offset ? "drag destination" : "pressed cell";
+  test(`a noncapturing overlay covering the ${cell} cancels the gesture`, (t) => {
+    const f = fixture(t);
+    const { events, cover, point } = pressThenCover(t, f, offset);
+    if (offset) f.drag(point);
+    f.release(point);
+    assert.deepEqual(events.splice(0), ["press 0,0", "cancel"]);
+    cover.hide();
+    f.click(f.at("alpha"));
+    assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+  });
+}
+
+test("a noncapturing overlay removed before release still allows the click", (t) => {
   const f = fixture(t);
-  Object.defineProperty(f.tui, "handleViewportInput", { value: f.tui.handleViewportInput });
+  const { events, cover, point } = pressThenCover(t, f, 0);
+  cover.hide();
+  assert.deepEqual(f.at("alpha"), point);
+  f.release(point);
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
+test("Pi's process terminal resize retires a press even when the size returns before paint", (t) => {
+  const f = fixture(t, { processTerminal: true });
+  const before = process.stdout.listenerCount("resize");
+  const { handle, events } = open(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  f.terminal.columns--;
+  process.stdout.emit("resize");
+  f.terminal.columns++;
+  process.stdout.emit("resize");
+  f.release(point);
+  f.click(point);
+  assert.deepEqual(events.splice(0), ["press 0,0", "cancel"]);
+  f.click(f.at("alpha"));
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+  handle.close();
+  assert.equal(process.stdout.listenerCount("resize"), before);
+});
+
+test("a repaint notices dropped capture even outside viewport input", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  f.tui.clearComponentMouseGesture(); // e.g. stop/resume, with no focus-out input
+  f.paint();
+  assert.deepEqual(events.splice(0), ["press 0,0", "cancel"]);
+  f.click(point);
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
+test("a fresh press retires a lost gesture even without the native capture observer", (t) => {
+  const f = fixture(t, { observeCapture: false });
   const { events } = open(t, f);
   const point = f.at("alpha");
   f.press(point);
   f.key("\x1b[O");
   f.click(point);
   assert.deepEqual(events, ["press 0,0", "cancel", "press 0,0", "release 0,0", "click 0,0"]);
+});
+
+test("a drag without a capture observer leaves no press for a later fallback click", (t) => {
+  const f = fixture(t, { observeCapture: false });
+  const { events } = open(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  f.drag([point[0] + 1, point[1]]);
+  f.release(point);
+  f.tui.dispatchMouseToOverlay(f.tui.createMouseEvent("click", 0, ...point));
+  assert.deepEqual(events.splice(0), ["press 0,0", "drag 0,1", "release 0,0"]);
+  f.click(point);
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
+test("a synchronous repaint while a dock takes focus does not lose the pending capture", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f);
+  f.tui.setFocus(f.root);
+  const point = f.at("alpha");
+  t.mock.method(f.tui, "requestRender", f.paint);
+  f.click(point);
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
+for (const docked of [true, false]) {
+  const kind = docked ? "dock" : "centered panel";
+  for (const change of ["body replacement", "compact layout"]) {
+    test(`closing a ${kind} during ${change} leaves no trace in that frame`, (t) => {
+      const f = fixture(t);
+      const rows = ["alpha"];
+      const { events } = closeOnCancel(t, f, { docked, rows });
+      f.press(f.at("alpha"));
+      if (change === "compact layout") f.terminal.columns = 8;
+      else rows[0] = "bravo";
+      const first = f.paint();
+      assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+      assert.equal(f.tui.overlayStack.length, 0);
+      assert.deepEqual(first, f.paint(), "neither the title nor the body survives until repaint");
+    });
+  }
+}
+
+test("a new press that closes the panel on cancellation cannot start text selection", (t) => {
+  const f = fixture(t, { observeCapture: false });
+  const { events } = closeOnCancel(t, f);
+  const point = f.at("alpha");
+  f.press(point);
+  f.key("\x1b[O"); // Pi lost capture; the panel finds out on the next press.
+  f.key("\x1b[I");
+  f.press(point);
+  assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+  assert.equal(f.tui.selectionPressActive, false);
+  f.release(point);
+});
+
+test("a wheel that closes the panel on cancellation cannot scroll the viewport", (t) => {
+  const f = fixture(t);
+  const wheel = t.mock.method(f.tui, "routeWheel");
+  const { events } = closeOnCancel(t, f, { docked: false });
+  const point = f.at("alpha");
+  f.press(point);
+  f.wheel(point);
+  assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+  assert.equal(wheel.mock.callCount(), 0);
+});
+
+test("a key observes a resize even on a pointer-only centered panel", (t) => {
+  const f = fixture(t);
+  const events = [];
+  const handle = openCenteredPanel(f.tui, theme, {
+    title: "Pointer",
+    renderBody: () => ["alpha"],
+    handlePointer({ type }) {
+      events.push(type);
+      return true;
+    },
+  });
+  t.after(() => handle.close());
+  const point = f.at("alpha");
+  f.press(point);
+  f.terminal.rows++;
+  f.key("x");
+  f.terminal.rows--; // No paint between the two resizes.
+  f.release(point);
+  assert.deepEqual(events, ["press", "cancel"]);
+});
+
+test("a resize cancellation that closes the panel also stops the pending key", (t) => {
+  const f = fixture(t);
+  const { events, keys } = closeOnCancel(t, f, { docked: false });
+  f.key("a");
+  f.press(f.at("alpha"));
+  f.terminal.rows++; // This terminal exposes the resize only when the next key arrives.
+  f.key("b");
+  assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
+  assert.deepEqual(keys, ["a"]);
+});
+
+for (const trigger of ["key after resize", "press after lost capture", "wheel"]) {
+  test(`a ${trigger} that opens a dialog on cancellation stops at the handoff`, (t) => {
+    const press = trigger === "press after lost capture";
+    const f = fixture(t, { observeCapture: !press });
+    const wheel = t.mock.method(f.tui, "routeWheel");
+    const selection = t.mock.method(f.tui, "handleSelectionMouseEvent");
+    const received = [];
+    const dialog = {
+      render: () => ["Allow?"],
+      invalidate() {},
+      handleInput: (data) => received.push(data),
+      handleMouse(event) {
+        received.push(event.type);
+        return { handled: true };
+      },
+    };
+    const { events, keys } = open(t, f, {
+      docked: false,
+      claim({ type }) {
+        if (type === "cancel") {
+          const overlay = f.tui.showOverlay(dialog);
+          t.after(() => overlay.hide());
+        }
+        return true;
+      },
+    });
+    const point = f.at("alpha");
+    f.press(point);
+    if (press) {
+      f.key("\x1b[O");
+      f.key("\x1b[I");
+      assert.deepEqual(events, ["press 0,0"]);
+      f.press(point);
+    } else if (trigger === "wheel") f.wheel(point);
+    else {
+      f.terminal.rows++;
+      f.key("x");
+    }
+    assert.deepEqual(events, ["press 0,0", "cancel"]);
+    assert.deepEqual(keys, []);
+    assert.deepEqual(received, []);
+    assert.equal(selection.mock.callCount(), 0);
+    assert.equal(f.tui.selectionPressActive, false);
+    assert.equal(wheel.mock.callCount(), 0);
+    assert.equal(f.tui.getFocusedComponent(), dialog);
+    f.key("y");
+    assert.deepEqual(received, ["y"]);
+  });
+}
+
+test("a layout change during pointer revision retires the whole paint", (t) => {
+  const f = fixture(t);
+  const counts = [];
+  let reflow = false;
+  const { events } = open(t, f, {
+    handleInput: (_, rows) => counts.push(rows),
+    pointerRevision() {
+      if (reflow) applyPanelAppearance({ borderLabels: false });
+      return 1;
+    },
+  });
+  const point = f.at("alpha");
+  reflow = true;
+  f.paint();
+  f.click(point);
+  f.key("x");
+  assert.deepEqual(counts, [0]);
+  assert.deepEqual(events, []);
+  f.click(f.at("alpha"));
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
+test("a broken pointer revision disables hits once, not keys or native selection", async (t) => {
+  const f = fixture(t);
+  const errors = [];
+  let broken = false;
+  const { events, keys } = open(t, f, {
+    pointerRevision: () => (broken ? Promise.reject(new Error("invalid async revision")) : 1),
+    onError: (error) => errors.push(error),
+  });
+  const point = f.at("alpha");
+  f.press(point);
+  broken = true;
+  f.paint();
+  f.release(point);
+  f.paint();
+  f.key("x");
+  f.press(point);
+  assert.equal(f.tui.selectionPressActive, true);
+  f.release(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["press 0,0", "cancel"]);
+  assert.deepEqual(keys, ["x"]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /pointerRevision/);
 });
 
 test("a failing pointer handler is reported and claims nothing", (t) => {

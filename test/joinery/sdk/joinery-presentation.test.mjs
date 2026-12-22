@@ -338,6 +338,26 @@ for (const [kind, factory, reservedRows] of [
   });
 }
 
+test("centered selection stops at the fitted rows, not the height added by zoom", async (t) => {
+  const f = fixture(t);
+  const rows = ["start", "end"];
+  f.open(openCenteredPanel, { title: "Zoom", renderBody: () => rows });
+  f.paint();
+  f.key(f2);
+  f.key("z");
+  f.key("\r");
+  const screen = f.paint();
+  const y = screen.findIndex((line) => line.includes("start"));
+  const x = screen[y].indexOf("start");
+  assert(screen[y + 5].includes("│"), "there is space below the last row");
+  f.drag([x, y], [x + 8, y + 5]);
+  f.paint();
+  assert.equal(await f.copy(), true);
+  assert.deepEqual(f.copies, ["start\nend"]);
+  f.drag([x, y + 5], [x, y]);
+  assert.equal(await f.copy(), false, "a press in filler cannot start a selection");
+});
+
 test("compact dock claims modified title drags but leaves transcript selection and focus alone", async (t) => {
   const f = fixture(t, { columns: 72, rows: 20 });
   const keys = [];

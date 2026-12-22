@@ -181,6 +181,35 @@ function column(host) {
   return slots;
 }
 
+/** @param {StackHost} host @returns {Viewport} */
+function viewportOf(host) {
+  const { columns, rows } = host.terminal;
+  return { columns, rows, inlaid: borderLabelsEnabled() };
+}
+
+/** @param {Viewport} a @param {Viewport} b */
+function sameViewport(a, b) {
+  return a.columns === b.columns && a.rows === b.rows && a.inlaid === b.inlaid;
+}
+
+/** Drop stale heights together before Pi filters the returning overlays.
+ * @param {StackHost} host */
+function discardStaleReservations(host) {
+  const current = viewportOf(host);
+  for (const slot of column(host)) {
+    if (slot.measuredAt && !sameViewport(slot.measuredAt, current)) {
+      slot.height = 0;
+      delete slot.measuredAt;
+    }
+  }
+}
+
+/** Exact placement of a live member of this renderer's dock column.
+ * @param {StackHost} host @param {object | undefined} placement */
+export function isDockPlacement(host, placement) {
+  return placement !== undefined && column(host).some((slot) => slot.placement === placement);
+}
+
 /**
  * Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames.
@@ -191,14 +220,9 @@ export function columnInLastFrame(host) {
   const renderer = stackRenderer(host);
   const layouts = composedEntries(renderer);
   if (!layouts) return undefined;
-  const slots = column(renderer);
   return layouts.some(
     (layout) =>
-      layout.height > 0 &&
-      layout.width > 0 &&
-      slots.some(
-        (slot) => slot.placement !== undefined && slot.placement === layout.entry?.options,
-      ),
+      layout.height > 0 && layout.width > 0 && isDockPlacement(renderer, layout.entry?.options),
   );
 }
 
@@ -268,17 +292,15 @@ export function joinDock(host) {
     get predecessorsMeasured() {
       if (!joined) return false;
       if (slots[0] === slot) return true;
-      const { columns, rows } = renderer.terminal;
+      const current = viewportOf(renderer);
+      const { columns, rows } = current;
       const layouts = composedEntries(renderer);
       if (columns === undefined || !layouts) return false;
       const actualWidth = Math.min(columns, width());
-      const inlaid = borderLabelsEnabled();
       let bottom = footerRows(renderer, slots);
       for (const other of slots) {
         if (other === slot) return true;
-        const stamp = other.measuredAt;
-        if (!stamp || stamp.columns !== columns || stamp.rows !== rows || stamp.inlaid !== inlaid)
-          return false;
+        if (!other.measuredAt || !sameViewport(other.measuredAt, current)) return false;
         const layout = layouts.find(({ entry }) => entry.options === other.placement);
         if (
           !layout ||
@@ -367,8 +389,7 @@ export function joinDock(host) {
       const next = Math.max(0, Math.min(height, available()));
       // Keep a reservation for layout convergence, but a hidden member's
       // zero reservation is not evidence of room for the next opening dock.
-      const { rows, columns } = renderer.terminal;
-      slot.measuredAt = next > 0 ? { rows, columns, inlaid: borderLabelsEnabled() } : undefined;
+      slot.measuredAt = next > 0 ? viewportOf(renderer) : undefined;
       if (next === slot.height) return;
       slot.height = next;
       if (slots.indexOf(slot) < slots.length - 1) renderer.requestRender();
@@ -545,9 +566,8 @@ export function stackedOverlayOptions(member, layout) {
   // opts into this margin. Other shared panels keep their natural placement.
   const bottomMargin = () => (layout.fitPainted ? member.paintBounds().bottom : member.bottom);
   const host = /** @type {StackMember & RevealProbe} */ (member)[DOCK_HOST];
-  const hasRoom = () => {
-    // Steps aside, as if out of room, while a dialog in the editor's place has the keyboard.
-    if (host && dialogHoldsKeyboard(host)) return false;
+  const hasRoom = (dialog = !!host && dialogHoldsKeyboard(host)) => {
+    if (dialog) return false;
     const available = member.available();
     if (available < PANEL_MIN_ROWS) return false; // Also covers a member that has left.
     const requestedRows = typeof layout.minRows === "function" ? layout.minRows() : layout.minRows;
@@ -555,36 +575,45 @@ export function stackedOverlayOptions(member, layout) {
   };
   // First observation can retire a hidden layout but cannot be a reveal.
   let shown = true;
-  let asideForDialog = false;
+  let needsDialogRestore = false;
   let returnQueued = false;
-  /** Pi returns the keyboard to an overlay a dialog took it from when the
-   * dialog ends, unless the overlay is not visible then, as a member stepped
-   * aside is: it waits for the next key, which the screen does not show going
-   * there. Return it with the frame that shows the member. */
-  const returnKeyboard = () => {
+  /** Pi can defer restoring a hidden overlay until the next key. Return focus
+   * with the first stable frame that actually shows the dock instead.
+   * @param {number} previousBottom */
+  const returnKeyboard = (previousBottom) => {
     returnQueued = false;
     if (!host) return;
-    /** @typedef {{ component: unknown, options?: unknown, hidden?: boolean }} NativeEntry */
     const renderer =
-      /** @type {{ overlayStack?: NativeEntry[], setFocus?: (component: unknown) => void,
+      /** @type {{ overlayStack?: PaintEntry[], setFocus?: (component: object) => void,
        *   requestRender?: () => void, overlayFocusRestore?: { status?: string,
-       *   resume?: { status?: string }, overlay: NativeEntry, blockedBy?: unknown } }} */ (host);
+       *   resume?: { status?: string }, overlay: PaintEntry, blockedBy?: unknown } }} */ (host);
     const restore = renderer.overlayFocusRestore;
+    if (restore?.status !== "blocked" || restore.resume?.status !== "restore-overlay") return;
+    const { overlay, blockedBy } = restore;
     const focused = focusedComponent(host);
     if (
-      restore?.status !== "blocked" ||
-      restore.resume?.status !== "restore-overlay" ||
-      restore.overlay?.options !== placement ||
-      restore.overlay.hidden ||
-      restore.blockedBy === focused ||
-      dialogHoldsKeyboard(host) ||
-      !hasRoom() ||
-      !renderer.overlayStack?.includes(restore.overlay) ||
+      overlay?.options !== placement ||
+      !overlay.component ||
+      typeof overlay.component !== "object" ||
+      overlay.hidden ||
+      blockedBy === focused ||
+      !renderer.overlayStack?.includes(overlay) ||
       renderer.overlayStack.some((entry) => entry.component === focused) ||
       typeof renderer.setFocus !== "function"
     )
       return;
-    renderer.setFocus(restore.overlay.component);
+    // A lower dock can shrink after Pi filters the overlays. Even a painted
+    // dock can then be sitting in a gap a sibling will fill next pass. Wait
+    // for that pass and recheck Pi's restore, not just the available rows.
+    if (
+      !hasRoom() ||
+      member.bottom !== previousBottom ||
+      inLastFrame(host, overlay.component) === false
+    ) {
+      needsDialogRestore = true;
+      return;
+    }
+    renderer.setFocus(overlay.component);
     renderer.requestRender?.();
   };
   /** @type {{entry?: PaintEntry, reveal: () => void, queued: boolean} | undefined} */
@@ -619,15 +648,17 @@ export function stackedOverlayOptions(member, layout) {
     visible() {
       const dialog = !!host && dialogHoldsKeyboard(host);
       if (dialog) layout.onDialog?.();
-      if (host && asideForDialog && !dialog && !returnQueued) {
+      if (host && needsDialogRestore && !dialog && !returnQueued) {
+        discardStaleReservations(host);
         returnQueued = true;
-        queueDialogFocus(host, returnKeyboard);
+        const previousBottom = member.bottom;
+        queueDialogFocus(host, () => returnKeyboard(previousBottom));
       }
-      asideForDialog = dialog;
-      const room = hasRoom();
-      // Off screen it covers no rows, so nothing above should leave a gap for it.
+      needsDialogRestore = dialog;
+      const room = hasRoom(dialog);
       if (!room) {
-        member.measure(0);
+        // Keep reservations across a dialog: Pi may paint the top dock first.
+        if (!dialog) member.measure(0);
         pending = undefined;
       } else if (!shown && layout.onReveal) {
         const entry = nativeEntry();

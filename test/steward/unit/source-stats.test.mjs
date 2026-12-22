@@ -160,30 +160,158 @@ test("source observer lazily attaches and forwards literal metadata only", () =>
   ]);
 });
 
-test("child tool metrics send only admitted names and local unambiguous call tokens", () => {
+function childTools() {
+  const sources = new SourceStats(() => 0);
+  const { observer, emit } = boundObserver({
+    emit(_name, payload) {
+      payload.sink = sources.attach(payload.sourceId);
+    },
+  });
+  const toolCallId = "fixture-private-provider-id";
+  const start = (toolName) => emit("tool_execution_start", { toolCallId, toolName });
+  const end = (isError, durationMs) =>
+    emit("tool_execution_end", { toolCallId, isError, durationMs });
+  observer.beginRun();
+  return { sources, observer, emit, toolCallId, start, end };
+}
+
+test("Lantern omits overlapping child calls and measures sequential reuse after the group drains", () => {
+  const { sources, observer, emit, start, end } = childTools();
+  emit("agent_start");
+  start("bash");
+  start("read");
+  start("bash");
+  end(true, 42);
+  end(false, 100);
+  const pending = sources.snapshot();
+  start("read");
+  end(true, 7);
+  end(false, 8);
+  const drained = sources.snapshot();
+  start("bash");
+  end(true, 13);
+  start("bash");
+  end(false, 21);
+  emit("agent_settled");
+  observer.endRun("success");
+  observer.dispose();
+
+  const archived = sources.snapshot();
+  assert.deepEqual(archived.tools, [
+    { tool: "bash", calls: 2, errors: 1, timedCalls: 2, totalMs: 34, maxMs: 21, partial: false },
+  ]);
+  assert.equal(archived.toolMs, 34);
+  assert.equal(archived.toolTrackingPartial, true);
+  assert.equal(archived.partial, true);
+  assert.equal(pending.activeTools, 1);
+  assert.equal(pending.longestActiveToolMs, undefined);
+  assert.equal(drained.activeTools, 0);
+  assert.deepEqual(drained.tools, []);
+  assert.equal(drained.toolTrackingPartial, true);
+});
+
+test("an early child tool start cannot lend its outcome to the first call in an activity", () => {
+  const { sources, emit, start, end } = childTools();
+  start("read");
+  emit("agent_start");
+  start("bash");
+  end(true, 42);
+  end(false, 100);
+  const drained = sources.snapshot();
+  assert.deepEqual(drained.tools, []);
+  assert.equal(drained.activeTools, 0);
+  assert.equal(drained.toolTrackingPartial, true);
+  start("bash");
+  emit("agent_start"); // Repeated activity notifications do not start a new interval.
+  end(false, 5);
+  assert.deepEqual(sources.snapshot().tools, [
+    { tool: "bash", calls: 1, errors: 0, timedCalls: 1, totalMs: 5, maxMs: 5, partial: false },
+  ]);
+});
+
+for (const [kind, toolCallId] of [
+  ["missing", undefined],
+  ["empty", ""],
+  ["oversized", "x".repeat(1025)],
+]) {
+  test(`${kind} child call ID marks tracking partial without a tool row`, () => {
+    const { sources, emit } = childTools();
+    emit("agent_start");
+    emit("tool_execution_start", { toolCallId, toolName: "bash" });
+    emit("tool_execution_end", { toolCallId, isError: true, durationMs: 20 });
+    emit("agent_settled");
+    const snapshot = sources.snapshot();
+    assert.deepEqual(snapshot.tools, []);
+    assert.equal(snapshot.toolTrackingPartial, true);
+    assert.equal(snapshot.partial, true);
+  });
+}
+
+test("an unreadable child tool name cannot hide an overlapping start", () => {
+  const { sources, emit, start, end, toolCallId } = childTools();
+  emit("agent_start");
+  start("bash");
+  emit("tool_execution_start", {
+    toolCallId,
+    get toolName() {
+      throw new Error("missing label");
+    },
+  });
+  end(true, 42);
+  end(false, 100);
+  emit("agent_settled");
+  const snapshot = sources.snapshot();
+  assert.deepEqual(snapshot.tools, []);
+  assert.equal(snapshot.toolTrackingPartial, true);
+});
+
+test("an unreadable optional duration leaves a child tool untimed, not running", () => {
+  const { sources, emit, start, toolCallId } = childTools();
+  emit("agent_start");
+  start("bash");
+  emit("tool_execution_end", {
+    toolCallId,
+    isError: true,
+    get durationMs() {
+      throw new Error("missing sample");
+    },
+  });
+  const snapshot = sources.snapshot();
+  assert.equal(snapshot.activeTools, 0);
+  assert.deepEqual(snapshot.tools, [
+    { tool: "bash", calls: 1, errors: 1, timedCalls: 0, totalMs: 0, maxMs: 0, partial: true },
+  ]);
+});
+
+test("child tool metrics send only admitted names and local call group tokens", () => {
   const { sink, calls } = recordingSink();
   const { observer, emit } = boundObserver({ emit: (_name, payload) => (payload.sink = sink) });
-  const start = (id, name) => emit("tool_execution_start", { toolCallId: id, toolName: name });
-  const end = (id) => emit("tool_execution_end", { toolCallId: id, isError: true, durationMs: 0 });
-  const marker = "fixture-private-provider-field";
+  const toolCallId = "fixture-private-provider-field";
+  const start = (toolName) => emit("tool_execution_start", { toolCallId, toolName });
+  const end = () => emit("tool_execution_end", { toolCallId, isError: true, durationMs: 0 });
   observer.beginRun();
-  start(marker, marker);
-  end(marker);
-  start(marker, "bash");
-  start(marker, "bash");
-  end(marker);
-  end(marker);
-  start("another", "bash");
+  emit("agent_start");
+  start("unadmitted-tool");
+  end();
+  start("bash");
+  start("bash");
+  emit("tool_execution_end", { toolCallId, isError: "invalid" });
+  end();
+  end();
+  start("bash");
   emit("agent_settled");
-  end("another");
+  end();
   observer.endRun("success");
   assert.deepEqual(calls, [
     ["beginRun"],
+    ["startActivity"],
     ["toolStart", "call:1", "(unknown)"],
     ["toolEnd", "call:1", true, 0],
     ["toolStart", "call:2", "bash"],
+    ["toolStart", "call:2", "bash"],
+    ["toolEnd", "call:2", true, 0],
+    ["toolEnd", "call:2", true, 0],
     ["toolStart", "call:3", "bash"],
-    ["toolStart", "call:4", "bash"],
     ["settleActivity"],
     ["endRun", "success"],
   ]);
@@ -195,12 +323,14 @@ test("busy source call correlation stays bounded until the activity settles", ()
   const start = (id) => emit("tool_execution_start", { toolCallId: id, toolName: "bash" });
   const end = (id) => emit("tool_execution_end", { toolCallId: id, isError: false, durationMs: 1 });
   observer.beginRun();
+  emit("agent_start");
   for (let i = 0; i <= 128; i++) start(`upstream-${i}`);
   end("upstream-0");
   start("upstream-128"); // The earlier untracked call could still be active.
   end("upstream-128");
   end("upstream-0");
   emit("agent_settled");
+  emit("agent_start");
   start("upstream-128");
   end("upstream-128");
   observer.dispose();

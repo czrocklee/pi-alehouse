@@ -556,6 +556,8 @@ test("the panel's G/W affordances request review of the respective scope, not a 
   const rows = panelRows(panel);
   const row = rows.findIndex((line) => line.includes("G/W save"));
   assert(row >= 0, "the panel advertises the save keys");
+  for (const key of ["g", "W"]) panel.handleInput(key, row);
+  assert.deepEqual(requests, [], "no review request from a clipped hint row");
   for (const key of ["g", "W"]) panel.handleInput(key);
   const column = rows[row].indexOf("G/W save");
   for (const offset of [0, 2])

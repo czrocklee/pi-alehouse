@@ -131,7 +131,7 @@ export class PanelCoordinator {
   private dockedSpan: object | undefined;
   private readonly yieldHandlers;
   private delegation: { source: DelegationPanelSource; save?: DelegationSavePort } | undefined;
-  private delegationPanel: PanelHandle | undefined;
+  private delegationPanel: { handle: PanelHandle; panel: DelegationPanel } | undefined;
   private cancelDelegationSave: ReturnType<typeof openDelegationSaveReview>;
   private unwatchDelegation: (() => void) | undefined;
   private unwatchFooter: (() => void) | undefined;
@@ -206,7 +206,7 @@ export class PanelCoordinator {
 
   /** Open the Delegation panel, or close it if it is open. */
   toggleDelegation(ctx: Pick<ExtensionContext, "ui"> | undefined = this.host): void {
-    if (this.delegationPanel) this.delegationPanel.close();
+    if (this.delegationPanel) this.delegationPanel.handle.close();
     else this.openDelegation(ctx);
   }
 
@@ -240,7 +240,7 @@ export class PanelCoordinator {
     const { source, save } = delegation;
     const blocked = () =>
       this.host !== host ||
-      this.delegationPanel !== handle ||
+      this.delegationPanel?.handle !== handle ||
       !this.options.ready() ||
       dialogHasKeyboard(tui) ||
       !mountable(this.yielding, this.dialogs());
@@ -262,18 +262,25 @@ export class PanelCoordinator {
       handleInput: (data, paintedBodyRows) => {
         // Pi runs extension shortcuts from its editor only: Alt+S here closes as it opened.
         if (matchesKey(data, "alt+s")) handle.close();
+        else if (blocked()) panel.cancelGesture();
         else panel.handleInput(data, paintedBodyRows);
-        tui.requestRender();
       },
-      handlePointer: (event) => panel.handlePointer(event),
+      pointerRevision: (paintedBodyRows) => panel.pointerRevision(paintedBodyRows),
+      handlePointer: (event, paintedBodyRows) => {
+        if (event.type !== "cancel" && blocked()) {
+          panel.cancelGesture();
+          return false;
+        }
+        return panel.handlePointer(event, paintedBodyRows);
+      },
       onClose: () => {
-        if (this.delegationPanel !== handle) return;
+        if (this.delegationPanel?.handle !== handle) return;
         this.delegationPanel = undefined;
         this.cancelDelegationSave?.();
       },
       onError: (error) => this.observeDetailError(error, host),
     });
-    this.delegationPanel = handle;
+    this.delegationPanel = { handle, panel };
     return true;
   }
 
@@ -395,6 +402,9 @@ export class PanelCoordinator {
    * Stop or close hover does not survive it. */
   private yieldToDialog(): void {
     this.cancelDelegationSave?.("interrupted");
+    // Approval spans can start and end without Pi moving the keyboard.
+    if (this.delegationPanel?.panel.cancelGesture())
+      observeDisplay(() => this.tui?.requestRender());
     this.detailPane?.resetStopInteraction();
     this.detailPane?.resetCloseHover();
     this.yieldHandlers.onPrompt();
@@ -431,7 +441,7 @@ export class PanelCoordinator {
       this.sdkPrompts.dispose,
       this.openApprovals.dispose,
       this.cancelDelegationSave,
-      () => delegationPanel?.close(),
+      () => delegationPanel?.handle.close(),
       this.unwatchDelegation,
       this.unwatchFooter,
       this.unwatchApprovals,

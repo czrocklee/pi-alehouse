@@ -1,10 +1,17 @@
-import type { Component, OverlayHandle, OverlayOptions, TUI } from "@earendil-works/pi-tui";
+import {
+  isKeyRelease,
+  type Component,
+  type OverlayHandle,
+  type OverlayOptions,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import {
   columnInLastFrame,
   dialogHoldsKeyboard,
   focusedComponent,
   focusOrigin,
   inLastFrame,
+  isDockPlacement,
 } from "./internal/dock.mjs";
 import { resolveTuiRenderer } from "./internal/tui-renderer-identity.mjs";
 
@@ -14,6 +21,7 @@ type Entry = {
   component: Component;
   preFocus: Component | null;
   hidden: boolean;
+  bounds?: { height: number };
   options?: OverlayOptions;
 };
 // Optional Pi 1.10.0 renderer details, not part of Joinery's host API.
@@ -29,6 +37,7 @@ type FocusRestore =
 export type FocusHost = TUI & {
   overlayStack?: Entry[];
   overlayFocusRestore?: FocusRestore;
+  clearOverlayFocusRestoreFor?(entry: Entry): void;
   getTopmostVisibleOverlay?(): Entry | undefined;
   isComponentMounted?(component: Component): boolean;
 };
@@ -67,6 +76,10 @@ function visibleEntry(host: TUI, entry: Entry): boolean | undefined {
     // Apply its input check to return targets as well as the focused panel.
     const dock = registry().get(host)?.docks.get(entry.component);
     if (dock) return isVisible(dock);
+    // Pi adds bounds on the first composition, even for an omitted overlay.
+    // Explicit open can take focus before that; an empty paint cannot.
+    if (isDockPlacement(host, entry.options) && "bounds" in entry && !entry.bounds?.height)
+      return false;
     return (
       !entry.hidden && (entry.options?.visible?.(host.terminal.columns, host.terminal.rows) ?? true)
     );
@@ -77,14 +90,14 @@ function visibleEntry(host: TUI, entry: Entry): boolean | undefined {
 
 function previousVisibleFocus(
   host: FocusHost,
-  dock: Dock,
+  dock: Dock | undefined,
   captureBeforeRoot = false,
 ): Component | null | undefined {
   const entries = host.overlayStack;
   if (!Array.isArray(entries)) return undefined;
   // Explicit focus does not update Pi's preFocus. Prefer the actual displaced
   // recipient only if it survives. Never revive a closed overlay as a root.
-  const saved = dock.displaced;
+  const saved = dock?.displaced;
   if (saved) {
     if (saved.entry) {
       if (entries.includes(saved.entry) && visibleEntry(host, saved.entry)) return saved.component;
@@ -120,7 +133,7 @@ function previousVisibleFocus(
       entries.includes(capture) &&
       !capture.hidden &&
       !capture.options?.nonCapturing &&
-      !registry().get(host)?.docks.has(capture.component)
+      !isDockPlacement(host, capture.options)
     )
       return capture.component;
   }
@@ -131,6 +144,40 @@ function releaseFocus(host: FocusHost, owner: Dock) {
   const target = previousVisibleFocus(host, owner, true);
   if (target === undefined) owner.handle.unfocus();
   else owner.handle.unfocus({ target });
+}
+
+/** Pi can restore an overlay on the key that follows a dialog in the same
+ * input batch. A blocked dock has not yet regained focus in a stable frame;
+ * an eligible one may have stepped aside while the editor had focus. */
+function retirePendingRestore(host: FocusHost, focused: unknown, data: string) {
+  const restore = host.overlayFocusRestore;
+  if (!restore || restore.status === "inactive") return;
+  if (
+    restore.status === "blocked" &&
+    (restore.blockedBy === focused || restore.resume.status !== "restore-overlay")
+  )
+    return;
+  const { overlay } = restore;
+  if (!host.overlayStack?.includes(overlay) || !isDockPlacement(host, overlay.options)) return;
+  const dock = registry().get(host)?.docks.get(overlay.component);
+  if (
+    restore.status === "eligible" &&
+    inLastFrame(host, overlay.component) !== false &&
+    (!dock || isVisible(dock))
+  )
+    return;
+  // Pi can restore the dock before filtering a Kitty release. Keep the
+  // actual editor for this batch, not the dock's possibly stale preFocus.
+  if (
+    isKeyRelease(data) &&
+    isComponent(focused) &&
+    !focused.wantsKeyRelease &&
+    !overlay.component.wantsKeyRelease
+  )
+    return { overlay, editor: focused };
+  // Custom docks have no factory handle. Clear only this native restore.
+  if (host.clearOverlayFocusRestoreFor) host.clearOverlayFocusRestoreFor(overlay);
+  else dock?.handle.unfocus();
 }
 
 export function coordinate(host: FocusHost): Coordinator {
@@ -144,64 +191,65 @@ export function coordinate(host: FocusHost): Coordinator {
   const covered = () =>
     columnInLastFrame(host) === true ||
     [...covers].some((component) => inLastFrame(host, component) === true);
-  function listener() {
-    // Pi moves the keyboard to a dialog in the editor's place before it
-    // paints it. Until the next frame takes Joinery's panels away, a key was
-    // meant for what the screen still shows: drop it, and repaint. (Pi's
-    // fullscreen viewport takes mouse and focus input before this listener.)
+  let releaseHandoff: ReturnType<typeof retirePendingRestore>;
+  function listener(data: string) {
     try {
-      if (dialogHoldsKeyboard(host) && covered()) {
+      // Pi focuses a dialog before painting it. Drop keys only while our
+      // panels still cover it, then leave the dialog's input to Pi.
+      if (dialogHoldsKeyboard(host)) {
+        if (!covered()) return;
         host.requestRender();
         return { consume: true };
       }
-    } catch {
-      // Unsupported host geometry must not fail or consume native input.
-    }
-    // Otherwise never consume, parse, or replay input. Fix only focus we own
-    // before Pi dispatches the original key. Its own viewport listeners still run.
-    try {
+      // Repair only our focus before Pi dispatches the original key.
       const focused = focusedComponent(host);
-      const own = isComponent(focused)
-        ? docks.get(focused)
-        : focused === undefined
+      if (
+        releaseHandoff &&
+        focused === releaseHandoff.overlay.component &&
+        host.overlayStack?.includes(releaseHandoff.overlay) &&
+        host.isComponentMounted?.(releaseHandoff.editor) !== false &&
+        inLastFrame(host, focused) === false
+      ) {
+        if (isKeyRelease(data)) return;
+        host.clearOverlayFocusRestoreFor?.(releaseHandoff.overlay);
+        host.setFocus(releaseHandoff.editor);
+        releaseHandoff = undefined;
+        return;
+      }
+      const own =
+        focused === undefined
           ? [...docks.values()].find((dock) => dock.handle.isFocused())
-          : undefined;
+          : isComponent(focused) && docks.get(focused);
       if (own) {
         if (!isVisible(own)) releaseFocus(host, own);
-      } else {
-        // Pi's hidden-overlay fallback first tries a visible capturing overlay,
-        // then dispatches to preFocus without checking it. Intervene only if
-        // that second branch would route this key into our invisible panel.
-        const entries = host.overlayStack;
-        const entry = entries?.find((item) => item.component === focused);
-        const next = entry?.preFocus && docks.get(entry.preFocus);
-        if (
-          entry &&
-          next &&
-          !isVisible(next) &&
-          visibleEntry(host, entry) === false &&
-          typeof host.getTopmostVisibleOverlay === "function" &&
-          !host.getTopmostVisibleOverlay()
-        ) {
-          const target = previousVisibleFocus(host, next);
-          if (target !== undefined) host.setFocus(target);
-        } else if (!entry && focused !== undefined && Array.isArray(entries)) {
-          // Read the slot without evaluating foreign visibility. Input while
-          // an owned dock is invisible retires its automatic restore, even if
-          // Pi would keep it dormant until reveal. Layout alone does not.
-          const restore = host.overlayFocusRestore;
-          if (
-            (restore?.status === "eligible" ||
-              (restore?.status === "blocked" &&
-                restore.blockedBy !== focused &&
-                restore.resume.status === "restore-overlay")) &&
-            entries.includes(restore.overlay)
-          ) {
-            const pending = docks.get(restore.overlay.component);
-            // With no current focus on this dock, unfocus just drops the pending restore.
-            if (pending && !isVisible(pending)) pending.handle.unfocus();
-          }
-        }
+        return;
+      }
+      if (focused === undefined) return;
+      const entry = host.overlayStack?.find((item) => item.component === focused);
+      if (!entry) {
+        releaseHandoff = retirePendingRestore(host, focused, data);
+        if (releaseHandoff) queueMicrotask(() => (releaseHandoff = undefined));
+        return;
+      }
+      if (isDockPlacement(host, entry.options) && visibleEntry(host, entry) === false) {
+        const target = previousVisibleFocus(host, undefined, true);
+        host.clearOverlayFocusRestoreFor?.(entry);
+        if (target !== undefined) host.setFocus(target);
+        return;
+      }
+      // Pi's hidden-overlay fallback first tries a visible capturing overlay,
+      // then dispatches to preFocus without checking it. Intervene only if
+      // that second branch would route this key into our invisible panel.
+      const next = entry.preFocus && docks.get(entry.preFocus);
+      if (
+        next &&
+        !isVisible(next) &&
+        visibleEntry(host, entry) === false &&
+        typeof host.getTopmostVisibleOverlay === "function" &&
+        !host.getTopmostVisibleOverlay()
+      ) {
+        const target = previousVisibleFocus(host, next);
+        if (target !== undefined) host.setFocus(target);
       }
     } catch {
       // Unsupported host geometry must not fail or consume native input.

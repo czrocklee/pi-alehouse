@@ -1,0 +1,339 @@
+// Two consumers, one Pi compositor. Observe the screen and render requests,
+// not Joinery's reservations or either plugin's internal view state.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import { createJiti } from "jiti";
+import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
+import { panelHost } from "../../support/panel-host.mjs";
+
+const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
+const { createMonitorPanels } = await jiti.import("../../../packages/lantern/monitor-panels.ts");
+const label = "界e\u0301🍺";
+const long = label.repeat(20);
+const source = { rawTokens: 300, tokens: 300, count: 1 };
+const context = {
+  usage: { tokens: 300, contextWindow: 1000, percent: 30 },
+  categories: [{ ...source, id: "system", label: "System" }],
+  items: [
+    {
+      ...source,
+      id: "system:1",
+      category: "system",
+      kind: "system",
+      label: `guide-${long}`,
+      rawState: "estimate",
+    },
+  ],
+  allocation: "proportional",
+  attribution: "complete",
+  replay: "selected",
+  rawTokens: 300,
+  note: "Synthetic context",
+};
+const model = (name) => ({
+  key: `local/${name}`,
+  input: 10,
+  output: 1,
+  cacheRead: 0,
+  cacheWrite: 0,
+  cost: 0.25,
+});
+const titles = { Cost: "cost by model", Context: "Context", Delegation: "Delegation" };
+const names = Object.keys(titles);
+const wide = { rows: 80, columns: 140 };
+
+function column(t, borderLabels) {
+  const previous = panelAppearance();
+  applyPanelAppearance({ borderLabels });
+  const copies = [];
+  const f = panelHost(t, {
+    manualPaint: true,
+    slotModel: `local/${long}`,
+    copySelection: async (text) => {
+      copies.push(text);
+      return true;
+    },
+  });
+  const { tui, terminal } = f;
+  Object.assign(terminal, wide);
+  let requests = 0;
+  const request = () => {
+    requests++;
+  };
+  tui.requestRender = tui.requestViewRender = tui.requestImmediateRender = request;
+  const usage = [
+    model(`first-${label}`),
+    ...Array.from({ length: 12 }, (_, i) => model(`row-${i}`)),
+    model(`last-${long}`),
+  ];
+  const monitors = createMonitorPanels({
+    ctx: { ...f.ctx, hasUI: true },
+    tui,
+    theme: f.ctx.ui.theme,
+    usage: () => usage,
+    contextSnapshot: () => context,
+    compaction: () => undefined,
+    isCurrent: () => true,
+  });
+  t.after(() => {
+    monitors.dispose();
+    applyPanelAppearance(previous);
+  });
+  const components = new Map();
+  function open(name) {
+    if (name === "Cost") monitors.inspectCost();
+    else if (name === "Context") monitors.inspectContext(false);
+    else assert(f.panels.openDelegation(f.ctx));
+    components.set(name, f.overlays.at(-1).component);
+  }
+  function paint() {
+    const screen = f.paint();
+    const boxes = {};
+    let bottom = terminal.rows - 1; // Editor slot.
+    for (const [name, component] of components) {
+      const box = tui.renderedOverlayLayouts.find(({ entry }) => entry.component === component);
+      if (!box?.height) continue;
+      const { row, col, width, height } = box;
+      assert(row >= 0 && row + height <= bottom, `${name} overlaps a lower panel or the editor`);
+      assert.equal(col + width, terminal.columns);
+      const lines = screen.slice(row, row + height).map((line) => sliceByColumn(line, col, width));
+      assert(
+        lines.some((line) => line.includes(titles[name])),
+        `${name} title missing`,
+      );
+      assert.match(lines[0], /^╭.*╮$/u);
+      assert.match(lines.at(-1), /^╰.*╯$/u);
+      for (const line of lines) assert.equal(visibleWidth(line), width, line);
+      boxes[name] = { row, col, width, height };
+      bottom = row;
+    }
+    return { boxes, screen };
+  }
+  async function settle(firstBoxes) {
+    // One initial host paint. Coalesce requests per pass, but count every call,
+    // including deferred reveal/focus work. A final independent paint must be inert.
+    const start = requests;
+    let before, frame;
+    do {
+      before = requests;
+      frame = paint();
+      if (before === start && firstBoxes)
+        assert.deepEqual(frame.boxes, firstBoxes, "all panels return in place in the first frame");
+      await tick();
+      assert(requests - start <= 4, `column did not settle: ${requests - start} requests`);
+    } while (requests !== before);
+    assert.deepEqual(paint(), frame, "a stable column did not need another paint");
+    await tick();
+    assert.equal(requests, before, "the stable paint requested more work");
+    return frame;
+  }
+  async function interrupt(change) {
+    const answer = f.confirm();
+    await tick();
+    change?.();
+    const hidden = await settle();
+    assert.deepEqual(hidden.boxes, {});
+    assert.match(hidden.screen.join("\n"), /Allow fixture\?/);
+    f.input("\x1b");
+    assert.equal(await answer, false);
+    await tick();
+  }
+  return { ...f, open, components, monitors, usage, settle, interrupt, copies };
+}
+
+function stacked({ boxes }, order, terminal) {
+  assert.deepEqual(Object.keys(boxes), order);
+  let bottom = terminal.rows - 1;
+  for (const name of order) {
+    const box = boxes[name];
+    assert.equal(box.width, boxes.Cost.width, `${name} shares the column width`);
+    assert.equal(box.row + box.height, bottom, `no gap below ${name}`);
+    bottom = box.row;
+  }
+  return boxes.Cost.width;
+}
+
+for (const borderLabels of [true, false]) {
+  const appearance = borderLabels ? "Inlaid" : "Inset";
+  for (const first of names) {
+    const rest = names.filter((name) => name !== first);
+    for (const order of [
+      [first, ...rest],
+      [first, ...rest.toReversed()],
+    ]) {
+      test(`${appearance}: ${order.join(" → ")} settles across width and row changes`, async (t) => {
+        const f = column(t, borderLabels);
+        order.forEach(f.open);
+        const initial = await f.settle();
+        const width = stacked(initial, order, f.terminal);
+        assert(width > 96 && width < wide.columns, "the final Cost model sets the width");
+        const text = initial.screen.join("\n");
+        for (const prefix of ["first-", "last-", "guide-", "local/"])
+          assert(text.includes(prefix + label), `missing ${prefix}${label}`);
+
+        // Focus Context regardless of opening order. Cost must keep its width
+        // even when its widest model is no longer visible.
+        f.monitors.inspectContext(true);
+        f.terminal.rows -= initial.boxes.Cost.row + (first === "Cost" ? 0 : 2);
+        const short = await f.settle();
+        assert.equal(short.boxes.Cost.width, width);
+        const table = short.screen.join("\n");
+        assert.match(table, first === "Cost" ? /\+1 more/ : /\+3 more/);
+        assert.doesNotMatch(table, /last-/);
+        assert.match(table, /total .*3\.500/);
+        f.terminal.rows = wide.rows;
+        for (const columns of [61, 62, 36]) {
+          f.terminal.columns = columns;
+          const frame = await f.settle();
+          assert.equal(stacked(frame, order, f.terminal), columns);
+          const split = frame.screen.some((line) => /PRESETS +│ SLOTS/.test(line));
+          assert.equal(split, columns >= 62, "Delegation splits at 58 body cells");
+        }
+        f.terminal.columns = wide.columns;
+        const widest = f.usage.pop();
+        assert.equal(stacked(await f.settle(), order, f.terminal), 96, "Context is now widest");
+        f.usage.push(widest);
+        assert.equal(stacked(await f.settle(), order, f.terminal), width);
+      });
+    }
+  }
+
+  for (const [owner, key, expected] of [
+    ["Delegation", "\x1b[C", /● Supervisor/],
+    ["Context", "n", /Estimation note/],
+  ]) {
+    test(`${appearance}: all three panels return together with focus on ${owner}`, async (t) => {
+      const f = column(t, borderLabels);
+      names.forEach(f.open);
+      await f.settle();
+      if (owner === "Context") f.monitors.inspectContext(true);
+      else f.click(f.at("Delegation"));
+      const before = await f.settle();
+      stacked(before, names, f.terminal);
+      assert.equal(f.focus(), f.components.get(owner));
+
+      await f.interrupt();
+      const after = await f.settle(before.boxes);
+      assert.deepEqual(after.boxes, before.boxes);
+      assert.equal(f.focus(), f.components.get(owner));
+      f.input(key);
+      const { screen, boxes } = await f.settle();
+      assert.match(screen.join("\n"), expected);
+
+      // Drag through the right frame of the other, passive Cost panel.
+      const [x, y] = f.at(`first-${label}`);
+      const { col, width } = boxes.Cost;
+      const edge = [col + width - 1, y];
+      f.mouse([x, y], "M");
+      f.mouse(edge, "M", 32);
+      f.mouse(edge, "m");
+      assert.equal(await f.tui.copyActiveSelectionToClipboard(), true);
+      const costRow = sliceByColumn(screen[y], col + 2, width - 4).trimEnd();
+      assert.deepEqual(f.copies, [costRow]);
+      assert.equal(f.focus(), f.components.get(owner));
+      f.click(f.at("○ Manual"));
+      assert.match((await f.settle()).screen.join("\n"), /● Manual/);
+    });
+  }
+}
+
+for (const when of ["first paint", "stable paint"]) {
+  test(`a hidden Context cannot claim a key after the ${when} following a dialog resize`, async (t) => {
+    const f = column(t, true);
+    const editor = f.focus();
+    f.terminal.columns = 61;
+    const visible = ["Delegation", "Cost"];
+    [...visible, "Context"].forEach(f.open);
+    await f.settle();
+    f.monitors.inspectContext(true);
+    await f.settle();
+    assert.equal(f.focus(), f.components.get("Context"));
+    await f.interrupt(() => Object.assign(f.terminal, { columns: wide.columns, rows: 24 }));
+    if (when === "first paint") {
+      f.paint();
+      await tick();
+    } else stacked(await f.settle(), visible, f.terminal);
+    assert.equal(f.focus(), editor);
+    f.input("\x1b");
+    assert.deepEqual(f.editorInputs, ["\x1b"]);
+    assert.equal(f.tui.overlayStack.length, 3);
+    stacked(await f.settle(), visible, f.terminal);
+  });
+}
+
+for (const change of ["appearance", "content"]) {
+  test(`a temporary gap after a dialog ${change} change does not restore a displaced dock`, async (t) => {
+    const f = column(t, change === "content");
+    const editor = f.focus();
+    if (change === "content") f.terminal.rows = 25;
+    names.forEach(f.open);
+    await f.settle();
+    f.click(f.at("Delegation"));
+    await f.settle();
+    assert.equal(f.focus(), f.components.get("Delegation"));
+    await f.interrupt(() => {
+      if (change === "content") f.usage.splice(1, 1);
+      else {
+        applyPanelAppearance({ borderLabels: true });
+        f.terminal.rows = 26;
+      }
+    });
+    stacked(await f.settle(), ["Cost", "Context"], f.terminal);
+    assert.equal(f.focus(), editor);
+    f.input("\x1b");
+    assert.deepEqual(f.editorInputs, ["\x1b"]);
+  });
+}
+
+test("a resize and a shorter Cost table during a dialog release stale reservations", async (t) => {
+  const f = column(t, true);
+  names.forEach(f.open);
+  await f.settle();
+  f.monitors.inspectContext(true);
+  const before = await f.settle();
+  await f.interrupt(() => {
+    // The upper panels would not fit above the old Cost table in this viewport.
+    f.terminal.rows -= before.boxes.Delegation.row + 6;
+    f.terminal.columns = 62;
+    f.usage.splice(1);
+  });
+  const after = await f.settle();
+  assert.equal(stacked(after, names, f.terminal), 62);
+  assert(after.boxes.Cost.height < before.boxes.Cost.height);
+  assert.equal(f.focus(), f.components.get("Context"));
+});
+
+for (const name of names) {
+  test(`${name} retries a failed Pi mount without displacing either sibling`, async (t) => {
+    const f = column(t, true);
+    const siblings = names.filter((other) => other !== name);
+    siblings.forEach(f.open);
+    const before = await f.settle();
+    const focus = f.focus();
+    const failure = new Error("terminal failed after overlay insertion");
+    t.mock.method(
+      f.terminal,
+      "hideCursor",
+      () => {
+        assert.equal(f.tui.overlayStack.length, 3);
+        throw failure;
+      },
+      { times: 1 },
+    );
+    assert.throws(
+      () => f.open(name),
+      (error) => error === failure,
+    );
+    assert.equal(f.tui.overlayStack.length, 2);
+    assert.deepEqual(await f.settle(), before);
+    assert.equal(f.focus(), focus);
+    f.open(name);
+    assert.equal(f.tui.overlayStack.length, 3);
+    const order = [...siblings, name];
+    stacked(await f.settle(), order, f.terminal);
+    applyPanelAppearance({ borderLabels: false });
+    stacked(await f.settle(), order, f.terminal);
+  });
+}

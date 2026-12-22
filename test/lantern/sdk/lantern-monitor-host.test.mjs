@@ -7,6 +7,7 @@ import { join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import {
   Container,
+  StdinBuffer,
   stripTerminalSequences,
   TuiAltScreen,
   visibleWidth,
@@ -1267,6 +1268,66 @@ if (process.argv[2] === "--rpc-fixture") {
       if (initiallyOpen) await command(runner, "stats");
       else f.click("●");
       assert.equal(overlays().length, initiallyOpen ? 0 : 1, "Stats toggles normally again");
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  // A bare ESC waits for a timeout in Pi's input buffer. CSI-u keeps Escape
+  // in the same batch as Enter, before Pi's next-tick render can run.
+  const escape = "\x1b[27u";
+  const enterUp = "\x1b[13;1:3u";
+  for (const [when, batch, expected, setup] of [
+    ["before Context returns (z)", ["\r", "z"], ["z"]],
+    ["before Context returns (Escape)", ["\r", escape], [escape]],
+    ["before Context returns (editor already focused)", ["\r", "z"], ["z"], "editor"],
+    ["before Context returns (Enter release then z)", ["\r", enterUp, "z"], ["z"], "dialog"],
+    ["after Context returns (key releases only)", ["\r", enterUp, enterUp], []],
+    ["after Context returns", ["\r"], []],
+  ]) {
+    test(`keyboard ownership after confirmation: ${when}`, async (t) => {
+      const { f, runner, errors } = await tuiRunner(t);
+      await start(runner);
+      const { renderer } = f.host;
+      const input = new StdinBuffer();
+      input.on("data", (data) => renderer.handleTerminalInput(data));
+      t.after(() => input.destroy());
+      const keys = [];
+      t.mock.method(f.editor, "handleInput", (data) => keys.push(data));
+      f.paintOnce();
+      if (setup === "dialog") {
+        // The dock's opening focus is a detached dialog, not the current editor.
+        const first = runner.getUIContext().confirm("Earlier fixture?", "Continue?");
+        await command(runner, "context");
+        f.paintOnce();
+        input.process("\r");
+        assert.equal(await first, true);
+        await tick();
+      }
+      await command(runner, "context");
+      assert.match(f.paintOnce().join("\n"), /\bContext\b/);
+      const [context] = renderer.overlayStack;
+      assert.equal(renderer.getFocusedComponent(), context.component);
+      // Returning to the editor first leaves Pi's restore eligible rather than blocked.
+      if (setup === "editor") renderer.setFocus(f.editor);
+      const answer = runner.getUIContext().confirm("Confirm fixture?", "Continue?");
+      const dialog = f.paintOnce().join("\n");
+      assert.match(dialog, /Confirm fixture\?/);
+      assert.doesNotMatch(dialog, /\bContext\b/);
+
+      const intercepted = [];
+      t.after(renderer.addInputListener((data) => void intercepted.push(data)));
+      input.process(batch.join(""));
+      assert.deepEqual(intercepted, batch, "Pi listeners see each event once");
+      assert.deepEqual(keys, expected);
+      assert.equal(await answer, true);
+      await tick(); // Let Pi paint normally; do not force a frame or replay the key.
+      assert.match(renderer.getScreenLines().map(plain).join("\n"), /\bContext\b/);
+      assert.equal(renderer.getFocusedComponent(), expected.length ? f.editor : context.component);
+      if (!expected.length) {
+        input.process(escape);
+        assert.equal(renderer.hasOverlayEntries, false, "a visible Context handles Escape");
+      }
+      assert.deepEqual(keys, expected, "no delayed replay");
       assert.deepEqual(errors, []);
     });
   }

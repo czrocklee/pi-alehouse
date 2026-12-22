@@ -4,7 +4,6 @@ import {
   isolateFixtureAgentDir,
   widgetSetter,
 } from "../../../scripts/checks/ui-fixture.mjs";
-import { EventEmitter } from "node:events";
 import test from "node:test";
 import { stripVTControlCharacters as plain } from "node:util";
 import { createJiti } from "jiti";
@@ -12,7 +11,6 @@ import { createEventBus, initTheme } from "@earendil-works/pi-coding-agent";
 import { Container, TuiAltScreen } from "@earendil-works/pi-tui";
 import { panelAppearance, applyPanelAppearance } from "../../../packages/joinery/controls.ts";
 import { openDockedPanel } from "../../../packages/joinery/index.ts";
-import { observeSdkPrompts } from "../../../src/shared/ui-prompt-observer.mjs";
 import { withTestFooter } from "../../support/footer-recipe.mjs";
 
 isolateFixtureAgentDir();
@@ -63,27 +61,16 @@ function fixture(t, rows = 60, { readContext = () => snapshot } = {}) {
   const terminal = { columns: 100, rows, write() {}, hideCursor() {} };
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
   tui.requestRender = tui.requestImmediateRender = () => {};
+  const editorInputs = [];
   const editor = {
     render: () => ["Editor"],
     invalidate() {},
-    handleInput() {},
+    handleInput: (key) => editorInputs.push(key),
     getText: () => "",
     setText() {},
   };
   tui.setLayoutRoot({ render: () => Array(terminal.rows).fill("Transcript"), invalidate() {} });
   tui.setFocus(editor);
-  const events = new EventEmitter(),
-    prompts = new EventEmitter(),
-    shortcuts = new Map();
-  const on = (emitter) => (name, fn) => {
-    emitter.on(name, fn);
-    return () => emitter.off(name, fn);
-  };
-  const pi = {
-    events: { on: on(events), emit: events.emit.bind(events) },
-    on: on(prompts),
-    registerShortcut: (key, spec) => shortcuts.set(key, spec),
-  };
   const notices = [];
   const ctx = {
     mode: "tui",
@@ -96,14 +83,11 @@ function fixture(t, rows = 60, { readContext = () => snapshot } = {}) {
       onTerminalInput: (listener) => tui.addInputListener(listener),
     },
   };
-  const sdkPrompts = observeSdkPrompts(pi);
-  const footer = createMonitorPanels({
-    pi,
+  const monitors = createMonitorPanels({
     ctx,
     tui,
     theme,
     isCurrent: () => true,
-    dialogs: sdkPrompts,
     contextSnapshot: readContext,
     compaction: () => undefined,
     usage: () => [
@@ -111,7 +95,7 @@ function fixture(t, rows = 60, { readContext = () => snapshot } = {}) {
     ],
   });
   const context = () => {
-    footer.inspectContext(true);
+    monitors.inspectContext(true);
     return tui.overlayStack.at(-1);
   };
   const screen = () => tui.getScreenLines().map(plain).join("\n");
@@ -125,26 +109,14 @@ function fixture(t, rows = 60, { readContext = () => snapshot } = {}) {
     return screen();
   };
   tui.beforeTerminalStart();
-  t.after(async () => {
-    sdkPrompts.dispose();
-    footer.dispose();
+  t.after(() => {
+    monitors.dispose();
     tui.stopped = true;
     tui.cancelRenderTimer();
     tui.beforeTerminalStop({});
     tui.afterTerminalStop({ preserveScreen: true });
   });
-  return {
-    tui,
-    terminal,
-    events,
-    prompts,
-    sdkPrompts,
-    footer,
-    notices,
-    context,
-    paintOnce,
-    paint,
-  };
+  return { tui, terminal, editorInputs, notices, context, paintOnce, paint };
 }
 
 test("a growing, refocused Lantern Context pin preserves the factory dock in its first paint", (t) => {
@@ -158,6 +130,7 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
       return snapshot;
     },
   });
+  const editor = h.tui.getFocusedComponent();
   const lower = h.context();
   const initial = h.paint();
   assert.match(initial, /Context unavailable/);
@@ -180,6 +153,8 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.doesNotMatch(growth, /Context|Source +Kind/, "no partial Context frame is painted");
   assert.equal(lower.bounds?.height, 0);
   assert.equal(upper.bounds?.height, 3);
+  h.tui.handleTerminalInput("z");
+  assert.deepEqual(h.editorInputs, ["z"]);
 
   const settled = h.paintOnce();
   assert.match(settled, /Context/);
@@ -188,6 +163,20 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.equal(lower.bounds.height, 9, "temporary suppression retained the natural size");
   assert.equal(upper.bounds.row + upper.bounds.height, lower.bounds.row);
   assert.equal(lower.bounds.row + lower.bounds.height, h.terminal.rows - 1);
+  assert.equal(h.tui.getFocusedComponent(), editor, "the revealed pin stays passive");
+});
+
+test("input with no room for the focused Context pin retires its later restore", (t) => {
+  const h = fixture(t);
+  h.context();
+  assert.match(h.paint(), /Context/);
+  h.terminal.rows = 3;
+  assert.doesNotMatch(h.paint(), /Context/);
+  h.tui.handleTerminalInput("x");
+  h.terminal.rows = 60;
+  assert.match(h.paint(), /Context/);
+  h.tui.handleTerminalInput("y");
+  assert.deepEqual(h.editorInputs, ["x", "y"]);
 });
 
 for (const [labels, minRows] of [

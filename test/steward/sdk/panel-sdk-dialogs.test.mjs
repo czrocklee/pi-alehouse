@@ -1,255 +1,17 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import test from "node:test";
-import { createEventBus, initTheme, InteractiveMode } from "@earendil-works/pi-coding-agent";
+import { setImmediate as tick } from "node:timers/promises";
 import {
-  Container,
-  TuiAltScreen,
   encodeITerm2,
   encodeKitty,
   sliceByColumn,
   stripTerminalSequences,
 } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
-import { detailView, plainTheme } from "../../support/detail-fixture.mjs";
-import { closeApproval, parentSession, showApproval } from "../../support/approval-ui.mjs";
+import { closeApproval, showApproval } from "../../support/approval-ui.mjs";
+import { panelHost as fixture } from "../../support/panel-host.mjs";
 
-const { createInteractiveTuiReference } = await import(
-  new URL(
-    "modes/interactive/tui-renderer.js",
-    import.meta.resolve("@earendil-works/pi-coding-agent"),
-  ).href
-);
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { PanelCoordinator } = await jiti.import("../../../packages/steward/ui/panel-coordinator.ts");
-const { SessionRouting } = await jiti.import(
-  "../../../packages/steward/runtime/session-routing.ts",
-);
-const { resolveDelegationSettings } = await jiti.import(
-  "../../../packages/steward/settings/delegation.ts",
-);
-const { parseSettingsLayers } = await jiti.import("../../../src/settings/layers.ts");
-const { packagedModes } = await jiti.import("../../../packages/steward/runtime/packaged-modes.ts");
-initTheme(undefined, false);
-const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-const routing = () =>
-  new SessionRouting(
-    resolveDelegationSettings(
-      parseSettingsLayers({
-        user: `version: 1
-delegation:
-  enabled: true
-  mode: lead
-  models:
-    defaultPreset: team
-    presets:
-      team:
-        version: "1"
-        slots:
-${[1, 2, 3, 4, 5].map((n) => `          d${n}: { model: local/d${n} }`).join("\n")}
-`,
-        workspace: undefined,
-      }),
-      packagedModes(),
-    ),
-    ["worker"],
-  );
-
-// Pi's own dialog stack and overlays on the real pinned TUI. A Pi dialog
-// takes the keyboard in the editor slot; an overlay above it can still cover
-// it and show its own key hints. No approval span announces these dialogs.
-function fixture(
-  t,
-  { lag = 0, peer = false, earlyApproval, manualPaint = false, save, firstTranscriptRow } = {},
-) {
-  const writes = [];
-  const terminal = {
-    columns: 100,
-    rows: 30,
-    write: (data) => writes.push(data),
-    hideCursor() {},
-    showCursor() {},
-  };
-  const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false, openUrl() {} });
-  tui.requestRender = () => {};
-  tui.requestViewRender = () => {};
-  if (manualPaint) tui.requestImmediateRender = () => {};
-  const editorContainer = new Container();
-  const editorInputs = [];
-  const editor = {
-    render: () => ["> editor"],
-    handleInput: (data) => editorInputs.push(data),
-    invalidate() {},
-    getText: () => "",
-    setText() {},
-  };
-  editorContainer.addChild(editor);
-  tui.setLayoutRoot({
-    render: (width) => {
-      const bottom = editorContainer.render(width);
-      return [
-        ...Array.from({ length: terminal.rows - bottom.length }, (_, row) =>
-          row === 0 ? (firstTranscriptRow?.() ?? "transcript") : "transcript",
-        ),
-        ...bottom,
-      ];
-    },
-    invalidate() {},
-  });
-  tui.setFocus(editor);
-  tui.beforeTerminalStart();
-  // Record the real SDK handles; Pi still owns focus, bounds and composition.
-  let paneHandle;
-  const overlays = [];
-  const showOverlay = tui.showOverlay.bind(tui);
-  tui.showOverlay = (component, options) => {
-    const handle = showOverlay(component, options);
-    overlays.push({ component, handle });
-    if (typeof component.attachBackdrop === "function") paneHandle = handle;
-    return handle;
-  };
-  const ref = createInteractiveTuiReference(() => tui);
-  const mode = Object.assign(Object.create(InteractiveMode.prototype), {
-    ui: ref,
-    editor,
-    editorContainer,
-    extensionDialogs: [],
-    extensionOverlays: new Map(),
-    keybindings: {},
-    programStatus: { setBlocked() {} },
-    disposeActiveSelector() {},
-    toggleToolOutputExpansion() {},
-  });
-  // Pi's runner reports the outermost prompt span to `pi.on` handlers, from
-  // a microtask, after awaiting each earlier extension's handler (`lag`).
-  const runner = new EventEmitter();
-  const report = (name) =>
-    queueMicrotask(async () => {
-      for (let handler = 0; handler < lag; handler++) await undefined;
-      runner.emit(name);
-    });
-  let depth = 0;
-  const prompt = (show) => {
-    if (depth++ === 0) report("ui_prompt_start");
-    return show().finally(() => {
-      if (--depth === 0) report("ui_prompt_end");
-    });
-  };
-  const bus = createEventBus();
-  const shortcuts = new Map();
-  const sent = [];
-  let rowClick;
-  const agents = [
-    {
-      agent_id: "fixture-agent",
-      cwd: "/workspace",
-      view: detailView("fixture-agent", {
-        status: "running",
-        phase: "executing",
-        execution_exited: false,
-      }),
-      live: { active_tools: [], tool_uses: 0, preview: "" },
-      entries: () => undefined,
-      inFlight: () => undefined,
-    },
-  ];
-  if (peer)
-    agents.push({
-      ...agents[0],
-      agent_id: "fixture-peer",
-      view: detailView("fixture-peer", {
-        status: "running",
-        phase: "executing",
-        execution_exited: false,
-      }),
-    });
-  const panels = new PanelCoordinator({
-    pi: {
-      events: bus,
-      on: (name, handler) => {
-        runner.on(name, handler);
-        return () => runner.off(name, handler);
-      },
-      registerShortcut: (name, spec) => shortcuts.set(name, spec),
-    },
-    widget: {
-      agents: () => agents,
-      onOpen(handler) {
-        rowClick = handler;
-      },
-      onRosterUpdate() {},
-      wake() {},
-    },
-    ready: () => true,
-    steerRun(run_id, message) {
-      sent.push([run_id, message]);
-      return { accepted: true };
-    },
-  });
-  const notices = [];
-  const noticeLevels = [];
-  const ctx = {
-    mode: "tui",
-    ui: {
-      theme: plainTheme,
-      notify(message, level) {
-        notices.push(message);
-        noticeLevels.push(level);
-      },
-      setWidget: (_key, factory) => factory?.(ref),
-      custom: (factory, options) => prompt(() => mode.showExtensionCustom(factory, options)),
-    },
-    sessionManager: parentSession,
-  };
-  // As an earlier extension's session_start handler would, before Steward binds.
-  if (earlyApproval) showApproval(bus, earlyApproval);
-  panels.attachHost(ctx, bus);
-  panels.attachDelegation(
-    { routing: routing(), models: () => [], parentThinking: () => "off", unfinished: () => 0 },
-    save,
-  );
-  t.after(() => {
-    panels.dispose();
-    tui.beforeTerminalStop({});
-    tui.afterTerminalStop({ preserveScreen: true });
-  });
-  const paint = () => {
-    if (manualPaint) tui.renderNow();
-    else tui.doRender();
-    return tui.getScreenLines().map(stripTerminalSequences);
-  };
-  const shows = (text) => paint().some((line) => line.includes(text));
-  const confirm = (title = "Allow fixture?", opts) =>
-    prompt(() => mode.showExtensionConfirm(title, "A tool asks to run.", opts));
-  const select = (title, opts) =>
-    prompt(() => mode.showExtensionSelector(title, ["First", "Second"], opts));
-  return {
-    tui,
-    terminal,
-    writes,
-    overlays,
-    editorInputs,
-    bus,
-    mode,
-    panels,
-    ctx,
-    notices,
-    noticeLevels,
-    sent,
-    paint,
-    shows,
-    confirm,
-    select,
-    input: (data) => tui.handleTerminalInput(data),
-    focus: () => tui.getFocusedComponent(),
-    openDetail: () => shortcuts.get("alt+a").handler(),
-    toggleDelegation: () => shortcuts.get("alt+s").handler(ctx),
-    clickRow: (id = "fixture-agent") => rowClick(id),
-    pane: () => paneHandle,
-    detailOpen: () => paneHandle !== undefined && tui.hasOverlay() && !paneHandle.isHidden(),
-  };
-}
 
 test("the Delegation panel docks at the bottom right, in sections, over the mode's guideline", (t) => {
   const f = fixture(t);
@@ -285,14 +47,7 @@ test("the Delegation panel docks at the bottom right, in sections, over the mode
 test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
   const f = fixture(t);
   assert.equal(f.panels.openDelegation(f.ctx), true);
-  const at = (text) => {
-    const screen = f.paint();
-    const y = screen.findIndex((line) => line.includes(text));
-    assert(y >= 0, `${text} is on screen`);
-    return [screen[y].indexOf(text), y];
-  };
-  const mouse = ([x, y], action, button = 0) =>
-    f.input(`\x1b[<${button};${x + 1};${y + 1}${action}`);
+  const { at, mouse, click } = f;
   // Press on Supervisor, drag out of the panel past Off, back to Manual, then release.
   mouse(at("○ Supervisor"), "M");
   assert(f.shows("◉ Supervisor"), "the press previews Supervisor");
@@ -308,16 +63,69 @@ test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
   assert(f.shows("● Manual ─"), "the release chooses it");
   assert.equal(f.tui.hasActiveSelection(), false, "the drag selected no text");
 
-  const off = at("O off");
-  mouse(off, "M");
-  mouse(off, "m");
+  click(at("O off"));
   assert(f.shows("● Off ╌"), "the O hint turns delegation off");
   assert(f.shows("Off: the agent_* tools are hidden until you choose a mode or press O."));
-  const lead = at("○ Lead");
-  mouse(lead, "M");
-  mouse(lead, "m");
+  click(at("○ Lead"));
   assert(f.shows("● Lead ─"), "a mode turns it on again");
   assert(f.shows("On: new Agents can start in this session."));
+});
+
+test("crossing the stacked/split threshold or losing capture cancels a Delegation drag", (t) => {
+  const f = fixture(t);
+  f.terminal.columns = 61; // 57 body cells: one below the split threshold.
+  assert(f.panels.openDelegation(f.ctx));
+  const split = () => f.paint().some((line) => /PRESETS +│ SLOTS · team/.test(line));
+  assert(!split());
+  const off = f.at("○ Off");
+  f.mouse(off, "M");
+  assert(f.shows("◉ Off"));
+  f.terminal.columns++;
+  assert(split());
+  f.mouse(off, "m");
+  assert(f.shows("● Lead"));
+  const next = f.at("○ Off");
+  f.mouse(next, "M");
+  f.input("\x1b[O");
+  f.input("\x1b[I");
+  f.mouse(next, "m");
+  assert(f.shows("● Lead"));
+  f.click(next);
+  assert(f.shows("● Off"));
+});
+
+test("an approval span clears a visible Delegation preview without waiting for input", (t) => {
+  const f = fixture(t);
+  assert(f.panels.openDelegation(f.ctx));
+  const off = f.at("○ Off");
+  f.mouse(off, "M");
+  assert(f.shows("◉ Off"));
+  const render = t.mock.method(f.tui, "requestRender");
+  showApproval(f.bus, "preview");
+  assert.equal(render.mock.callCount(), 1);
+  assert(f.shows("○ Off"));
+  closeApproval(f.bus, "preview");
+  f.mouse(off, "m");
+  assert(f.shows("● Lead"));
+});
+
+test("an approval span interrupts held Delegation controls even without a Pi focus change", (t) => {
+  const f = fixture(t);
+  assert(f.panels.openDelegation(f.ctx));
+  const off = f.at("O off");
+  f.mouse(off, "M");
+  showApproval(f.bus, "interruption");
+  closeApproval(f.bus, "interruption");
+  f.mouse(off, "m");
+  assert(f.shows("● Lead"));
+  showApproval(f.bus, "still-open");
+  f.input("o");
+  assert(f.shows("● Lead"));
+  f.click(off);
+  assert(f.shows("● Lead"));
+  closeApproval(f.bus, "still-open");
+  f.click(off);
+  assert(f.shows("● Off"));
 });
 
 test("a Pi dialog takes the Delegation panel's place, and the panel returns when it is answered", async (t) => {
@@ -340,9 +148,7 @@ test("a Pi dialog takes the Delegation panel's place at once, even while Pi has 
   // An earlier extension's handler holds back Pi's report of the dialog.
   const f = fixture(t, { lag: 10_000 });
   assert.equal(f.panels.openDelegation(f.ctx), true);
-  const rows = f.paint();
-  const y = rows.findIndex((row) => row.includes("O off"));
-  const off = [rows[y].indexOf("O off"), y];
+  const off = f.at("O off");
   assert(f.shows("● Lead ─"));
   let answered = false;
   const answer = f.confirm();
@@ -350,10 +156,9 @@ test("a Pi dialog takes the Delegation panel's place at once, even while Pi has 
   // Pi gave the dialog the keyboard but has not painted it: the screen still
   // shows the panel. A click on it does nothing, and its Enter is dropped
   // rather than answering the dialog.
-  f.input(`\x1b[<0;${off[0] + 1};${off[1] + 1}M`);
-  f.input(`\x1b[<0;${off[0] + 1};${off[1] + 1}m`);
+  f.click(off);
   f.input("\r");
-  await new Promise((resolve) => setImmediate(resolve));
+  await tick();
   assert.equal(answered, false, "the unseen dialog was not answered");
   // The next frame shows the dialog, with the panel out of its way.
   assert.equal(f.shows("Enter use"), false);
