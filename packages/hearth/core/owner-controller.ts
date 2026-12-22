@@ -5,7 +5,6 @@ import {
   normalizeFacts,
   normalizeRuntime,
   terminal,
-  validSpec,
   type AgentSpec,
   type ExecutionFacts,
   type StopSource,
@@ -37,10 +36,8 @@ import {
 import { boundedOutput, describeResult, OutputBuffer, sha256, validOutput } from "./result-text.ts";
 import {
   clonePendingUsage,
-  emptyLedger,
   mergeLedgers,
   normalizeLedger,
-  USAGE_COMPONENTS,
   type UsageLedger,
 } from "./usage-ledger.ts";
 import {
@@ -72,7 +69,6 @@ import {
 } from "./communication-state.ts";
 import { packCommunication } from "./communication-packer.ts";
 import {
-  AGENT_EXISTS_RESOLUTION,
   COMMUNICATION_LIMITS,
   MODEL_WAIT_MAX_MS,
   isModelAgentName,
@@ -89,8 +85,28 @@ import type {
   TaskSnapshot,
 } from "./communication-snapshot.ts";
 import {
+  agentNotFound,
+  captureRequest,
+  hostSpecView,
+  readAdmissionState,
+  validateModelName,
+  validateSubmit,
+  type AdmissionState,
+} from "./owner-admission.ts";
+import { classifyOwnerFault, ownerFaultError } from "./owner-fault.ts";
+import {
+  dependencies,
+  dependencyFailure,
+  nextQueuedIndex,
+  providerActivity,
+  queueWait,
+  type ProviderActivity,
+} from "./owner-scheduling.ts";
+import { inputRefusal, sendPath, validateMessage, type InputKind } from "./owner-input.ts";
+import { cumulativeUsage, recoverUsage, settledUsage, uncertainUsage } from "./owner-usage.ts";
+import {
+  positive,
   stopSource,
-  cumulativeUsage,
   handoffText,
   historySpec,
   specView,
@@ -151,7 +167,6 @@ interface RunRecord {
   after?: string[];
   delivered_updates?: number;
 }
-type ProviderActivity = ReadonlyMap<string, { readonly active: number }>;
 interface Agent<Extra extends object = object> {
   id: string;
   name: string;
@@ -237,7 +252,6 @@ type ValidatedRequest<Extra extends object> =
     });
 // Replay needs only the kind. New answers additionally carry the retained
 // original Run, captured at invocation and never supplied by a public request.
-type AdmissionState = { enabled: boolean; revision: number };
 type AdmissionIntent =
   { kind: "submit" } | { kind: "answer"; original?: LiveRun; admission?: AdmissionState };
 
@@ -441,59 +455,6 @@ function makeReader<Extra extends object>(
   });
 }
 
-// structuredClone flattens class instances, drops hidden keys, and retains
-// shared memory (including buffer views). Neither hidden fields nor mutable
-// backing stores are suitable for a typed, detached public description.
-function plainSpecData(root: object): boolean {
-  const pending: object[] = [root],
-    seen = new Set<object>();
-  while (pending.length) {
-    const value = pending.pop()!;
-    if (seen.has(value)) continue;
-    seen.add(value);
-    const array = Array.isArray(value),
-      proto: unknown = Object.getPrototypeOf(value);
-    if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
-      return false;
-    for (const key of Reflect.ownKeys(value)) {
-      if (array && key === "length") continue;
-      const desc = Object.getOwnPropertyDescriptor(value, key);
-      if (typeof key !== "string" || !desc?.enumerable || !("value" in desc)) return false;
-      const child: unknown = desc.value;
-      if (typeof child === "symbol" || typeof child === "function") return false;
-      if (child !== null && typeof child === "object") pending.push(child);
-    }
-  }
-  return true;
-}
-// Called under the Owner's synchronous read guard, before any allocation. Only
-// this explicitly returned allowlist decorates views; execution and history
-// never consume the decoration as spec or a principal.
-function hostSpecView<Extra extends object>(
-  spec: AgentSpec,
-  describe: (spec: AgentSpec) => Extra,
-): RunView<Extra>["spec"] {
-  const publicFields = synchronousObservationPort(describe(structuredClone(spec)));
-  if (
-    !publicFields ||
-    typeof publicFields !== "object" ||
-    Array.isArray(publicFields) ||
-    !plainSpecData(publicFields)
-  )
-    throw new OrchestrationError("INVALID_AGENT_SPEC");
-  const extra = structuredClone(publicFields);
-  if (
-    !plainSpecData(extra) ||
-    ["context_snapshot", "context_mode", "context_digest", "context_bytes"].some((key) =>
-      Object.hasOwn(extra, key),
-    ) ||
-    (["provider", "cwd", "role"] as const).some(
-      (key) => Object.hasOwn(extra, key) && Reflect.get(extra, key) !== spec[key],
-    )
-  )
-    throw new OrchestrationError("INVALID_AGENT_SPEC");
-  return { ...extra, ...specView(spec) };
-}
 const staleAnswer = (agent_id?: string) =>
   new OrchestrationError("STALE_ANSWER", {
     agent_id,
@@ -501,7 +462,6 @@ const staleAnswer = (agent_id?: string) =>
       "Read this Agent's current pending question; answer only its exact question_id. Do not redirect an old answer.",
   });
 const emptyOutput = (): Output => ({ text: "", total_chars: 0, truncated: false });
-const positive = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
 /** Detach host input once. Scheduling must never run host code to look up a limit. */
 function snapshotProviderLimits(table: OwnerPortsAndLimits["concurrency_by_provider"]) {
@@ -545,10 +505,6 @@ export const DEFAULT_OWNER_LIMITS = Object.freeze({
   historyOutput: 64 * 1024 * 1024,
   releaseWait: 10_000,
 });
-/** Bounds for parent-declared Run ordering and result handoff. */
-const DEPENDENCY_LIMIT = 4;
-export const INBOX_LIMIT = 8;
-export const INBOX_CHARS = 32768;
 /** Owner-wide FIFO limit for recorded send IDs, including refused and undelivered sends. */
 export const DELIVERY_LOG_LIMIT = 512;
 export const softBudgetMessage =
@@ -827,11 +783,7 @@ export class OwnerController<Extra extends object = object> {
   }
   private requireAgent(id: string): Agent<Extra> {
     const agent = this.agents.get(id);
-    if (!agent)
-      throw new OrchestrationError("AGENT_NOT_FOUND", {
-        agent_id: id,
-        owner_id: this.#identity.owner_id,
-      });
+    if (!agent) throw agentNotFound(id, this.#identity.owner_id);
     return agent;
   }
   private current(run: LiveRun): boolean {
@@ -963,72 +915,15 @@ export class OwnerController<Extra extends object = object> {
 
   private validate(request: SubmitRequest): ValidatedRequest<Extra> {
     const reuse = "resume" in request;
-    const allowed = reuse
-      ? ["resume", "prompt", "description", "max_turns", "after"]
-      : ["prompt", "description", "max_turns", "name", "spec", "after"];
-    for (const key of Object.keys(request)) {
-      if (allowed.includes(key)) continue;
-      if (
-        reuse &&
-        (["spec", "name", "role", "context_snapshot"].includes(key) ||
-          Object.hasOwn(this.agents.get(request.resume)?.specView ?? {}, key))
-      ) {
-        throw new OrchestrationError("IMMUTABLE_SPEC", {
-          key,
-          spec: structuredClone(this.requireAgent(request.resume).specView),
-        });
-      }
-      throw new OrchestrationError("UNSUPPORTED_PARAMETER", { key, allowed });
-    }
-    for (const [key, value, required, max] of [
-      ["prompt", request.prompt, true, 131072],
-      ["description", request.description, !reuse, 4096],
-      ...(!reuse ? [["name", request.name, false, 256]] : []),
-    ] as Array<[string, unknown, boolean, number]>) {
-      if (
-        (required || value !== undefined) &&
-        (typeof value !== "string" || !value.trim() || value.length > max)
-      ) {
-        throw new OrchestrationError("INVALID_PARAMETERS", { key });
-      }
-    }
-    if (
-      request.max_turns !== undefined &&
-      (!positive(request.max_turns) || request.max_turns > 10000)
-    )
-      throw new OrchestrationError("INVALID_PARAMETERS", { key: "max_turns" });
-    if (!reuse && (!validSpec(request.spec) || !plainSpecData(request.spec)))
-      throw new OrchestrationError("INVALID_AGENT_SPEC");
-    const ids = request.after;
-    if (ids !== undefined) {
-      if (
-        !Array.isArray(ids) ||
-        !ids.length ||
-        ids.length > DEPENDENCY_LIMIT ||
-        new Set(ids).size !== ids.length ||
-        ids.some((id) => typeof id !== "string" || !id)
-      )
-        throw new OrchestrationError("INVALID_PARAMETERS", {
-          key: "after",
-          resolution: `after must contain 1-${DEPENDENCY_LIMIT} unique task dependencies; remove duplicate entries.`,
-        });
-      for (const id of ids) this.requireRun(id);
-    }
+    const resumeSpec = reuse ? this.agents.get(request.resume)?.specView : undefined;
+    validateSubmit(request, this.#identity.owner_id, resumeSpec);
+    for (const id of request.after ?? []) this.requireRun(id);
     return reuse
       ? request
       : {
           ...request,
           specView: this.validateObservationEntry(() => this.projectSpec(request.spec)),
         };
-  }
-  /** Settled Runs this one waits for, in declaration order. */
-  private dependencies(record: RunRecord): string[] {
-    return record.after ?? [];
-  }
-  private blockedBy(run: LiveRun): string[] {
-    return run.record.status === "queued"
-      ? this.dependencies(run.record).filter((id) => !terminal(this.requireRun(id).record.status))
-      : [];
   }
 
   /** Safe to hand to an observer instead of passing execution controls. */
@@ -1072,6 +967,18 @@ export class OwnerController<Extra extends object = object> {
     this.wake();
   }
 
+  private ownerFault(includeClosed: boolean) {
+    return classifyOwnerFault({
+      closed: includeClosed && (this.closed || this.closing),
+      cleanupUncertain: this.cleanupUncertain,
+      internalError: this.internalError,
+      parentError: this.parentError,
+    });
+  }
+  private ownerFaultCode(includeClosed = false) {
+    return this.ownerFault(includeClosed)?.code;
+  }
+
   /** Shared gate for anything that must not begin once any peer has observed
    * owner loss: parent-session writes outside Run history (for example, audit appends)
    * and every asynchronous boundary inside execute(). Sticky by design, so
@@ -1080,7 +987,7 @@ export class OwnerController<Extra extends object = object> {
   assertOwnerAvailable(): void {
     this.assertEffectAllowed();
     const fault = this.ownerFault(true);
-    if (fault) throw fault;
+    if (fault) throw ownerFaultError(fault);
     try {
       this.assertLeaseHeld();
     } catch (error) {
@@ -1103,30 +1010,11 @@ export class OwnerController<Extra extends object = object> {
     // phase so a swallowed nested effect still fails the outer readonly guard.
     return this.validateObservationEntry(() => {
       try {
-        return this.readAdmissionState();
+        return readAdmissionState(this.options.admission);
       } catch {
         return undefined;
       }
     });
-  }
-  /** Observation validation is strict: a broken reader is not an Off choice
-   * and cannot authorize a successful update/finished/fault publication. */
-  private readAdmissionState(): AdmissionState {
-    const reader = this.options.admission;
-    if (reader === undefined) return { enabled: true, revision: 0 };
-    if (typeof reader !== "function") throw new OrchestrationError("INVALID_ADMISSION_STATE");
-    const state: unknown = synchronousObservationPort(reader());
-    if (!state || typeof state !== "object" || Array.isArray(state))
-      throw new OrchestrationError("INVALID_ADMISSION_STATE");
-    const { enabled, revision } = state as { enabled?: unknown; revision?: unknown };
-    if (
-      typeof enabled !== "boolean" ||
-      typeof revision !== "number" ||
-      !Number.isSafeInteger(revision) ||
-      revision < 0
-    )
-      throw new OrchestrationError("INVALID_ADMISSION_STATE");
-    return { enabled, revision };
   }
   private assertNewWorkAdmission(captured: AdmissionState | undefined): void {
     const current = this.admissionState();
@@ -1174,15 +1062,7 @@ export class OwnerController<Extra extends object = object> {
     // Capture before awaiting another admission; caller mutation cannot drift it.
     let captured: { request: T; request_digest: string };
     try {
-      if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
-      const encoded = stable(structuredClone(input));
-      // Prepare the SAME normalized value whose identity was hashed, so it
-      // cannot distinguish omitted/undefined properties or shared references.
-      const request = JSON.parse(encoded) as T;
-      captured = {
-        request,
-        request_digest: sha256(`${intent.kind}\n${encoded}`),
-      };
+      captured = captureRequest(intent.kind, input);
     } catch {
       return Promise.reject(new OrchestrationError("INVALID_SUBMIT"));
     }
@@ -1418,22 +1298,9 @@ export class OwnerController<Extra extends object = object> {
   ): AdmissionPlan<Extra> {
     // Final admission also covers direct core callers and requests queued before
     // adapter binding. Accepted-request replay happens before this new-work path.
-    if (this.#modelPublisher && !("resume" in request)) {
-      if (!isModelAgentName(request.name))
-        throw new OrchestrationError("INVALID_MODEL_AGENT_NAME", {
-          key: "name",
-          resolution:
-            "This Owner is bound to model tools. Use a unique lowercase ASCII nickname of 1–24 characters (letters, digits and hyphens, starting with a letter).",
-        });
-      if ([...this.agents.values()].some((agent) => agent.name === request.name))
-        throw new OrchestrationError("AGENT_EXISTS", {
-          agent: request.name,
-          key: "agent",
-          resolution: AGENT_EXISTS_RESOLUTION,
-        });
-    }
-    this.checkAdmissionBudget();
     const reuse = "resume" in request;
+    if (this.#modelPublisher && !reuse) validateModelName(request.name, this.agents.values());
+    this.checkAdmissionBudget();
     // A generic unbound Owner keeps the caller's display name (including none);
     // only explicitly bound model integrations require name-addressable Agents.
     const agent: Agent<Extra> = reuse
@@ -1533,10 +1400,8 @@ export class OwnerController<Extra extends object = object> {
         !this.queue.includes(id)
       )
         continue;
-      const unmet = this.dependencies(run.record)
-        .map((dep) => this.requireRun(dep).record)
-        .find((dep) => terminal(dep.status) && dep.status !== "completed");
-      if (!unmet) continue;
+      const { failed } = dependencies(run, (dep) => this.requireRun(dep));
+      if (!failed) continue;
       try {
         this.assertLeaseHeld();
       } catch (error) {
@@ -1545,17 +1410,8 @@ export class OwnerController<Extra extends object = object> {
         return;
       }
       this.removeQueued(id);
-      this.failDependency(run, unmet);
+      this.failBeforeStart(run, dependencyFailure(failed));
     }
-  }
-  private failDependency(run: LiveRun, dependency: RunRecord): void {
-    // Model-visible through the task's error: name the Agent and its status,
-    // never a Run ID.
-    const status = dependency.status;
-    this.failBeforeStart(run, {
-      reason: "dependency_not_completed",
-      error: `DEPENDENCY_NOT_COMPLETED: ${dependency.name || dependency.spec.role || "Agent"} (${status})`,
-    });
   }
   private failBeforeStart(run: LiveRun, failure: NonNullable<LiveRun["prestartFailure"]>): void {
     run.prestartFailure = failure;
@@ -1564,26 +1420,13 @@ export class OwnerController<Extra extends object = object> {
   private concurrencyFor(provider: string): number {
     return this.concurrencyByProvider.get(provider) ?? this.limits.concurrency;
   }
-  /** Shared production projection; tests independently fold active Run flags. */
   private providerActivity() {
-    const providers = new Map<
-      string,
-      { provider: string; active: number; queued: number; limit: number }
-    >();
-    const rowFor = (run: LiveRun) => {
-      const provider = run.record.spec.provider;
-      let row = providers.get(provider);
-      if (!row) {
-        row = { provider, active: 0, queued: 0, limit: this.concurrencyFor(provider) };
-        providers.set(provider, row);
-      }
-      return row;
-    };
-    for (const run of this.runs.values()) if (run.active) rowFor(run).active++;
-    // A prestart failure may still be finalizing with status queued after it
-    // left the scheduling queue; count membership, not that transient status.
-    for (const id of this.queue) rowFor(this.requireRun(id)).queued++;
-    return providers;
+    return providerActivity(
+      this.runs.values(),
+      this.queue,
+      (id) => this.requireRun(id),
+      (provider) => this.concurrencyFor(provider),
+    );
   }
   /** Per-projection snapshot, only needed when a row could have a queue wait. */
   private projectionActivity(runs: Iterable<LiveRun>): ProviderActivity {
@@ -1591,28 +1434,6 @@ export class OwnerController<Extra extends object = object> {
       if (run.record.status === "queued" && !run.record.execution_exited)
         return this.providerActivity();
     return new Map();
-  }
-  private queuedFor(
-    run: LiveRun,
-    healthy: boolean,
-    providers: ProviderActivity,
-  ): RunView["queued_for"] {
-    if (
-      !healthy ||
-      run.record.status !== "queued" ||
-      run.record.stop_reason ||
-      run.record.execution_exited
-    )
-      return undefined;
-    const dependencies = this.dependencies(run.record).map((id) => this.requireRun(id).record);
-    // A doomed Run needs neither its other dependencies nor a provider slot.
-    if (dependencies.some((dep) => terminal(dep.status) && dep.status !== "completed"))
-      return undefined;
-    if (dependencies.some((dep) => !terminal(dep.status))) return "dependencies";
-    const provider = run.record.spec.provider;
-    return (providers.get(provider)?.active ?? 0) >= this.concurrencyFor(provider)
-      ? "capacity"
-      : undefined;
   }
   private pump(): void {
     this.assertEffectAllowed();
@@ -1629,21 +1450,13 @@ export class OwnerController<Extra extends object = object> {
       this.failDoomed();
       while (this.queue.length && !this.closing && !this.closed) {
         const fault = this.ownerFaultCode();
-        // Faulted Runs need neither dependency readiness nor a provider slot.
-        // Otherwise choose FIFO among ready Runs with room in their provider.
-        // A saturated provider must not block another provider's ready work.
-        // Skipped Runs keep their queue place and hold no execution slot.
-        const index = this.queue.findIndex((id) => {
-          const run = this.requireRun(id);
-          const provider = run.record.spec.provider;
-          return (
-            !run.announcing &&
-            !run.record.stop_reason &&
-            (fault !== undefined ||
-              ((activeByProvider.get(provider) ?? 0) < this.concurrencyFor(provider) &&
-                !this.blockedBy(run).length))
-          );
-        });
+        const index = nextQueuedIndex(
+          this.queue,
+          (id) => this.requireRun(id),
+          activeByProvider,
+          (provider) => this.concurrencyFor(provider),
+          fault !== undefined,
+        );
         if (index < 0) return;
         if (!fault) {
           // A reentrant lease adapter cannot move the queue under this index.
@@ -1662,11 +1475,11 @@ export class OwnerController<Extra extends object = object> {
           continue;
         }
         // Defensive: failDoomed already removed Runs with an unmet settled dependency.
-        const unmet = this.dependencies(run.record)
-          .map((id) => this.requireRun(id).record)
+        const unmet = run.record.after
+          ?.map((id) => this.requireRun(id).record)
           .find((dep) => dep.status !== "completed");
         if (unmet) {
-          this.failDependency(run, unmet);
+          this.failBeforeStart(run, dependencyFailure(unmet));
           continue;
         }
         run.active = true;
@@ -1877,7 +1690,7 @@ export class OwnerController<Extra extends object = object> {
             run.runtime = {
               activity: next.activity,
               context: next.context ?? previous?.context,
-              usage: next.usage ? cumulativeUsage(previous?.usage, next.usage) : previous?.usage,
+              usage: cumulativeUsage(previous?.usage, next.usage),
             };
             this.presentationVersion++;
           },
@@ -1939,7 +1752,7 @@ export class OwnerController<Extra extends object = object> {
         const task = [
           updates,
           handoffText(
-            this.dependencies(run.record).map((id) => this.requireRun(id)),
+            (run.record.after ?? []).map((id) => this.requireRun(id)),
             16384,
           ),
           run.record.prompt,
@@ -1971,7 +1784,7 @@ export class OwnerController<Extra extends object = object> {
           );
         } catch {
           // Keep the observed floor without claiming an unreadable final bill is complete.
-          if (run.runtime?.usage) usage = { ...run.runtime.usage, partial: [...USAGE_COMPONENTS] };
+          if (run.runtime?.usage) usage = uncertainUsage(run.runtime.usage);
         }
       }
       // Record the affected writer's uncertainty without poisoning healthy peers.
@@ -2060,21 +1873,15 @@ export class OwnerController<Extra extends object = object> {
       }
       if (run.quarantine === "invalid_execution_facts")
         facts = { ...facts, kind: "error", error: "INVALID_EXECUTION_FACTS" };
-      run.record.usage = facts.usage
-        ? cumulativeUsage(run.runtime?.usage, facts.usage)
-        : run.runtime?.usage;
+      // Accrue once at settlement, including failed and stopped Runs. The port
+      // already split usage by responding model, not by the routing alias.
+      const { usage, contribution } = settledUsage(
+        run.runtime?.usage,
+        facts.usage,
+        !!run.sessionRunAttempted,
+      );
+      run.record.usage = usage;
       run.record.model_stop_reason = facts.model_stop_reason;
-      // Settling is the one moment a Run's usage becomes final, so accruing here
-      // reports every Run exactly once, including the stopped and failed ones,
-      // which cost real money, and the ones whose result the model never fetches.
-      // Already split by responding model: the port sees each response, this
-      // only rolls settled Runs together. Attributing here would bill a router
-      // alias instead of whatever answered behind it.
-      const contribution =
-        run.record.usage ??
-        (run.sessionRunAttempted
-          ? { ...emptyLedger(), partial: [...USAGE_COMPONENTS] }
-          : undefined);
       this.unreported = mergeLedgers(this.unreported, contribution);
       accrued = true;
       agent = this.requireAgent(run.record.agent_id);
@@ -2126,21 +1933,9 @@ export class OwnerController<Extra extends object = object> {
       const detail = `FINALIZATION_FAILED: ${this.diagnostic(error)}`;
       run.record.cleanup_errors.push(detail);
       if (!accrued) {
-        // The final report is unknown: keep the observed floor, marked partial
-        // in every component, and still report it once. Unknown usage is never
-        // zero-filled, in this Run or in the parent's roll-up.
-        run.record.usage = {
-          ...structuredClone(run.runtime?.usage ?? emptyLedger()),
-          partial: [...USAGE_COMPONENTS],
-        };
-        try {
-          this.unreported = mergeLedgers(this.unreported, run.record.usage);
-        } catch {
-          this.unreported = {
-            ...(this.unreported ?? emptyLedger()),
-            partial: [...USAGE_COMPONENTS],
-          };
-        }
+        const recovered = recoverUsage(run.runtime?.usage, this.unreported);
+        run.record.usage = recovered.usage;
+        this.unreported = recovered.unreported;
       }
       agent = this.requireAgent(run.record.agent_id);
       run.record.outcome = {
@@ -2432,8 +2227,7 @@ export class OwnerController<Extra extends object = object> {
   ): Promise<{ delivery: SendDisposition; view: RunView<Extra> }> {
     if (typeof request_id !== "string" || !request_id || request_id.length > 256)
       throw new OrchestrationError("INVALID_REQUEST_ID");
-    if (typeof message !== "string" || !message.trim() || message.length > 16384)
-      throw new OrchestrationError("INVALID_MESSAGE");
+    validateMessage(message);
     const deferIfUpdates = this.validateObservationEntry(() => options.deferIfUpdates === true);
     const request_digest = sha256(stable({ agent_id, message, deferIfUpdates }));
     const replay = () => {
@@ -2471,105 +2265,38 @@ export class OwnerController<Extra extends object = object> {
           reason: unavailableReason(agent) ?? (agent.exiting ? "exiting" : "released"),
         });
       }
-      const done = (delivery: SendDisposition, run_id: string) => {
-        this.deliveries.set(request_id, { request_digest, run_id, delivery });
+      const done = (delivery: SendDisposition) => {
+        this.deliveries.set(request_id, { request_digest, run_id: target, delivery });
         if (this.deliveries.size > DELIVERY_LOG_LIMIT)
           this.deliveries.delete(this.deliveries.keys().next().value!);
-        return { delivery, view: this.view(run_id) };
+        return { delivery, view: this.view(target) };
       };
+      const path = sendPath(agent, bound, message);
+      if (path === "steer") this.prepareInput(bound, message, "send");
       // Readiness and lease probes can change external routing or abort the call.
-      // Neither input nor an update refusal is committed across that boundary.
-      const confirmAdmission = () => {
-        this.assertNewWorkAdmission(admission);
-        this.assertSubmissionActive(signal);
-      };
-      const record = bound.record;
-      if (agent.current === target && !terminal(record.status)) {
-        if (bound.quarantine)
-          throw new OrchestrationError("AGENT_UNAVAILABLE", { agent_id, reason: "releasing" });
-        // A fresh send cannot answer a question, even before the Run settles.
-        if (bound.question !== undefined) {
-          confirmAdmission();
-          return done("not_delivered", target);
-        }
-        if (!bound.promptComposed && !record.stop_reason && !record.execution_exited) {
-          if (
-            agent.inbox.length >= INBOX_LIMIT ||
-            agent.inbox.reduce((sum, text) => sum + text.length, message.length) > INBOX_CHARS
-          ) {
-            throw new OrchestrationError("UPDATE_LIMIT", {
-              agent_id,
-              resolution: "Wait for this task to start, then send one combined message.",
-            });
-          }
-          confirmAdmission();
-          agent.inbox.push(message); // This Run has not handed callbacks to its executor yet.
-          this.presentationVersion++;
-          return done("joined", target);
-        }
-        if (record.status === "running" && !record.stop_reason && !record.execution_exited) {
-          this.prepareInput(bound, message, "send");
-          // Capture the local ordering before notifying the host; its reports are later.
-          confirmAdmission();
-          if (deferIfUpdates && this.updates.some((update) => update.run === bound))
-            return done("updates_pending", target);
-          this.deliverPreparedInput(
-            bound,
-            message,
-            "steer",
-            undefined,
-            deferIfUpdates ? bound.reportCount : undefined,
-          );
-          return done("steered", target);
-        }
+      // Even a no-delivery disposition would bind the request ID.
+      this.assertNewWorkAdmission(admission);
+      this.assertSubmissionActive(signal);
+      if (path === "closed") return done("not_delivered");
+      if (path === "join") {
+        agent.inbox.push(message); // This Run has not handed callbacks to its executor yet.
+        this.presentationVersion++;
+        return done("joined");
       }
-      confirmAdmission(); // Even a no-delivery disposition would bind the request ID.
-      return done("not_delivered", target);
+      // Capture the local ordering before notifying the host; its reports are later.
+      if (deferIfUpdates && this.updates.some((update) => update.run === bound))
+        return done("updates_pending");
+      this.deliverPreparedInput(
+        bound,
+        message,
+        "steer",
+        undefined,
+        deferIfUpdates ? bound.reportCount : undefined,
+      );
+      return done("steered");
     });
     this.submitTail = submission.catch(() => {});
     return submission;
-  }
-  /** Publication uses a stable fault code, not a host diagnostic. Closing
-   * prevents admission but is not itself a fault to publish. */
-  private ownerFaultCode(
-    includeClosed = false,
-  ):
-    | "OWNER_CLOSED"
-    | "OWNER_CLEANUP_UNCERTAIN"
-    | "OWNER_INTERNAL_ERROR"
-    | "OWNER_PARENT_UNAVAILABLE"
-    | undefined {
-    if (includeClosed && (this.closed || this.closing)) return "OWNER_CLOSED";
-    if (this.cleanupUncertain) return "OWNER_CLEANUP_UNCERTAIN";
-    if (this.internalError !== undefined) return "OWNER_INTERNAL_ERROR";
-    if (this.parentError !== undefined) return "OWNER_PARENT_UNAVAILABLE";
-    return undefined;
-  }
-  private ownerFault(includeClosed: boolean): OrchestrationError | undefined {
-    const code = this.ownerFaultCode(includeClosed);
-    switch (code) {
-      case "OWNER_CLOSED":
-        return new OrchestrationError(code, {
-          resolution: "The Owner is closing or closed. Confirm closure before opening a new Owner.",
-        });
-      case "OWNER_CLEANUP_UNCERTAIN":
-        return new OrchestrationError(code, {
-          resolution: "Cleanup is unconfirmed. Tell the user; there is no retry or force release.",
-        });
-      case "OWNER_INTERNAL_ERROR":
-        return new OrchestrationError(code, {
-          error: this.internalError,
-          resolution:
-            "Agent delegation stopped after an internal fault. Tell the user; do not retry.",
-        });
-      case "OWNER_PARENT_UNAVAILABLE":
-        return new OrchestrationError(code, {
-          error: this.parentError,
-          resolution: "The session history writer is unavailable. Tell the user; do not retry.",
-        });
-      default:
-        return undefined;
-    }
   }
   private trackRunInput(run: LiveRun, promise: Promise<void>): void {
     run.inputs.add(promise);
@@ -2578,24 +2305,13 @@ export class OwnerController<Extra extends object = object> {
     };
     void promise.then(done, done);
   }
-  private assertInputOpen(run: LiveRun, kind: "send" | "steer" | "soft_budget"): void {
+  private assertInputOpen(run: LiveRun, kind: InputKind): void {
     const fault = this.ownerFault(false);
-    if (fault) throw fault;
+    if (fault) throw ownerFaultError(fault);
     if (this.acceptsInput(run)) return;
-    if (kind !== "send") throw new OrchestrationError("RUN_INPUT_CLOSED");
-    const { agent_id } = run.record;
-    if (run.sessionInputClosed)
-      throw new OrchestrationError("AGENT_UNAVAILABLE", { agent_id, reason: "releasing" });
-    throw new OrchestrationError("RUN_INPUT_NOT_READY", {
-      agent_id,
-      resolution: "The task is starting; retry shortly.",
-    });
+    throw inputRefusal(kind, run.record.agent_id, run.sessionInputClosed);
   }
-  private prepareInput(
-    run: LiveRun,
-    message: string,
-    kind: "send" | "steer" | "soft_budget",
-  ): void {
+  private prepareInput(run: LiveRun, message: string, kind: InputKind): void {
     this.assertEffectAllowed();
     this.assertInputOpen(run, kind);
     // Resolve unknown/closed input first, preserving terminal-result replies even
@@ -2607,8 +2323,7 @@ export class OwnerController<Extra extends object = object> {
       // callback Owner/input guards before recording or scheduling delivery.
       this.assertInputOpen(run, kind);
     }
-    if (typeof message !== "string" || !message.trim() || message.length > 16384)
-      throw new OrchestrationError("INVALID_MESSAGE");
+    validateMessage(message);
     if (kind !== "soft_budget" && run.inputCount >= 64) throw new OrchestrationError("INPUT_LIMIT");
     this.assertOwnerAvailable();
   }
@@ -2750,7 +2465,9 @@ export class OwnerController<Extra extends object = object> {
     const record = run.record,
       run_id = record.run_id,
       agent = this.requireAgent(record.agent_id);
-    const queued_for = this.queuedFor(run, this.communicationHealthy() && leaseHeld, providers);
+    const wait = queueWait(run, this.communicationHealthy() && leaseHeld, providers, (id) =>
+      this.requireRun(id),
+    );
     const unavailable =
       this.ownerFaultCode(true)?.toLowerCase() ??
       (!leaseHeld
@@ -2778,8 +2495,7 @@ export class OwnerController<Extra extends object = object> {
       has_question: agent.question?.run_id === run_id,
       question_id: actionableQuestionId(agent, run, this.communicationHealthy() && leaseHeld),
       pending_updates: this.updates.filter((update) => update.run === run).length,
-      ...(this.blockedBy(run).length ? { blocked_by: this.blockedBy(run) } : {}),
-      ...(queued_for ? { queued_for } : {}),
+      ...wait,
     });
   }
   /** The task an Agent is addressed by: its current task, else the task whose
@@ -2927,7 +2643,7 @@ export class OwnerController<Extra extends object = object> {
         agents: [...this.agents.values()],
         runs: [...this.runs.values()],
         pending: this.updates,
-        admissionEnabled: this.readAdmissionState().enabled,
+        admissionEnabled: readAdmissionState(this.options.admission).enabled,
         ownerHealthy: this.communicationHealthy() && this.observationLeaseHeld(),
       }),
     );
@@ -3027,7 +2743,7 @@ export class OwnerController<Extra extends object = object> {
         const validate = options.validate.bind(options),
           signal = options.signal;
         synchronousObservationPort(validate());
-        const enabled = this.readAdmissionState().enabled;
+        const enabled = readAdmissionState(this.options.admission).enabled;
         const held = this.observationLeaseHeld();
         return () => this.#observeModelResult(request, validate, signal, enabled, held);
       } catch (error) {
@@ -3145,7 +2861,7 @@ export class OwnerController<Extra extends object = object> {
       validate: () => {
         synchronousObservationPort(validate());
         leaseHeld = this.observationLeaseHeld();
-        return this.readAdmissionState().enabled;
+        return readAdmissionState(this.options.admission).enabled;
       },
       snapshot: (reason, enabled) => {
         const all: LiveRun[] = [...this.runs.values()],
@@ -3250,7 +2966,7 @@ export class OwnerController<Extra extends object = object> {
       agent,
       task,
       healthy,
-      modelQueueWait(this.queuedFor(run, healthy, providers)),
+      modelQueueWait(queueWait(run, healthy, providers, (id) => this.requireRun(id)).queued_for),
     );
   }
   private communicationTask(
