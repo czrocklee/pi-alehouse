@@ -578,9 +578,9 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         if (matchesKey(data, "escape")) close();
         else {
           try {
-            // Even without a key handler, a resize can cancel a press and close the panel.
+            // Resize cancellation can close the panel or open a dialog, even without a key handler.
             const rows = currentFrame()?.rect.height ?? 0;
-            if (closed || !("handleInput" in spec)) return;
+            if (closed || !("handleInput" in spec) || dialogActive()) return;
             observeRejection(spec.handleInput?.(data, rows), report);
           } catch (error) {
             report(error);
@@ -600,7 +600,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         const active = gesture;
         if (active && starts) {
           cancelGesture();
-          if (closed) return { handled: true };
+          if (closed || dialogActive()) return { handled: true };
         } else if (active && !closed) {
           active.moved ||= event.x !== active.origin.x || event.y !== active.origin.y;
           if (

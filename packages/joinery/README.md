@@ -41,11 +41,12 @@ Click the title or call `panel.focus()` to take the keyboard explicitly.
 A frame overlapped by another dock painted above it cannot take focus.
 While a dialog in the editor's place has the keyboard (a Pi confirm, for
 example), every dock and centered panel steps aside as if out of room, and a
-press or drag it holds ends. Each comes back in place once the dialog ends: a
-panel the dialog took the keyboard from has it again with the frame that shows
-it, a centered panel opened meanwhile takes it then, and the rest stay passive.
-Pi focuses such a dialog before painting it, so until a frame shows it, a key
-is dropped rather than sent to a dialog that is not on screen.
+press or drag it holds ends. Pi focuses the dialog before painting it, so
+until a frame shows it, a key is dropped rather than sent to an unseen dialog.
+When the dialog ends, the previous panel regains the keyboard with its stable
+frame unless a centered panel opened meanwhile takes it. If you type in the
+editor before a dock returns, the editor keeps the key and the dock comes
+back without taking focus.
 Joinery tells Pi's editor by its `getText` and `setText`; any other focused
 component in the layout counts as a dialog.
 Neither factory changes the host footer. Each returns its own `{ close(), focus() }` handle.
@@ -125,11 +126,13 @@ Chrome, gutters and unpainted rows are not body cells. A thrown error goes to
 `onError` and leaves the event unclaimed.
 
 Joinery sends `{ type: "cancel" }` instead of the release if the terminal
-resizes or loses focus, the frame moves or reflows, a dialog takes the keyboard,
-or another overlay covers the pressed cell or the destination cell in the body.
-A dialog opened by the release also prevents the following click. While a dialog
-or another capturing overlay has the keyboard, presses neither reach the panel
-nor take focus.
+resizes or loses focus, the frame moves or reflows, or a dialog takes the keyboard.
+Joinery also cancels if another overlay covers the pressed cell or the destination
+cell in the body when it checks the next pointer event, including drag or release.
+A non-capturing overlay removed before that event does not by itself prevent a click.
+If `cancel` opens a dialog, the triggering input acts on neither panel nor dialog.
+A dialog opened by the release prevents the following click. While a dialog or
+another capturing overlay has the keyboard, presses neither reach the panel nor take focus.
 Pi's `ProcessTerminal` reports resize events even when two changes coalesce
 before paint. On other terminals Joinery observes size changes only at paint
 or input.

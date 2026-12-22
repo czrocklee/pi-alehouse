@@ -446,6 +446,22 @@ for (const offset of [0, 5]) {
   });
 }
 
+test("a noncapturing overlay removed before release still allows the click", (t) => {
+  const f = fixture(t);
+  const { events } = open(t, f);
+  const [x, y] = f.at("alpha");
+  f.press([x, y]);
+  const cover = f.tui.showOverlay(
+    { render: () => ["cover"], invalidate() {} },
+    { col: x, row: y, width: 5, nonCapturing: true },
+  );
+  assert.deepEqual(f.at("cover"), [x, y]);
+  cover.hide();
+  assert.deepEqual(f.at("alpha"), [x, y]);
+  f.release([x, y]);
+  assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
+});
+
 test("Pi's process terminal resize retires a press even when the size returns before paint", (t) => {
   const f = fixture(t, { processTerminal: true });
   const before = process.stdout.listenerCount("resize");
@@ -583,6 +599,56 @@ test("a resize cancellation that closes the panel also stops the pending key", (
   assert.deepEqual(events, ["press 0,0", "cancel", "close"]);
   assert.deepEqual(keys, ["a"]);
 });
+
+for (const trigger of ["key after resize", "press after lost capture", "wheel"]) {
+  test(`a ${trigger} that opens a dialog on cancellation stops at the handoff`, (t) => {
+    const press = trigger === "press after lost capture";
+    const f = fixture(t, { observeCapture: !press });
+    const wheel = t.mock.method(f.tui, "routeWheel");
+    const selection = t.mock.method(f.tui, "handleSelectionMouseEvent");
+    const received = [];
+    const dialog = {
+      render: () => ["Allow?"],
+      invalidate() {},
+      handleInput: (data) => received.push(data),
+      handleMouse(event) {
+        received.push(event.type);
+        return { handled: true };
+      },
+    };
+    const { events, keys } = open(t, f, {
+      docked: false,
+      claim({ type }) {
+        if (type === "cancel") {
+          const overlay = f.tui.showOverlay(dialog);
+          t.after(() => overlay.hide());
+        }
+        return true;
+      },
+    });
+    const point = f.at("alpha");
+    f.press(point);
+    if (press) {
+      f.key("\x1b[O");
+      f.key("\x1b[I");
+      assert.deepEqual(events, ["press 0,0"]);
+      f.press(point);
+    } else if (trigger === "wheel") f.wheel(point);
+    else {
+      f.terminal.rows++;
+      f.key("x");
+    }
+    assert.deepEqual(events, ["press 0,0", "cancel"]);
+    assert.deepEqual(keys, []);
+    assert.deepEqual(received, []);
+    assert.equal(selection.mock.callCount(), 0);
+    assert.equal(f.tui.selectionPressActive, false);
+    assert.equal(wheel.mock.callCount(), 0);
+    assert.equal(f.tui.getFocusedComponent(), dialog);
+    f.key("y");
+    assert.deepEqual(received, ["y"]);
+  });
+}
 
 test("a layout change during pointer revision retires the whole paint", (t) => {
   const f = fixture(t);
