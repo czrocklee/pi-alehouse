@@ -93,6 +93,7 @@ function checked(location, scope) {
  *   readonly userSource: string | undefined,
  *   readonly files: Readonly<ReturnType<typeof readSettingsSnapshot>["files"]>}} ReviewedSettingsTarget
  * @typedef {Pick<Destination, "target" | "dir" | "shown">} LockLayer
+ * @typedef {{dir: string, shown: string, fd?: number, file?: FileIdentity}} HeldTarget
  */
 
 /** Where a save to `scope` writes. Only the user settings directory may be
@@ -309,7 +310,7 @@ export function writeSettingsFile(location, scope, update, reviewed) {
     if (!made?.isDirectory()) fail(`Created ${dir}, but it is no longer a directory at that path`);
   }
   /** @type {ReturnType<typeof lock>[]} */ const locks = [];
-  /** @type {number | undefined} */ let fd;
+  /** @type {HeldTarget} */ const heldTarget = { dir, shown };
   /** @type {number | undefined} */ let at;
   /** @type {number | undefined} */ let otherAt;
   let saved = false;
@@ -338,7 +339,8 @@ export function writeSettingsFile(location, scope, update, reviewed) {
         fail(`${layer.shown} changed during the save; try again`);
       locks.push(lock(layer, otherAt));
     }
-    if (exists) fd = openSync(inside(at, NAME), constants.O_RDWR | constants.O_NOFOLLOW);
+    if (exists) heldTarget.fd = openSync(inside(at, NAME), constants.O_RDWR | constants.O_NOFOLLOW);
+    const { fd } = heldTarget;
     const { files, userSource } = readSettingsSnapshot(options);
     if (scope === "workspace" && source !== userSource)
       fail("The user settings source changed; review it again");
@@ -389,13 +391,14 @@ export function writeSettingsFile(location, scope, update, reviewed) {
     for (const held of locks) {
       if (!ownsLock(held)) fail(`Cannot save ${shown}: lost lock ${held.path}`);
     }
-    markerWarning = write({ ...own, file: opened }, at, fd, previous, Buffer.from(text));
+    if (opened) heldTarget.file = opened;
+    markerWarning = write(heldTarget, at, previous, Buffer.from(text));
     saved = true;
   } catch (error) {
     // Refusals carry their own words; a file system error names the file.
     failure = code(error) ? new SettingsWriteError(`Cannot save ${shown} (${code(error)})`) : error;
   } finally {
-    if (fd !== undefined) cleanupIssues.push(close(fd));
+    if (heldTarget.fd !== undefined) cleanupIssues.push(close(heldTarget.fd));
     for (const held of locks.reverse()) {
       try {
         if (ownsLock(held)) unlinkSync(held.lockPath);
@@ -432,9 +435,10 @@ export function writeSettingsFile(location, scope, update, reviewed) {
  * in the directory open as `at`. The marker beside it holds `previous` until
  * the new bytes are synced. A failed write puts the previous bytes back, or
  * removes the new file; if even that fails, the marker stays for inspection.
- * @param {Destination} layer @param {number} at @param {number | undefined} fd
+ * @param {HeldTarget} held @param {number} at
  * @param {Buffer} previous @param {Buffer} bytes */
-function write({ dir, shown, file }, at, fd, previous, bytes) {
+function write(held, at, previous, bytes) {
+  const { dir, shown, fd } = held;
   const marker = join(dir, SAVING);
   const markerPath = inside(at, SAVING);
   let out;
@@ -511,14 +515,12 @@ function write({ dir, shown, file }, at, fd, previous, bytes) {
     fail(issue ? `${outcome}, but ${issue}` : outcome);
   }
   const targetPath = inside(at, NAME);
-  let created = false;
-  // The existing descriptor stays open, so reuse its verified identity even
-  // if an I/O error makes further descriptor queries fail during rollback.
-  /** @type {FileIdentity | undefined} */ let expected = file;
   // An editor may have replaced the name while the original was open. Never
   // unlink that replacement or report our bytes as the contents of its file.
   /** @param {string} failure */
   function confirmTarget(failure) {
+    // Reuse the verified identity even if further fstat calls would fail.
+    const expected = held.file;
     let reason;
     try {
       if (expected && sameIdentity(expected, entry(targetPath))) return;
@@ -531,18 +533,21 @@ function write({ dir, shown, file }, at, fd, previous, bytes) {
   try {
     if (fd === undefined) {
       const target = openSync(targetPath, CREATE, 0o666);
-      created = true;
-      useAndClose(target, () => {
-        expected = fstatSync(target, { bigint: true });
-        writeAt(target, bytes);
-      });
+      // Closing the writer is part of a first save, but must not free the
+      // inode before confirmation or rollback. Reopen the descriptor, not
+      // the name. If this fails, the original stays held through cleanup.
+      held.fd = target;
+      held.file = fstatSync(target, { bigint: true });
+      held.fd = openSync(`/proc/self/fd/${target}`, constants.O_RDONLY);
+      useAndClose(target, () => writeAt(target, bytes));
       const issue = syncDirectory();
       if (issue) fail(issue);
     } else writeAt(fd, bytes);
   } catch (error) {
     const failed = refusal(error);
     let outcome = `${failed}; target unchanged by this save`;
-    if (created || fd !== undefined) confirmTarget(`${failed}; not rolled back`);
+    if (held.fd !== undefined) confirmTarget(`${failed}; not rolled back`);
+    const created = fd === undefined && held.fd !== undefined;
     try {
       if (created) {
         unlinkSync(targetPath);

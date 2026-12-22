@@ -1159,6 +1159,73 @@ for (const stage of ["backup", "new file", "cleanup"]) {
   });
 }
 
+for (const stage of ["commit", "write failure", "close failure"]) {
+  test(`new file ${stage}: keep the inode open through verification and removal`, (t) => {
+    const f = recovery(t, "workspace", false);
+    const held = new Set();
+    const checks = [];
+    let writer;
+    const openSync = (open) => (path, flags, mode) => {
+      const fd = open(path, flags, mode);
+      if (fdPath(fd) === f.path) {
+        held.add(fd);
+        if (flags & fs.constants.O_CREAT) writer = fd;
+      }
+      return fd;
+    };
+    const closeSync = (close) => (fd) => {
+      close(fd);
+      if (held.delete(fd) && fd === writer && stage === "close failure") throw ioError("EIO");
+    };
+    const writeSync =
+      (write) =>
+      (fd, ...args) => {
+        if (fd === writer && stage === "write failure") throw ioError("ENOSPC");
+        return write(fd, ...args);
+      };
+    const observe =
+      (call) =>
+      (path, ...args) => {
+        if (writer !== undefined && path.endsWith(`/${NAME}`)) {
+          const inode = statSync(path).ino;
+          checks.push([...held].some((fd) => fs.fstatSync(fd).ino === inode));
+        }
+        return call(path, ...args);
+      };
+    withFs(t, { openSync, closeSync, writeSync, lstatSync: observe, unlinkSync: observe }, () => {
+      if (stage === "commit") assert.deepEqual(f.save(), { path: f.path, target: f.path });
+      else assert.throws(f.save, /new file removed/);
+    });
+    assert.deepEqual(checks, stage === "commit" ? [true] : [true, true]);
+    assert.equal(held.size, 0);
+    f.check(stage === "commit" ? next : undefined);
+  });
+}
+
+for (const failure of ["open", "close"]) {
+  test(`new file identity descriptor ${failure} failure respects the commit boundary`, (t) => {
+    const f = recovery(t, "user", false);
+    let pin;
+    const openSync = (open) => (path, flags, mode) => {
+      if (!/^\/proc\/self\/fd\/\d+$/u.test(path) || realpathSync(path) !== f.path)
+        return open(path, flags, mode);
+      if (failure === "open") throw ioError("EMFILE");
+      pin = open(path, flags, mode);
+      return pin;
+    };
+    const closeSync = (close) => (fd) => {
+      close(fd);
+      if (fd === pin) throw ioError("EIO");
+    };
+    withFs(t, { openSync, closeSync }, () => {
+      if (failure === "open")
+        assert.throws(f.save, { message: `Cannot save ${f.path} (EMFILE); new file removed` });
+      else assert.equal(f.save().cleanupWarning, `Saved ${f.path}, but close failed (EIO)`);
+    });
+    f.check(failure === "open" ? undefined : next);
+  });
+}
+
 test("a failed first stat of a new file keeps the unverified target and its marker", (t) => {
   const f = recovery(t, "user", false);
   const fstatSync = (stat) => (fd, options) => {
