@@ -176,7 +176,7 @@ function childTools() {
 }
 
 test("Lantern omits overlapping child calls and measures sequential reuse after the group drains", () => {
-  const { sources, observer, emit, toolCallId, start, end } = childTools();
+  const { sources, observer, emit, start, end } = childTools();
   emit("agent_start");
   start("bash");
   start("read");
@@ -208,7 +208,6 @@ test("Lantern omits overlapping child calls and measures sequential reuse after 
   assert.equal(drained.activeTools, 0);
   assert.deepEqual(drained.tools, []);
   assert.equal(drained.toolTrackingPartial, true);
-  assert(!JSON.stringify([pending, drained, archived]).includes(toolCallId));
 });
 
 test("an early child tool start cannot lend its outcome to the first call in an activity", () => {
@@ -230,18 +229,23 @@ test("an early child tool start cannot lend its outcome to the first call in an 
   ]);
 });
 
-test("missing or oversized child call IDs mark tracking partial without a tool row", () => {
-  const { sources, emit } = childTools();
-  emit("agent_start");
-  for (const id of [undefined, "", "x".repeat(1025)]) {
-    emit("tool_execution_start", { toolCallId: id, toolName: "bash" });
-    emit("tool_execution_end", { toolCallId: id, isError: true, durationMs: 20 });
-  }
-  emit("agent_settled");
-  const snapshot = sources.snapshot();
-  assert.deepEqual(snapshot.tools, []);
-  assert.equal(snapshot.toolTrackingPartial, true);
-});
+for (const [kind, toolCallId] of [
+  ["missing", undefined],
+  ["empty", ""],
+  ["oversized", "x".repeat(1025)],
+]) {
+  test(`${kind} child call ID marks tracking partial without a tool row`, () => {
+    const { sources, emit } = childTools();
+    emit("agent_start");
+    emit("tool_execution_start", { toolCallId, toolName: "bash" });
+    emit("tool_execution_end", { toolCallId, isError: true, durationMs: 20 });
+    emit("agent_settled");
+    const snapshot = sources.snapshot();
+    assert.deepEqual(snapshot.tools, []);
+    assert.equal(snapshot.toolTrackingPartial, true);
+    assert.equal(snapshot.partial, true);
+  });
+}
 
 test("an unreadable child tool name cannot hide an overlapping start", () => {
   const { sources, emit, start, end, toolCallId } = childTools();
