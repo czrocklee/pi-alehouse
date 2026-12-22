@@ -321,10 +321,21 @@ export class DelegationPanel {
       case "model":
         this.modelRef = target.ref;
         return this.chooseModel(paintedBodyRows);
-      case "key":
+      case "key": {
         if (this.paint?.focus !== this.focus) return;
         if (target.data === "o" && this.paint.mode !== this.current()) return;
+        // A key may move the highlight before repaint. A click still belongs
+        // to the selection the hint was painted for, even across a held press.
+        const { selection } = target;
+        if (
+          selection &&
+          (selection.preset !== this.shown() ||
+            (this.focus !== "presets" && selection.slot !== this.slot()) ||
+            (this.focus === "models" && selection.ref !== this.modelRef))
+        )
+          return;
         return this.handleInput(target.data, paintedBodyRows);
+      }
       case "slider":
       case "mode":
         return; // A press there starts a drag; its release chooses.

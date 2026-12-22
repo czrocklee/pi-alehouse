@@ -20,7 +20,13 @@ export type Target =
   | { readonly kind: "model-cell"; readonly slot: DelegationSlot }
   | { readonly kind: "effort"; readonly slot: DelegationSlot; readonly delta: -1 | 1 }
   | { readonly kind: "model"; readonly ref: string }
-  | { readonly kind: "key"; readonly data: string };
+  | { readonly kind: "key"; readonly data: string; readonly selection?: HintSelection };
+
+type HintSelection = {
+  readonly preset?: string;
+  readonly slot?: DelegationSlot;
+  readonly ref?: string;
+};
 /** A hit without a target masks a fallback on that cell. */
 type Hit = { readonly start: number; readonly end: number; readonly target?: Target };
 
@@ -63,6 +69,7 @@ type Hint = {
   readonly key: string;
   readonly label: string;
   readonly data?: string;
+  readonly usesSelection?: boolean;
   readonly alt?: { readonly key: string; readonly data: string };
 };
 const SAVE_HINT: Hint = { key: "G", data: "g", alt: { key: "W", data: "w" }, label: "save" };
@@ -70,20 +77,20 @@ const HINTS: Record<Focus, readonly Hint[]> = {
   presets: [
     { key: "←→", label: "mode" },
     { key: "↑↓", label: "preset" },
-    { key: "Enter", label: "use", data: "\r" },
-    { key: "E", label: "slots", data: "e" },
+    { key: "Enter", label: "use", data: "\r", usesSelection: true },
+    { key: "E", label: "slots", data: "e", usesSelection: true },
   ],
   slots: [
     { key: "↑↓", label: "slot" },
     { key: "←→", label: "effort" },
-    { key: "M", label: "model", data: "m" },
-    { key: "R", label: "reset", data: "r" },
+    { key: "M", label: "model", data: "m", usesSelection: true },
+    { key: "R", label: "reset", data: "r", usesSelection: true },
     { key: "Tab", label: "presets", data: "\t" },
   ],
   models: [
     { key: "", label: "type to filter" },
     { key: "↑↓", label: "choose" },
-    { key: "Enter", label: "use", data: "\r" },
+    { key: "Enter", label: "use", data: "\r", usesSelection: true },
     { key: "Tab", label: "slots", data: "\t" },
   ],
 };
@@ -315,7 +322,14 @@ export function layoutDelegation(view: DelegationView, width: number, maxRows: n
       });
     });
   }
-  add(hints(view, width), FIRST);
+  add(
+    hints(view, width, {
+      preset,
+      slot: focus === "presets" ? undefined : SLOTS[view.slotRow],
+      ref: modelRef,
+    }),
+    FIRST,
+  );
   const { rows, targets } = keep(lines, maxRows);
   const paint: DelegationPaint = { width, mode: view.current, focus, rows: targets };
   return { rows, paint, modelRef };
@@ -721,7 +735,7 @@ function modelRows(
 }
 
 /** The keys for this focus; the ones that act alone can be clicked. */
-function hints(view: DelegationView, width: number): Row {
+function hints(view: DelegationView, width: number, selection: HintSelection): Row {
   const save = view.save && view.focus !== "models" ? [SAVE_HINT] : [];
   const items: readonly Hint[] =
     view.focus === "presets"
@@ -733,9 +747,12 @@ function hints(view: DelegationView, width: number): Row {
       : [...HINTS[view.focus], ...save];
   const build = (labels: boolean) => {
     const row = new Row();
-    items.forEach(({ key, label, data, alt }, index) => {
+    items.forEach(({ key, label, data, alt, usesSelection }, index) => {
       if (index) row.add(labels ? " · " : " ", DIM);
-      const target: Target | undefined = data === undefined ? undefined : { kind: "key", data };
+      const target: Target | undefined =
+        data === undefined
+          ? undefined
+          : { kind: "key", data, selection: usesSelection ? selection : undefined };
       if (key) row.add(key, KEY, target);
       if (alt) row.add("/", DIM).add(alt.key, KEY, { kind: "key", data: alt.data });
       if (labels || !key) row.add(key ? ` ${label}` : label, MUTED, alt ? undefined : target);

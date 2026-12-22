@@ -604,6 +604,59 @@ test("a held hint cannot reverse a newer delegation choice", () => {
   assert.equal(routing.enabled, true);
 });
 
+test("an old Reset hint cannot reset a newly highlighted slot before or across repaint", () => {
+  const routing = fresh();
+  routing.setEffort("team", "d5", "low");
+  routing.setEffort("team", "d1", "high");
+  const efforts = () => [routing.slot("team", "d5").effort, routing.slot("team", "d1").effort];
+  const panel = panelFor(routing);
+  panel.handleInput("e");
+  const reset = cell(panel, "R reset");
+  const prefix = panel.pointerRevision(reset.row);
+  const revision = panel.pointerRevision(reset.row + 1);
+  panel.handleInput("1");
+  click(panel, reset);
+  assert.deepEqual(efforts(), ["low", "high"]);
+
+  panel.handleInput("5");
+  const slot = cell(panel, "local/d5");
+  assert.equal(pointer(panel, "press", reset), true);
+  for (let step = 0; step < 4; step++) pointer(panel, "wheel", { ...slot, wheelDelta: 1 });
+  const freshReset = cell(panel, "R reset");
+  assert.equal(panel.pointerRevision(reset.row), prefix);
+  assert.notEqual(panel.pointerRevision(reset.row + 1), revision);
+  pointer(panel, "release", reset);
+  pointer(panel, "click", reset);
+  assert.deepEqual(efforts(), ["low", "high"]);
+  click(panel, freshReset);
+  assert.deepEqual(efforts(), ["low", "low"]);
+});
+
+test("preset and model use hints follow the painted selection, not unpainted key movement", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const use = cell(panel, "Enter use");
+  const edit = cell(panel, "E slots");
+  panel.handleInput("\x1b[B");
+  click(panel, use);
+  assert.equal(routing.preset, "team");
+  click(panel, edit);
+  panel.handleInput("\r"); // Keyboard use still acts on the visible row just selected.
+  assert.equal(routing.preset, "wide");
+  panel.handleInput("e");
+  const pick = cell(panel, "M model");
+  panel.handleInput("1");
+  click(panel, pick);
+  assert.match(text(panel), /▸ d1\s+cloud\/d1/);
+  panel.handleInput("m");
+  const choose = cell(panel, "Enter use");
+  panel.handleInput("\x1b[B");
+  click(panel, choose);
+  assert.equal(routing.slot("wide", "d1").model, "cloud/d1");
+  click(panel, cell(panel, "Enter use"));
+  assert.equal(routing.slot("wide", "d1").model, "local/d5");
+});
+
 test("a model picker painted for one slot cannot change another", () => {
   const routing = fresh();
   const panel = panelFor(routing);
