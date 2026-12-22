@@ -693,6 +693,7 @@ if (process.argv[2] === fixtureMode) {
           "source-stats",
           "stats",
           "stats-model-projection",
+          "stats-rows",
           "stats-view",
         ].map((name) => `package/lib/packages/lantern/${name}.js`),
         ...[
