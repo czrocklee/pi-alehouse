@@ -206,7 +206,7 @@ export function panelHost(t, options = {}) {
   panels.attachHost(ctx, bus);
   panels.attachDelegation(
     {
-      routing: routing(slotModel),
+      routing: options.routing ?? routing(slotModel),
       models: () => [],
       parentThinking: () => "off",
       unfinished: () => 0,

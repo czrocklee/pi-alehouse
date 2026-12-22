@@ -121,11 +121,14 @@ of these checks establishes complete provider billing.
 ## Steward's fullscreen save review
 
 The [pinned Pi SDK tests](../test/steward/sdk/panel-sdk-dialogs.test.mjs)
-exercise the composed fullscreen review and verify that the panel forwards the
-reviewed plan to a test writer only after a complete Save-selected frame and
-confirmation. The [Steward save tests](../test/steward/unit/delegation-save.test.mjs)
-exercise the real YAML writer on temporary files, including refusal of stale
-settings. See the [writer source map](design/settings/README.md#gated-writer-source).
+exercise the composed fullscreen review with both a recording writer and
+Steward's real YAML writer on temporary files. They compare the selected
+review with the bytes saved by `G` and `W`, check which choices remain unsaved
+and check both layers after cancellation, clipping, resize, obstruction, terminal
+focus reports, dialog interruption and stale reviews. The [Steward save tests](../test/steward/unit/delegation-save.test.mjs)
+cover adoption across saves, refusals and cleanup warnings. The [file writer tests](../test/settings/unit/settings-write.test.mjs)
+inject I/O failures and check the target, locks, backup and fresh reads. See the
+[writer source map](design/settings/README.md#gated-writer-source).
 
 The installed-preview gates do not exercise the fullscreen save workflow.
 Installed acceptance needs a separate pinned Pi fullscreen run that confirms

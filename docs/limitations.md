@@ -39,11 +39,17 @@ provider acceptance, human terminal acceptance or a hosted service.
   directly. Only the Steward plugin offers a [gated save](interface.md#save-startup-defaults)
   in fullscreen Pi 1.10.0, for mode, default preset and changed slots, never
   On/Off. No writer in the explicit host entry or Lantern; no watcher or live
-  apply. A lingering `alehouse.yaml.saving` marker blocks reads of the file.
-  An interrupted backup can leave it incomplete, a new file starts with an
+  apply. A leftover `alehouse.yaml.lock` can block another save. A leftover
+  `alehouse.yaml.saving` marker in either admitted layer blocks the entire
+  settings read, even if the corresponding file is absent.
+  An interrupted backup may be incomplete, a new file starts with an
   empty marker, and cleanup can fail even after a successful write. Confirm
-  no save is active and check the YAML and marker before removing the marker.
-  Do not assume it contains a usable copy of the previous settings.
+  no save is active before removing a lock or marker. Check the YAML and
+  marker first; do not assume the marker holds a usable backup. Directory
+  sync failures can leave durability uncertain even after a successful write.
+  Joinery must be able to observe focus reports in Pi's fullscreen input
+  dispatch for a save review to work. It cannot detect focus changes the
+  terminal does not report to Pi.
 - **Session choices:** choices in the [Delegation panel](interface.md#delegation-panel)
   and `/alehouse-delegation` change only the current session, not the file.
   Resume restores only the [default preset name](contract-steward.md#session-preset)
