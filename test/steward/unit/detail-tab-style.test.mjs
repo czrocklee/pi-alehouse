@@ -18,7 +18,7 @@ import {
 // these hold the style contract at the helper seam, without a build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { renderDetailAgentStrip, renderDetailFooter } = await jiti.import(
-  "../../../packages/steward/ui/agent-detail-fields.ts",
+  "../../../packages/steward/ui/agent-detail-controls.ts",
 );
 
 const entry = (id, extra) => detailEntry(view(id, extra));

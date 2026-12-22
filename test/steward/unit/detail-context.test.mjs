@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
-import {
-  renderDetailFooter,
-  renderDetailSummary,
-} from "../../../dist/packages/steward/ui/agent-detail-fields.js";
+import { renderDetailFooter } from "../../../dist/packages/steward/ui/agent-detail-controls.js";
+import { renderDetailSummary } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { spec } from "../../support/controller-fixture.mjs";
 
 const theme = { fg: (_color, text) => text, bold: (text) => text };

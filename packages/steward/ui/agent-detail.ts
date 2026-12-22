@@ -9,12 +9,10 @@ import {
   type ResizeMouse,
 } from "../../joinery/controls.ts";
 import {
-  compositeTuiLine,
   decodeKittyPrintable,
   getKeybindings,
   Input,
   matchesKey,
-  sliceByColumn,
   truncateToWidth,
   visibleWidth,
   type OverlayHandle,
@@ -22,22 +20,31 @@ import {
 import type { RunIdentity } from "../../hearth/core/index.ts";
 import { USER_STEER_MAX_UNITS, type HearthRunView } from "../../hearth/index.ts";
 import { type Theme, type TranscriptFrame, type TranscriptRows } from "./format.ts";
-import { panelBottom, panelLabelRows, panelSide } from "./panel-frame.ts";
+import {
+  DETAIL_INSET,
+  MIN_VIEWPORT,
+  detailBounds,
+  detailChromeHits,
+  layoutDetailDock,
+  overlayDetailMenu,
+  renderDetailFrame,
+  type ChromeHit,
+  type DetailBands,
+  type DetailScroll,
+} from "./agent-detail-layout.ts";
 import { plainText, wrapPlainText as wrapText } from "./text.ts";
 import { renderDetailActionsMenu } from "./detail-actions-menu.ts";
 import {
   renderComposeFooter,
   renderDetailFooter,
-  renderDetailTitle,
-  renderDetailAttention,
   renderDetailComposeHeading,
-  renderDetailInfo,
-  renderDetailSummary,
-  renderRetainedRunResult,
-  getDetailAttentionNotes,
-  type DetailAttentionNote,
   type DetailFooterAction,
   type DetailFooterFrame,
+} from "./agent-detail-controls.ts";
+import {
+  renderDetailTitle,
+  renderDetailInfo,
+  renderRetainedRunResult,
   type DetailInput,
   type DetailLive,
   type RetainedRunResult,
@@ -58,11 +65,6 @@ interface StopConfirmation {
   expiresAt: number;
   dimensions: PaintDimensions;
 }
-/** One clickable chrome range: an Agent tab (or `+N`, `‹`, `›`), the tail,
- * actions-menu control/item, or page-local back link. Coordinates are pane cells. */
-type ChromeHit = { y: number; from: number; to: number } & (
-  { kind: "agent"; agent_id: string } | { kind: "tail" | "transcript" | "info" | "tools" | "menu" }
-);
 interface PaintEvidence {
   readonly dimensions: PaintDimensions;
   input: boolean;
@@ -144,17 +146,9 @@ const stoppable = (view: HearthRunView): boolean =>
   (view.status === "queued" || view.status === "running") &&
   !view.execution_exited &&
   !view.stop_reason;
-/** Inlaid bands cost one row each; an inset band costs an outer rule, a
- * content row and a separator. The shared layout owns those row coordinates. */
-const MIN_VIEWPORT = 3;
 const DOCKED_HEIGHT_PCT = 70;
 export const FLOATING_PANE_HEIGHT_PCT = 84;
 export const FLOATING_PANE_MIN_WIDTH = 40;
-const COMPOSE_ROWS = 2;
-
-/** Pads a styled row to `columns` display columns; ANSI has no width of its own. */
-const padTo = (line: string, columns: number): string =>
-  line + " ".repeat(Math.max(0, columns - visibleWidth(line)));
 
 export interface PaneTui {
   readonly terminal: { readonly columns: number; readonly rows: number };
@@ -237,10 +231,7 @@ export class DetailPane {
   private paintedFooterTabs: DetailFooterFrame["tabs"];
   private layout = panelChrome.layout();
   private readonly unwatchBorderLabels: () => void;
-  private fixedHeight = 0;
-  private composeRows = 0;
-  private bodyFloor = MIN_VIEWPORT;
-  private hiddenNotes = 0;
+  private bands: DetailBands | undefined;
   private readonly wrapped = new Map<string, { width: number; rows: string[] }>();
   private transcriptRead: TranscriptRead | undefined;
   private pendingToolAnchor: TranscriptRead | undefined;
@@ -1022,16 +1013,21 @@ export class DetailPane {
     return { handled: true };
   }
 
+  private emptyFrame(width: number): string[] {
+    this.resetCloseHover(false);
+    this.clearHiddenPaint();
+    this.painted = 0;
+    this.paintedHeight = 0;
+    return this.resize?.paint([], width) ?? [];
+  }
+
   render(width: number): string[] {
     this.retireStopPaint(width);
     this.paint = undefined;
     this.paintedHeight = 0;
     this.inlineComposePainted = false;
     this.paintedFooterTabs = undefined;
-    this.fixedHeight = 0;
-    this.composeRows = 0;
-    this.bodyFloor = MIN_VIEWPORT;
-    this.hiddenNotes = 0;
+    this.bands = undefined;
     this.animating = false;
     const inner = this.options.frame ? width - 2 : width;
     const chrome = this.options.frame ? inner - 4 : inner;
@@ -1044,14 +1040,10 @@ export class DetailPane {
       inner < 10 ||
       chrome < 8 ||
       (Number.isFinite(this.options.tui.terminal.rows) && budget < this.layout.rows + 1)
-    ) {
-      this.resetCloseHover(false);
-      this.resetStopInteraction();
-      this.painted = 0;
-      return this.resize?.paint([], width) ?? [];
-    }
-    const gutter = this.options.frame ? 1 : 0;
-    const contentWidth = inner - gutter * 2;
+    )
+      return this.emptyFrame(width);
+    const contentX = this.options.frame ? DETAIL_INSET : 0;
+    const contentWidth = width - contentX * 2;
     // Reserve the maximize cells before fitting the description, so they
     // never cut the trailing Run cue. Leave the docked title at full width.
     const titleWidth = this.resize
@@ -1079,10 +1071,8 @@ export class DetailPane {
       return this.dress(
         this.options.theme.fg("dim", "Agents"),
         body,
-        this.footer(chrome, [], 0, undefined, false, false, false),
+        this.footer(chrome, []),
         width,
-        inner,
-        gutter,
       );
     }
     const view = entry.input.view;
@@ -1102,65 +1092,19 @@ export class DetailPane {
       (!sameRun(recent.target, view) || !steerable(view) || performance.now() >= recent.expiresAt)
     )
       this.recentSteer = undefined;
-    // One admission row. The Owner records `user_steered` synchronously on
-    // admission, so a fresh acceptance -- the first or any later one -- takes
-    // over that row for its lifetime instead of adding a second row.
-    const collected = getDetailAttentionNotes(entry.input);
-    const notes: readonly DetailAttentionNote[] = this.recentSteer
-      ? [
-          ...collected.filter((note) => note.key !== "user-steer"),
-          {
-            key: "recent-steer",
-            priority: 12,
-            glyph: "✓",
-            color: "dim",
-            severity: "info",
-            text: "Steer accepted · delivery unconfirmed",
-          },
-        ]
-      : collected;
-    const noteCount = notes.length;
-    // Form depends on terminal space, never transcript length or arriving notes.
-    // Reserve three dashboard rows before admitting a two-row composer tray.
-    const trayRoom =
-      !!this.options.onSteer &&
-      (steerable(view) || !!this.compose) &&
-      budget >= this.layout.rows + MIN_VIEWPORT + COMPOSE_ROWS + 3;
-    // Lifecycle state has no title/tab fallback for a lone Agent. Reserve its
-    // bottom row before the preferred three body rows, even at tiny heights.
-    this.bodyFloor =
-      Math.min(MIN_VIEWPORT, Math.max(0, budget - this.layout.rows - 1)) +
-      (trayRoom ? COMPOSE_ROWS : 0);
-    const capacity = Math.max(1, budget - this.layout.rows - this.bodyFloor);
-    // The Info return link is page-local, not a permanent toolbar. Short panes
-    // retain I/Esc even if they cannot allocate its row.
-    const back =
-      this.info && capacity >= 3 && contentWidth >= visibleWidth("← Transcript")
-        ? [th.fg("accent", "← Transcript")]
-        : [];
-    const available = capacity - back.length;
-    const ruleRows = available > 1 ? 1 : 0;
-    const noticeRows = Math.min(2, Math.max(0, available - 1 - ruleRows), noteCount);
-    const notices = renderDetailAttention(entry.input, th, contentWidth, {
-      maxRows: noticeRows,
-      notes,
-      info: this.info,
-    });
-    const summary = renderDetailSummary(entry.input, th, contentWidth, {
-      spinnerFrame: this.frame,
-    });
-    // Menu overflow and the footer's no-pinned-row fallback are different
-    // facts: partial overflow belongs on Info, not an extra footer !N.
-    const overflowNotes = Math.max(0, noteCount - noticeRows);
-    this.hiddenNotes = noticeRows === 0 ? noteCount : 0;
-    // No text or controls ride this separator. It separates reading from the
-    // one-line observation dock, with the same inset as the transcript body.
-    const fixed = [
-      ...notices,
-      ...(ruleRows ? [th.fg("borderMuted", "─".repeat(contentWidth))] : []),
-      ...summary,
-    ];
-    this.fixedHeight = back.length + fixed.length;
+    const { back, fixed, bands, trayRows, hiddenNotes, overflowNotes } = layoutDetailDock(
+      entry.input,
+      th,
+      {
+        width: contentWidth,
+        bodyRows: budget - this.layout.rows,
+        info: this.info,
+        recentSteer: !!this.recentSteer,
+        allowTray: !!this.options.onSteer && (steerable(view) || !!this.compose),
+        spinnerFrame: this.frame,
+      },
+    );
+    this.bands = bands;
     const source = this.info ? undefined : this.options.transcript(entry.agent_id);
     source?.setToolsExpanded?.(this.toolsExpanded);
     const info = this.info
@@ -1168,14 +1112,24 @@ export class DetailPane {
       : undefined;
     if (info) {
       const retained = this.retainedResultRows(view, contentWidth);
-      if (retained) info.push("", ...retained);
+      if (this.closed) return [];
+      // A nested paint owns its own bands and hits, even for the same Run.
+      // It painted before the read finished, so refresh it with the result.
+      if (this.bands !== bands && this.options.visible?.() !== false) {
+        if (retained) this.options.tui.requestRender();
+        return [];
+      }
+      if (!retained) return this.emptyFrame(width);
+      if (retained.length) info.push("", ...retained);
     }
     const rows: TranscriptFrame | undefined = info
       ? { lineCount: info.length, slice: (start, count) => info.slice(start, start + count) }
       : source?.frame(contentWidth);
     const total = Math.max(1, rows?.lineCount ?? 0);
     this.painted = total;
-    this.composeRows = this.compose && trayRoom ? COMPOSE_ROWS : 0;
+    // Transcript and retained-result reads can synchronously cancel the draft.
+    const composeRows = this.compose ? trayRows : 0;
+    if (composeRows) this.bands = { ...bands, composeRows };
     if (!this.info && this.pendingToolAnchor) {
       const pending = this.pendingToolAnchor;
       if (
@@ -1221,7 +1175,7 @@ export class DetailPane {
     }
     const compose = this.compose;
     if (compose && this.resize) compose.input.focused = this.focused && !this.resize.modal;
-    const inFooter = compose !== undefined && this.composeRows === 0 && !this.confirmation;
+    const inFooter = compose !== undefined && composeRows === 0 && !this.confirmation;
     this.inlineComposePainted = inFooter;
     const footer: DetailFooterFrame = inFooter
       ? {
@@ -1231,25 +1185,24 @@ export class DetailPane {
             sendable: sameRun(compose.target, view) && steerable(view),
             empty: compose.empty,
             tooLong: overLimit(compose),
-            hiddenNotes: this.hiddenNotes,
+            hiddenNotes,
             unavailable: inputAvailable ? undefined : "geometry",
             theme: this.options.theme,
           }),
         }
-      : this.footer(
-          chrome,
-          entries,
-          Math.max(0, total - (start + viewportHeight)),
+      : this.footer(chrome, entries, {
           view,
-          fits &&
+          below: Math.max(0, total - (start + viewportHeight)),
+          available:
+            fits &&
             Number.isFinite(this.options.tui.terminal.columns) &&
             width <= this.options.tui.terminal.columns &&
             !!this.options.onStop &&
             stoppable(view),
-          !!this.confirmation,
-          canCompose,
-        );
-    this.paintedHeight = this.fixedHeight + viewportHeight + this.composeRows + this.layout.rows;
+          messaging: canCompose,
+          hiddenNotes,
+        });
+    this.paintedHeight = bands.fixedHeight + viewportHeight + composeRows + this.layout.rows;
     this.paintedFooterTabs = footer.tabs;
     const dimensions = {
       columns: this.options.tui.terminal.columns,
@@ -1266,29 +1219,13 @@ export class DetailPane {
       ...(footer.action ? { stop: { target, action: footer.action } } : {}),
     };
     if (fits && Number.isFinite(dimensions.columns) && width <= dimensions.columns) {
-      // Control columns are body cells: past the frame's side and the gutter.
       const edge = this.paintedHeight - this.layout.footerFromBottom;
-      const contentX = (this.options.frame ? 1 : 0) + gutter;
-      const hits: ChromeHit[] = [
-        ...(footer.tabs ?? []).map((tab) => ({ kind: "agent" as const, y: edge, ...tab })),
-        ...(footer.tail ? [{ kind: "tail" as const, y: edge, ...footer.tail }] : []),
-        ...(footer.menu ? [{ kind: "menu" as const, y: edge, ...footer.menu }] : []),
-        ...(back.length
-          ? [
-              {
-                kind: "transcript" as const,
-                y: this.layout.bodyY,
-                from: contentX,
-                to: contentX + visibleWidth("← Transcript"),
-              },
-            ]
-          : []),
-      ];
+      const hits = detailChromeHits(footer, edge, contentX, this.layout.bodyY, back.length > 0);
       if (hits.length) paint.chrome = hits;
       if (footer.menu && !this.compose && !this.confirmation) paint.menu = runTarget;
     }
     this.paint = paint;
-    const window = this.window(rows, contentWidth, start, viewportHeight);
+    let window = this.window(rows, contentWidth, start, viewportHeight);
     const menuState = this.actionsMenu;
     if (menuState && (!sameRun(menuState.target, view) || !inputAvailable)) this.dismissMenu();
     if (this.actionsMenu) {
@@ -1302,36 +1239,22 @@ export class DetailPane {
         theme: th,
       });
       if (menu && paint.chrome) {
-        const offset = viewportHeight - menu.rows.length;
-        for (const [index, row] of menu.rows.entries()) {
-          const underneath = window[offset + index] ?? "";
-          // A sliced prefix may still own SGR or OSC 8 state. The public SDK
-          // compositor closes both segment boundaries, including before the
-          // pane's right gutter/frame, while preserving left-hand styling.
-          window[offset + index] = compositeTuiLine(
-            underneath,
-            sliceByColumn(row, menu.from, contentWidth - menu.from, true),
-            menu.from,
-            contentWidth - menu.from,
-            contentWidth,
-          );
-        }
-        const contentX = (this.options.frame ? 1 : 0) + gutter;
-        paint.chrome = [
-          ...paint.chrome.filter((hit) => hit.kind === "menu"),
-          ...menu.items.map((item) => ({
-            kind: item.kind,
-            y: this.layout.bodyY + back.length + offset + item.y,
-            from: contentX + item.from,
-            to: contentX + item.to,
-          })),
-        ];
+        const overlay = overlayDetailMenu(
+          window,
+          menu,
+          paint.chrome,
+          contentWidth,
+          contentX,
+          this.layout.bodyY + back.length,
+        );
+        window = overlay.rows;
+        paint.chrome = overlay.chrome;
       } else {
         this.dismissMenu();
       }
     }
     const body = [...back, ...window, ...fixed];
-    if (compose && this.composeRows) {
+    if (compose && composeRows) {
       body.push(
         renderDetailComposeHeading({
           width: contentWidth,
@@ -1350,8 +1273,6 @@ export class DetailPane {
       body,
       footer,
       width,
-      inner,
-      gutter,
       {
         from: back.length,
         height: viewportHeight,
@@ -1408,11 +1329,12 @@ export class DetailPane {
     return rows;
   }
 
+  /** Empty for no result, undefined if the whole Info frame was invalidated. */
   private retainedResultRows(view: HearthRunView, width: number): string[] | undefined {
     const read = this.options.readRetainedResult;
     if (!read || view.phase !== "settled" || !view.result_ref) {
       this.retainedResult = undefined;
-      return undefined;
+      return [];
     }
     let cached = this.retainedResult;
     if (!cached || !sameRun(cached.target, view)) {
@@ -1661,14 +1583,12 @@ export class DetailPane {
     body: string[],
     footer: Pick<DetailFooterFrame, "text" | "flush">,
     width: number,
-    inner: number,
-    gutter = 0,
-    scroll?: { from: number; height: number; offset: number; total: number; key?: string },
+    scroll?: DetailScroll & { key: string },
   ): string[] {
     this.textSelection.paint(
       this.options.frame && !this.actionsMenu && !this.resize?.modal
         ? panelChrome.textRect(width, body.length + this.layout.rows, {
-            inset: 1 + gutter,
+            inset: DETAIL_INSET,
             ...(scroll
               ? {
                   top: this.layout.bodyY + scroll.from,
@@ -1686,77 +1606,26 @@ export class DetailPane {
     );
     if (!this.options.frame)
       return [title, ...body, footer.text].map((line) => truncateToWidth(line, width));
-    const th = this.options.theme;
-    const edges = this.resize?.edges;
-    const left = panelSide(th, edges, "left");
-    const right = panelSide(th, edges, "right");
-    const top = panelLabelRows(
-      th,
+    const lines = renderDetailFrame(this.options.theme, {
       width,
       title,
-      "top",
-      true,
-      this.closeHover.hovered,
-      undefined,
-      edges,
-    );
-    // Keep the reserved band when narrow-width labels yield completely:
-    // content changes must not move the viewport or rebase painted controls.
-    const bottom =
-      footer.text || this.layout.bottom.placement === "inside"
-        ? panelLabelRows(th, width, footer.text, "bottom", false, false, footer.flush, edges)
-        : [panelBottom(th, width, edges)];
-    const lines = [
-      ...top,
-      ...body.map((line, i) => {
-        let edge = right;
-        if (
-          scroll &&
-          scroll.total > scroll.height &&
-          i >= scroll.from &&
-          i < scroll.from + scroll.height
-        ) {
-          const thumb = Math.max(1, Math.floor((scroll.height * scroll.height) / scroll.total));
-          const top = Math.round(
-            (scroll.offset / (scroll.total - scroll.height)) * (scroll.height - thumb),
-          );
-          if (i - scroll.from >= top && i - scroll.from < top + thumb)
-            edge = th.fg("borderAccent", "┃");
-        }
-        return (
-          left +
-          " ".repeat(gutter) +
-          padTo(truncateToWidth(line, inner - gutter * 2), inner - gutter * 2) +
-          " ".repeat(gutter) +
-          edge
-        );
-      }),
-      ...bottom,
-    ];
+      body,
+      footer,
+      insetFooter: this.layout.bottom.placement === "inside",
+      hovered: this.closeHover.hovered,
+      edges: this.resize?.edges,
+      scroll,
+    });
     return this.resize?.paint(lines, width, visibleWidth(title)) ?? lines;
   }
 
-  /** The one place a row count becomes a viewport, so `render` and `handleInput`
-   * cannot disagree about how far the pane scrolls. An explicit size fills the
-   * viewport inside the frame; the automatic height remains content-sized. */
-  private bounds(total: number): { viewportHeight: number; maxScroll: number; fits: boolean } {
-    const budget = this.heightBudget();
-    const available = Math.max(0, budget - this.layout.rows - this.fixedHeight);
-    const bodyHeight = Math.max(
-      this.bodyFloor,
-      this.resize?.height === undefined ? Math.min(total, available) : available,
+  private bounds(total: number) {
+    return detailBounds(
+      total,
+      this.heightBudget() - this.layout.rows,
+      this.resize?.height !== undefined,
+      this.bands,
     );
-    const viewportHeight = bodyHeight - this.composeRows;
-    return {
-      viewportHeight,
-      maxScroll: Math.max(0, total - viewportHeight),
-      // Keep the existing three-body-row command floor beyond the chrome
-      // bands (five total rows in the default border layout). Smaller paints
-      // can show title/status/footer, but do not mint input evidence.
-      fits:
-        budget >= this.layout.rows + MIN_VIEWPORT &&
-        bodyHeight + this.fixedHeight + this.layout.rows <= budget,
-    };
   }
 
   private heightBudget(): number {
@@ -1771,34 +1640,33 @@ export class DetailPane {
   private footer(
     width: number,
     entries: readonly { agent_id: string; input: DetailInput }[],
-    below: number,
-    view: HearthRunView | undefined,
-    available: boolean,
-    confirming: boolean,
-    messaging: boolean,
+    state?: {
+      view: HearthRunView;
+      below: number;
+      available: boolean;
+      messaging: boolean;
+      hiddenNotes: number;
+    },
   ): DetailFooterFrame {
+    // An anchor read may have changed the geometry since the window was measured.
+    const menuBounds =
+      state && !this.compose && !this.confirmation && width >= (this.options.frame ? 14 : 16)
+        ? this.bounds(this.painted)
+        : undefined;
     return renderDetailFooter({
       width,
       entries,
       selected: this.selected,
-      below,
+      ...(state ?? { view: undefined, below: 0, available: false }),
       // Only a live Run's transcript keeps growing under the reader.
       live: !this.info && this.animating,
-      view,
-      available,
-      confirming,
-      messaging,
+      confirming: !!this.confirmation,
       composing: !!this.compose,
       menu:
-        !!view &&
-        !this.compose &&
-        !confirming &&
-        width >= (this.options.frame ? 14 : 16) &&
-        this.bounds(this.painted).fits &&
-        this.bounds(this.painted).viewportHeight >= 2 &&
+        menuBounds?.fits &&
+        menuBounds.viewportHeight >= 2 &&
         Number.isFinite(this.options.tui.terminal.columns) &&
         width <= this.options.tui.terminal.columns - (this.options.frame ? 6 : 0),
-      hiddenNotes: this.hiddenNotes,
       spinnerFrame: this.frame,
       theme: this.options.theme,
       framed: !!this.options.frame,

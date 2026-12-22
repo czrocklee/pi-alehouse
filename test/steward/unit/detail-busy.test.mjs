@@ -11,14 +11,11 @@ import { createJiti } from "jiti";
 // older Run is still not resumable. Direct source via Jiti, no build, and a
 // real Steward Owner fixture for the genuine projected view.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const {
-  getDetailAttentionNotes,
-  renderDetailAttention,
-  renderDetailFields,
-  renderDetailInfo,
-  renderDetailAgentStrip,
-  renderDetailFooter,
-} = await jiti.import("../../../packages/steward/ui/agent-detail-fields.ts");
+const { getDetailAttentionNotes, renderDetailAttention, renderDetailFields, renderDetailInfo } =
+  await jiti.import("../../../packages/steward/ui/agent-detail-fields.ts");
+const { renderDetailAgentStrip, renderDetailFooter } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-controls.ts",
+);
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
 const { OwnerController } = await jiti.import("../../../packages/hearth/core/owner-controller.ts");
 const { memoryLease } = await import("../../support/memory-lease.mjs");

@@ -206,7 +206,14 @@ test("Steward confines writer calls to supervision and keeps readers read-only",
     assert(!edge(ui, save), `${ui}: writer values must be injected`);
     assert(!edge(ui, write), `${ui}: cannot access the filesystem writer directly`);
   }
+  const layout = `${steward}/ui/delegation-layout.js`;
+  const routing = `${steward}/runtime/session-routing.js`;
+  assert(edge(layout, routing, true), "Delegation layout can describe the session choices");
+  assert(!edge(layout, routing), "Delegation layout cannot load the session router");
   for (const reader of [
+    layout,
+    `${steward}/ui/agent-detail-layout.js`,
+    `${steward}/ui/agent-detail-controls.js`,
     `${steward}/host.js`,
     `${steward}/runtime/delegation-settings.js`,
     `${steward}/runtime/settings-report.js`,

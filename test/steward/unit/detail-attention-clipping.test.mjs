@@ -16,7 +16,10 @@ import {
 // warning on a short pane. Direct source via Jiti, no build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
-const { renderDetailAgentStrip, renderDetailAttention, renderDetailFooter } = await jiti.import(
+const { renderDetailAgentStrip, renderDetailFooter } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-controls.ts",
+);
+const { renderDetailAttention } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
 
