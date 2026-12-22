@@ -675,6 +675,7 @@ if (process.argv[2] === fixtureMode) {
           "compaction-animation",
           "compaction-host-idle",
           "compaction-progress",
+          "context-rows",
           "context-stats",
           "context-view",
           "cost-view",
@@ -693,6 +694,7 @@ if (process.argv[2] === fixtureMode) {
           "source-stats",
           "stats",
           "stats-model-projection",
+          "stats-rows",
           "stats-view",
         ].map((name) => `package/lib/packages/lantern/${name}.js`),
         ...[
