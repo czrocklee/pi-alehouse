@@ -64,6 +64,7 @@ const supervisionClosure = Object.freeze([
       "agent-detail-fields",
       "agent-detail-layout",
       "communication-bubble",
+      "delegation-layout",
       "delegation-panel",
       "delegation-save-review",
       "detail-actions-menu",
@@ -207,7 +208,8 @@ const localEdges = new Map([
   ],
   [runtime("session-routing"), [resolveRoute, settings("delegation")]],
   [runtime("session-handoff"), [runtime("session-routing")]],
-  [ui("delegation-panel"), [resolveRoute, runtime("session-routing"), settings("delegation")]],
+  [ui("delegation-panel"), [settings("delegation"), ui("delegation-layout")]],
+  [ui("delegation-layout"), [settings("delegation")]],
   [
     runtime("activity-observer"),
     [
@@ -327,6 +329,8 @@ const typeOnlyEdges = new Map([
     ui("agent-detail-layout"),
     [ui("agent-detail-controls"), ui("detail-actions-menu"), ui("format")],
   ],
+  [ui("delegation-panel"), [resolveRoute, runtime("session-routing")]],
+  [ui("delegation-layout"), [runtime("session-routing")]],
   [ui("delegation-save-review"), [delegationSave]],
   [ui("panel-coordinator"), [delegationSave]],
 ]);
@@ -389,6 +393,7 @@ const externals = new Map([
   [ui("agent-detail-controls"), [tui, hearth, joineryControls]],
   [ui("agent-detail-fields"), [tui, hearth, hearthCore, joineryControls]],
   [ui("agent-detail-layout"), [tui]],
+  [ui("delegation-layout"), [tui, joinery]],
   [ui("subagents-widget"), [sdk, tui, hearth, hearthCore]],
   [ui("communication-bubble"), [sdk, tui]],
   [ui("detail-actions-menu"), [tui, joineryControls]],
