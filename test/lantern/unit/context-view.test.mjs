@@ -1174,57 +1174,85 @@ test("5040 and null share the footer's compact formatter and unknown token/perce
     }
 });
 
-test("stable 4000-row animation frames order/measure once and format only viewport cells; refreshed metrics and anchors stay correct", () => {
+for (const field of ["allocation", "tokens"]) {
+  test(`a nested refresh while reading table ${field} keeps the newer column widths`, (t) => {
+    const data = many();
+    let barPainted = false;
+    const m = mount({
+      data,
+      paintTheme: {
+        ...theme,
+        fg(_tone, text) {
+          if (text.startsWith("░")) barPainted = true;
+          return text;
+        },
+      },
+    });
+    t.after(() => m.view.dispose());
+    if (field === "allocation") paint(m); // Exercise both cached and cold widths.
+    const next = many();
+    next.items[0].kind = "long-kind-name";
+    const source = field === "allocation" ? data : data.usage;
+    const value = source[field];
+    Object.defineProperty(source, field, {
+      get() {
+        if (barPainted && m.data === data) {
+          m.data = next;
+          paint(m);
+        }
+        return value;
+      },
+    });
+    assert.match(text(m), /long-kind-name/);
+    assert.match(text(m), /long-kind-name/, "a later frame keeps the new measurement");
+  });
+}
+
+// Observe the metadata actually read, independent of how the view builds cells.
+function countItemReads(items, field) {
+  let reads = 0;
+  for (const item of items) {
+    const value = item[field];
+    Object.defineProperty(item, field, {
+      enumerable: true,
+      get() {
+        reads++;
+        return value;
+      },
+    });
+  }
+  return () => reads;
+}
+
+test("stable 4000-row animation frames reuse ordering and metrics and format only viewport cells", () => {
   const data = many("system", 4000);
   data.categories = data.categories.map((row) =>
     row.id === "other" ? { ...row, rawTokens: 0, tokens: 0, count: 0 } : row,
   );
   const m = mount({ data, paintTheme: realTheme("dark") });
-  let orders = 0,
-    cells = 0,
-    labelsRead = 0;
-  const order = m.view.orderedRows.bind(m.view),
-    cell = m.view.cell.bind(m.view);
-  m.view.orderedRows = (...args) => {
-    orders++;
-    return order(...args);
-  };
-  m.view.cell = (...args) => {
-    cells++;
-    return cell(...args);
-  };
-  for (const row of data.items) {
-    const label = row.label;
-    Object.defineProperty(row, "label", {
-      enumerable: true,
-      get() {
-        labelsRead++;
-        return label;
-      },
-    });
-  }
+  const labels = countItemReads(data.items, "label");
+  const kinds = countItemReads(data.items, "kind");
   paint(m);
-  assert.equal(orders, 1);
-  assert.equal(cells, 5);
+  const categories = countItemReads(data.items, "category");
+  assert.equal(labels(), 5);
+  assert.ok(kinds() <= 4000 + 5, "measure each item once and draw only the viewport");
+  const measured = kinds();
   const metrics = m.view.metrics,
     rows = m.view.rows;
-  cells = labelsRead = 0;
   for (let frame = 0; frame < 10; frame++) paint(m);
-  assert.equal(orders, 1);
-  assert.equal(cells, 50);
-  assert.equal(labelsRead, 50);
+  assert.equal(labels(), 5 + 50);
+  assert.ok(kinds() - measured <= 50);
   assert.equal(m.view.metrics, metrics);
   assert.equal(m.view.rows, rows);
   m.view.handleInput("\x1b[B");
   const highlighted = m.view.render(96)[4];
   assert(highlighted.includes(m.view.options.theme.getFgAnsi("accent") + "source-01"));
   assert.equal(m.view.metrics, metrics);
-  assert.equal(orders, 1);
   paint(m, 28);
   assert.equal(m.view.metrics, metrics);
-  assert.equal(orders, 1);
   m.view.handleInput("\x1b[6~");
   paint(m);
+  assert.ok(categories() <= 13 * m.view.viewport, "navigation and resize must not rescan sources");
   const anchor = m.view.rows[m.view.offset].id;
   m.data = {
     ...m.data,
@@ -1235,7 +1263,6 @@ test("stable 4000-row animation frames order/measure once and format only viewpo
   assert.match(paint(m)[3], /123M/);
   assert.equal(m.view.rows[m.view.offset].id, anchor);
   assert.notEqual(m.view.metrics, metrics);
-  assert.equal(orders, 2);
   m.view.handleInput("\r");
   assert.equal(m.view.detail.id, anchor);
 });
@@ -1636,27 +1663,11 @@ test("4000-row basis/mode refresh rebuilds metrics once without reshuffling old 
   const m = mount({ data });
   paint(m);
   m.view.handleInput("\x1b[6~");
+  m.view.handleInput("\x1b[B");
   paint(m);
   const anchor = m.view.rows[m.view.offset].id,
     cursor = m.view.rows[m.view.cursor].id;
-  let cells = 0,
-    orders = 0,
-    bases = 0;
-  const originalCell = m.view.cell.bind(m.view),
-    order = m.view.orderedRows.bind(m.view),
-    basis = m.view.displayBasis.bind(m.view);
-  m.view.cell = (...args) => {
-    cells++;
-    return originalCell(...args);
-  };
-  m.view.orderedRows = (...args) => {
-    orders++;
-    return order(...args);
-  };
-  m.view.displayBasis = (...args) => {
-    bases++;
-    return basis(...args);
-  };
+  assert.notEqual(cursor, anchor);
   for (const allocation of ["raw", "unattributed", "proportional", "raw"]) {
     const oldMetrics = m.view.metrics;
     m.data = {
@@ -1669,31 +1680,31 @@ test("4000-row basis/mode refresh rebuilds metrics once without reshuffling old 
         tokens: allocation === "proportional" ? index : null,
       })),
     };
-    const beforeOrders = orders;
     assertVisibleBasis(m, 96);
     assert.notEqual(m.view.metrics, oldMetrics);
-    assert.equal(orders, beforeOrders + 1);
     assert.equal(m.view.rows[m.view.offset].id, anchor);
     assert.equal(m.view.rows[m.view.cursor].id, cursor);
     const metrics = m.view.metrics,
       rows = m.view.rows;
-    cells = bases = 0;
+    const labels = countItemReads(m.data.items, "label");
+    const categories = countItemReads(m.data.items, "category");
+    const rawTokens = countItemReads(m.data.items, "rawTokens");
     for (let frame = 0; frame < 10; frame++) paint(m);
-    assert.equal(cells, 50);
-    assert.equal(bases, 60, "only headers + viewport cells use the formatter on stable frames");
+    assert.equal(labels(), 50);
+    assert.ok(rawTokens() <= 50, "only viewport cells read item estimates on stable frames");
     assert.equal(m.view.metrics, metrics);
     assert.equal(m.view.rows, rows);
-    assert.equal(orders, beforeOrders + 1);
     assertVisibleBasis(m, 28);
     assert.equal(m.view.metrics, metrics);
+    assert.ok(categories() <= 11 * m.view.viewport, "stable paints must not rescan sources");
   }
   paint(m);
   m.view.handleInput("\r");
   paint(m);
-  const oldDetail = m.view.detail.id;
+  assert.equal(m.view.detail.id, cursor);
   m.data = { ...m.data, allocation: "unattributed", usage: data.usage };
   paint(m);
-  assert.equal(m.view.detail.id, oldDetail);
+  assert.equal(m.view.detail.id, cursor);
 });
 
 test("snapshot failures redact errors; only the close glyph cell closes once; dispose is inert", () => {

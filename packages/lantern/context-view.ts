@@ -1,12 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { TuiMouseEvent } from "@earendil-works/pi-tui";
-import {
-  matchesKey,
-  mixColors,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import { matchesKey, mixColors, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   onPanelAppearanceChange,
   panelAppearance,
@@ -15,10 +9,24 @@ import {
   createPanelTextSelection,
   shortcutHint,
 } from "../joinery/controls.ts";
-import { formatTokenCount } from "../../src/shared/token-format.mjs";
 import type { ProgressSpan } from "./compaction-animation.ts";
 import type { ContextCategory, ContextItem, ContextSnapshot } from "./context-stats.ts";
 import { sanitizeSingleLine as safe } from "./stats-model-projection.ts";
+import {
+  CATEGORIES,
+  LABELS,
+  contextBar,
+  contextColumns,
+  contextDetailLines,
+  contextEstimates,
+  contextScale,
+  contextTable,
+  contextUsage,
+  orderedContextItems,
+  type ContextMetrics,
+} from "./context-rows.ts";
+
+export { contextSummary } from "./context-rows.ts";
 
 export interface ContextViewOptions {
   tui?: object;
@@ -37,16 +45,7 @@ export interface ContextViewOptions {
 }
 
 type Tone = Parameters<Theme["fg"]>[0];
-type Row = ContextItem;
 type Target = { x: number; end: number; y: number; action: () => void };
-const CATEGORIES: readonly ContextCategory[] = ["system", "summary", "messages", "tools", "other"];
-const LABELS: Record<ContextCategory, string> = {
-  system: "System",
-  summary: "Summary",
-  messages: "Messages",
-  tools: "Tools",
-  other: "Other (unattributed)",
-};
 // Identity-based, never renumbered when an empty category disappears.
 const ALPHA: Record<ContextCategory, number> = {
   system: 1,
@@ -54,6 +53,13 @@ const ALPHA: Record<ContextCategory, number> = {
   messages: 0.72,
   tools: 0.58,
   other: 0.44,
+};
+const SEGMENT_TONE: Record<ContextCategory, Tone> = {
+  system: "accent",
+  summary: "text",
+  messages: "muted",
+  tools: "accent",
+  other: "muted",
 };
 const FIXED_BODY_ROWS = 2; // Usage bar and table header or detail title.
 const BODY_HEIGHT = FIXED_BODY_ROWS + 5;
@@ -64,44 +70,8 @@ export function contextMinRows(chromeRows = panelChrome.layout({ framed: true })
   return chromeRows + FIXED_BODY_ROWS + 2;
 }
 
-type Metrics = { primary: number; secondary: number; kind: number };
-const number = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-const size = (value: unknown): number => Math.floor(number(value) ?? 0);
-const count = (value: unknown): string => {
-  const n = number(value);
-  return formatTokenCount(n, { precision: "compact" });
-};
-const percent = (value: unknown): string => {
-  const n = number(value);
-  return n === undefined ? "?" : `${n.toFixed(1)}%`;
-};
-const pad = (text: string, width: number, right = false): string => {
-  const spaces = " ".repeat(Math.max(0, width - visibleWidth(text)));
-  return right ? spaces + text : text + spaces;
-};
-
-export function contextSummary(snapshot: ContextSnapshot, reason: string): string {
-  return [
-    "Context · main session",
-    `${count(snapshot.usage.tokens)}/${count(snapshot.usage.contextWindow || null)}`,
-    ...snapshot.categories
-      .filter((row) => row.rawTokens > 0 || row.count > 0)
-      .map((row) => {
-        if (snapshot.allocation === "proportional") return `${row.label}: ≈${count(row.tokens)}`;
-        if (row.id === "other")
-          return `${row.label}: ${count(row.tokens)} SDK tokens (unattributed)`;
-        // Unknown source weights contribute a placeholder zero to the raw subtotal.
-        const incomplete = snapshot.items.some(
-          (item) => item.category === row.id && item.rawState === "unknown",
-        );
-        if (incomplete && !row.rawTokens) return `${row.label}: raw estimate unknown`;
-        return `${row.label}: ≈${count(row.rawTokens)} raw tokens${incomplete ? " (partial)" : ""}`;
-      }),
-    snapshot.note,
-    reason,
-  ].join("\n");
-}
+const size = (value: number): number =>
+  Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 
 /** Presentation only: reads detached metadata, owns no SDK session, timers or focus. */
 export class ContextView {
@@ -112,7 +82,7 @@ export class ContextView {
   private readonly selection: ReturnType<typeof createPanelTextSelection>;
   private readonly unwatchBorderLabels: () => void;
   private selected: ContextCategory | undefined;
-  private detail: Row | undefined;
+  private detail: ContextItem | undefined;
   private offset = 0;
   private detailOffset = 0;
   private cursor = 0;
@@ -130,11 +100,11 @@ export class ContextView {
   private paintedEpoch = -1;
   private paintedSnapshot: ContextSnapshot | undefined;
   private cachedSnapshot: ContextSnapshot | undefined;
-  private metrics: Metrics | undefined;
+  private metrics: ContextMetrics | undefined;
   private showingNote = false;
   private viewport = 0;
-  private rows: Row[] = [];
-  private detailLines: string[] = [];
+  private rows: ContextItem[] = [];
+  private detailLineCount = 0;
   private tabs: ContextCategory[] = [];
 
   constructor(private readonly options: ContextViewOptions) {
@@ -171,7 +141,7 @@ export class ContextView {
       const compactHeight = naturalHeight >= 3 && columns >= 4 ? 3 : 1;
       if (height < compactHeight) return this.skipPaint(columns, compactHeight);
       const text = snapshot
-        ? `Context ${this.estimates(snapshot, true)} · readonly · ${this.usage(snapshot)}`
+        ? `Context ${contextEstimates(snapshot, true)} · readonly · ${contextUsage(snapshot)}`
         : "Context unavailable · readonly";
       const compact =
         compactHeight === 3
@@ -211,17 +181,19 @@ export class ContextView {
       this.offset = this.cursor - this.viewport + 1;
     this.navigationReady = true;
     this.paintedSnapshot = snapshot;
-    const barWidth = columns - 4;
-    const figures = this.usage(snapshot);
+    const inner = columns - 4;
+    const figures = contextUsage(snapshot);
     const compact = safe(this.options.compaction?.());
     const progress =
-      compact && visibleWidth(figures) + visibleWidth(compact) + 10 <= barWidth
+      compact && visibleWidth(figures) + visibleWidth(compact) + 10 <= inner
         ? truncateToWidth(compact, 20, "…")
         : "";
     const lines = [
       ...this.topRows(columns, layout.top.labelY, borderLabels),
       this.row(
-        this.bar(snapshot, barWidth, progress ? `${figures} · ${progress}` : figures),
+        contextBar(snapshot, inner, progress ? `${figures} · ${progress}` : figures, (text, id) =>
+          id ? this.segment(id, text) : this.fg("dim", text),
+        ),
         columns,
       ),
     ];
@@ -232,25 +204,19 @@ export class ContextView {
           columns,
         ),
       );
-      const content = this.showingNote
-        ? [
-            `Allocation: ${snapshot.allocation} · attribution: ${snapshot.attribution} · replay: ${snapshot.replay}`,
-            ...(snapshot.allocation !== "proportional" ? [this.rawComparison(snapshot)] : []),
-            safe(snapshot.note),
-          ]
-        : this.metadata(this.detail!, snapshot);
-      this.detailLines = content.flatMap((line) => wrapTextWithAnsi(line, columns - 4));
+      const detailLines = contextDetailLines(snapshot, inner, this.detail);
+      this.detailLineCount = detailLines.length;
       this.detailOffset = Math.min(
         this.detailOffset,
-        Math.max(0, this.detailLines.length - this.viewport),
+        Math.max(0, this.detailLineCount - this.viewport),
       );
-      for (const line of this.detailLines.slice(
-        this.detailOffset,
-        this.detailOffset + this.viewport,
-      ))
+      for (const line of detailLines.slice(this.detailOffset, this.detailOffset + this.viewport))
         lines.push(this.row(line, columns));
     } else {
-      const table = this.table(snapshot, columns - 4);
+      // A snapshot read can refresh the view. Resolve the basis before taking rows and metrics.
+      const basis = contextColumns(snapshot);
+      const table = contextTable(basis, this.rows, inner, this.metrics);
+      this.metrics = table.metrics;
       lines.push(this.row(this.fg("muted", table.header), columns));
       for (
         let index = this.offset;
@@ -259,7 +225,12 @@ export class ContextView {
       ) {
         const item = this.rows[index]!;
         const y = lines.length;
-        lines.push(this.row(table.cell(item, index), columns));
+        const cell = table.cell(item);
+        const text =
+          index === this.cursor
+            ? this.fg("accent", this.options.theme.bold(cell))
+            : this.fg("text", cell);
+        lines.push(this.row(text, columns));
         this.target(1, columns - 1, y, () => this.open(item.id));
       }
       if (!this.rows.length)
@@ -416,40 +387,8 @@ export class ContextView {
     return !!category && (category.rawTokens > 0 || category.count > 0);
   }
 
-  private orderedRows(snapshot: ContextSnapshot): Row[] {
-    const rows: Row[] = snapshot.items.filter(
-      (item) =>
-        (this.selected ? item.category === this.selected : item.category !== "other") &&
-        (item.rawTokens > 0 || item.count > 0),
-    );
-    if (!this.selected) {
-      const other = snapshot.categories.find((category) => category.id === "other");
-      if (other && (other.rawTokens > 0 || other.count > 0))
-        rows.push({
-          ...other,
-          id: "category:other",
-          category: "other",
-          label: LABELS.other,
-          kind: "unattributed",
-          rawState: "not-applicable",
-        });
-    }
-    const rank = new Map(this.order.map((id, index) => [id, index]));
-    rows.sort((a, b) => {
-      const ar = rank.get(a.id),
-        br = rank.get(b.id);
-      if (ar !== undefined || br !== undefined) return (ar ?? Infinity) - (br ?? Infinity);
-      // Other is an independent SDK ledger, never a raw-vs-SDK competitor.
-      if (a.category === "other" || b.category === "other")
-        return a.category === b.category ? 0 : a.category === "other" ? -1 : 1;
-      const weight = (row: Row): number =>
-        snapshot.allocation === "proportional"
-          ? (number(row.tokens) ?? -1)
-          : row.rawState === "estimate"
-            ? (number(row.rawTokens) ?? -1)
-            : -1;
-      return weight(b) - weight(a) || a.id.localeCompare(b.id);
-    });
+  private orderedRows(snapshot: ContextSnapshot): ContextItem[] {
+    const rows = orderedContextItems(snapshot, this.selected, this.order);
     // Preserve the first visible row, not merely its numeric offset, if earlier
     // items disappear. New items append; changing tabs intentionally re-sorts.
     const anchor = this.order[this.offset];
@@ -459,42 +398,6 @@ export class ContextView {
     if (cursorAnchor && this.order.includes(cursorAnchor))
       this.cursor = this.order.indexOf(cursorAnchor);
     return rows;
-  }
-
-  private usage(snapshot: ContextSnapshot): string {
-    const window = number(snapshot.usage.contextWindow);
-    // The collector uses zero as an unknown-window sentinel, not zero capacity.
-    return `${count(snapshot.usage.tokens)}/${window ? count(window) : "?"} · ${percent(window ? snapshot.usage.percent : undefined)}`;
-  }
-
-  /** Always full-window occupancy. Selection only affects paint, never allocation. */
-  private bar(snapshot: ContextSnapshot, width: number, figures: string): string {
-    const cells = Math.max(0, width - visibleWidth(figures) - 1);
-    if (!cells) return pad(figures, width, true);
-    const total = number(snapshot.usage.tokens);
-    const window = number(snapshot.usage.contextWindow);
-    if (total === undefined || !window)
-      return (
-        pad(this.fg("dim", truncateToWidth("Usage unknown", cells, "")), cells) + " " + figures
-      );
-    const used = Math.min(cells, Math.round(cells * Math.min(1, total / window)));
-    const weights = CATEGORIES.map((id) => {
-      const category = snapshot.categories.find((entry) => entry.id === id);
-      return category ? (number(category.tokens) ?? 0) : 0;
-    });
-    const sum = weights.reduce((a, b) => a + b, 0);
-    // Cumulative rounding is deterministic and sums to exactly the occupied
-    // cells. If no attribution is known, all occupied cells are Other.
-    let previous = 0,
-      cumulative = 0;
-    const pieces = CATEGORIES.map((id, index) => {
-      cumulative += sum ? weights[index]! / sum : id === "other" ? 1 : 0;
-      const end = Math.min(used, Math.round(used * cumulative));
-      const text = "█".repeat(Math.max(0, end - previous));
-      previous = end;
-      return text ? this.segment(id, text) : "";
-    });
-    return pieces.join("") + this.fg("dim", "░".repeat(cells - used)) + " " + figures;
   }
 
   private segment(id: ContextCategory, text: string): string {
@@ -514,136 +417,8 @@ export class ContextView {
     } catch {
       /* Older/minimal test themes still have semantic foregrounds. */
     }
-    const tones: Record<ContextCategory, Tone> = {
-      system: "accent",
-      summary: "text",
-      messages: "muted",
-      tools: "accent",
-      other: "muted",
-    };
-    const result = this.fg(selected ? "accent" : this.selected ? "muted" : tones[id], text);
+    const result = this.fg(selected ? "accent" : this.selected ? "muted" : SEGMENT_TONE[id], text);
     return selected || (!this.selected && id === "system") ? theme.bold(result) : result;
-  }
-
-  private share(tokens: unknown, total: number | undefined): string {
-    const value = number(tokens);
-    return total && value !== undefined ? percent((value / total) * 100) : "?";
-  }
-
-  /** One basis for headers, measured columns, visible cells and details. Numeric
-   * raw placeholders are never evidence that a source estimate is available. */
-  private displayBasis(snapshot: ContextSnapshot, row?: Row) {
-    const proportional = snapshot.allocation === "proportional";
-    const raw =
-      row?.rawState === "not-applicable"
-        ? "—"
-        : row?.rawState === "estimate"
-          ? count(row.rawTokens)
-          : "?";
-    const sdk = count(row?.tokens);
-    return {
-      primaryHeader: proportional ? "≈tok" : "≈raw",
-      secondaryHeader: proportional
-        ? "%used"
-        : snapshot.allocation === "unattributed"
-          ? "SDK tok"
-          : "",
-      primary: proportional ? sdk : raw,
-      secondary: proportional ? this.share(row?.tokens, number(snapshot.usage.tokens)) : sdk,
-      raw,
-      sdk,
-    };
-  }
-
-  private table(
-    snapshot: ContextSnapshot,
-    width: number,
-  ): { header: string; cell: (row: Row, index: number) => string } {
-    const basis = this.displayBasis(snapshot);
-    if (!this.metrics) {
-      const metrics = {
-        primary: visibleWidth(basis.primaryHeader),
-        secondary: visibleWidth(basis.secondaryHeader),
-        kind: 4,
-      };
-      for (const row of this.rows) {
-        const value = this.displayBasis(snapshot, row);
-        metrics.primary = Math.max(metrics.primary, visibleWidth(value.primary));
-        metrics.secondary = Math.max(metrics.secondary, visibleWidth(value.secondary));
-        metrics.kind = Math.min(14, Math.max(metrics.kind, visibleWidth(safe(row.kind))));
-      }
-      this.metrics = metrics;
-    }
-    const { primary: primaryWidth, secondary: secondaryWidth, kind: kindWidth } = this.metrics;
-    let kind = true,
-      secondary = !!basis.secondaryHeader;
-    const fixed = (): number =>
-      2 + primaryWidth + (kind ? 2 + kindWidth : 0) + (secondary ? 2 + secondaryWidth : 0);
-    if (width - fixed() < 12) kind = false;
-    if (width - fixed() < 12) secondary = false;
-    const sourceWidth = Math.max(0, width - fixed());
-    const line = (source: string, k: string, primary: string, other: string): string =>
-      pad(truncateToWidth(source, sourceWidth, "…"), sourceWidth) +
-      (kind ? "  " + pad(truncateToWidth(k, kindWidth, "…"), kindWidth) : "") +
-      "  " +
-      pad(primary, primaryWidth, true) +
-      (secondary ? "  " + pad(other, secondaryWidth, true) : "");
-    return {
-      header: line("Source", "Kind", basis.primaryHeader, basis.secondaryHeader),
-      cell: (row, index) => this.cell(row, index, snapshot, line),
-    };
-  }
-
-  private cell(
-    row: Row,
-    index: number,
-    snapshot: ContextSnapshot,
-    line: (source: string, kind: string, primary: string, secondary: string) => string,
-  ): string {
-    const value = this.displayBasis(snapshot, row);
-    const text = line(safe(row.label), safe(row.kind), value.primary, value.secondary);
-    return index === this.cursor
-      ? this.fg("accent", this.options.theme.bold(text))
-      : this.fg("text", text);
-  }
-
-  private estimates(snapshot: ContextSnapshot, compact = false): string {
-    const label =
-      snapshot.allocation === "proportional"
-        ? compact
-          ? "≈scaled"
-          : "≈ proportional estimates"
-        : snapshot.allocation === "unattributed"
-          ? compact
-            ? "≈unattr"
-            : "≈ unattributed estimates"
-          : compact
-            ? "≈raw"
-            : "≈ raw estimates";
-    return (
-      label + (snapshot.attribution === "partial" ? (compact ? " partial" : " · partial") : "")
-    );
-  }
-
-  private rawComparison(snapshot: ContextSnapshot): string {
-    return `Available raw subtotal ${count(snapshot.rawTokens)} | SDK total ${count(snapshot.usage.tokens)} (not normalized)`;
-  }
-
-  private metadata(item: Row, snapshot: ContextSnapshot): string[] {
-    const value = this.displayBasis(snapshot, item);
-    const rawQualifier =
-      item.rawState === "not-applicable"
-        ? "not applicable"
-        : item.rawState === "estimate"
-          ? "not provider token accounting"
-          : "unknown";
-    return [
-      `Source ${safe(item.label)}`,
-      `${LABELS[item.category]} · ${safe(item.kind)} · count ${count(item.count)}`,
-      `SDK allocation ${value.sdk} tokens · ${this.estimates(snapshot)}`,
-      `Raw estimate ${value.raw}${item.rawState === "estimate" ? " tokens" : ""} · ${rawQualifier}`,
-      ...(item.detail ?? []).map((line) => safe(line)),
-    ];
   }
 
   /** Top chrome rows carrying the title, tabs and close control. */
@@ -653,7 +428,7 @@ export class ContextView {
     return panelChrome.labelRows(
       this.options.theme,
       width,
-      this.topLabel(3, 3 + capacity, labelY, "Context ").text,
+      this.topLabel(3, 3 + capacity, labelY, "Context "),
       "top",
       { closable, closeHovered: this.closeHover.hovered, borderLabels },
     );
@@ -662,12 +437,7 @@ export class ContextView {
   /** Title and tab inlay shared by the labeled border edge and the inset
    * label row: one styled label plus its hit targets at `y`. The caller owns
    * the surrounding frame bytes and the label's origin. */
-  private topLabel(
-    origin: number,
-    limit: number,
-    y: number,
-    title: string,
-  ): { text: string; end: number } {
+  private topLabel(origin: number, limit: number, y: number, title: string): string {
     const theme = this.options.theme;
     let x = origin;
     let text = this.fg(this.selected === undefined ? "accent" : "muted", theme.bold(title));
@@ -705,7 +475,7 @@ export class ContextView {
       x += visibleWidth(raw);
       this.target(start, x, y, () => this.select(id));
     }
-    return { text, end: x };
+    return text;
   }
 
   /** Bottom chrome rows carrying the pager, shortcuts and estimation note trigger. */
@@ -719,7 +489,7 @@ export class ContextView {
     return panelChrome.labelRows(
       this.options.theme,
       width,
-      this.pagerLabel(width, y, 3, 3 + capacity, snapshot).text,
+      this.pagerLabel(width, y, 3, 3 + capacity, snapshot),
       "bottom",
       { borderLabels },
     );
@@ -733,8 +503,8 @@ export class ContextView {
     origin: number,
     edge: number,
     snapshot: ContextSnapshot,
-  ): { text: string; end: number } {
-    const total = this.textPage() ? this.detailLines.length : this.rows.length;
+  ): string {
+    const total = this.textPage() ? this.detailLineCount : this.rows.length;
     const offset = this.textPage() ? this.detailOffset : this.offset;
     const range = total
       ? `${offset + 1}-${Math.min(total, offset + this.viewport)}/${total}`
@@ -752,7 +522,7 @@ export class ContextView {
       x += visibleWidth(piece);
       if (action) this.target(start, x, y, action);
     };
-    const compact = ` ${this.estimates(snapshot, true)}`;
+    const compact = ` ${contextEstimates(snapshot, true)}`;
     const reserve = visibleWidth(compact);
     const prev = width < 48 ? " ‹ " : " Prev ",
       next = width < 48 ? " › " : " Next ";
@@ -780,11 +550,12 @@ export class ContextView {
             .filter(Boolean)
             .join(this.fg("dim", " · "))
       : "";
-    const scaling = `raw ${count(snapshot.rawTokens)} → SDK ${count(snapshot.usage.tokens)}`;
+    const scaling = contextScale(snapshot);
+    const label = contextEstimates(snapshot);
     const estimate =
       !this.textPage() && !this.selected && snapshot.allocation === "proportional"
-        ? `${this.estimates(snapshot)} · ${scaling}`
-        : this.estimates(snapshot);
+        ? `${label} · ${scaling}`
+        : label;
     // The entire qualifier is a note-page target, including in narrow layouts.
     // Never truncate figures or infer allocation/completeness from English note.
     const tone: Tone = this.showingNote ? "dim" : "accent";
@@ -793,8 +564,8 @@ export class ContextView {
     const caveats: { text: string; styled: boolean }[] = [
       ...(hint ? [{ text: withHint(estimate), styled: true }] : []),
       { text: ` · ${estimate} `, styled: false },
-      ...(hint ? [{ text: withHint(this.estimates(snapshot)), styled: true }] : []),
-      { text: ` · ${this.estimates(snapshot)} `, styled: false },
+      ...(hint ? [{ text: withHint(label), styled: true }] : []),
+      { text: ` · ${label} `, styled: false },
       { text: compact, styled: false },
     ];
     const caveat = caveats.find(({ text }) => visibleWidth(text) <= edge - x);
@@ -804,7 +575,7 @@ export class ContextView {
       0,
       caveat?.styled,
     );
-    return { text, end: x };
+    return text;
   }
 
   private open(id: string): void {
@@ -853,7 +624,7 @@ export class ContextView {
   }
 
   private page(direction: number): void {
-    const total = this.textPage() ? this.detailLines.length : this.rows.length;
+    const total = this.textPage() ? this.detailLineCount : this.rows.length;
     const max = Math.max(0, total - this.viewport);
     const offset = this.textPage() ? this.detailOffset : this.offset;
     const next = Math.max(0, Math.min(max, offset + direction * this.viewport));
@@ -871,7 +642,7 @@ export class ContextView {
     if (this.textPage()) {
       this.detailOffset = Math.max(
         0,
-        Math.min(Math.max(0, this.detailLines.length - this.viewport), this.detailOffset + delta),
+        Math.min(Math.max(0, this.detailLineCount - this.viewport), this.detailOffset + delta),
       );
     } else {
       this.cursor = Math.max(0, Math.min(this.rows.length - 1, this.cursor + delta));
@@ -917,7 +688,8 @@ export class ContextView {
     return this.options.theme.fg(tone, text);
   }
   private fit(line: string, width: number): string {
-    return pad(truncateToWidth(line, width, ""), width);
+    const text = truncateToWidth(line, width, "");
+    return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
   }
   private row(content: string, width: number): string {
     if (width < 4) return this.fit(content, width);
