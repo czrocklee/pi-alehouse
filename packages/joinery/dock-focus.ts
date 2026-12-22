@@ -158,12 +158,7 @@ function retirePendingRestore(host: FocusHost, focused: unknown, data: string) {
   )
     return;
   const { overlay } = restore;
-  if (
-    !host.overlayStack?.includes(overlay) ||
-    !isDockPlacement(host, overlay.options) ||
-    dialogHoldsKeyboard(host)
-  )
-    return;
+  if (!host.overlayStack?.includes(overlay) || !isDockPlacement(host, overlay.options)) return;
   const dock = registry().get(host)?.docks.get(overlay.component);
   if (
     restore.status === "eligible" &&
@@ -196,42 +191,35 @@ export function coordinate(host: FocusHost): Coordinator {
   const covered = () =>
     columnInLastFrame(host) === true ||
     [...covers].some((component) => inLastFrame(host, component) === true);
-  let provisional: ReturnType<typeof retirePendingRestore>;
+  let releaseHandoff: ReturnType<typeof retirePendingRestore>;
   function listener(data: string) {
-    // Pi moves the keyboard to a dialog in the editor's place before it
-    // paints it. Until the next frame takes Joinery's panels away, a key was
-    // meant for what the screen still shows: drop it, and repaint. (Pi's
-    // fullscreen viewport takes mouse and focus input before this listener.)
     try {
-      if (dialogHoldsKeyboard(host) && covered()) {
+      // Pi focuses a dialog before painting it. Drop keys only while our
+      // panels still cover it, then leave the dialog's input to Pi.
+      if (dialogHoldsKeyboard(host)) {
+        if (!covered()) return;
         host.requestRender();
         return { consume: true };
       }
-    } catch {
-      // Unsupported host geometry must not fail or consume native input.
-    }
-    // Otherwise never consume or replay input. Fix only focus we own
-    // before Pi dispatches the original key. Its own viewport listeners still run.
-    try {
+      // Repair only our focus before Pi dispatches the original key.
       const focused = focusedComponent(host);
       if (
-        provisional &&
-        focused === provisional.overlay.component &&
-        host.overlayStack?.includes(provisional.overlay) &&
-        host.isComponentMounted?.(provisional.editor) !== false &&
+        releaseHandoff &&
+        focused === releaseHandoff.overlay.component &&
+        host.overlayStack?.includes(releaseHandoff.overlay) &&
+        host.isComponentMounted?.(releaseHandoff.editor) !== false &&
         inLastFrame(host, focused) === false
       ) {
         if (isKeyRelease(data)) return;
-        host.clearOverlayFocusRestoreFor?.(provisional.overlay);
-        host.setFocus(provisional.editor);
-        provisional = undefined;
+        host.clearOverlayFocusRestoreFor?.(releaseHandoff.overlay);
+        host.setFocus(releaseHandoff.editor);
+        releaseHandoff = undefined;
         return;
       }
-      const own = isComponent(focused)
-        ? docks.get(focused)
-        : focused === undefined
+      const own =
+        focused === undefined
           ? [...docks.values()].find((dock) => dock.handle.isFocused())
-          : undefined;
+          : isComponent(focused) && docks.get(focused);
       if (own) {
         if (!isVisible(own)) releaseFocus(host, own);
         return;
@@ -239,8 +227,8 @@ export function coordinate(host: FocusHost): Coordinator {
       if (focused === undefined) return;
       const entry = host.overlayStack?.find((item) => item.component === focused);
       if (!entry) {
-        provisional = retirePendingRestore(host, focused, data);
-        if (provisional) queueMicrotask(() => (provisional = undefined));
+        releaseHandoff = retirePendingRestore(host, focused, data);
+        if (releaseHandoff) queueMicrotask(() => (releaseHandoff = undefined));
         return;
       }
       if (isDockPlacement(host, entry.options) && visibleEntry(host, entry) === false) {

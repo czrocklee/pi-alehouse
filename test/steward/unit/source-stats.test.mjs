@@ -286,21 +286,21 @@ test("an unreadable optional duration leaves a child tool untimed, not running",
 test("child tool metrics send only admitted names and local call group tokens", () => {
   const { sink, calls } = recordingSink();
   const { observer, emit } = boundObserver({ emit: (_name, payload) => (payload.sink = sink) });
-  const start = (id, name) => emit("tool_execution_start", { toolCallId: id, toolName: name });
-  const end = (id) => emit("tool_execution_end", { toolCallId: id, isError: true, durationMs: 0 });
-  const marker = "fixture-private-provider-field";
+  const toolCallId = "fixture-private-provider-field";
+  const start = (toolName) => emit("tool_execution_start", { toolCallId, toolName });
+  const end = () => emit("tool_execution_end", { toolCallId, isError: true, durationMs: 0 });
   observer.beginRun();
   emit("agent_start");
-  start(marker, marker);
-  end(marker);
-  start(marker, "bash");
-  start(marker, "bash");
-  emit("tool_execution_end", { toolCallId: marker, isError: "invalid" });
-  end(marker);
-  end(marker);
-  start(marker, "bash");
+  start("unadmitted-tool");
+  end();
+  start("bash");
+  start("bash");
+  emit("tool_execution_end", { toolCallId, isError: "invalid" });
+  end();
+  end();
+  start("bash");
   emit("agent_settled");
-  end(marker);
+  end();
   observer.endRun("success");
   assert.deepEqual(calls, [
     ["beginRun"],

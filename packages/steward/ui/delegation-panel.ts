@@ -355,12 +355,13 @@ export class DelegationPanel {
   }
 
   private visible(key: string, paintedBodyRows: number): boolean {
-    const row = this.paint?.rows.findIndex(
-      ({ keys, hits }) =>
-        keys?.includes(key) ||
-        hits?.some(({ target }) => target?.kind === "key" && target.data === key),
+    if (!this.paint) return false;
+    return this.paint.rows.some(
+      ({ keys, hits }, row) =>
+        row < paintedBodyRows &&
+        (keys?.includes(key) ||
+          hits?.some(({ target }) => target?.kind === "key" && target.data === key)),
     );
-    return this.rowAt(row ?? -1, paintedBodyRows) !== undefined;
   }
 
   /** A preview changes the slider glyphs and guideline, not the controls.

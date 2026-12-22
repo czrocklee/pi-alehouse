@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
 import {
   encodeITerm2,
   encodeKitty,
@@ -11,7 +12,6 @@ import { closeApproval, showApproval } from "../../support/approval-ui.mjs";
 import { panelHost as fixture } from "../../support/panel-host.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test("the Delegation panel docks at the bottom right, in sections, over the mode's guideline", (t) => {
   const f = fixture(t);
@@ -63,12 +63,10 @@ test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
   assert(f.shows("● Manual ─"), "the release chooses it");
   assert.equal(f.tui.hasActiveSelection(), false, "the drag selected no text");
 
-  const off = at("O off");
-  click(off);
+  click(at("O off"));
   assert(f.shows("● Off ╌"), "the O hint turns delegation off");
   assert(f.shows("Off: the agent_* tools are hidden until you choose a mode or press O."));
-  const lead = at("○ Lead");
-  click(lead);
+  click(at("○ Lead"));
   assert(f.shows("● Lead ─"), "a mode turns it on again");
   assert(f.shows("On: new Agents can start in this session."));
 });
@@ -150,9 +148,7 @@ test("a Pi dialog takes the Delegation panel's place at once, even while Pi has 
   // An earlier extension's handler holds back Pi's report of the dialog.
   const f = fixture(t, { lag: 10_000 });
   assert.equal(f.panels.openDelegation(f.ctx), true);
-  const rows = f.paint();
-  const y = rows.findIndex((row) => row.includes("O off"));
-  const off = [rows[y].indexOf("O off"), y];
+  const off = f.at("O off");
   assert(f.shows("● Lead ─"));
   let answered = false;
   const answer = f.confirm();
@@ -160,10 +156,9 @@ test("a Pi dialog takes the Delegation panel's place at once, even while Pi has 
   // Pi gave the dialog the keyboard but has not painted it: the screen still
   // shows the panel. A click on it does nothing, and its Enter is dropped
   // rather than answering the dialog.
-  f.input(`\x1b[<0;${off[0] + 1};${off[1] + 1}M`);
-  f.input(`\x1b[<0;${off[0] + 1};${off[1] + 1}m`);
+  f.click(off);
   f.input("\r");
-  await new Promise((resolve) => setImmediate(resolve));
+  await tick();
   assert.equal(answered, false, "the unseen dialog was not answered");
   // The next frame shows the dialog, with the panel out of its way.
   assert.equal(f.shows("Enter use"), false);

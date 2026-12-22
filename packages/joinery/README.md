@@ -28,30 +28,28 @@ rows in each frame: Pi's built-in location and model rows, any status row, or th
 space used by a replacement footer. An empty footer takes no rows. If Joinery
 cannot verify the current chat frame (for example, another plugin takes over
 its measurement hook), the dock waits off screen. Hosts with a different
-layout keep a one-row bottom inset. Panels on the same renderer share one width and stack
-in opening order, whether a plugin uses the renderer directly or Pi's stable
-TUI reference. A visible dock takes focus on opening, even from the editor or
-another overlay and even without an input handler. A dock without enough
-rows opens off screen without taking focus. If earlier docks don't have a
-complete paint at the current terminal size and shared column width, the new
-dock opens without requesting focus; its first paint and later reveals stay
-passive. When a previously focused dock comes back into view, Pi can restore
-its prior focus on a subsequent key if no input displaced it while hidden.
-Click the title or call `panel.focus()` to take the keyboard explicitly.
-A frame overlapped by another dock painted above it cannot take focus.
-While a dialog in the editor's place has the keyboard (a Pi confirm, for
-example), every dock and centered panel steps aside as if out of room, and a
-press or drag it holds ends. Pi focuses the dialog before painting it, so
-until a frame shows it, a key is dropped rather than sent to an unseen dialog.
-When the dialog ends, the previous panel regains the keyboard with its stable
-frame unless a centered panel opened meanwhile takes it. If you type in the
-editor before a dock returns, the editor keeps the key and the dock comes
-back without taking focus.
-Joinery tells Pi's editor by its `getText` and `setText`; any other focused
-component in the layout counts as a dialog.
-Neither factory changes the host footer. Each returns its own `{ close(), focus() }` handle.
+layout keep a one-row bottom inset. Docks on the same renderer share a width
+and stack in opening order, whether you use the renderer directly or Pi's
+stable TUI reference. Neither factory changes the footer. Each returns its own
+`{ close(), focus() }` handle.
 
 ## Focus and controls
+
+A visible dock takes focus on opening, even from another overlay and even
+without an input handler. If there isn't room or earlier docks haven't painted
+fully at the current terminal size and column width, it opens without focus
+and stays passive on reveal. Pi can restore a previously focused dock on the
+next key if no input displaced it while hidden. Click the title or call
+`panel.focus()` to take focus explicitly. A dock covered by another dock
+cannot take focus.
+
+When a dialog replaces the editor, panels step aside and cancel gestures.
+Pi focuses the dialog before painting it. Joinery drops keys while panels still
+cover it. Once it closes, the previous panel regains focus with its stable
+frame unless a centered panel opened during the dialog takes focus. If you type
+before a dock returns, the editor keeps the key and the dock returns passively.
+Joinery recognizes Pi's editor by `getText` and `setText`; any other focused
+component in the layout counts as a dialog.
 
 Pi can intercept keys before they reach a panel. For keys it delivers:
 
@@ -91,23 +89,21 @@ renderBody: () => [
 ```
 
 A span's `color` is one of `accent`, `muted`, `dim`, `success`, `warning` or
-`error`, painted by the host theme; `bold` is optional. Joinery removes
-terminal sequences from every string, so a caller's own escape codes are not
-painted. A malformed row is reported through `onError` like any other body
-failure. Joinery fits visible rows and clips long lines, keeping their styles;
-your callback owns pagination or scrolling. Joinery removes Unicode
-bidirectional controls but preserves joiners used in emoji and written scripts.
+`error`, painted by the host theme; `bold` is optional. Joinery strips terminal
+sequences and Unicode bidirectional controls but preserves joiners used in
+emoji and written scripts. It clips long lines without losing their styles.
+Your callback owns pagination or scrolling.
 
 `width` sets the preferred width in columns. Omit `footer` for `Esc close`
 or leave it blank for a plain bottom edge without an Inset footer band.
 A blank title displays `Panel` in framed and compact layouts.
 
-Optional `handleInput(data, paintedBodyRows)` receives keys not reserved by the
-frame and the number of body rows that fit in the latest paint. Blank rows
-added by a resize do not count and cannot be selected.
-A title-only panel or a layout awaiting repaint after resize or reflow reports
-zero rows. If the body renderer fails, Joinery reports the error through
-`onError` and shows a status with zero body rows until close.
+Optional `handleInput(data, paintedBodyRows)` receives unreserved keys and the
+number of body rows that fit in the last paint. Blank rows added by resizing
+do not count and cannot be selected. A title-only panel or a layout awaiting
+repaint after resize or reflow reports zero rows. If `renderBody` fails or
+returns a malformed row, Joinery calls `onError` and shows a status with zero
+body rows until close.
 
 `onClose` runs once after teardown. Joinery does not wait for `handleInput` or
 `onClose`. Throws and rejected promises go to the optional `onError(error)`,
@@ -125,14 +121,16 @@ selection and focuses a dock. Unclaimed presses select text.
 Chrome, gutters and unpainted rows are not body cells. A thrown error goes to
 `onError` and leaves the event unclaimed.
 
-Joinery sends `{ type: "cancel" }` instead of the release if the terminal
-resizes or loses focus, the frame moves or reflows, or a dialog takes the keyboard.
-Joinery also cancels if another overlay covers the pressed cell or the destination
-cell in the body when it checks the next pointer event, including drag or release.
-A non-capturing overlay removed before that event does not by itself prevent a click.
-If `cancel` opens a dialog, the triggering input acts on neither panel nor dialog.
-A dialog opened by the release prevents the following click. While a dialog or
-another capturing overlay has the keyboard, presses neither reach the panel nor take focus.
+Joinery sends `{ type: "cancel" }` instead of `release` if the terminal resizes
+or loses focus, the frame moves or reflows, or a dialog takes the keyboard.
+On each subsequent pointer event, including drag and release, Joinery cancels
+if an overlay covers the pressed cell or the destination body cell. Removing a
+non-capturing overlay before the next event still allows a click.
+
+If `cancel` opens a dialog, neither view acts on the triggering input. A dialog
+opened by `release` prevents the click. While a dialog or another capturing
+overlay has the keyboard, presses neither reach the panel nor take focus.
+
 Pi's `ProcessTerminal` reports resize events even when two changes coalesce
 before paint. On other terminals Joinery observes size changes only at paint
 or input.
@@ -190,12 +188,10 @@ if the mount is hidden or removed. On a structural host without native mount
 records the notification tracks room only. Call `leave()` when retiring a stack member;
 the caller must handle callback errors and guard work that already started,
 including after an `await`. `onHide` and `onMove` run synchronously during
-layout and should only retire presentation state. A custom dock steps aside
-like a factory dock while a dialog in the editor's place has the keyboard, and
-has the keyboard again afterwards only if that dialog took it from it; join the
-column with `joinDock` from `/controls` so keys are held back meanwhile.
-`onDialog` runs on each layout meanwhile, for example to drop a pending
-request for the keyboard, and must not change focus or lifecycle.
+layout and should only retire presentation state. Use `joinDock` from `/controls`
+for the same dialog and focus handling as factory docks. During a dialog,
+`onDialog` runs on each layout to let you drop a pending focus request.
+It must not change focus or lifecycle.
 
 For a custom dock that shares the column with factory panels, pass
 `fitPainted: true` to `stackedOverlayOptions`. Use `member.available()` for the

@@ -650,8 +650,11 @@ test("Joinery preserves native selection fallback to an unrelated overlay", (t) 
   assert.deepEqual(f.closed, []);
 });
 
-for (const when of ["before release", "during release"]) {
-  test(`a dialog taking a Container's focus ${when} interrupts its child's gesture`, (t) => {
+for (const [when, expected] of [
+  ["before", "cancel"],
+  ["during", "release"],
+]) {
+  test(`a dialog taking a Container's focus ${when} release interrupts its child's gesture`, (t) => {
     const f = fixture(t, NestedTui);
     const events = [];
     const interrupt = () => {
@@ -663,17 +666,17 @@ for (const when of ["before release", "during release"]) {
       renderBody: () => ["action"],
       handlePointer({ type }) {
         events.push(type);
-        if (type === "release" && when === "during release") interrupt();
+        if (type === "release" && when === "during") interrupt();
         return true;
       },
     });
     t.after(() => handle.close());
     const point = f.glyph("action", "action");
     f.press(point);
-    if (when === "before release") interrupt();
+    if (when === "before") interrupt();
     // Pi still targets the child, which never owned the Container's keyboard.
     f.release(point);
-    assert.deepEqual(events, ["press", when === "before release" ? "cancel" : "release"]);
+    assert.deepEqual(events, ["press", expected]);
   });
 }
 

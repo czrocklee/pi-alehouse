@@ -406,8 +406,9 @@ for (const docked of [true, false]) {
     f.paint();
     assert.deepEqual(f.at("alpha"), point, "the panel is still on screen");
     f.press(point);
-    f.drag([point[0] + 2, point[1]]);
-    f.release([point[0] + 2, point[1]]);
+    const end = [point[0] + 2, point[1]];
+    f.drag(end);
+    f.release(end);
     assert.equal(f.tui.hasActiveSelection(), false);
     f.wheel(point);
     if (!docked) {
@@ -423,22 +424,27 @@ for (const docked of [true, false]) {
   });
 }
 
+function pressThenCover(t, f, offset) {
+  const { events } = open(t, f);
+  const [x, y] = f.at("alpha");
+  f.press([x, y]);
+  const cover = f.tui.showOverlay(
+    { render: () => ["cover"], invalidate() {} },
+    { col: x + offset, row: y, width: 5, nonCapturing: true },
+  );
+  t.after(() => cover.hide());
+  const point = f.at("cover");
+  assert.deepEqual(point, [x + offset, y]);
+  return { events, cover, point };
+}
+
 for (const offset of [0, 5]) {
   const cell = offset ? "drag destination" : "pressed cell";
   test(`a noncapturing overlay covering the ${cell} cancels the gesture`, (t) => {
     const f = fixture(t);
-    const { events } = open(t, f);
-    const [x, y] = f.at("alpha");
-    f.press([x, y]);
-    const cover = f.tui.showOverlay(
-      { render: () => ["cover"], invalidate() {} },
-      { col: x + offset, row: y, width: 5, nonCapturing: true },
-    );
-    t.after(() => cover.hide());
-    const destination = f.at("cover");
-    assert.deepEqual(destination, [x + offset, y]);
-    if (offset) f.drag(destination);
-    f.release(destination);
+    const { events, cover, point } = pressThenCover(t, f, offset);
+    if (offset) f.drag(point);
+    f.release(point);
     assert.deepEqual(events.splice(0), ["press 0,0", "cancel"]);
     cover.hide();
     f.click(f.at("alpha"));
@@ -448,17 +454,10 @@ for (const offset of [0, 5]) {
 
 test("a noncapturing overlay removed before release still allows the click", (t) => {
   const f = fixture(t);
-  const { events } = open(t, f);
-  const [x, y] = f.at("alpha");
-  f.press([x, y]);
-  const cover = f.tui.showOverlay(
-    { render: () => ["cover"], invalidate() {} },
-    { col: x, row: y, width: 5, nonCapturing: true },
-  );
-  assert.deepEqual(f.at("cover"), [x, y]);
+  const { events, cover, point } = pressThenCover(t, f, 0);
   cover.hide();
-  assert.deepEqual(f.at("alpha"), [x, y]);
-  f.release([x, y]);
+  assert.deepEqual(f.at("alpha"), point);
+  f.release(point);
   assert.deepEqual(events, ["press 0,0", "release 0,0", "click 0,0"]);
 });
 

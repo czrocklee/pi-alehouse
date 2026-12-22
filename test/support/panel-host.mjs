@@ -150,30 +150,19 @@ export function panelHost(t, options = {}) {
   const shortcuts = new Map();
   const sent = [];
   let rowClick;
-  const agents = [
-    {
-      agent_id: "fixture-agent",
-      cwd: "/workspace",
-      view: detailView("fixture-agent", {
-        status: "running",
-        phase: "executing",
-        execution_exited: false,
-      }),
-      live: { active_tools: [], tool_uses: 0, preview: "" },
-      entries: () => undefined,
-      inFlight: () => undefined,
-    },
-  ];
-  if (peer)
-    agents.push({
-      ...agents[0],
-      agent_id: "fixture-peer",
-      view: detailView("fixture-peer", {
-        status: "running",
-        phase: "executing",
-        execution_exited: false,
-      }),
-    });
+  const ids = peer ? ["fixture-agent", "fixture-peer"] : ["fixture-agent"];
+  const agents = ids.map((agent_id) => ({
+    agent_id,
+    cwd: "/workspace",
+    view: detailView(agent_id, {
+      status: "running",
+      phase: "executing",
+      execution_exited: false,
+    }),
+    live: { active_tools: [], tool_uses: 0, preview: "" },
+    entries: () => undefined,
+    inFlight: () => undefined,
+  }));
   const panels = new PanelCoordinator({
     pi: {
       events: bus,

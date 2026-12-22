@@ -583,11 +583,10 @@ export function stackedOverlayOptions(member, layout) {
   const returnKeyboard = (previousBottom) => {
     returnQueued = false;
     if (!host) return;
-    /** @typedef {{ component: unknown, options?: unknown, hidden?: boolean }} NativeEntry */
     const renderer =
-      /** @type {{ overlayStack?: NativeEntry[], setFocus?: (component: unknown) => void,
+      /** @type {{ overlayStack?: PaintEntry[], setFocus?: (component: object) => void,
        *   requestRender?: () => void, overlayFocusRestore?: { status?: string,
-       *   resume?: { status?: string }, overlay: NativeEntry, blockedBy?: unknown } }} */ (host);
+       *   resume?: { status?: string }, overlay: PaintEntry, blockedBy?: unknown } }} */ (host);
     const restore = renderer.overlayFocusRestore;
     if (restore?.status !== "blocked" || restore.resume?.status !== "restore-overlay") return;
     const { overlay, blockedBy } = restore;

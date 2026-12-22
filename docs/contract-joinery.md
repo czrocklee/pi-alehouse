@@ -28,20 +28,19 @@
   that the host theme paints. The factory fits and clips them, stripping terminal sequences and
   bidirectional controls from all text, and reports a malformed row; the consumer owns
   scrolling or pagination. Do not treat that rendering as redaction or trust validation.
-  A row can be a divider joined to the frame. An optional pointer handler receives presses
-  and wheel events over painted body cells in body coordinates and owns what they do.
-  Keys, pointer hits and native selection use the same fitted rows, excluding resize filler.
-  A claimed press starts no selection. Joinery cancels it if the viewport, frame geometry
-  or visible targets change or capture is lost. On subsequent pointer events, including
-  drag and release, it checks whether an overlay covers the pressed cell or the destination
-  cell in the body. A non-capturing overlay that comes and goes between events does not
-  cancel the press. By default the fitted rows identify the targets.
-  For drag previews, consumers can supply a `pointerRevision` for the visible controls
-  instead. Consumers still recheck live eligibility before acting. While a dialog or
-  another capturing overlay has the keyboard, panel presses neither act nor take focus.
-  If cancellation opens a dialog, neither the panel nor the dialog acts on the triggering
-  input. Joinery keeps the chrome, close control and selection.
-  Custom views own their rendering, input and teardown. `mountOverlay` from `./controls` mounts
+  A row can be a divider joined to the frame.
+- Keys, pointer hits and native selection use the same fitted rows, excluding resize filler.
+  The optional pointer handler receives presses and wheel events in body coordinates.
+  Joinery owns the chrome, close control and selection. A claimed press starts no selection.
+  It ends on capture loss or a change in viewport, frame geometry or visible targets.
+  Joinery also cancels if an overlay covers the pressed cell or the destination body cell
+  on a subsequent pointer event, including drag or release. A non-capturing overlay that
+  comes and goes between events does not cancel the press. Fitted rows identify targets
+  unless the consumer supplies a `pointerRevision` for drag previews. Consumers still
+  recheck eligibility before acting. While a dialog or another capturing overlay has the
+  keyboard, panel presses neither act nor take focus. If cancellation opens a dialog, neither the
+  panel nor the dialog acts on the triggering input.
+- Custom views own their rendering, input and teardown. `mountOverlay` from `./controls` mounts
   one as Pi's `showOverlay` does, with a centered panel's dialog priority unless it is
   non-capturing, and removes only its own entry and the focus it took when Pi throws after
   inserting it. `joinDock` from `./controls` holds back keys for a dialog while the dock is
@@ -51,14 +50,13 @@
   to the consumer; the factories must not start a renderer. Respect Pi's key interception and
   dialog priority; consumers must not open panels over a pending approval dialog Joinery
   cannot see, such as one queued behind another dialog or shown as an overlay.
-- While a dialog in the editor's place has the keyboard, docks and centered panels step aside
-  as if out of room, and a press or drag one of them holds ends. On opening, Pi focuses the
-  dialog before painting it. Until the panels step aside on screen, Joinery drops keys rather
-  than sending them to an unseen dialog. On dismissal, the previous panel recovers focus
-  with its stable frame unless a centered panel opened meanwhile takes it. If a key reaches
-  the editor before a dock returns, the editor keeps the key and the dock returns passively.
-  Joinery neither consumes nor replays that key. Pi's editor is recognized by
-  `getText` and `setText`; any other focused component in the layout counts as a dialog.
+- Docks and centered panels step aside and cancel gestures when a dialog takes the editor's
+  place. Pi focuses the dialog before painting it. Joinery drops keys while panels still
+  cover it. On dismissal, the previous panel regains focus with its stable frame unless a
+  centered panel opened during the dialog takes focus. The editor keeps any key typed
+  before a dock returns. Joinery neither consumes nor replays it, and the dock returns
+  without taking focus. Joinery recognizes Pi's editor by `getText` and `setText`; any other focused
+  component in the layout counts as a dialog.
 - Bound native selection to the painted body without hijacking unrelated selections or turning
   a drag into a different control's click. Keep capture and teardown local to the mounted
   renderer; do not overwrite hooks taken over by other code. Consumers must close their handles

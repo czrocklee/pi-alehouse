@@ -247,8 +247,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
   const footer = label(spec.footer ?? "Esc close");
   function chromeLayout() {
     const { top, bottom } = panelChrome.layout({ framed: true });
-    const bottomRows = footer ? bottom.rows : 1;
-    return { rows: top.rows + bottomRows, titleY: top.labelY };
+    return { rows: top.rows + (footer ? bottom.rows : 1), titleY: top.labelY };
   }
   const cleanup: (() => void)[] = [];
   let closed = false;
@@ -395,8 +394,9 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         return false;
       return !insideBody(event, frame) || sameButtonTarget(owner, paintedButtonTarget(tui, event));
     };
+    let mounted: OverlayHandle | undefined;
     // A host may wrap the panel in a focused Pi Container.
-    const dialogActive = () => !mount.handle?.isFocused() && keyboardOnDialog(host, view);
+    const dialogActive = () => !mounted?.isFocused() && keyboardOnDialog(host, view);
     const openingViewport = stack && viewport();
     // Undefined means layout has not yet tried to paint this dock. A null or
     // obsolete viewport is not eligible for the before-first-paint shortcut.
@@ -653,34 +653,33 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         }
         const body = !closed && !resize?.modal ? currentFrame() : undefined;
         if (
-          starts &&
-          body?.pointerRevision !== undefined &&
-          event.width === body.columns &&
-          event.height === body.height &&
-          insideBody(event, body)
-        ) {
-          const owner = paintedButtonTarget(tui, event);
-          if (!owner || !deliverHit(event, type, body)) return undefined;
-          repaint();
-          if (type === "wheel" || closed) return { handled: true };
-          // Focus can repaint synchronously, before Pi installs the capture we return.
-          if (dockFocus && canContinue(body)) dockFocus.focus();
-          if (closed) return { handled: true };
-          if (!canContinue(body)) {
-            deliver({ type: "cancel" }, 0);
-            return { handled: true };
-          }
-          const { x, y, screenX, screenY } = event;
-          const origin = { x, y, screenX, screenY };
-          gesture = { phase: "pressed", moved: false, frame: body, owner, origin };
-          gesture.watch = watchPanelCapture(tui, view, cancelGesture);
-          return {
-            handled: true,
-            capture: true,
-            ...(!dockFocus && !view.focused && { focus: true }),
-          };
+          !starts ||
+          body?.pointerRevision === undefined ||
+          event.width !== body.columns ||
+          event.height !== body.height ||
+          !insideBody(event, body)
+        )
+          return undefined;
+        const owner = paintedButtonTarget(tui, event);
+        if (!owner || !deliverHit(event, type, body)) return undefined;
+        repaint();
+        if (type === "wheel" || closed) return { handled: true };
+        // Focus can repaint synchronously, before Pi installs the capture we return.
+        if (dockFocus && canContinue(body)) dockFocus.focus();
+        if (closed) return { handled: true };
+        if (!canContinue(body)) {
+          deliver({ type: "cancel" }, 0);
+          return { handled: true };
         }
-        return undefined;
+        const { x, y, screenX, screenY } = event;
+        const origin = { x, y, screenX, screenY };
+        gesture = { phase: "pressed", moved: false, frame: body, owner, origin };
+        gesture.watch = watchPanelCapture(tui, view, cancelGesture);
+        return {
+          handled: true,
+          capture: true,
+          ...(!dockFocus && !view.focused && { focus: true }),
+        };
       },
     };
     const selection = createFactoryPanelTextSelection({ host: tui, component: view });
@@ -729,14 +728,12 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
     // Take the rollback target before invoking the caller's API. A Pi stable
     // reference can forward to a different renderer by the time it throws.
     const renderer = resolveTuiRenderer(tui);
-    const mount: { handle?: OverlayHandle } = {};
     cleanup.push(() => {
-      if (mount.handle) mount.handle.hide();
+      if (mounted) mounted.hide();
       else if (renderer) rollbackUnreturnedOverlay(renderer, view, placement);
     });
     // A centered panel steps aside for a dialog like any overlay Joinery mounts.
-    const mounted = stack ? tui.showOverlay(view, placement) : mountOverlay(tui, view, placement);
-    mount.handle = mounted;
+    mounted = stack ? tui.showOverlay(view, placement) : mountOverlay(tui, view, placement);
     if (stack && dockFocus && dockPlacement) {
       cleanup.push(() => dockFocus.dispose());
       dockFocus.mount(mounted, () => {
