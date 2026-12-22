@@ -30,6 +30,17 @@
  * the final member restores the method properties this bridge itself installed.
  */
 
+import {
+  bodyVisible,
+  clipColumns,
+  containsCell,
+  coverageRect,
+  overlaps,
+  sameRect,
+  screenBody,
+  selectionPoint,
+  validRect,
+} from "./selection-geometry.mjs";
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
 const REGISTRY_KEY = Symbol.for("pi-alehouse:joinery:panel-text-selection:v1");
@@ -43,13 +54,10 @@ const HOOKS = [
   "getSelectionBounds",
 ];
 
-/** @typedef {{ x: number, y: number, width: number, height: number }} Rect */
-/** @typedef {{ row: number, col: number, width: number, height: number }} LayoutRect */
+/** @import { Geometry, Layout, Rect, Size } from "./selection-geometry.mjs" */
 /** @typedef {{ component: object, hidden?: boolean, options?: unknown, focusOrder?: number }} OverlayEntry */
-/** @typedef {{ entry: OverlayEntry, row: number, col: number, width: number, height: number }} OverlayLayout */
-/** @typedef {{ columns: number, rows: number }} Size */
-/** @typedef {{ member: Member, entry: object, layout: LayoutRect, rect: Rect,
- * viewport?: Size, press: { row: number, col: number }, empty: boolean }} Domain */
+/** @typedef {Layout & { entry: OverlayEntry }} OverlayLayout */
+/** @typedef {Geometry & { member: Member, entry: object, layout: Layout, viewport?: Size }} Domain */
 /** @typedef {{ host?: object, component: object, token: object, rect?: Rect,
  * viewportKey?: unknown, viewport?: Size, bridge?: Bridge, disposed: boolean,
  * suppressStalePaint: boolean, isCurrent(): boolean }} Member */
@@ -88,34 +96,6 @@ function isInteger(value) {
   return typeof value === "number" && Number.isInteger(value);
 }
 
-/** @param {unknown} rect @returns {rect is Rect} */
-function validRect(rect) {
-  return (
-    isObject(rect) &&
-    isInteger(rect.x) &&
-    isInteger(rect.y) &&
-    isInteger(rect.width) &&
-    isInteger(rect.height) &&
-    rect.x >= 0 &&
-    rect.y >= 0 &&
-    rect.width > 0 &&
-    rect.height > 0
-  );
-}
-
-/** @param {Rect | undefined} left @param {Rect | undefined} right */
-function sameRect(left, right) {
-  return (
-    left === right ||
-    (!!left &&
-      !!right &&
-      left.x === right.x &&
-      left.y === right.y &&
-      left.width === right.width &&
-      left.height === right.height)
-  );
-}
-
 /** @param {unknown} layout @returns {layout is OverlayLayout} */
 function validLayout(layout) {
   return (
@@ -130,65 +110,6 @@ function validLayout(layout) {
     layout.col >= 0 &&
     layout.width >= 0 &&
     layout.height >= 0
-  );
-}
-
-/** @param {OverlayLayout} layout @returns {LayoutRect} */
-function snapshotLayout(layout) {
-  return { row: layout.row, col: layout.col, width: layout.width, height: layout.height };
-}
-
-/** @param {Domain} domain @returns {Rect} */
-function screenRect(domain) {
-  return {
-    x: domain.layout.col + domain.rect.x,
-    y: domain.layout.row + domain.rect.y,
-    width: domain.rect.width,
-    height: domain.rect.height,
-  };
-}
-
-/** @param {Domain} domain */
-function insideLayout(domain) {
-  return (
-    domain.rect.x >= 0 &&
-    domain.rect.y >= 0 &&
-    domain.rect.x + domain.rect.width <= domain.layout.width &&
-    domain.rect.y + domain.rect.height <= domain.layout.height
-  );
-}
-
-/** @param {object} host @param {OverlayLayout} layout @returns {Rect} */
-function clippedLayout(host, layout) {
-  let x = layout.col;
-  let y = layout.row;
-  let width = layout.width;
-  let height = layout.height;
-  const terminal = /** @type {{ columns?: unknown, rows?: unknown } | undefined} */ (
-    /** @type {Record<string, unknown>} */ (host).terminal
-  );
-  if (isObject(terminal) && isInteger(terminal.columns) && isInteger(terminal.rows)) {
-    const right = Math.min(x + width, terminal.columns);
-    const bottom = Math.min(y + height, terminal.rows);
-    x = Math.max(0, x);
-    y = Math.max(0, y);
-    width = Math.max(0, right - x);
-    height = Math.max(0, bottom - y);
-  }
-  return { x, y, width, height };
-}
-
-/** @param {Rect} left @param {Rect} right */
-function overlaps(left, right) {
-  return (
-    left.width > 0 &&
-    left.height > 0 &&
-    right.width > 0 &&
-    right.height > 0 &&
-    left.x < right.x + right.width &&
-    right.x < left.x + left.width &&
-    left.y < right.y + right.height &&
-    right.y < left.y + left.height
   );
 }
 
@@ -378,20 +299,11 @@ function suppressReleaseClick(host) {
     native.selectionDragged = true;
 }
 
-/** @param {Domain} domain @param {{ x?: unknown, y?: unknown }} event @param {Member} member */
-function domainPoint(domain, event, member) {
-  const rect = screenRect(domain);
-  const x = typeof event.x === "number" && Number.isFinite(event.x) ? Math.trunc(event.x) : rect.x;
-  const y = typeof event.y === "number" && Number.isFinite(event.y) ? Math.trunc(event.y) : rect.y;
-  const col = domain.empty
-    ? domain.press.col
-    : Math.max(rect.x, Math.min(rect.x + rect.width - 1, x));
-  const row = domain.empty
-    ? domain.press.row
-    : Math.max(rect.y, Math.min(rect.y + rect.height - 1, y));
-  const point = { row, col };
+/** @param {Domain} domain @param {{ x?: unknown, y?: unknown }} event */
+function domainPoint(domain, event) {
+  const point = selectionPoint(domain, event);
   Object.defineProperty(point, ANCHOR_KEY, {
-    value: member.token,
+    value: domain.member.token,
     enumerable: true,
     configurable: true,
   });
@@ -404,28 +316,20 @@ function bindLayout(host, member, layout, localRect, x, y) {
   // without a repaint leaves the cached native layout and member.rect stale;
   // suppress the fresh gesture until the panel paints again.
   if (!sameSize(member.viewport, terminalSize(host))) return undefined;
-  /** @type {Domain} */
-  const domain = {
+  const { entry, row, col, width, height } = layout;
+  const saved = { row, col, width, height };
+  const body = screenBody(saved, localRect);
+  const viewport = member.viewport;
+  if (!body || !bodyVisible(body, terminalSize(host))) return undefined;
+  return {
     member,
-    entry: layout.entry,
-    layout: snapshotLayout(layout),
-    rect: { ...localRect },
-    viewport: member.viewport,
+    entry,
+    layout: saved,
+    body,
+    viewport,
     press: { row: y, col: x },
-    empty: false,
+    empty: !containsCell(body, x, y),
   };
-  if (!insideLayout(domain)) return undefined;
-  const rect = screenRect(domain);
-  const clip = clippedLayout(host, layout);
-  if (
-    rect.x < clip.x ||
-    rect.y < clip.y ||
-    rect.x + rect.width > clip.x + clip.width ||
-    rect.y + rect.height > clip.y + clip.height
-  )
-    return undefined;
-  domain.empty = x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height;
-  return domain;
 }
 
 const SUPPRESS = Symbol("suppress");
@@ -438,14 +342,7 @@ function resolvePress(host, bridge, event) {
   if (!isInteger(x) || !isInteger(y)) return undefined;
   for (let index = layouts.length - 1; index >= 0; index--) {
     const layout = layouts[index];
-    if (!validLayout(layout)) continue;
-    if (
-      x < layout.col ||
-      x >= layout.col + layout.width ||
-      y < layout.row ||
-      y >= layout.row + layout.height
-    )
-      continue;
+    if (!validLayout(layout) || !containsCell(layout, x, y)) continue;
     // Native dispatch still sees this topmost painted layout after a view
     // retires its geometry. A mounted factory owns that stale press; custom
     // views retain their existing opt-out from selection via reset().
@@ -474,21 +371,14 @@ function resolvePress(host, bridge, event) {
 
 /** @param {object} host @param {Domain} domain @param {number} ownerIndex */
 function covered(host, domain, ownerIndex) {
-  // An empty chrome gesture owns its pressed cell, not the text body below it.
-  // A panel can still receive a tab/footer click while its body is covered.
-  const rect = domain.empty
-    ? { x: domain.press.col, y: domain.press.row, width: 1, height: 1 }
-    : screenRect(domain);
+  const rect = coverageRect(domain);
   const layouts = /** @type {{ renderedOverlayLayouts?: unknown }} */ (host).renderedOverlayLayouts;
   if (Array.isArray(layouts)) {
     for (let index = ownerIndex + 1; index < layouts.length; index++) {
       const layout = layouts[index];
       if (!validLayout(layout)) continue;
       if (!entryInStack(host, layout.entry) || !entryVisible(host, layout.entry)) continue;
-      if (
-        overlaps(rect, { x: layout.col, y: layout.row, width: layout.width, height: layout.height })
-      )
-        return true;
+      if (overlaps(rect, layout)) return true;
     }
   }
   const stack = /** @type {{ overlayStack?: unknown }} */ (host).overlayStack;
@@ -507,15 +397,7 @@ function covered(host, domain, ownerIndex) {
       if (domain.empty) continue;
       return true;
     }
-    if (
-      overlaps(rect, {
-        x: found.layout.col,
-        y: found.layout.row,
-        width: found.layout.width,
-        height: found.layout.height,
-      })
-    )
-      return true;
+    if (overlaps(rect, found.layout)) return true;
   }
   return false;
 }
@@ -537,15 +419,7 @@ function validDomain(host, domain) {
     layout.height !== saved.height
   )
     return false;
-  const rect = screenRect(domain);
-  const clip = clippedLayout(host, layout);
-  if (
-    rect.x < clip.x ||
-    rect.y < clip.y ||
-    rect.x + rect.width > clip.x + clip.width ||
-    rect.y + rect.height > clip.y + clip.height
-  )
-    return false;
+  if (!bodyVisible(domain.body, terminalSize(host))) return false;
   return !covered(host, domain, found.index);
 }
 
@@ -605,7 +479,7 @@ function makeWrappers(host, bridge) {
     const active = bridge.active;
     const domain = bridge.domain;
     if (!active || !domain) return Reflect.apply(method, this, args);
-    if (bridge.pending) return domainPoint(domain, event, active);
+    if (bridge.pending) return domainPoint(domain, event);
     const anchor = selectionAnchor(host);
     if (!ownedAnchor(anchor, active.token)) {
       clearActive(bridge);
@@ -620,7 +494,7 @@ function makeWrappers(host, bridge) {
     // repaint cannot revive an owned press whose cancellation already failed.
     if (release && (bridge.blocked || event.x !== domain.press.col || event.y !== domain.press.row))
       suppressReleaseClick(host);
-    return domainPoint(domain, event, active);
+    return domainPoint(domain, event);
   };
   wrappers.set("getSelectionPoint", getSelectionPoint);
 
@@ -663,14 +537,10 @@ function makeWrappers(host, bridge) {
       return Reflect.apply(method, this, args);
     if (bridge.blocked || domain.empty) return { start: 0, end: 0 };
     const row = args[1];
-    const rect = screenRect(domain);
-    if (!isInteger(row) || row < rect.y || row >= rect.y + rect.height) return { start: 0, end: 0 };
-    const columns = Reflect.apply(method, this, args);
-    if (!isObject(columns) || typeof columns.start !== "number" || typeof columns.end !== "number")
-      return columns;
-    const start = Math.max(columns.start, rect.x);
-    const end = Math.min(columns.end, rect.x + rect.width);
-    return { start, end: Math.max(start, end) };
+    const { body } = domain;
+    if (!isInteger(row) || row < body.row || row >= body.row + body.height)
+      return { start: 0, end: 0 };
+    return clipColumns(body, Reflect.apply(method, this, args));
   };
   wrappers.set("getSelectionColumns", getSelectionColumns);
 
