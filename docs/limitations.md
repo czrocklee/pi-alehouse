@@ -41,7 +41,8 @@ provider acceptance, human terminal acceptance or a hosted service.
   On/Off. No writer in the explicit host entry or Lantern; no watcher or live
   apply. A leftover `alehouse.yaml.lock` can block another save. A leftover
   `alehouse.yaml.saving` marker in either admitted layer blocks the entire
-  settings read, even if the corresponding file is absent.
+  settings read, even if the corresponding file is absent. A read can also
+  time out without a marker if the files keep changing.
   An interrupted backup may be incomplete, a new file starts with an
   empty marker, and cleanup can fail even after a successful write. Confirm
   no save is active before removing a lock or marker. Check the YAML and

@@ -91,7 +91,9 @@ The explicit host entry and Lantern do not write settings.
   from Pi's composed fullscreen screen, not just the review component's rows.
   Clipping, resize, obscuring content, loss of Pi keyboard focus, terminal
   focus loss reported to Pi, or interruption by a native or approval dialog
-  invalidates the review. Press `G` or `W` again to open a new review.
+  invalidates the review. Returning focus does not restore it. Press `G` or
+  `W` to start over. If Steward cannot observe terminal focus reports, it
+  refuses the save and names the YAML file to edit directly.
 - On confirmation, recheck Pi trust, the destination and its file identity
   (or absence), and the exact reviewed settings bytes. Refuse final symlinks,
   hard-linked files and read-only destinations. The user file may still be

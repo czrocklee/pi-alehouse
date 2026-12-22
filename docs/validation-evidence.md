@@ -132,9 +132,12 @@ inject I/O failures and check the target, locks, backup and fresh reads. See the
 
 The installed-preview gates do not exercise the fullscreen save workflow.
 Installed acceptance needs a separate pinned Pi fullscreen run that confirms
-only reviewed routing values reach disk and that cancellation, clipping, resize,
-obscuring, dialog interruption and stale settings prevent writes. Scripted screen
-checks are not human terminal acceptance.
+only reviewed routing values reach disk. Verify that cancellation, [interrupted
+reviews](contract-steward.md#settings-changes) and stale settings prevent writes.
+For both `G` and `W`, have the terminal report focus loss followed immediately by
+focus return with **Save** selected. `Enter` must not save until a fresh review
+is selected and confirmed. If observation is unavailable, verify that the warning
+names the YAML file to edit directly. Scripted checks are not human terminal acceptance.
 
 ## Running the gates
 

@@ -294,11 +294,10 @@ On/Off is never part of a save.
 
 1. Review the target and changes. `Esc` cancels; `Enter` also cancels by default.
 2. To save, press `Tab` to select **Save**, then `Enter` once the full review
-   shows Save selected. Press `G` or `W` to start over if the review is
-   clipped, resized, obscured, loses keyboard focus in Pi, or is interrupted
-   by a native or approval dialog. A terminal focus loss reported to Pi also
-   cancels the review. If Steward cannot observe these reports, edit the YAML
-   directly instead.
+   shows Save selected. If the [review is interrupted](contract-steward.md#settings-changes),
+   including when the terminal reports losing focus, press `G` or `W` to
+   start over. If Steward cannot observe focus reports, edit the file named
+   in the warning directly.
 
 A save rechecks trust and the reviewed files before writing. The panel will
 not write a final symlink, hard-linked file or read-only destination. You can
