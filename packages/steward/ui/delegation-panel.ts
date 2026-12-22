@@ -114,9 +114,9 @@ export class DelegationPanel {
     return SLOTS[this.slotRow]!;
   }
 
-  private matches(): readonly PanelModel[] {
+  private matches(models = this.source.models()): readonly PanelModel[] {
     const filter = this.filter.toLowerCase();
-    return this.source.models().filter(({ ref }) => ref.toLowerCase().includes(filter));
+    return models.filter(({ ref }) => ref.toLowerCase().includes(filter));
   }
 
   private efforts(model: string): readonly Effort[] {
@@ -151,7 +151,7 @@ export class DelegationPanel {
     const blocking = this.blocking();
     const preset = this.shown();
     const picking = this.focus === "models" && preset !== undefined;
-    const models = picking ? this.matches() : preset === undefined ? [] : this.source.models();
+    const catalogue = preset === undefined ? [] : this.source.models();
     const { rows, paint, modelRef } = layoutDelegation(
       {
         routing: this.routing,
@@ -165,8 +165,8 @@ export class DelegationPanel {
         note: this.note,
         save: !!this.requestSave,
         filter: this.filter,
-        models,
-        modelCount: picking ? this.source.models().length : models.length,
+        models: picking ? this.matches(catalogue) : catalogue,
+        modelCount: catalogue.length,
         modelRef: this.modelRef,
       },
       width,

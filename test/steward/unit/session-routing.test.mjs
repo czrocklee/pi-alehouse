@@ -861,6 +861,24 @@ test("inherit warns for unsupported parent off, not for enabled rounding or capp
   }
 });
 
+test("the picker uses one catalogue for rows and counts, but checks again on click", () => {
+  const routing = fresh();
+  let reads = 0;
+  const panel = panelFor(routing, { models: () => (++reads === 1 ? models : []) });
+  panel.handleInput("e");
+  panel.handleInput("m");
+  panel.handleInput("cloud");
+  reads = 0;
+  const rows = panel.render(80, 40).map(flat);
+  assert.match(rows.join("\n"), /filter: cloud▏ +1\/3$/m);
+  assert.equal(reads, 1);
+  const row = rows.findIndex((line) => line.includes("cloud/d5"));
+  assert.ok(row >= 0);
+  click(panel, { row, column: rows[row].indexOf("cloud/d5") });
+  assert.equal(routing.slot("team", "d5").model, "local/d5");
+  assert.match(text(panel), /The selected model is no longer available in Pi/);
+});
+
 test("Enter uses the last painted model identity after the live catalogue moves", () => {
   const routing = fresh();
   let catalogue = [models[1], models[2]];
