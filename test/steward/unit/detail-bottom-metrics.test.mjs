@@ -6,7 +6,10 @@ import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-w
 // Direct source tests: the pane integration is a separate lane; these exercise
 // the pure title, bottom-dock and footer-menu layout helpers, no build needed.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderDetailTitle, renderDetailSummary, renderDetailFooter } = await jiti.import(
+const { renderDetailFooter } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-controls.ts",
+);
+const { renderDetailTitle, renderDetailSummary } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
 const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");

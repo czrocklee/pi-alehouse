@@ -17,7 +17,7 @@ import {
 // contract at the helper seam, without a build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { renderDetailAgentStrip } = await jiti.import(
-  "../../../packages/steward/ui/agent-detail-fields.ts",
+  "../../../packages/steward/ui/agent-detail-controls.ts",
 );
 const { PANEL_FRAME } = await jiti.import("../../../packages/joinery/internal/panel-frame.mjs");
 

@@ -60,7 +60,9 @@ const supervisionClosure = Object.freeze([
     supervision,
     ...[
       "agent-detail",
+      "agent-detail-controls",
       "agent-detail-fields",
+      "agent-detail-layout",
       "communication-bubble",
       "delegation-panel",
       "delegation-save-review",
@@ -221,23 +223,24 @@ const localEdges = new Map([
   [
     ui("agent-detail"),
     [
+      ui("agent-detail-controls"),
       ui("agent-detail-fields"),
+      ui("agent-detail-layout"),
       ui("detail-actions-menu"),
-      ui("format"),
-      ui("overlay-request"),
-      ui("panel-frame"),
       ui("text"),
     ],
+  ],
+  [ui("agent-detail-layout"), [ui("agent-detail-fields"), ui("panel-frame")]],
+  [
+    ui("agent-detail-controls"),
+    [ui("agent-detail-fields"), ui("format"), ui("run-presentation"), ui("text")],
   ],
   [
     ui("agent-detail-fields"),
     [
       difficulty,
       presentation("tool-argument-text"),
-      runtime("activity-types"),
-      ui("subagents-widget"),
       ui("format"),
-      ui("panel-frame"),
       ui("run-presentation"),
       ui("text"),
       ui("widget-cost"),
@@ -318,6 +321,12 @@ const typeOnlyEdges = new Map([
   [settingsModule("ui"), [settingsModule("document"), settingsModule("layers")]],
   [delegationSave, [runtime("session-routing"), settingsFiles]],
   [runtime("session-preset"), [runtime("session-routing")]],
+  [ui("agent-detail"), [ui("format")]],
+  [ui("agent-detail-fields"), [runtime("activity-types"), ui("subagents-widget")]],
+  [
+    ui("agent-detail-layout"),
+    [ui("agent-detail-controls"), ui("detail-actions-menu"), ui("format")],
+  ],
   [ui("delegation-save-review"), [delegationSave]],
   [ui("panel-coordinator"), [delegationSave]],
 ]);
@@ -377,7 +386,9 @@ const externals = new Map([
   [presentation("observe-display"), ["node:util/types"]],
   [presentation("plain-text"), [tui]],
   [ui("agent-detail"), [tui, hearth, hearthCore, joineryControls]],
+  [ui("agent-detail-controls"), [tui, hearth, joineryControls]],
   [ui("agent-detail-fields"), [tui, hearth, hearthCore, joineryControls]],
+  [ui("agent-detail-layout"), [tui]],
   [ui("subagents-widget"), [sdk, tui, hearth, hearthCore]],
   [ui("communication-bubble"), [sdk, tui]],
   [ui("detail-actions-menu"), [tui, joineryControls]],

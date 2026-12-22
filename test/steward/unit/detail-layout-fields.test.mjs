@@ -19,11 +19,10 @@ const {
   renderDetailAttention,
   renderDetailInfo,
   renderDetailFields,
-  renderDetailAgentStrip,
-  renderDetailFooter,
-  renderDetailComposeHeading,
   getDetailAttentionNotes,
 } = await jiti.import("../../../packages/steward/ui/agent-detail-fields.ts");
+const { renderDetailAgentStrip, renderDetailFooter, renderDetailComposeHeading } =
+  await jiti.import("../../../packages/steward/ui/agent-detail-controls.ts");
 const { wrapPlainText: wrapText } = await jiti.import("../../../packages/steward/ui/text.ts");
 const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");
 

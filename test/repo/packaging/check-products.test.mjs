@@ -207,6 +207,8 @@ test("Steward confines writer calls to supervision and keeps readers read-only",
     assert(!edge(ui, write), `${ui}: cannot access the filesystem writer directly`);
   }
   for (const reader of [
+    `${steward}/ui/agent-detail-layout.js`,
+    `${steward}/ui/agent-detail-controls.js`,
     `${steward}/host.js`,
     `${steward}/runtime/delegation-settings.js`,
     `${steward}/runtime/settings-report.js`,
