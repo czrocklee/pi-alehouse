@@ -52,6 +52,11 @@ function detach(host, bridge) {
   if (bridges?.get(host) === bridge) bridges.delete(host);
 }
 
+/** @param {object} host @param {Bridge} bridge @param {Member} member */
+function leaveBridge(host, bridge, member) {
+  if (bridge.members.delete(member) && !bridge.members.size) detach(host, bridge);
+}
+
 /** @param {object} host @param {Member} member @returns {Bridge | undefined} */
 function join(host, member) {
   try {
@@ -172,7 +177,7 @@ export function watchTerminalFocusLoss(host, focusLost) {
       }
     },
     dispose() {
-      if (bridge.members.delete(member) && !bridge.members.size) detach(renderer, bridge);
+      leaveBridge(renderer, bridge, member);
     },
   };
 }
@@ -214,8 +219,7 @@ export function watchPanelCapture(host, component, lost) {
     held,
     dispose() {
       member.watching = false;
-      bridge.members.delete(member);
-      if (!bridge.members.size) detach(renderer, bridge);
+      leaveBridge(renderer, bridge, member);
     },
   };
 }
@@ -261,10 +265,9 @@ export function createPanelCloseHover(options) {
   const leave = () => {
     const previous = bridge;
     bridge = undefined;
-    if (!previous) return;
-    previous.members.delete(member);
+    if (!previous || !renderer) return;
     if (previous.active === member) previous.active = undefined;
-    if (!previous.members.size && renderer) detach(renderer, previous);
+    leaveBridge(renderer, previous, member);
   };
   /** @type {Member} */
   const member = {

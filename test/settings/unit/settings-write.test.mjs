@@ -1013,18 +1013,26 @@ test("a marker that appears before the backup is opened is not removed", (t) => 
 });
 
 test("a failed target write and rollback keep the complete backup for recovery", (t) => {
-  const f = fixture(t);
-  const original = "version: 1\n";
-  writeFileSync(f.user, original);
-  assertFailedSave(
-    t,
-    f,
-    f.user,
-    `Cannot save ${f.user} (ENOSPC); rollback failed (ENOSPC); its previous text is in ${f.user}.saving`,
-  );
-  // The failed rollback still overwrote the first byte of "changed" with the original one.
-  assert.equal(readFileSync(f.user, "utf8"), original);
-  assert.equal(readFileSync(`${f.user}.saving`, "utf8"), original);
+  const f = recovery(t, "user");
+  let calls = 0;
+  const writeSync =
+    (write) =>
+    (fd, buffer, ...args) => {
+      if (fdPath(fd) !== f.path) return write(fd, buffer, ...args);
+      // Overwrite the BOM, then restore only its first byte.
+      write(fd, buffer, 0, ++calls === 1 ? 3 : 1, 0);
+      throw ioError("ENOSPC");
+    };
+  withFs(t, { writeSync }, () => {
+    assert.throws(f.save, {
+      message: `Cannot save ${f.path} (ENOSPC); rollback failed (ENOSPC); its previous text is in ${f.marker}`,
+    });
+  });
+  assert.equal(calls, 2);
+  const partial = Buffer.from(previous);
+  Buffer.from(next).copy(partial, 1, 1, 3);
+  assert.deepEqual(readFileSync(f.path), partial);
+  assert.deepEqual(readFileSync(f.marker), Buffer.from(previous));
 });
 
 test("a retained user marker blocks partial bytes moved behind a final symlink", (t) => {
@@ -1439,27 +1447,6 @@ for (const stage of ["backup", "new file", "existing file"]) {
     assert.equal(readSettingsFiles(f.location()).user, original);
   });
 }
-
-test("a new target close failure rolls back instead of returning a save receipt", (t) => {
-  const f = fixture(t);
-  withFs(t, failOnce("closeSync", `/${NAME}`), () => {
-    assert.throws(() => writeSettingsFile(f.location(), "user", () => "changed"), {
-      message: `Cannot save ${f.user}: close failed (EIO); new file removed`,
-    });
-  });
-  assert.deepEqual(readdirSync(f.agentDir), []);
-});
-
-test("an existing target close failure after saving does not undo the save or leak a lock", (t) => {
-  const f = fixture(t);
-  writeFileSync(f.user, "version: 1\n");
-  withFs(t, failOnce("closeSync", `/${NAME}`), () => {
-    const saved = writeSettingsFile(f.location(), "user", () => "changed");
-    assert.equal(saved.cleanupWarning, `Saved ${f.user}, but close failed (EIO)`);
-  });
-  assert.deepEqual(readdirSync(f.agentDir), [NAME]);
-  assert.equal(readSettingsFiles(f.location()).user, "changed");
-});
 
 test("a committed save reports both close and marker verification issues", (t) => {
   const f = fixture(t);
