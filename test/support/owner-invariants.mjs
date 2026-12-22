@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { COMMUNICATION_LIMITS } from "../../dist/packages/hearth/core/communication-envelope.js";
 import { terminal } from "../../dist/packages/hearth/core/contracts.js";
-import {
-  DELIVERY_LOG_LIMIT,
-  INBOX_CHARS,
-  INBOX_LIMIT,
-} from "../../dist/packages/hearth/core/owner-controller.js";
+import { DELIVERY_LOG_LIMIT } from "../../dist/packages/hearth/core/owner-controller.js";
+import { INBOX_CHARS, INBOX_LIMIT } from "../../dist/packages/hearth/core/owner-input.js";
 
 // Test-only invariant pass over the OwnerController's private graph. The
 // shared fixture runs it on the live schedulable graph and again after

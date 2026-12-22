@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   stopSource,
-  cumulativeUsage,
   handoffText,
   specView,
   stable,
@@ -20,6 +19,7 @@ import {
   SessionInitializationError,
   SessionUnavailableError,
 } from "../../../dist/packages/hearth/core/ports.js";
+import { cumulativeUsage } from "../../../dist/packages/hearth/core/owner-usage.js";
 import { sha256 } from "../../../dist/packages/hearth/core/result-text.js";
 import {
   addToLedger,

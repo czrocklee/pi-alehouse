@@ -8,13 +8,8 @@ import type {
 } from "./contracts.ts";
 import { OrchestrationError } from "./ports.ts";
 import { boundedOutput, sha256 } from "./result-text.ts";
-import {
-  modelShare,
-  setModelShare,
-  totalOf,
-  USAGE_COMPONENTS,
-  type UsageLedger,
-} from "./usage-ledger.ts";
+
+export const positive = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
 /** Canonical JSON request identity, not a stored request or admission check. */
 export const stable = (value: unknown, ancestors = new Set<object>()): string => {
@@ -61,31 +56,6 @@ export const stopSource = (options: unknown): StopSource => {
   )
     throw new OrchestrationError("INVALID_STOP_OPTIONS");
   return "user";
-};
-
-export const cumulativeUsage = (
-  previous: UsageLedger | undefined,
-  next: UsageLedger,
-): UsageLedger => {
-  if (!previous) return next;
-  // Cumulative observations are not deltas. Keep every observed floor, even
-  // when a faulty final snapshot regresses one model but adds another.
-  const byModel = structuredClone(previous.byModel);
-  for (const [model, after] of Object.entries(next.byModel)) {
-    const before = modelShare(byModel, model);
-    if (!before) {
-      setModelShare(byModel, model, { ...after });
-      continue;
-    }
-    for (const key of USAGE_COMPONENTS) before[key] = Math.max(before[key], after[key]);
-  }
-  return {
-    byModel,
-    total: totalOf(byModel),
-    partial: USAGE_COMPONENTS.filter(
-      (key) => previous.partial.includes(key) || next.partial.includes(key),
-    ),
-  };
 };
 
 export const updatesText = (updates: readonly string[]): string =>
