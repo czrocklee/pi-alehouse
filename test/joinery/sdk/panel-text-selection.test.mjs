@@ -546,7 +546,7 @@ test("hide, move, resize and overlap cancel before copy and leave no highlight",
   }
 });
 
-test("a newer non-overlapping panel preserves the bound selection", async (t) => {
+test("a newer panel touching the body's bottom edge preserves the bound selection", async (t) => {
   const h = fixture(t);
   const panel = h.overlay({ name: "A", row: 2, col: 5, width: 30, height: 8 });
   const start = bodyPoint(panel, 0, 0);
@@ -554,7 +554,7 @@ test("a newer non-overlapping panel preserves the bound selection", async (t) =>
   h.press(start.x, start.y);
   h.drag(end.x, end.y);
   h.paint();
-  h.overlay({ name: "B", row: 12, col: 5, width: 30, height: 8 });
+  h.overlay({ name: "B", row: 9, col: 5, width: 30, height: 8 });
   const screen = h.paint();
   assert.equal(h.tui.hasActiveSelection(), true);
   assert.equal(highlighted(screen[start.y]).trimEnd(), "alpha bravo charlie");

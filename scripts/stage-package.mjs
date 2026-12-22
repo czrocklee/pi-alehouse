@@ -50,6 +50,7 @@ const specs = new Map([
         "panel-close-hover",
         "panel-frame",
         "panel-text-selection",
+        "selection-geometry",
         "shortcut-hint",
         "tui-renderer-identity",
       ].flatMap((name) =>

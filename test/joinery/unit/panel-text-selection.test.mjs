@@ -192,6 +192,94 @@ test("a fresh press binds only an exact component body and clamps native points"
   tracker.dispose();
 });
 
+test("owned drags truncate fractional cells and default missing axes to the body origin", () => {
+  const { host, entry, press } = fixture();
+  const tracker = createPanelTextSelection({ host, component: entry.component });
+  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
+  press(12, 7);
+  const anchor = host.selectionAnchor;
+  assert.ok(anchor?.[ANCHOR_KEY]);
+  host.handleSelectionMouseEvent({ button: 32, x: 9.8, release: false });
+  assert.deepEqual(host.selectionFocus, { ...anchor, col: 9, row: 3 });
+  host.handleSelectionMouseEvent({ button: 32, y: 5.9, release: false });
+  assert.deepEqual(host.selectionFocus, { ...anchor, col: 6, row: 5 });
+  assert.equal(host.selectionAnchor, anchor);
+  tracker.dispose();
+});
+
+test("only owned ranges clip native columns and reject invalid body rows", (t) => {
+  const { host, entry, press } = fixture();
+  const native = t.mock.method(host, "getSelectionColumns");
+  const tracker = createPanelTextSelection({ host, component: entry.component });
+  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
+  press();
+  host.handleSelectionMouseEvent({ button: 32, x: 23, y: 10, release: false });
+  const bounds = host.getSelectionBounds();
+  const line = "x".repeat(40);
+  for (const row of [2, 3.5, undefined, 11]) {
+    assert.deepEqual(host.getSelectionColumns(line, row, bounds), { start: 0, end: 0 });
+  }
+  assert.equal(native.mock.callCount(), 0, "invalid rows never reach native column selection");
+  assert.deepEqual(host.getSelectionColumns(line, 5, bounds), { start: 6, end: 24 });
+  assert.deepEqual(host.getSelectionColumns(line, 5, bounds, 9, 16), { start: 9, end: 16 });
+  assert.deepEqual(host.getSelectionColumns(line, 5, bounds, 26, 30), { start: 26, end: 26 });
+  const unsupported = { start: 0, end: null };
+  native.mock.mockImplementationOnce(() => unsupported);
+  assert.equal(host.getSelectionColumns(line, 5, bounds), unsupported);
+  const foreign = { start: { row: 3, col: 6 }, end: { row: 10, col: 23 } };
+  assert.deepEqual(host.getSelectionColumns(line, 5, foreign), { start: 0, end: 40 });
+  tracker.dispose();
+});
+
+for (const edge of ["terminal", "overlay"]) {
+  test(`a body may reach the last ${edge} cell but cannot extend beyond it`, () => {
+    const { host, layout, entry, press } = fixture();
+    if (edge === "terminal") host.terminal = { columns: 24, rows: 11 };
+    else Object.assign(layout, { width: 19, height: 9 });
+    const tracker = createPanelTextSelection({ host, component: entry.component });
+    const body = { x: 1, y: 1, width: 18, height: 8 };
+    for (const spill of [
+      { ...body, width: 19 },
+      { ...body, height: 9 },
+    ]) {
+      tracker.paint(spill);
+      press(23, 10);
+      assert.equal(host.selectionAnchor, undefined, "even the visible part is refused");
+    }
+    assert.equal(host.resetCalls, 2);
+    tracker.paint(body);
+    press(23, 10);
+    const anchor = host.selectionAnchor;
+    assert.ok(anchor?.[ANCHOR_KEY], `a body touching the ${edge} edge is selectable`);
+    assert.equal(host.getSelectionBounds()?.start, anchor);
+    tracker.dispose();
+  });
+}
+
+test("visibility callbacks can invalidate the layout at press or clip the body before copy", () => {
+  const { host, entry, layout, press } = fixture();
+  const tracker = createPanelTextSelection({ host, component: entry.component });
+  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
+  host.isOverlayVisible = () => {
+    layout.width = NaN;
+    return true;
+  };
+  press();
+  assert.equal(host.selectionAnchor, undefined, "a lost layout cannot admit a fresh press");
+
+  layout.width = 20;
+  delete host.isOverlayVisible;
+  press();
+  assert.ok(host.selectionAnchor?.[ANCHOR_KEY]);
+  host.isOverlayVisible = () => {
+    host.terminal.columns = 23;
+    return true;
+  };
+  assert.equal(host.getSelectionBounds(), undefined);
+  assert.equal(host.selectionAnchor, undefined, "cancel rather than copy a clipped body");
+  tracker.dispose();
+});
+
 test("chrome binds an empty gesture while foreign or hidden overlays stay native", () => {
   const { host, entry, layout, press } = fixture();
   const tracker = createPanelTextSelection({ host, component: entry.component });
@@ -209,6 +297,11 @@ test("chrome binds an empty gesture while foreign or hidden overlays stay native
     start: host.selectionAnchor,
     end: host.selectionAnchor,
   });
+
+  host.selectionAnchor.col = 8;
+  host.handleSelectionMouseEvent({ button: 32, x: 12, y: 7, release: false });
+  assert.equal(host.selectionFocus.col, 5, "moving the native anchor cannot move the saved press");
+  assert.equal(host.selectionFocus.row, 2);
 
   press(6, 3);
   assert.notEqual(host.selectionAnchor?.[ANCHOR_KEY], undefined);

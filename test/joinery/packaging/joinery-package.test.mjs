@@ -47,6 +47,7 @@ const checkedInternals = [
   "panel-close-hover",
   "panel-frame",
   "panel-text-selection",
+  "selection-geometry",
   "shortcut-hint",
   "tui-renderer-identity",
 ].flatMap((name) => [`${name}.mjs`, `${name}.d.mts`]);
