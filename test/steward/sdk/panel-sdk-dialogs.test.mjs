@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import {
@@ -6,6 +9,7 @@ import {
   encodeKitty,
   sliceByColumn,
   stripTerminalSequences,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { closeApproval, showApproval } from "../../support/approval-ui.mjs";
@@ -569,21 +573,26 @@ test("Delegation save review Escape cancels a painted Save selection", async (t)
   assert.equal(f.focus(), f.mode.editor);
 });
 
+function coverReview(t, f, bounds) {
+  const text = "Covering Pi overlay";
+  const cover = f.tui.showOverlay(
+    { render: () => Array(bounds.height).fill(text.padEnd(bounds.width)), invalidate() {} },
+    { row: bounds.row, col: bounds.col, width: bounds.width, nonCapturing: true },
+  );
+  t.after(() => cover.hide());
+  assert.equal(f.focus(), f.review.component, "the cover did not steal the keyboard");
+  const writes = f.writes.length;
+  const covered = f.paint();
+  assert.deepEqual(cover.getBounds(), bounds);
+  assert(covered[bounds.row].includes(text), "frame A shows the cover at the review bounds");
+  return { text, cover, writes, covered };
+}
+
 for (const sameTurn of [false, true]) {
   test(`Delegation save review cannot survive a noncapturing cover removed ${sameTurn ? "in the same turn" : "after a turn"}`, async (t) => {
     const f = await saveReviewFixture(t);
     const { bounds } = await selectPaintedSave(f);
-    const text = "Covering Pi overlay";
-    const cover = f.tui.showOverlay(
-      { render: () => Array(bounds.height).fill(text.padEnd(bounds.width)), invalidate() {} },
-      { row: bounds.row, col: bounds.col, width: bounds.width, nonCapturing: true },
-    );
-    t.after(() => cover.hide());
-    assert.equal(f.focus(), f.review.component, "the cover did not steal the keyboard");
-    const writes = f.writes.length;
-    const covered = f.paint();
-    assert.deepEqual(cover.getBounds(), bounds);
-    assert(covered[bounds.row].includes(text), "frame A shows the cover at the review bounds");
+    const { text, cover, writes, covered } = coverReview(t, f, bounds);
     assert(!covered.some((line) => line.includes(SAVE_REVIEW.path)), "the review is obscured");
     if (!sameTurn) await tick();
 
@@ -653,6 +662,79 @@ for (const [dialogKind, canceled] of [
     assert.equal(f.review.handle.getBounds(), undefined);
   });
 }
+
+const noFocusObserver = (path) => `Terminal focus cannot be observed. Edit ${path} directly.`;
+
+test("a review needs terminal focus observation before it can open", (t) => {
+  const paths = { user: "~/agent/alehouse.yaml", workspace: "/project\\u{1b}/.pi/alehouse.yaml" };
+  const f = dockedSaveFixture(t, {
+    plan: (scope) => ({ ...SAVE_REVIEW, scope, path: paths[scope] }),
+  });
+  Object.defineProperty(f.tui, "handleViewportInput", { value: f.tui.handleViewportInput });
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  f.input("G");
+  f.input("W");
+  assert.equal(f.overlays.length, 1, "no review was mounted, even briefly");
+  assert.deepEqual(f.notices, [
+    `Not saved: ${noFocusObserver(paths.user)}`,
+    `Not saved: ${noFocusObserver(paths.workspace)}`,
+  ]);
+  assert.deepEqual(f.noticeLevels, ["warning", "warning"]);
+  assert.equal(f.focus(), f.overlays[0].component);
+  assert.deepEqual(f.saved, []);
+});
+
+test("a review cannot confirm if the terminal focus observer has been displaced", async (t) => {
+  const f = await saveReviewFixture(t);
+  await selectPaintedSave(f);
+  const replacement = () => undefined;
+  f.tui.handleViewportInput = replacement;
+  f.input("\r");
+  assert.deepEqual(f.accepts, []);
+  assert.deepEqual(f.cancels, [noFocusObserver(SAVE_REVIEW.path)]);
+  assert.equal(f.tui.handleViewportInput, replacement);
+});
+
+test("a failed review mount releases its focus observer and allows a retry", async (t) => {
+  const f = dockedSaveFixture(t);
+  const viewportInput = f.tui.handleViewportInput;
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  t.mock.method(
+    f.tui,
+    "requestRender",
+    () => {
+      throw new Error("fixture mount failure");
+    },
+    { times: 1 },
+  );
+  f.input("g");
+  await tick(); // Rollback restores dock focus; no late cancellation from the failed review.
+  assert.deepEqual(f.notices, ["Not saved: fixture mount failure"]);
+  assert.equal(f.focus(), f.overlays[0].component);
+  f.input("\x1b"); // Release the dock's own observation as well.
+  assert.equal(f.tui.handleViewportInput, viewportInput);
+  assert.deepEqual(f.saved, []);
+  await selectPaintedSave(startDockedReview(f, "g"));
+  f.input("\r");
+  assert.deepEqual(f.saved, [SAVE_REVIEW]);
+});
+
+test("a review can paint synchronously during mount with focus observation already active", async (t) => {
+  const f = dockedSaveFixture(t);
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  t.mock.method(f.tui, "requestRender", () => f.paint(), { times: 1 });
+  f.input("g");
+  await tick();
+  assert(f.tui.getScreenLines().some((line) => line.includes("Enter / Esc: cancel")));
+  f.input("\t");
+  await paintedReview({ ...f, review: f.overlays.at(-1) });
+  assert.deepEqual(f.saved, []);
+  f.input("\r");
+  assert.deepEqual(f.saved, [SAVE_REVIEW]);
+});
 
 test("Delegation save review cannot revive after resize before the next paint", async (t) => {
   const f = await saveReviewFixture(t);
@@ -728,6 +810,249 @@ function startDockedReview(f, key) {
   assert.equal(review.handle.getBounds(), undefined);
   assert.deepEqual(f.tui.getScreenLines(), previousFrame, "the compositor has not drawn it yet");
   return { ...f, review };
+}
+
+const { SessionRouting } = await jiti.import(
+  "../../../packages/steward/runtime/session-routing.ts",
+);
+const { readDelegationSettings } = await jiti.import(
+  "../../../packages/steward/runtime/delegation-settings.ts",
+);
+const { planDelegationSave, saveDelegation } = await jiti.import(
+  "../../../packages/steward/runtime/delegation-save.ts",
+);
+
+const preset = (name) => `      ${name}:
+        version: "1"
+        slots:
+${[1, 2, 3, 4, 5].map((n) => `          d${n}: { model: ${name}/${n}, effort: low }`).join("\n")}
+`;
+const defaults = `version: 1
+delegation:
+  enabled: true # never save the Off choice
+  mode: lead
+  models:
+    defaultPreset: team
+    presets:
+${preset("wide")}`;
+const original = {
+  user: `${defaults}${preset("team")}  roles:
+    worker: { description: Inspect, instructions: Read only., tools: [read] }
+`,
+  workspace: `${defaults}ui: { borderLabels: true }\n`,
+};
+
+function diskSaveFixture(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "review-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const location = {
+    agentDir: join(root, "agent"),
+    cwd: join(root, "project"),
+    projectTrusted: true,
+  };
+  const paths = {
+    user: join(location.agentDir, "alehouse.yaml"),
+    workspace: join(location.cwd, ".pi", "alehouse.yaml"),
+  };
+  const layers = Object.entries(paths);
+  for (const [scope, path] of layers) {
+    fs.mkdirSync(dirname(path), { recursive: true });
+    fs.writeFileSync(path, original[scope]);
+  }
+  const { settings, roles } = readDelegationSettings(location);
+  const routing = new SessionRouting(settings, Object.keys(roles));
+  const f = fixture(t, {
+    manualPaint: true,
+    routing,
+    save: {
+      plan: (scope) => planDelegationSave(routing, { ...location }, scope),
+      write: (save) => saveDelegation(save, routing, location),
+    },
+  });
+  assert(f.panels.openDelegation(f.ctx));
+  f.paint();
+  f.input("\x1b[C");
+  assert(f.shows("● Supervisor"));
+  f.input("o");
+  assert(f.shows("● Off"));
+  function checkFiles(expected = original) {
+    for (const [scope, path] of layers) {
+      const present = Object.hasOwn(expected, scope);
+      assert.deepEqual(fs.readdirSync(dirname(path)), present ? ["alehouse.yaml"] : []);
+      if (present) assert.equal(fs.readFileSync(path, "utf8"), expected[scope]);
+    }
+  }
+  checkFiles();
+  return { ...f, location, paths, routing, checkFiles };
+}
+
+function checkDestination(rows, path) {
+  const home = homedir();
+  const shown = path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+  let remaining = `Save to ${shown}:`.replace(
+    /[\\\p{Cc}\p{Cf}\u2028\u2029]/gu,
+    (char) => `\\u{${char.codePointAt(0).toString(16)}}`,
+  );
+  // A space at a wrap can be literal or padding before a wide character.
+  for (const row of rows) {
+    const part = sliceByColumn(remaining, 0, visibleWidth(row), true);
+    assert.equal(row, part.padEnd(row.length));
+    remaining = remaining.slice(part.length);
+  }
+  assert.equal(remaining, "");
+}
+
+const changedText = /settings files changed.*review it again/i;
+const changedTarget = /is not the file you reviewed.*review it again/i;
+for (const [key, target, other] of [
+  ["G", "user", "workspace"],
+  ["W", "workspace", "user"],
+]) {
+  test(`${key} refuses a changed ${other} file; a fresh review saves just the displayed ${target} changes`, async (t) => {
+    const f = diskSaveFixture(t);
+    const { routing } = f;
+    routing.usePreset("wide");
+    routing.setModel("wide", "d5", "local/new");
+    routing.setEffort("wide", "d5", "high");
+    const unsaved = {
+      enabled: false,
+      mode: "supervisor",
+      preset: "wide",
+      slots: { wide: { d5: { model: "local/new", effort: "high" } } },
+    };
+    const live = () => [routing.enabled, routing.mode, routing.models()];
+    const before = live();
+    await selectPaintedSave(startDockedReview(f, key));
+    f.checkFiles();
+    const edited = { ...original, [other]: original[other] + "# another editor\n" };
+    fs.writeFileSync(f.paths[other], edited[other]);
+    f.input("\r");
+    assert.match(f.notices.at(-1), changedText);
+    f.checkFiles(edited);
+    assert.deepEqual(routing.choices(), unsaved, "a refusal settles nothing");
+
+    const { text } = await selectPaintedSave(startDockedReview(f, key));
+    const rows = text.slice(1, -1).map((line) => line.slice(2, -2));
+    const firstChange = rows.findLastIndex((line) => line.startsWith("mode:"));
+    checkDestination(rows.slice(2, firstChange - 1), f.paths[target]);
+    const changes = rows
+      .slice(firstChange)
+      .map((line) => line.trimEnd())
+      .filter(Boolean);
+    assert.deepEqual(changes, [
+      "mode: lead → supervisor",
+      "default preset: team → wide",
+      "wide d5: wide/5 → local/new",
+      "wide d5 effort: low → high",
+      ...(key === "G" ? ["Workspace settings still decide: mode, default preset, wide."] : []),
+      "Tab: cancel  Enter: save  Esc: cancel",
+    ]);
+    f.checkFiles(edited);
+    f.input("\r");
+    assert.deepEqual(f.noticeLevels, ["warning", "info"]);
+    f.checkFiles({
+      ...edited,
+      [target]: original[target]
+        .replace("mode: lead", "mode: supervisor")
+        .replace("defaultPreset: team", "defaultPreset: wide")
+        .replace("wide/5, effort: low", "local/new, effort: high"),
+    });
+    assert.deepEqual(live(), before, "saving does not reroute this session");
+    assert.deepEqual(routing.choices(), key === "G" ? unsaved : { enabled: false, slots: {} });
+  });
+
+  test(`${key} cannot confirm after the terminal loses and regains focus`, async (t) => {
+    const f = startDockedReview(diskSaveFixture(t), key);
+    await selectPaintedSave(f);
+    f.input("\x1b[O");
+    f.input("\x1b[I");
+    f.input("\r");
+    await tick();
+    f.checkFiles();
+    assert.match(f.notices.at(-1), /interrupted.*press G or W to review again/i);
+    assert.equal(f.review.handle.getBounds(), undefined);
+  });
+
+  for (const [change, reason] of [
+    ["edited", changedText],
+    ["replaced", changedTarget],
+    ["removed", changedTarget],
+    ["appeared", changedTarget],
+    ["trust withdrawn", key === "W" ? /needs a trusted project/i : changedText],
+    ["session changed", /choices changed.*review it again/i],
+  ]) {
+    test(`${key} refuses a stale selected review (${change})`, async (t) => {
+      const f = diskSaveFixture(t);
+      const path = f.paths[target];
+      const expected = { ...original };
+      if (change === "appeared") fs.unlinkSync(path);
+      await selectPaintedSave(startDockedReview(f, key));
+      if (change === "edited") {
+        expected[target] += "# edit\n";
+        fs.writeFileSync(path, expected[target]);
+      }
+      if (change === "replaced") fs.renameSync(path, join(f.location.cwd, "original"));
+      if (change === "replaced" || change === "appeared")
+        fs.writeFileSync(path, original[target], { flag: "wx" });
+      if (change === "removed") {
+        fs.unlinkSync(path);
+        delete expected[target];
+      }
+      if (change === "trust withdrawn") f.location.projectTrusted = false;
+      if (change === "session changed") f.routing.setMode("manual");
+      f.input("\r");
+      assert.deepEqual(f.noticeLevels, ["warning"]);
+      assert.match(f.notices[0], reason);
+      f.checkFiles(expected);
+    });
+  }
+}
+
+test("default Enter, Escape on Save and a clipped review leave both settings files untouched", async (t) => {
+  const f = diskSaveFixture(t);
+  await paintedReview(startDockedReview(f, "g"));
+  f.input("\r");
+  f.checkFiles();
+  await selectPaintedSave(startDockedReview(f, "w"));
+  f.input("\x1b");
+  assert.deepEqual(f.notices, []);
+  f.checkFiles();
+  f.terminal.columns = 43;
+  f.paint();
+  f.input("g");
+  assert.match(f.notices.at(-1), /whole review was not on screen/);
+  f.input("\t");
+  f.input("\r");
+  f.checkFiles();
+});
+
+for (const [event, reason] of [
+  ["resize", /terminal resized/i],
+  ["cover", /whole review was not on screen/i],
+  ["approval", /interrupted/i],
+  ["Pi dialog", /interrupted.*press G or W to review again/i],
+]) {
+  test(`a painted Save cannot write after interruption: ${event}`, async (t) => {
+    const f = startDockedReview(diskSaveFixture(t), "w");
+    const { bounds } = await selectPaintedSave(f);
+    if (event === "resize") f.terminal.columns--;
+    if (event === "cover") coverReview(t, f, bounds).cover.hide();
+    if (event === "approval") {
+      showApproval(f.bus, "save");
+      closeApproval(f.bus, "save");
+    }
+    if (event === "Pi dialog") {
+      const answer = f.confirm();
+      await tick();
+      assert(f.shows("Allow fixture?"));
+      f.input("\x1b");
+      assert.equal(await answer, false);
+    }
+    f.input("\r");
+    await tick();
+    assert.match(f.notices.at(-1), reason);
+    f.checkFiles();
+  });
 }
 
 const PIXEL_PNG =

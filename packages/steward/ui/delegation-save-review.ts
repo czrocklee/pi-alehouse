@@ -9,7 +9,7 @@ import {
   type TUI,
   type TuiAltScreen,
 } from "@earendil-works/pi-tui";
-import { mountOverlay } from "../../joinery/controls.ts";
+import { mountOverlay, watchTerminalFocusLoss } from "../../joinery/controls.ts";
 import type { DelegationSave } from "../runtime/delegation-save.ts";
 
 type Review = Pick<DelegationSave, "path" | "lines" | "overridden">;
@@ -77,6 +77,7 @@ export function openDelegationSaveReview(
     onCancel(INTERRUPTED);
     return;
   }
+  const noFocusObserver = `Terminal focus cannot be observed. Edit ${review.path} directly.`;
   const screenHost = tui;
   const { columns, rows: height } = tui.terminal;
   const width = Math.min(columns - 2, 110);
@@ -111,6 +112,7 @@ export function openDelegationSaveReview(
     if (closed) return;
     closed = true;
     process.stdout.off("resize", resized);
+    terminalFocus?.dispose();
     try {
       handle?.hide();
     } catch {
@@ -123,7 +125,12 @@ export function openDelegationSaveReview(
     else onCancel(reason);
   };
   const sized = () => tui.terminal.columns === columns && tui.terminal.rows === height;
-  const interruption = () => revoked ?? (!sized() ? RESIZED : blocked() ? INTERRUPTED : undefined);
+  const interruption = () => {
+    if (revoked) return revoked;
+    if (!sized()) return RESIZED;
+    if (blocked()) return INTERRUPTED;
+    if (!terminalFocus?.current()) return noFocusObserver;
+  };
   const revokeAfterLayout = (reason: string) => {
     if (revoked) return;
     revoked = reason;
@@ -228,7 +235,22 @@ export function openDelegationSaveReview(
       } else finish(false);
     },
   };
-  handle = mountOverlay(tui, view, { row, col, width });
+  const terminalFocus = watchTerminalFocusLoss(tui, () => revokeAfterLayout(INTERRUPTED));
+  if (!terminalFocus?.current()) {
+    finish(false, noFocusObserver);
+    return;
+  }
+  try {
+    handle = mountOverlay(tui, view, { row, col, width });
+  } catch (error) {
+    closed = true; // Ignore any focus loss queued by mount rollback.
+    try {
+      terminalFocus.dispose();
+    } catch {
+      // Preserve the mount failure.
+    }
+    throw error;
+  }
   // Pi's ProcessTerminal uses this event too. Revoke even if two resizes
   // coalesce before the renderer draws at the intermediate size.
   process.stdout.on("resize", resized);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import {
+import fs, {
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -57,6 +58,53 @@ function doesNotDiscloseContents(error) {
   return true;
 }
 
+function mockFs(t, methods) {
+  const mocks = Object.entries(methods).map(([name, wrap]) =>
+    t.mock.method(fs, name, wrap(fs[name])),
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    for (const mock of mocks) mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+for (const badRead of [false, true]) {
+  test(`close errors after ${badRead ? "invalid" : "valid"} input refuse without leaks`, async (t) => {
+    const f = fixture(t);
+    write(f.userPath, privateMarker);
+    write(f.workspacePath, badRead ? Buffer.from([0xff]) : privateMarker);
+    const opened = [];
+    const closed = [];
+    mockFs(t, {
+      openSync:
+        (open) =>
+        (...args) => {
+          const fd = open(...args);
+          opened.push(fd);
+          return fd;
+        },
+      closeSync: (close) => (fd) => {
+        closed.push(fd);
+        close(fd);
+        throw Object.assign(new Error(privateMarker), { code: privateMarker });
+      },
+    });
+    await assert.rejects(f.read(), (error) => {
+      doesNotDiscloseContents(error);
+      assert.equal(
+        error.message,
+        badRead
+          ? "Cannot read workspace settings: invalid path, unreadable file, or invalid UTF-8; close failed"
+          : "Cannot read settings: close failed",
+      );
+      return true;
+    });
+    assert.equal(opened.length, 4);
+    assert.deepEqual(closed, opened.reverse());
+  });
+}
+
 test("missing settings are absent and the reader creates nothing", async (t) => {
   const f = fixture(t);
   for (const projectTrusted of [false, true]) {
@@ -67,6 +115,286 @@ test("missing settings are absent and the reader creates nothing", async (t) => 
   assert.deepEqual(readdirSync(f.agentDir), []);
   assert.deepEqual(readdirSync(f.cwd), []);
 });
+
+for (const scope of ["user", "linked user", "workspace"]) {
+  test(`a marker blocks an absent ${scope} file until the save is resolved`, async (t) => {
+    const f = fixture(t);
+    const workspace = scope === "workspace";
+    const marker = `${workspace ? f.workspacePath : f.userPath}.saving`;
+    write(marker, "");
+    const agentDir = scope === "linked user" ? join(f.parent, "agent-alias") : f.agentDir;
+    if (scope === "linked user") symlinkSync("../agent", agentDir);
+    const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+    const read = () => f.read({ agentDir, projectTrusted: workspace });
+    await assert.rejects(read(), /If alehouse\.yaml\.saving remains/);
+    assert.equal(wait.mock.callCount(), 49, "50 attempts, no wait after the last one");
+    assert.equal(readFileSync(marker).length, 0);
+    rmSync(marker);
+    assert.deepEqual(await read(), absent);
+  });
+}
+
+test("an untrusted workspace marker is never probed, including through a user alias", async (t) => {
+  const f = fixture(t);
+  write(`${f.workspacePath}.saving`, "");
+  const alias = join(f.root, "alias");
+  symlinkSync(f.piDir, alias);
+  const probes = [];
+  const record =
+    (method) =>
+    (path, ...args) => {
+      if (
+        path.startsWith(f.piDir) ||
+        path.startsWith(`${alias}/`) ||
+        /^\/proc\/self\/fd\/\d+\/\.pi/u.test(path)
+      )
+        probes.push(path);
+      return method(path, ...args);
+    };
+  mockFs(t, { lstatSync: record, openSync: record });
+  assert.deepEqual(await f.read({ projectTrusted: false }), absent);
+  for (const agentDir of [f.piDir, alias]) {
+    await assert.rejects(f.read({ agentDir, projectTrusted: false }), /paths coincide/);
+  }
+  assert.deepEqual(probes, []);
+});
+
+test("a user link through a linked .pi cannot alias the withheld workspace file", async (t) => {
+  const f = fixture(t);
+  const real = join(f.root, "workspace-files");
+  write(join(real, fileName), privateMarker);
+  symlinkSync(real, f.piDir);
+  symlinkSync(fileName, join(real, "alternate.yaml"));
+  symlinkSync(join(f.piDir, "alternate.yaml"), f.userPath);
+  await assert.rejects(f.read({ projectTrusted: false }), /paths coincide/);
+});
+
+test("a user link to a different file does not probe the withheld workspace marker", async (t) => {
+  const f = fixture(t);
+  const source = join(f.piDir, "alternate.yaml");
+  write(source, "user settings");
+  symlinkSync(source, f.userPath);
+  const marker = `${f.workspacePath}.saving`;
+  write(marker, "");
+  mockFs(t, {
+    lstatSync: (stat) => (path, options) => {
+      assert.notEqual(path, marker);
+      return stat(path, options);
+    },
+  });
+  assert.deepEqual(await f.read({ projectTrusted: false }), { ...absent, user: "user settings" });
+});
+
+for (const scope of ["user", "workspace"]) {
+  for (const action of ["finish", "roll back creation"]) {
+    test(`a ${scope} save can ${action} between lookup and open`, async (t) => {
+      const f = fixture(t);
+      const path = f[`${scope}Path`];
+      write(path, "partial");
+      write(`${path}.saving`, "");
+      let changed = false;
+      mockFs(t, {
+        openSync: (open) => (name, flags) => {
+          if (!changed && name.endsWith(`/${fileName}`) && realpathSync(name) === path) {
+            changed = true;
+            if (action === "finish") write(path, "complete");
+            else rmSync(path);
+            rmSync(`${path}.saving`);
+          }
+          return open(name, flags);
+        },
+      });
+      const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+      assert.deepEqual(await f.read(), {
+        ...absent,
+        [scope]: action === "finish" ? "complete" : undefined,
+      });
+      assert.equal(wait.mock.callCount(), 1);
+    });
+  }
+}
+
+for (const [scope, stage] of [
+  ["user", "lookup"],
+  ["user", "open"],
+  ["user", "marker check"],
+  ["workspace", "directory lookup"],
+  ["workspace", "directory open"],
+  ["workspace", "open"],
+]) {
+  test(`a first ${scope} save rolled back after ${stage} restarts the whole read`, async (t) => {
+    const f = fixture(t);
+    const path = f[`${scope}Path`];
+    const marker = `${path}.saving`;
+    write(path, "part");
+    write(marker, "");
+    if (scope === "workspace") write(f.userPath, "before");
+    const watched = stage.startsWith("directory")
+      ? f.piDir
+      : stage === "marker check"
+        ? marker
+        : path;
+    let removed = false;
+    const rollback = () => {
+      removed = true;
+      rmSync(path);
+      rmSync(marker);
+      if (scope === "workspace") {
+        fs.rmdirSync(f.piDir);
+        write(f.userPath, "after");
+      }
+    };
+    mockFs(t, {
+      lstatSync: (stat) => (name, options) => {
+        const found = stat(name, options);
+        if (!removed && found && !stage.endsWith("open") && realpathSync(name) === watched)
+          rollback();
+        return found;
+      },
+      openSync: (open) => (name, flags) => {
+        const fd = open(name, flags);
+        if (
+          !removed &&
+          stage.endsWith("open") &&
+          fs.readlinkSync(`/proc/self/fd/${fd}`) === watched
+        )
+          rollback();
+        return fd;
+      },
+    });
+    const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+    assert.deepEqual(await f.read(), {
+      ...absent,
+      user: scope === "workspace" ? "after" : undefined,
+    });
+    assert(removed);
+    assert.equal(wait.mock.callCount(), 1);
+  });
+}
+
+for (const target of ["userPath", "piDir", "workspacePath"]) {
+  for (const action of ["move", "replace"]) {
+    test(`${action} of an open ${target} is not a creation rollback`, async (t) => {
+      const f = fixture(t);
+      write(f.userPath, "user");
+      write(f.workspacePath, "workspace");
+      const path = f[target];
+      const other = join(f.root, "other");
+      if (target === "piDir") rmSync(f.workspacePath);
+      if (action === "replace") {
+        if (target === "piDir") mkdirSync(other);
+        else write(other, "replacement");
+      }
+      mockFs(t, {
+        openSync: (open) => (name, flags) => {
+          const fd = open(name, flags);
+          if (fs.readlinkSync(`/proc/self/fd/${fd}`) === path) {
+            if (action === "move") fs.renameSync(path, other);
+            else fs.renameSync(other, path);
+          }
+          return fd;
+        },
+      });
+      const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+      await assert.rejects(f.read(), /Settings path changed during lookup/);
+      assert.equal(wait.mock.callCount(), 0);
+    });
+  }
+}
+
+for (const kind of ["user link", ".pi link", ".pi file"]) {
+  test(`a disappearing ${kind} is not a creation rollback`, async (t) => {
+    const f = fixture(t);
+    const source = join(f.root, "managed.yaml");
+    write(source, "user");
+    const user = kind === "user link";
+    if (user) symlinkSync(source, f.userPath);
+    else if (kind === ".pi link") symlinkSync(f.agentDir, f.piDir);
+    else write(f.piDir, "not a directory");
+    let removed = false;
+    mockFs(t, {
+      lstatSync: (stat) => (path, options) => {
+        const found = stat(path, options);
+        if (!removed && (user ? path === source : /^\/proc\/self\/fd\/\d+\/\.pi$/u.test(path))) {
+          removed = true;
+          rmSync(user ? f.userPath : f.piDir);
+        }
+        return found;
+      },
+    });
+    const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+    await assert.rejects(f.read(), /Cannot read .* settings/);
+    assert(removed);
+    assert.equal(wait.mock.callCount(), 0);
+  });
+}
+
+test("deleting an open workspace file and replacing its directory is not a rollback", async (t) => {
+  const f = fixture(t);
+  write(f.workspacePath, "before");
+  let replaced = false;
+  mockFs(t, {
+    openSync: (open) => (path, flags) => {
+      const fd = open(path, flags);
+      if (!replaced && fs.readlinkSync(`/proc/self/fd/${fd}`) === f.workspacePath) {
+        replaced = true;
+        rmSync(f.workspacePath);
+        fs.rmdirSync(f.piDir);
+        write(f.workspacePath, "after");
+      }
+      return fd;
+    },
+  });
+  const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+  await assert.rejects(f.read(), /Settings path changed during lookup/);
+  assert(replaced);
+  assert.equal(wait.mock.callCount(), 0);
+});
+
+test("a user save during workspace reading restarts both layers", async (t) => {
+  const f = fixture(t);
+  write(f.userPath, "old");
+  write(f.workspacePath, "workspace");
+  let changed = false;
+  mockFs(t, {
+    readSync:
+      (read) =>
+      (fd, ...args) => {
+        if (!changed && fs.readlinkSync(`/proc/self/fd/${fd}`) === f.workspacePath) {
+          changed = true;
+          write(f.userPath, "new text");
+        }
+        return read(fd, ...args);
+      },
+  });
+  assert.deepEqual(await f.read(), { user: "new text", workspace: "workspace" });
+});
+
+for (const exists of [true, false]) {
+  test(`a save starting during ${exists ? "open" : "lookup of an absent file"} retries the read`, async (t) => {
+    const f = fixture(t);
+    const marker = `${f.userPath}.saving`;
+    if (exists) write(f.userPath, "original");
+    let started = false;
+    mockFs(t, {
+      openSync: (open) => (path, flags) => {
+        if (!started && path === (exists ? f.userPath : f.cwd)) {
+          started = true;
+          write(marker, exists ? "original" : "");
+          write(f.userPath, "part");
+        }
+        return open(path, flags);
+      },
+    });
+    const wait = t.mock.method(Atomics, "wait", () => {
+      write(f.userPath, "complete");
+      rmSync(marker);
+      return "timed-out";
+    });
+    assert.deepEqual(await f.read(), { user: "complete", workspace: undefined });
+    assert.equal(wait.mock.callCount(), 1);
+  });
+}
 
 test("trusted workspace settings come only from the exact cwd", async (t) => {
   const f = fixture(t);
@@ -318,6 +646,30 @@ test("a file a save is writing is read only once the save ends, never part writt
   assert(Date.now() - started >= 100, "it waited for the save");
 });
 
+test("unstable metadata exhausts the retry bound without diagnosing a leftover marker", async (t) => {
+  const f = fixture(t);
+  write(f.userPath, privateMarker);
+  let attempts = 0;
+  mockFs(t, {
+    fstatSync: (stat) => (fd, options) => {
+      const result = stat(fd, options);
+      if (fs.readlinkSync(`/proc/self/fd/${fd}`) === f.userPath) {
+        attempts++;
+        result.mtimeNs += 1n;
+      }
+      return result;
+    },
+  });
+  const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+  await assert.rejects(
+    f.read(),
+    /^Error: Cannot read settings: could not obtain a stable snapshot\. Try again\. If alehouse\.yaml\.saving remains,/,
+  );
+  assert.equal(attempts, 50);
+  assert.equal(wait.mock.callCount(), 49);
+  assert.deepEqual(readdirSync(f.agentDir), [fileName]);
+});
+
 test("a save that stopped part way leaves its marker, and reading refuses until it is resolved", (t) => {
   const f = fixture(t);
   write(f.workspacePath, "version: 1\n");
@@ -326,7 +678,7 @@ test("a save that stopped part way leaves its marker, and reading refuses until 
     () => readSettingsFiles({ agentDir: f.agentDir, cwd: f.cwd, projectTrusted: true }),
     {
       message:
-        "Cannot read settings: a save is in progress or left a marker behind. Once no save is active, check the settings and alehouse.yaml.saving beside them before removing alehouse.yaml.saving; the backup may be incomplete.",
+        "Cannot read settings: could not obtain a stable snapshot. Try again. If alehouse.yaml.saving remains, confirm no save is active and check the settings and marker before removing it; the backup may be incomplete.",
     },
   );
   // Untrusted, the workspace is not read, so its marker does not matter.

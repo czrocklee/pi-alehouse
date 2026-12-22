@@ -89,13 +89,17 @@ The explicit host entry and Lantern do not write settings.
 - `Esc` or the default `Enter` cancels; `Tab` selects **Save** and `Enter`
   confirms only after the selected review has been painted in full. Proof is
   from Pi's composed fullscreen screen, not just the review component's rows.
-  Clipping, resize, obscuring content, or loss of focus or interruption by a
-  native or approval dialog invalidates the review. Press `G` or `W` again to
-  open a new review.
+  Clipping, resize, obscuring content, loss of Pi keyboard focus, terminal
+  focus loss reported to Pi, or interruption by a native or approval dialog
+  invalidates the review. Returning focus does not restore it. Press `G` or
+  `W` to start over. If Steward cannot observe terminal focus reports, it
+  refuses the save and names the YAML file to edit directly.
 - On confirmation, recheck Pi trust, the destination and its file identity
   (or absence), and the exact reviewed settings bytes. Refuse final symlinks,
   hard-linked files and read-only destinations. The user file may still be
   read through an admitted final symlink, but `G` cannot write through it.
+  If it points to another `alehouse.yaml`, `W` shares that source's save
+  lock where writable and refuses a change of source since review.
   Refuse invalid edits or edits that cannot preserve the file's layout and
   comments. These checks do not protect against hostile concurrent edits and
   are not an OS sandbox.

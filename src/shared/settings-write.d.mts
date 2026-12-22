@@ -8,6 +8,8 @@ export interface ReviewedSettingsTarget {
   readonly target: string;
   /** The destination's identity, or undefined when it does not exist. */
   readonly file: { readonly dev: bigint; readonly ino: bigint } | undefined;
+  /** A workspace save must not take a lock at a redirected user source. */
+  readonly userSource: string | undefined;
   readonly files: Readonly<ReturnType<typeof readSettingsFiles>>;
 }
 /** The file a save to `scope` would write and the admitted texts to review.

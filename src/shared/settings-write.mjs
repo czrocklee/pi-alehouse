@@ -15,8 +15,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { readSettingsFiles } from "./settings-files.mjs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { checkUserSettingsDirectory, readSettingsSnapshot } from "./settings-files.mjs";
 
 // The one place that writes alehouse.yaml: the user's or the trusted
 // workspace's, on an explicit save. Cooperating Alehouse writers take locks
@@ -79,7 +79,10 @@ function checked(location, scope) {
     fail("Expected an explicit project trust decision");
   if (scope === "workspace" && !location.projectTrusted)
     fail("Saving workspace settings needs a trusted project");
-  return { agentDir: directory(location.agentDir), cwd: directory(location.cwd) };
+  const agentDir = directory(location.agentDir);
+  const cwd = directory(location.cwd);
+  if (!location.projectTrusted) checkUserSettingsDirectory(agentDir, cwd);
+  return { agentDir, cwd };
 }
 
 /**
@@ -87,7 +90,10 @@ function checked(location, scope) {
  *   file: import("node:fs").BigIntStats | undefined, makeDir: boolean}} Destination
  * @typedef {{readonly path: string, readonly target: string,
  *   readonly file: FileIdentity | undefined,
- *   readonly files: Readonly<ReturnType<typeof readSettingsFiles>>}} ReviewedSettingsTarget
+ *   readonly userSource: string | undefined,
+ *   readonly files: Readonly<ReturnType<typeof readSettingsSnapshot>["files"]>}} ReviewedSettingsTarget
+ * @typedef {Pick<Destination, "target" | "dir" | "shown">} LockLayer
+ * @typedef {{dir: string, shown: string, fd?: number, file?: FileIdentity}} HeldTarget
  */
 
 /** Where a save to `scope` writes. Only the user settings directory may be
@@ -125,7 +131,11 @@ function destination(agentDir, cwd, scope) {
 export function settingsTarget(location, scope) {
   const { agentDir, cwd } = checked(location, scope);
   const { path, target, file, shown } = destination(agentDir, cwd, scope);
-  const files = readSettingsFiles({ agentDir, cwd, projectTrusted: location.projectTrusted });
+  const { files, userSource } = readSettingsSnapshot({
+    agentDir,
+    cwd,
+    projectTrusted: location.projectTrusted,
+  });
   const now = destination(agentDir, cwd, scope);
   if (
     now.target !== target ||
@@ -133,7 +143,7 @@ export function settingsTarget(location, scope) {
     (files[scope] !== undefined) !== !!file
   )
     fail(`${shown} changed during review; try again`);
-  return { path, target, file: file && { dev: file.dev, ino: file.ino }, files };
+  return { path, target, file: file && { dev: file.dev, ino: file.ino }, userSource, files };
 }
 
 /** @param {string} path */
@@ -141,8 +151,10 @@ function writable(path) {
   try {
     accessSync(path, constants.W_OK);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // An I/O failure is not evidence that the other layer needs no lock.
+    if (code(error) === "EACCES" || code(error) === "EROFS") return false;
+    fail(`Cannot check write access to ${path} (${code(error) ?? "I/O error"})`);
   }
 }
 
@@ -157,22 +169,17 @@ function requireWritable(path, shown, dir) {
   }
 }
 
-/** @param {number} dir */
-function syncDirectory(dir) {
-  try {
-    fsyncSync(dir);
-  } catch {
-    // The data is synced; only its directory entry's durability is unconfirmed.
-  }
-}
-
 /** `name` in the directory open as `dir`, wherever links now lead.
  * Linux /proc is required, as for the reader. @param {number} dir @param {string} name */
 const inside = (dir, name) => `/proc/self/fd/${dir}/${name}`;
 
 /** @param {number} fd @param {Buffer} bytes */
 function writeAt(fd, bytes) {
-  for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at, at);
+  for (let at = 0; at < bytes.length;) {
+    const written = writeSync(fd, bytes, at, bytes.length - at, at);
+    if (written === 0) fail("(write made no progress)");
+    at += written;
+  }
   ftruncateSync(fd, bytes.length);
   fsyncSync(fd);
 }
@@ -187,13 +194,17 @@ function close(fd) {
   }
 }
 
+/** @param {unknown} error */
+const ioIssue = (error) =>
+  error instanceof SettingsWriteError ? error.message : `(${code(error) ?? "I/O error"})`;
+
 /** @param {number} fd @param {() => void} use */
-function writeAndClose(fd, use) {
+function useAndClose(fd, use) {
   try {
     use();
   } catch (error) {
     const issue = close(fd);
-    if (issue) fail(`(${code(error) ?? "write failed"}); ${issue}`);
+    if (issue) fail(`${ioIssue(error)}; ${issue}`);
     throw error;
   }
   const issue = close(fd);
@@ -212,16 +223,14 @@ function readAll(fd) {
   return bytes.subarray(0, length);
 }
 
-/** Take the lock beside `layer`'s file: one save at a time. `at` holds the
- * file's directory open through acquisition and release.
- * @param {Destination} layer @param {string[]} held @param {number} at */
-function lock(layer, held, at) {
+/** Keep the lock open too: even if unlinked, its inode cannot be reused
+ * for a different writer's lock until we finish checking ownership.
+ * @param {LockLayer} layer @param {number} at */
+function lock(layer, at) {
   const path = `${layer.target}.lock`;
   const lockPath = inside(at, `${NAME}.lock`);
   try {
-    const fd = openSync(lockPath, CREATE, 0o600);
-    held.push(lockPath);
-    closeSync(fd);
+    return { path, lockPath, fd: openSync(lockPath, CREATE, 0o600) };
   } catch (error) {
     if (code(error) === "EEXIST")
       fail(`Another save holds ${path}; if no Pi is saving, delete it and try again`);
@@ -231,6 +240,11 @@ function lock(layer, held, at) {
         : `Cannot lock ${path}`,
     );
   }
+}
+
+/** @param {ReturnType<typeof lock>} held */
+function ownsLock(held) {
+  return sameIdentity(fstatSync(held.fd, { bigint: true }), entry(held.lockPath));
 }
 
 /** Save one settings file. Under the locks of both layers a save reads (the
@@ -256,33 +270,53 @@ export function writeSettingsFile(location, scope, update, reviewed) {
   const exists = !!file;
   if (reviewed && (reviewed.path !== path || reviewed.target !== target))
     fail(`${shown} is not the file you reviewed this save for; review it again`);
-  // A final user link can still supply the user layer to a workspace save,
-  // but is not a writable destination to lock. The reader admits its text.
-  let user = scope === "user" ? own : undefined;
-  if (scope === "workspace" && !entry(join(agentDir, NAME))?.isSymbolicLink())
-    user = destination(agentDir, cwd, "user");
+  const options = { agentDir, cwd, projectTrusted: location.projectTrusted };
+  /** @type {LockLayer | undefined} */ let user;
+  const linked = scope === "workspace" && entry(join(agentDir, NAME))?.isSymbolicLink();
+  let source;
+  if (linked) {
+    // Admit the link before touching its source directory. Only a source
+    // named alehouse.yaml can also be a direct save destination elsewhere.
+    source = readSettingsSnapshot(options).userSource;
+    if (!source) fail("The user settings source changed; review it again");
+    if (source.endsWith(`/${NAME}`)) user = { target: source, dir: dirname(source), shown: source };
+  } else {
+    const direct = scope === "user" ? own : destination(agentDir, cwd, "user");
+    user = direct;
+    source = direct.file && direct.target;
+  }
+  if (scope === "workspace" && reviewed && reviewed.userSource !== source)
+    fail("The user settings source changed; review it again");
   let workspace = scope === "workspace" ? own : undefined;
   if (scope === "user" && location.projectTrusted)
     workspace = destination(agentDir, cwd, "workspace");
   if (exists) requireWritable(target, shown);
   requireWritable(makeDir ? cwd : dir, shown, makeDir ? cwd : dir);
-  let made = false;
+  let made;
   if (makeDir) {
     try {
       mkdirSync(dir);
-      made = true;
-    } catch {
-      fail(`Cannot create ${dir}`);
+    } catch (cause) {
+      throw new SettingsWriteError(`Cannot create ${dir} ${ioIssue(cause)}`, { cause });
     }
+    try {
+      made = entry(dir);
+    } catch (cause) {
+      throw new SettingsWriteError(
+        `Created ${dir}, but could not verify it ${ioIssue(cause)}; the directory was not removed`,
+        { cause },
+      );
+    }
+    if (!made?.isDirectory()) fail(`Created ${dir}, but it is no longer a directory at that path`);
   }
-  /** @type {string[]} */ const locks = [];
-  /** @type {number | undefined} */ let fd;
+  /** @type {ReturnType<typeof lock>[]} */ const locks = [];
+  /** @type {HeldTarget} */ const heldTarget = { dir, shown };
   /** @type {number | undefined} */ let at;
   /** @type {number | undefined} */ let otherAt;
   let saved = false;
   let markerWarning;
   let failure;
-  const closeIssues = [];
+  const cleanupIssues = [];
   try {
     // Every change below goes through the directory the review named, held
     // open, never through a path a link could redirect meanwhile.
@@ -290,26 +324,36 @@ export function writeSettingsFile(location, scope, update, reviewed) {
     // The other layer is locked too wherever a save could write it: every
     // review compares against both. User first, so two saves never cross.
     for (const layer of [user, workspace]) {
-      if (layer === own) lock(own, locks, at);
-      else if (layer && entry(layer.dir)?.isDirectory() && writable(layer.dir)) {
-        otherAt = openSync(layer.dir, DIR | constants.O_NOFOLLOW);
-        if (readlinkSync(`/proc/self/fd/${otherAt}`) !== layer.dir)
-          fail(`${layer.shown} changed during the save; try again`);
-        lock(layer, locks, otherAt);
+      if (layer === own) {
+        locks.push(lock(own, at));
+        continue;
       }
+      if (!layer || !entry(layer.dir)?.isDirectory()) continue;
+      if (!writable(layer.dir)) {
+        if (entry(`${layer.target}.lock`))
+          fail(`Another save holds ${layer.target}.lock; review it again`);
+        continue;
+      }
+      otherAt = openSync(layer.dir, DIR | constants.O_NOFOLLOW);
+      if (readlinkSync(`/proc/self/fd/${otherAt}`) !== layer.dir)
+        fail(`${layer.shown} changed during the save; try again`);
+      locks.push(lock(layer, otherAt));
     }
-    if (exists) fd = openSync(inside(at, NAME), constants.O_RDWR | constants.O_NOFOLLOW);
-    const files = readSettingsFiles({ agentDir, cwd, projectTrusted: location.projectTrusted });
+    if (exists) heldTarget.fd = openSync(inside(at, NAME), constants.O_RDWR | constants.O_NOFOLLOW);
+    const { fd } = heldTarget;
+    const { files, userSource } = readSettingsSnapshot(options);
+    if (scope === "workspace" && source !== userSource)
+      fail("The user settings source changed; review it again");
     // Recheck the write destination once its directory is held and both
     // layers have been read.
     const now = destination(agentDir, cwd, scope);
-    const before = files[scope];
     if (
       now.target !== target ||
-      (before !== undefined) !== exists ||
+      (files[scope] !== undefined) !== exists ||
       readlinkSync(`/proc/self/fd/${at}`) !== dir
     )
       fail(`${shown} changed during the save; try again`);
+    const previous = Buffer.from(files[scope] ?? "");
     const directoryFd = at;
     // The opened file is still the one the path names and the text read,
     // checked again just before writing.
@@ -317,11 +361,7 @@ export function writeSettingsFile(location, scope, update, reviewed) {
       if (fd === undefined) return undefined;
       const opened = fstatSync(fd, { bigint: true });
       const named = entry(inside(directoryFd, NAME));
-      if (
-        !opened.isFile() ||
-        !sameIdentity(named, opened) ||
-        !readAll(fd).equals(Buffer.from(/** @type {string} */ (before), "utf8"))
-      )
+      if (!opened.isFile() || !sameIdentity(named, opened) || !readAll(fd).equals(previous))
         fail(`${shown} changed during the save; try again`);
       if (opened.nlink > 1n) fail(`${shown} has other hard links; edit it instead`);
       return opened;
@@ -337,35 +377,53 @@ export function writeSettingsFile(location, scope, update, reviewed) {
     if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_BYTES)
       fail("Expected at most 1 MiB of settings text");
     unchanged();
-    markerWarning = write(own, at, fd, Buffer.from(before ?? ""), Buffer.from(text));
+    // A source lock doesn't pin a link. Recheck it and any unlocked layer
+    // after preparing the edit, including a workspace directory that appeared.
+    if (
+      linked ||
+      (workspace && otherAt === undefined && (workspace === own || entry(workspace.dir)))
+    ) {
+      const other = scope === "user" ? "workspace" : "user";
+      const current = readSettingsSnapshot(options);
+      if (current.files[other] !== files[other] || (linked && current.userSource !== source))
+        fail("The settings files changed during this save; review it again");
+    }
+    for (const held of locks) {
+      if (!ownsLock(held)) fail(`Cannot save ${shown}: lost lock ${held.path}`);
+    }
+    if (opened) heldTarget.file = opened;
+    markerWarning = write(heldTarget, at, previous, Buffer.from(text));
     saved = true;
   } catch (error) {
     // Refusals carry their own words; a file system error names the file.
     failure = code(error) ? new SettingsWriteError(`Cannot save ${shown} (${code(error)})`) : error;
   } finally {
-    if (fd !== undefined) closeIssues.push(close(fd));
-    // Release each lock through the directory in which it was acquired, even
-    // if the path now names a different directory and someone else's lock.
+    if (heldTarget.fd !== undefined) cleanupIssues.push(close(heldTarget.fd));
     for (const held of locks.reverse()) {
       try {
-        unlinkSync(held);
-      } catch {
-        // A lock that cannot be removed is reported by the next save.
+        if (ownsLock(held)) unlinkSync(held.lockPath);
+        else if (saved) cleanupIssues.push(`lost lock ${held.path}`);
+      } catch (error) {
+        cleanupIssues.push(`could not release ${held.path} (${code(error) ?? "I/O error"})`);
       }
+      cleanupIssues.push(close(held.fd));
     }
-    if (otherAt !== undefined) closeIssues.push(close(otherAt));
-    if (at !== undefined) closeIssues.push(close(at));
+    if (otherAt !== undefined) cleanupIssues.push(close(otherAt));
     if (made && !saved) {
       try {
-        rmdirSync(dir);
-      } catch {
-        // Not empty: something else now uses it.
+        if (sameIdentity(made, entry(dir))) rmdirSync(dir);
+      } catch (error) {
+        // A retained marker or another file still needs the directory.
+        if (code(error) !== "ENOTEMPTY" && code(error) !== "ENOENT")
+          cleanupIssues.push(`could not remove ${dir} (${code(error) ?? "I/O error"})`);
       }
     }
+    if (at !== undefined) cleanupIssues.push(close(at));
   }
-  const issues = [...closeIssues, markerWarning].filter(Boolean).join("; ");
+  const issues = [...cleanupIssues, markerWarning].filter(Boolean).join("; ");
   if (!saved) {
-    if (issues && failure instanceof SettingsWriteError) fail(`${failure.message}; ${issues}`);
+    if (issues && failure instanceof Error)
+      throw new SettingsWriteError(`${failure.message}; ${issues}`, { cause: failure });
     throw failure;
   }
   return issues
@@ -377,9 +435,10 @@ export function writeSettingsFile(location, scope, update, reviewed) {
  * in the directory open as `at`. The marker beside it holds `previous` until
  * the new bytes are synced. A failed write puts the previous bytes back, or
  * removes the new file; if even that fails, the marker stays for inspection.
- * @param {Destination} layer @param {number} at @param {number | undefined} fd
+ * @param {HeldTarget} held @param {number} at
  * @param {Buffer} previous @param {Buffer} bytes */
-function write({ dir, shown }, at, fd, previous, bytes) {
+function write(held, at, previous, bytes) {
+  const { dir, shown, fd } = held;
   const marker = join(dir, SAVING);
   const markerPath = inside(at, SAVING);
   let out;
@@ -394,55 +453,104 @@ function write({ dir, shown }, at, fd, previous, bytes) {
   }
   /** @type {FileIdentity | undefined} */ let backup;
   /** @param {unknown} error */
-  const refusal = (error) =>
-    `Cannot save ${shown} ${error instanceof SettingsWriteError ? error.message : `(${code(error) ?? "write failed"})`}`;
+  const refusal = (error) => {
+    const issue = ioIssue(error);
+    return `Cannot save ${shown}${issue.startsWith("(") ? "" : ":"} ${issue}`;
+  };
   // Never remove an unverified marker or recommend it for recovery.
-  function markerIssue() {
+  function markerIssue(forRecovery = false) {
     const issue = `could not verify ${marker}`;
     try {
       if (!backup || !sameIdentity(backup, entry(markerPath))) return issue;
+      // Identity suffices for cleanup. Only recommend a backup if its bytes
+      // still match the original, even after a failed rollback.
+      if (forRecovery) {
+        const copy = openSync(
+          markerPath,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        let matches = false;
+        useAndClose(copy, () => {
+          const opened = fstatSync(copy, { bigint: true });
+          matches =
+            sameIdentity(backup, opened) &&
+            opened.size === BigInt(previous.length) &&
+            readAll(copy).equals(previous);
+        });
+        if (!matches) return issue;
+      }
     } catch (error) {
-      return `${issue} (${code(error) ?? "I/O error"})`;
+      return `${issue} ${ioIssue(error)}`;
+    }
+  }
+  function syncDirectory() {
+    try {
+      fsyncSync(at);
+    } catch (error) {
+      return `could not sync ${dir} (${code(error) ?? "I/O error"})`;
     }
   }
   // Cleanup reports an issue, never decides whether the target was committed.
   function removeMarker(incomplete = false) {
     const warning = incomplete ? "; the backup may be incomplete" : "";
-    const issue = markerIssue();
+    let issue = markerIssue();
     try {
-      if (issue) return `${issue}${warning}`;
-      unlinkSync(markerPath);
+      if (issue) issue += warning;
+      else unlinkSync(markerPath);
     } catch (error) {
-      return `could not remove ${marker} (${code(error) ?? "I/O error"})${warning}. After checking the settings and that no save is active, you can remove this marker.`;
-    } finally {
-      syncDirectory(at);
+      issue = `could not remove ${marker} (${code(error) ?? "I/O error"})${warning}. After checking the settings and that no save is active, you can remove this marker.`;
     }
+    return [issue, syncDirectory()].filter(Boolean).join("; ");
   }
   try {
-    writeAndClose(out, () => {
+    useAndClose(out, () => {
       backup = fstatSync(out, { bigint: true });
       writeAt(out, previous);
     });
+    const issue = syncDirectory();
+    if (issue) fail(issue);
   } catch (error) {
     const outcome = `${refusal(error)}; target unchanged`;
     const issue = removeMarker(true);
     fail(issue ? `${outcome}, but ${issue}` : outcome);
   }
-  syncDirectory(at);
-  let created = false;
+  const targetPath = inside(at, NAME);
+  // An editor may have replaced the name while the original was open. Never
+  // unlink that replacement or report our bytes as the contents of its file.
+  /** @param {string} failure */
+  function confirmTarget(failure) {
+    // Reuse the verified identity even if further fstat calls would fail.
+    const expected = held.file;
+    let reason;
+    try {
+      if (expected && sameIdentity(expected, entry(targetPath))) return;
+      reason = expected ? "target changed" : "could not verify target";
+    } catch (error) {
+      reason = `could not verify target: ${code(error) ?? "I/O error"}`;
+    }
+    fail(`${failure} (${reason}); check the settings and ${marker}`);
+  }
   try {
     if (fd === undefined) {
-      const target = openSync(inside(at, NAME), CREATE, 0o666);
-      created = true;
-      writeAndClose(target, () => writeAt(target, bytes));
-      syncDirectory(at);
+      const target = openSync(targetPath, CREATE, 0o666);
+      // Closing the writer is part of a first save, but must not free the
+      // inode before confirmation or rollback. Reopen the descriptor, not
+      // the name. If this fails, the original stays held through cleanup.
+      held.fd = target;
+      held.file = fstatSync(target, { bigint: true });
+      held.fd = openSync(`/proc/self/fd/${target}`, constants.O_RDONLY);
+      useAndClose(target, () => writeAt(target, bytes));
+      const issue = syncDirectory();
+      if (issue) fail(issue);
     } else writeAt(fd, bytes);
   } catch (error) {
     const failed = refusal(error);
     let outcome = `${failed}; target unchanged by this save`;
+    if (held.fd !== undefined) confirmTarget(`${failed}; not rolled back`);
+    const created = fd === undefined && held.fd !== undefined;
     try {
       if (created) {
-        unlinkSync(inside(at, NAME));
+        unlinkSync(targetPath);
         outcome = `${failed}; new file removed`;
       } else if (fd !== undefined) {
         writeAt(fd, previous);
@@ -450,16 +558,18 @@ function write({ dir, shown }, at, fd, previous, bytes) {
       }
     } catch (rollback) {
       const recovery =
-        markerIssue() ??
+        markerIssue(true) ??
         (created
           ? `the file did not exist before; check the partial file and empty marker ${marker}`
           : `its previous text is in ${marker}`);
-      fail(`${failed}; rollback failed (${code(rollback) ?? "I/O error"}); ${recovery}`);
+      fail(`${failed}; rollback failed ${ioIssue(rollback)}; ${recovery}`);
     }
+    if (fd !== undefined) confirmTarget(`${failed}; cannot confirm rollback`);
     const issue = removeMarker();
     if (issue) fail(`${outcome}, but ${issue}`);
     if (code(error) === "EEXIST") fail(`${shown} appeared during the save; try again`);
     fail(outcome);
   }
+  confirmTarget(`Cannot confirm save of ${shown}`);
   return removeMarker();
 }

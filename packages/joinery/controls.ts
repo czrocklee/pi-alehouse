@@ -31,5 +31,6 @@ export {
   createPanelTextSelection,
   type PanelTextSelection,
 } from "./internal/panel-text-selection.mjs";
+export { watchTerminalFocusLoss } from "./internal/panel-close-hover.mjs";
 export { dialogHasKeyboard, joinDock, mountOverlay } from "./dialog-guard.ts";
 export { shortcutHint } from "./internal/shortcut-hint.mjs";

@@ -1,3 +1,10 @@
+/** Observe terminal focus loss reported to fullscreen Pi. Returns undefined
+ * without native support. Check current() before acting and dispose on close. */
+export function watchTerminalFocusLoss(
+  host: object,
+  focusLost: () => void,
+): { current(): boolean; dispose(): void } | undefined;
+
 /** Best-effort native interruption observation for a captured press. */
 export function watchPanelCapture(
   host: object | undefined,

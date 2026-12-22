@@ -44,7 +44,10 @@
   one as Pi's `showOverlay` does, with a centered panel's dialog priority unless it is
   non-capturing, and removes only its own entry and the focus it took when Pi throws after
   inserting it. `joinDock` from `./controls` holds back keys for a dialog while the dock is
-  on screen; `dialogHasKeyboard` reports such a dialog.
+  on screen; `dialogHasKeyboard` reports such a dialog. `watchTerminalFocusLoss`
+  observes terminal focus loss reported to fullscreen Pi without consuming input.
+  It returns no observer if unsupported, and `current()` reports whether the
+  observer still owns its registration on the current renderer.
 - A visible factory dock takes focus when opened; an offscreen dock must not take it on reveal.
   Docks on the same renderer share a column in opening order. Leave regular or headless fallback
   to the consumer; the factories must not start a renderer. Respect Pi's key interception and

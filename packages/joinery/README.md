@@ -177,8 +177,11 @@ does, with a centered panel's dialog priority unless `options.nonCapturing` is
 set; its handle's `hide` ends that. If Pi throws after inserting it, it removes
 that overlay alone and returns the focus it took before rethrowing.
 `dialogHasKeyboard(tui)` reports whether a dialog in the editor's place has the
-keyboard now, for example to say why a panel opened then is not shown yet. Use
-`shortcutHint` to style key labels; it does not bind keys. Your plugin supplies
+keyboard now, for example to say why a panel opened then is not shown yet.
+`watchTerminalFocusLoss(tui, onLoss)` observes terminal focus loss reported to
+fullscreen Pi, not changes between components. It returns `undefined` if unsupported.
+Check `current()` before relying on the observer and call `dispose()` on teardown.
+Use `shortcutHint` to style key labels; it does not bind keys. Your plugin supplies
 the component and owns mounting and teardown. The package root remains the entry
 point for the panel factories; the shared panel appearance is in `/controls`.
 `stackedOverlayOptions` defers `onReveal`
