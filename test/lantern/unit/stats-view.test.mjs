@@ -449,6 +449,22 @@ test("same model ids from different providers keep their prefixes; optional colu
   assert.doesNotMatch(tight, / Out | Reported cost |\$/, tight);
 });
 
+test("Now qualifies the count and age when an older tool call went untracked", () => {
+  let now = 0;
+  const stats = new SessionStats(() => now);
+  stats.startActivity();
+  stats.toolStart("x".repeat(513), "read");
+  now = 60000;
+  stats.toolStart("younger", "bash");
+  now += 4000;
+  const data = stats.snapshot();
+  assert.equal(data.toolTrackingPartial, true);
+  const [summary, dashboard] = overviewTexts(mount({ rows: 40, data }));
+  for (const text of [summary, dashboard]) assert.match(text, /Some tool calls were not tracked/);
+  assert.match(dashboard, /Tracked tool calls +1 /);
+  assert.match(dashboard, /Oldest tracked call +4s ago/);
+});
+
 test("main and source metrics stay separate even for identical model/tool names", () => {
   const mounted = mount({
     rows: 40,
@@ -484,7 +500,7 @@ test("main and source metrics stay separate even for identical model/tool names"
   assert.match(text, /Active runs +1 +/);
   assert.match(
     text,
-    /Oldest tool call +1m ago +4s ago/,
+    /Oldest tracked call +1m ago +4s ago/,
     "running calls' age is apart from Tools Σ",
   );
   assert.match(text, /Total connections: 3\. Reconnecting the same source ID counts again\./);

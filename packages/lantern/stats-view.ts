@@ -598,13 +598,13 @@ function overviewGrids(snapshot: StatsDashboardSnapshot): Grid<OverviewRow>[] {
         sources: sourceValue((source) => formatCount(source.activeRequests)),
       },
       {
-        label: "Tool calls",
+        label: "Tracked tool calls",
         main: formatCount(snapshot.activeTools),
         sources: sourceValue((source) => formatCount(source.activeTools)),
       },
       // Running calls are not in Tools Σ; their age includes the permission gate.
       {
-        label: "Oldest tool call",
+        label: "Oldest tracked call",
         main: formatAge(snapshot.longestActiveToolMs),
         sources: sourceValue((source) => formatAge(source.longestActiveToolMs)),
       },
