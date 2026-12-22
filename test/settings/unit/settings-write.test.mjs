@@ -1167,23 +1167,39 @@ for (const stage of ["backup", "new file", "cleanup"]) {
   });
 }
 
-for (const stage of ["commit", "write failure", "close failure"]) {
+for (const stage of [
+  "commit",
+  "write failure",
+  "close failure",
+  "pin open failure",
+  "pin close failure",
+]) {
   test(`new file ${stage}: keep the inode open through verification and removal`, (t) => {
     const f = recovery(t, "workspace", false);
     const held = new Set();
     const checks = [];
-    let writer;
+    let writer, pin;
     const openSync = (open) => (path, flags, mode) => {
+      if (writer !== undefined && path === `/proc/self/fd/${writer}`) {
+        assert(held.has(writer));
+        assert.equal(flags, fs.constants.O_RDONLY);
+        if (stage === "pin open failure") throw ioError("EMFILE");
+        pin = open(path, flags, mode);
+        held.add(pin);
+        return pin;
+      }
       const fd = open(path, flags, mode);
-      if (fdPath(fd) === f.path) {
+      if (flags & fs.constants.O_CREAT && fdPath(fd) === f.path) {
+        writer = fd;
         held.add(fd);
-        if (flags & fs.constants.O_CREAT) writer = fd;
       }
       return fd;
     };
     const closeSync = (close) => (fd) => {
       close(fd);
-      if (held.delete(fd) && fd === writer && stage === "close failure") throw ioError("EIO");
+      if (!held.delete(fd)) return;
+      if (fd === writer && stage === "close failure") throw ioError("EIO");
+      if (fd === pin && stage === "pin close failure") throw ioError("EIO");
     };
     const writeSync =
       (write) =>
@@ -1202,35 +1218,21 @@ for (const stage of ["commit", "write failure", "close failure"]) {
       };
     withFs(t, { openSync, closeSync, writeSync, lstatSync: observe, unlinkSync: observe }, () => {
       if (stage === "commit") assert.deepEqual(f.save(), { path: f.path, target: f.path });
-      else assert.throws(f.save, /new file removed/);
+      else if (stage === "pin close failure")
+        assert.equal(f.save().cleanupWarning, `Saved ${f.path}, but close failed (EIO)`);
+      else {
+        const reason = {
+          "pin open failure": " (EMFILE)",
+          "write failure": " (ENOSPC)",
+          "close failure": ": close failed (EIO)",
+        }[stage];
+        assert.throws(f.save, { message: `Cannot save ${f.path}${reason}; new file removed` });
+      }
     });
-    assert.deepEqual(checks, stage === "commit" ? [true] : [true, true]);
+    const committed = stage === "commit" || stage === "pin close failure";
+    assert.deepEqual(checks, committed ? [true] : [true, true]);
     assert.equal(held.size, 0);
-    f.check(stage === "commit" ? next : undefined);
-  });
-}
-
-for (const failure of ["open", "close"]) {
-  test(`new file identity descriptor ${failure} failure respects the commit boundary`, (t) => {
-    const f = recovery(t, "user", false);
-    let pin;
-    const openSync = (open) => (path, flags, mode) => {
-      if (!/^\/proc\/self\/fd\/\d+$/u.test(path) || realpathSync(path) !== f.path)
-        return open(path, flags, mode);
-      if (failure === "open") throw ioError("EMFILE");
-      pin = open(path, flags, mode);
-      return pin;
-    };
-    const closeSync = (close) => (fd) => {
-      close(fd);
-      if (fd === pin) throw ioError("EIO");
-    };
-    withFs(t, { openSync, closeSync }, () => {
-      if (failure === "open")
-        assert.throws(f.save, { message: `Cannot save ${f.path} (EMFILE); new file removed` });
-      else assert.equal(f.save().cleanupWarning, `Saved ${f.path}, but close failed (EIO)`);
-    });
-    f.check(failure === "open" ? undefined : next);
+    f.check(committed ? next : undefined);
   });
 }
 
