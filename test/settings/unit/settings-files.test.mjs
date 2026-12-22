@@ -302,6 +302,55 @@ for (const target of ["userPath", "piDir", "workspacePath"]) {
   }
 }
 
+for (const kind of ["user link", ".pi link", ".pi file"]) {
+  test(`a disappearing ${kind} is not a creation rollback`, async (t) => {
+    const f = fixture(t);
+    const source = join(f.root, "managed.yaml");
+    write(source, "user");
+    const user = kind === "user link";
+    if (user) symlinkSync(source, f.userPath);
+    else if (kind === ".pi link") symlinkSync(f.agentDir, f.piDir);
+    else write(f.piDir, "not a directory");
+    let removed = false;
+    mockFs(t, {
+      lstatSync: (stat) => (path, options) => {
+        const found = stat(path, options);
+        if (!removed && (user ? path === source : /^\/proc\/self\/fd\/\d+\/\.pi$/u.test(path))) {
+          removed = true;
+          rmSync(user ? f.userPath : f.piDir);
+        }
+        return found;
+      },
+    });
+    const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+    await assert.rejects(f.read(), /Cannot read .* settings/);
+    assert(removed);
+    assert.equal(wait.mock.callCount(), 0);
+  });
+}
+
+test("deleting an open workspace file and replacing its directory is not a rollback", async (t) => {
+  const f = fixture(t);
+  write(f.workspacePath, "before");
+  let replaced = false;
+  mockFs(t, {
+    openSync: (open) => (path, flags) => {
+      const fd = open(path, flags);
+      if (!replaced && fs.readlinkSync(`/proc/self/fd/${fd}`) === f.workspacePath) {
+        replaced = true;
+        rmSync(f.workspacePath);
+        fs.rmdirSync(f.piDir);
+        write(f.workspacePath, "after");
+      }
+      return fd;
+    },
+  });
+  const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+  await assert.rejects(f.read(), /Settings path changed during lookup/);
+  assert(replaced);
+  assert.equal(wait.mock.callCount(), 0);
+});
+
 test("a user save during workspace reading restarts both layers", async (t) => {
   const f = fixture(t);
   write(f.userPath, "old");

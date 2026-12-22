@@ -138,55 +138,53 @@ function sameFile(a, b) {
     a.ctimeNs === b.ctimeNs
   );
 }
-/** @param {number} fd @param {string} expected @param {string} [optionalPath] */
-function verifyPath(fd, expected, optionalPath) {
+/** @param {number} fd @param {string} expected @param {() => boolean} [absent] */
+function verifyPath(fd, expected, absent) {
   // Linux /proc is required. Compare bytes rather than lossy filename decoding.
   const actual = readlinkSync(`/proc/self/fd/${fd}`, { encoding: "buffer" });
   if (actual.equals(Buffer.from(expected))) return;
   // A failed first save can unlink the file and remove its new .pi directory.
   // Neither a move nor a replacement at the old name qualifies for a retry.
   if (
-    optionalPath &&
+    absent &&
     actual.equals(Buffer.from(`${expected} (deleted)`)) &&
     fstatSync(fd).nlink === 0 &&
-    !lstatSync(optionalPath, { throwIfNoEntry: false })
+    absent()
   )
     throw new PendingSave();
   invalid("Settings path changed during lookup");
 }
 
-/** @param {string} path @param {number} flags */
-function openAfterLookup(path, flags) {
+/** @param {string} path @param {number} flags @param {() => boolean} absent */
+function openAfterLookup(path, flags, absent) {
   try {
     return openSync(path, flags);
   } catch (error) {
-    if (
-      /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" &&
-      !lstatSync(path, { throwIfNoEntry: false })
-    )
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" && absent())
       throw new PendingSave();
     throw error;
   }
 }
-/** @param {string} path @param {string} expected @param {number[]} held */
-function openFile(path, expected, held) {
+/** @param {string} path @param {string} expected @param {number[]} held
+ * @param {() => boolean} absent */
+function openFile(path, expected, held, absent) {
   const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!entry) return undefined;
   if (!entry.isFile() || entry.size > MAX_BYTES)
     invalid("Expected a regular settings file of at most 1 MiB");
-  const fd = openAfterLookup(path, READ);
+  const fd = openAfterLookup(path, READ, absent);
   held.push(fd);
   const stat = fstatSync(fd, { bigint: true });
   if (entry.dev !== stat.dev || entry.ino !== stat.ino)
     invalid("Settings file changed while opening");
-  verifyPath(fd, expected, path);
+  verifyPath(fd, expected, absent);
   // An in-place save can finish and remove its marker between lstat and open.
   if (!sameFile(entry, stat)) throw new PendingSave();
-  return { fd, stat, expected, path };
+  return { fd, stat, expected, path, absent };
 }
 /** The file's bytes from its start, or undefined when they are not the size
  * it was opened with. @param {NonNullable<ReturnType<typeof openFile>>} file */
-function bytesOf({ fd, stat, expected, path }) {
+function bytesOf({ fd, stat, expected, absent }) {
   const bytes = Buffer.alloc(Number(stat.size) + 1);
   let length = 0;
   while (length < bytes.length) {
@@ -194,7 +192,7 @@ function bytesOf({ fd, stat, expected, path }) {
     if (!n) break;
     length += n;
   }
-  verifyPath(fd, expected, path);
+  verifyPath(fd, expected, absent);
   if (length !== Number(stat.size) || !sameFile(stat, fstatSync(fd, { bigint: true })))
     return undefined;
   return bytes.subarray(0, length);
@@ -225,14 +223,24 @@ function openWorkspace(cwd, held) {
   const path = `/proc/self/fd/${parent}/.pi`;
   const dir = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!dir) return undefined;
-  const pi = openAfterLookup(path, DIR);
+  if (!dir.isDirectory()) invalid("Expected a workspace directory");
+  const dirAbsent = () => {
+    verifyPath(parent, cwd);
+    return !lstatSync(path, { throwIfNoEntry: false });
+  };
+  const pi = openAfterLookup(path, DIR, dirAbsent);
   held.push(pi);
   const opened = fstatSync(pi, { bigint: true });
   if (dir.dev !== opened.dev || dir.ino !== opened.ino)
     invalid("Workspace directory changed while opening");
-  verifyPath(pi, join(cwd, ".pi"), path);
+  const verifyDirectory = () => verifyPath(pi, join(cwd, ".pi"), dirAbsent);
+  verifyDirectory();
   const target = `/proc/self/fd/${pi}/${NAME}`;
-  const file = openFile(target, join(cwd, ".pi", NAME), held);
+  const file = openFile(target, join(cwd, ".pi", NAME), held, () => {
+    // Absence inside a detached .pi says nothing about its replacement.
+    verifyDirectory();
+    return !lstatSync(target, { throwIfNoEntry: false });
+  });
   if (!file && hasMarker(target)) throw new PendingSave();
   return file;
 }
@@ -276,20 +284,20 @@ function readOnce({ agentDir, cwd, projectTrusted }) {
     const excluded = workspacePaths(cwd, projectTrusted);
     scope = "user settings";
     const target = userTarget(user, excluded);
+    // A first save can remove the regular leaf, not a link to another source.
+    const userAbsent = () =>
+      userTarget(user, excluded, true) === target && !lstatSync(user, { throwIfNoEntry: false });
     if (target !== undefined) {
       try {
         if (!realpathSync.native(user, { encoding: "buffer" }).equals(Buffer.from(target)))
           invalid("User settings link resolution changed");
       } catch (error) {
-        if (
-          /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" &&
-          userTarget(user, excluded) === undefined
-        )
+        if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" && userAbsent())
           return undefined;
         throw error;
       }
     }
-    const userFile = target === undefined ? undefined : openFile(target, target, held);
+    const userFile = target === undefined ? undefined : openFile(target, target, held, userAbsent);
     if (target !== undefined && !userFile) return undefined;
     if (!projectTrusted && userFile && userFile.stat.nlink !== 1n)
       invalid("Cannot distinguish linked settings scopes without project trust");
@@ -307,7 +315,7 @@ function readOnce({ agentDir, cwd, projectTrusted }) {
     const current = userTarget(user, excluded);
     if (target !== current) {
       if (target === undefined) return undefined; // A new user file appeared; read both again.
-      if (current === undefined && userFile) verifyPath(userFile.fd, target, target);
+      if (current === undefined && userFile) verifyPath(userFile.fd, target, userAbsent);
       invalid("User settings changed during lookup");
     }
     scope = "workspace settings";
