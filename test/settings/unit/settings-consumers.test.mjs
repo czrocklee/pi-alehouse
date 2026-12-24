@@ -12,7 +12,12 @@ import {
 import { packagedModes } from "../../../packages/steward/runtime/packaged-modes.ts";
 import { resolveFooterSettings } from "../../../packages/lantern/settings/footer.ts";
 import { parseSettingsLayers } from "../../../src/settings/layers.ts";
-import { resolveBeerMugs, resolvePanelAppearance } from "../../../src/settings/ui.ts";
+import {
+  DEFAULT_USAGE_THRESHOLDS,
+  resolveBeerMugs,
+  resolvePanelAppearance,
+  resolveUsageThresholds,
+} from "../../../src/settings/ui.ts";
 import { readSettingsFiles } from "../../../src/shared/settings-files.mjs";
 
 const { resolveRoleSettings } = await createJiti(import.meta.url, { fsCache: false }).import(
@@ -148,6 +153,143 @@ test("validate authored UI settings even when the other layer supplies a valid o
       );
     }
   }
+});
+
+test("usage groups fill omitted leaves independently and accept inclusive percentage limits", () => {
+  for (const input of [layers(), layers("ui: {contextUsage: {}, cacheHitRate: {colors: {}}}")]) {
+    assert.deepEqual(resolveUsageThresholds(input), {
+      thresholds: DEFAULT_USAGE_THRESHOLDS,
+      warnings: [],
+    });
+  }
+  const input = layers(`ui:
+  contextUsage: {warningAt: 0, criticalAt: 100, colors: {warning: error, critical: warning}}
+  cacheHitRate: {warningBelow: 100, criticalBelow: 0, colors: {normal: dim}}`);
+  assert.deepEqual(resolveUsageThresholds(input), {
+    thresholds: {
+      contextUsage: {
+        warningAt: 0,
+        criticalAt: 100,
+        colors: { normal: "success", warning: "error", critical: "warning" },
+      },
+      cacheHitRate: {
+        warningBelow: 100,
+        criticalBelow: 0,
+        colors: { normal: "dim", warning: "warning", critical: "error" },
+      },
+    },
+    warnings: [],
+  });
+});
+
+test("bad usage settings warn without echoing input or discarding valid siblings", () => {
+  const contextUsage = {
+    warningAt: 89,
+    criticalAt: 90,
+    colors: { normal: "text", warning: "warning", critical: "error" },
+  };
+  const cacheHitRate = {
+    warningBelow: 95,
+    criticalBelow: 94,
+    colors: { normal: "success", warning: "warning", critical: "accent" },
+  };
+  for (const [key, value, reason] of [
+    ["contextUsage", null, /mapping/],
+    ["cacheHitRate", [], /mapping/],
+    ["contextUsage", { PRIVATE_FIXTURE: 33 }, /unknown field/],
+    ["cacheHitRate", { colors: null }, /colors.*mapping/],
+    ["contextUsage", { colors: { PRIVATE_FIXTURE: "text" } }, /colors.*unknown field/],
+    [
+      "cacheHitRate",
+      { warningBelow: 99, colors: { warning: "PRIVATE_FIXTURE", critical: "text" } },
+      /colors\.warning.*Pi usage color/,
+    ],
+    ["contextUsage", { colors: { normal: null } }, /colors\.normal.*Pi usage color/],
+    ["contextUsage", { warningAt: "70" }, /warningAt.*integer/],
+    ["contextUsage", { criticalAt: 101 }, /criticalAt.*integer/],
+    ["cacheHitRate", { warningBelow: 91.5 }, /warningBelow.*integer/],
+    ["cacheHitRate", { criticalBelow: -1 }, /criticalBelow.*integer/],
+    ["contextUsage", { warningAt: 90, colors: { normal: "text" } }, /warningAt.*less.*criticalAt/],
+    ["contextUsage", { criticalAt: 69 }, /warningAt.*less.*criticalAt/],
+    ["cacheHitRate", { warningBelow: 90 }, /warningBelow.*greater.*criticalBelow/],
+    [
+      "cacheHitRate",
+      { criticalBelow: 96, colors: { warning: "muted" } },
+      /warningBelow.*greater.*criticalBelow/,
+    ],
+  ]) {
+    const ui = {
+      contextUsage: { warningAt: 89, colors: { normal: "text" } },
+      cacheHitRate: { criticalBelow: 94, colors: { critical: "accent" } },
+      [key]: value,
+    };
+    const { thresholds, warnings } = resolveUsageThresholds(layers(`ui: ${JSON.stringify(ui)}`));
+    assert.deepEqual(thresholds, {
+      contextUsage,
+      cacheHitRate,
+      [key]: DEFAULT_USAGE_THRESHOLDS[key],
+    });
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].startsWith(`user settings: ui.${key}`));
+    assert.match(warnings[0], reason);
+    assert.match(warnings[0], /defaults/);
+    assert.doesNotMatch(warnings[0], /PRIVATE_FIXTURE/);
+  }
+});
+
+test("workspace presence resets only the named usage groups, even over valid user values", () => {
+  const user =
+    "ui: {contextUsage: {warningAt: 60}, cacheHitRate: {colors: {warning: muted}}, footer: false, beerMugs: true, borderLabels: false}\ndelegation: {mode: manual}";
+  for (const key of ["contextUsage", "cacheHitRate"]) {
+    for (const value of ["null", "{}", "false", "{colors: {critical: text}}"]) {
+      const input = layers(user, `ui: {${key}: ${value}}`);
+      assert.deepEqual(resolveUsageThresholds(input), {
+        thresholds: {
+          contextUsage: {
+            warningAt: 60,
+            criticalAt: 90,
+            colors: { normal: "success", warning: "warning", critical: "error" },
+          },
+          cacheHitRate: {
+            warningBelow: 95,
+            criticalBelow: 90,
+            colors: { normal: "success", warning: "muted", critical: "error" },
+          },
+          [key]: DEFAULT_USAGE_THRESHOLDS[key],
+        },
+        warnings: [
+          `workspace settings: ui.${key}: field is user-only; using defaults for ui.${key}`,
+        ],
+      });
+    }
+  }
+  const input = layers(user, "ui: {contextUsage: {}, cacheHitRate: {}}");
+  assert.equal(resolveUsageThresholds(input).warnings.length, 2);
+  assert.equal(resolveFooterSettings(input), false);
+  assert.equal(resolveBeerMugs(input), true);
+  assert.deepEqual(resolvePanelAppearance(input), { borderLabels: false });
+  assert.equal(resolveDelegationSettings(input, packagedModes()).mode, "manual");
+});
+
+test("usage distinguishes an invalid outer ui from unrelated flag errors", () => {
+  for (const [input, uiError] of [
+    [layers("ui: null"), "user settings: ui: expected a mapping"],
+    [
+      layers("ui: {contextUsage: {warningAt: 20}}", "ui: {extra: true}"),
+      "workspace settings: ui: unknown field",
+    ],
+  ]) {
+    assert.throws(() => resolvePanelAppearance(input), /ui:/);
+    assert.deepEqual(resolveUsageThresholds(input), {
+      thresholds: DEFAULT_USAGE_THRESHOLDS,
+      warnings: [],
+      uiError,
+    });
+  }
+  const input = layers(
+    "ui: {footer: null, beerMugs: null, borderLabels: null, contextUsage: {warningAt: 20}}\ndelegation: false",
+  );
+  assert.equal(resolveUsageThresholds(input).thresholds.contextUsage.warningAt, 20);
 });
 
 test("workspace cannot choose a footer, even false; footer ignores panel choices, not unknown ui keys", () => {

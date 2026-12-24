@@ -15,6 +15,7 @@ import {
   applyPanelAppearance,
   joinDock,
   panelAppearance,
+  panelChrome,
   stackedOverlayOptions,
 } from "../../../packages/joinery/controls.ts";
 import { dockRoom } from "../../../packages/joinery/internal/dock.mjs";
@@ -166,6 +167,7 @@ function fixture(t, rows = 24) {
   };
 }
 
+isolateFixtureAgentDir("dock");
 const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
 const interactive = (name) => import(new URL(`modes/interactive/${name}.js`, sdk).href);
 
@@ -183,8 +185,17 @@ async function chatViewport(f, footer) {
   );
 }
 
+test("passive corners follow Pi's live theme across a theme change", async () => {
+  const { initTheme, theme } = await interactive("theme/theme");
+  for (const name of ["light", "dark"]) {
+    initTheme(name, false);
+    assert.equal(theme.name, name);
+    const row = panelChrome.rule(theme, 9, "top", { focused: false });
+    assert.equal(sliceByColumn(row, 0, 1), sliceByColumn(theme.fg("border", "╭"), 0, 1));
+  }
+});
+
 test("the shared column follows the painted Pi footer on the first frame of each change", async (t) => {
-  isolateFixtureAgentDir("dock");
   const { FooterComponent } = await interactive("components/footer");
   const { initTheme } = await interactive("theme/theme");
   initTheme("dark", false);

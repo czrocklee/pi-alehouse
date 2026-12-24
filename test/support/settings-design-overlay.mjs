@@ -9,7 +9,11 @@ import {
 import { packagedModes } from "../../packages/steward/runtime/packaged-modes.ts";
 import { resolveFooterSettings } from "../../packages/lantern/settings/footer.ts";
 import { parseSettingsLayers } from "../../src/settings/layers.ts";
-import { resolveBeerMugs, resolveBorderLabels } from "../../src/settings/ui.ts";
+import {
+  resolveBeerMugs,
+  resolveBorderLabels,
+  resolveUsageThresholds,
+} from "../../src/settings/ui.ts";
 
 export { slotEffort } from "../../packages/steward/settings/delegation.ts";
 
@@ -31,6 +35,7 @@ export function readSettingsFixture({ agentDir, cwd, trusted, readText }) {
   return {
     delegation,
     ui: {
+      ...resolveUsageThresholds(layers).thresholds,
       borderLabels: resolveBorderLabels(layers),
       beerMugs: resolveBeerMugs(layers),
       ...(footer === undefined ? {} : { footer }),

@@ -90,7 +90,8 @@ permission grants.
   metadata via `/proc/self/fd` (1 MiB cap per regular file). The user file may
   be a symlink to a regular file; a trusted workspace `cwd`, `.pi` directory
   and `alehouse.yaml` must be symlink-free and distinct from the user inode.
-- **User-only YAML sections:** `ui.footer`, `delegation.capacity`,
+- **User-only YAML sections:** `ui.footer`, `ui.contextUsage`,
+  `ui.cacheHitRate`, `delegation.capacity`,
   `delegation.roles`, `delegation.modes` and `delegation.models.rolePresets`
   are rejected on presence in a trusted workspace file
   (even `{}` or `false`). Role instructions and mode guidelines reach a model

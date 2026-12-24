@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=./alehouse.schema.json
 # Annotated example of a user file (<Pi agent directory>/alehouse.yaml). `version: 1` is sufficient.
-# Lantern reads ui.footer and ui.borderLabels at interactive session start.
-# Steward reads delegation, ui.borderLabels and ui.beerMugs when it opens each session's Owner.
+# Both plugins read borderLabels and usage colors: Lantern at interactive session start,
+# Steward when it opens each session's Owner. Only Lantern uses footer; only Steward uses beerMugs and delegation.
 version: 1
 
 delegation:
@@ -57,6 +57,15 @@ delegation:
 ui:
   borderLabels: true # Inlaid; false selects Inset.
   beerMugs: false
+  # User-only usage colors. Omit any field for its default. Thresholds are integers from 0 to 100.
+  contextUsage:
+    warningAt: 70 # Must be lower than criticalAt.
+    criticalAt: 90
+    colors: { normal: text } # Quieter than the default success. Keep the warning and critical colors.
+  cacheHitRate:
+    warningBelow: 95 # Must be higher than criticalBelow. Exactly 95% is normal.
+    criticalBelow: 90 # Exactly 90% is a warning.
+    colors: { normal: success }
   footer:
     left: [model, context]
     right: [cost, health] # Keep health at the far right.

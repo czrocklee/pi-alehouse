@@ -31,7 +31,9 @@ const { collectContextSnapshot } = await jiti.import(
 );
 const { buildSessionProjection } = await import("@earendil-works/pi-coding-agent");
 const sdk = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
-const { Theme } = await import(join(sdk, "modes/interactive/theme/theme.js"));
+const { Theme, getThemeByName, loadThemeFromPath, setTerminalColors } = await import(
+  join(sdk, "modes/interactive/theme/theme.js")
+);
 const { CustomEditor } = await import(join(sdk, "modes/interactive/components/custom-editor.js"));
 const { KeybindingsManager } = await import(join(sdk, "core/keybindings.js"));
 const theme = {
@@ -168,20 +170,21 @@ function many(category = "system", amount = 20) {
     })),
   });
 }
-function realTheme(appearance, mode = "truecolor") {
+function realTheme(appearance, mode = "truecolor", overrides = {}) {
   const fg = {
-    accent: appearance === "dark" ? "#70c0ff" : "#004060",
+    accent: overrides.accent ?? (appearance === "dark" ? "#70c0ff" : "#004060"),
     text: appearance === "dark" ? "#ffffff" : "#101010",
     muted: "#888888",
     dim: "#777777",
     borderAccent: "#777777",
     borderMuted: "#777777",
     thinkingXhigh: "#888888",
+    success: "#35924a",
     warning: "#c08000",
     error: "#c03030",
   };
   const bg = {
-    userMessageBg: appearance === "dark" ? "#101010" : "#ffffff",
+    userMessageBg: overrides.userMessageBg ?? (appearance === "dark" ? "#101010" : "#ffffff"),
     selectedBg: "#888888",
   };
   return new Theme(fg, bg, mode, { appearance });
@@ -201,6 +204,18 @@ test("compact fixed-height frame, title/tabs in top edge; preferred width never 
   m.data = snapshot({ items: [{ ...snapshot().items[0], label: "path/".repeat(1000) }] });
   assert.equal(m.view.preferredWidth(500), 96);
   assert.equal(m.view.preferredWidth(37), 37);
+});
+
+test("Context column labels stay bold and muted with or without keyboard focus", () => {
+  const paintTheme = realTheme("dark");
+  paintTheme.bold = (value) => `${ESC}[1m${value}${ESC}[22m`;
+  const m = mount({ paintTheme });
+  for (const focused of [false, true]) {
+    m.focused = focused;
+    const header = m.view.render(96)[2];
+    const label = plain(header).match(/Source.*Share/u)[0];
+    assert.ok(header.includes(paintTheme.fg("muted", paintTheme.bold(label))), header);
+  }
 });
 
 test("bar cells use the remaining width and fixed SDK figures take priority", () => {
@@ -252,6 +267,74 @@ test("selection changes only bar styling and item list, not segment lengths or t
   assert(styles[0].bold && !styles[1].bold);
   assert.match(text(m), /System source +metadata +1\.0k +20%/);
   assert.doesNotMatch(text(m), /Tools source/);
+});
+
+for (const name of ["All", "System"]) {
+  test(`Pi's indexed system theme keeps Context categories distinct on ${name}`, (t) => {
+    setTerminalColors({});
+    const m = mount({ paintTheme: getThemeByName("system") });
+    t.after(() => m.view.dispose());
+    if (name !== "All") tab(m, name);
+    const bar = m.view.render(96)[1];
+    const segment = new RegExp(`${ESC}\\[(38;5;\\d+|39)m(?:${ESC}\\[([12])m)?█+`, "g");
+    const used = [...bar.matchAll(segment)];
+    assert.equal(used.length, labels.length, bar);
+    assert.equal(new Set(used.map(([, fg]) => fg)).size, labels.length, bar);
+    assert.deepEqual(
+      used.map(([, , intensity]) => intensity),
+      labels.map((label) => (name === "All" ? undefined : label === name ? "1" : "2")),
+    );
+  });
+}
+
+test("the Base16 Context bar leaves five distinct category colors to the terminal", () => {
+  const path = join(root, "packages/joinery/themes/alehouse-base16-terminal.json");
+  for (const mode of ["truecolor", "256color"]) {
+    const paintTheme = loadThemeFromPath(path, mode);
+    const m = mount({ paintTheme });
+    const overview = m.view.render(96)[1];
+    const segments = [...overview.matchAll(sgrBarSegment)];
+    assert.equal(segments.length, 6, overview);
+    const codes = segments.map(([, code]) => code);
+    assert.equal(new Set(codes).size, 6, overview);
+    for (const code of codes) assert.match(code, /^38;5;\d+$/u);
+    assert.equal(codes.at(-1), "38;5;20");
+    for (const name of ["System", "Summary", "Messages", "Tools"]) {
+      tab(m, name);
+      const bar = m.view.render(96)[1];
+      assert.equal(plain(bar), plain(overview));
+      assert.ok(!bar.includes(`${ESC}[38;2;`), bar);
+      const selected = segments[labels.indexOf(name)][2];
+      assert.ok(bar.includes(paintTheme.style(selected, { fg: "accent", bold: true })), bar);
+      assert.deepEqual(
+        [...bar.matchAll(sgrBarSegment)].map(([, code]) => code),
+        [...labels.map((label) => (label === name ? "1" : "2")), codes.at(-1)],
+        "only the selected segment is bold; its peers recede and free stays unchanged",
+      );
+    }
+    tab(m, "All");
+    assert.equal(m.view.render(96)[1], overview);
+    m.data = snapshot({ categories: snapshot().categories.filter((c) => c.id !== "summary") });
+    assert.deepEqual(
+      [...m.view.render(96)[1].matchAll(sgrBarSegment)].map(([, code]) => code),
+      codes.toSpliced(1, 1),
+      "hiding Summary must not shift later colors",
+    );
+    m.view.dispose();
+  }
+});
+
+test("a single indexed endpoint also rules out an RGB interpolation", () => {
+  for (const overrides of [{ accent: 6 }, { userMessageBg: 18 }]) {
+    const paintTheme = realTheme("dark", "truecolor", overrides);
+    const m = mount({ paintTheme });
+    const bar = m.view.render(96)[1];
+    const used = [...bar.matchAll(sgrBarSegment)].filter(([, , cells]) => cells.startsWith("█"));
+    assert.equal(used.length, 5, bar);
+    const allowed = ["accent", "muted", "text"].map((tone) => paintTheme.getFgAnsi(tone));
+    for (const [, code] of used) assert.ok(allowed.includes(`${ESC}[${code}m`), bar);
+    m.view.dispose();
+  }
 });
 
 test("category alpha tiers are identity-stable, adapt to dark/light and never use the free tier", () => {
@@ -640,7 +723,7 @@ test("a click on a hint does what its key does", () => {
   assert.equal(click(m, at(m, " · "), 8), undefined, "a separator is no target");
 });
 
-test("a share that needs a look keeps its figure and takes the level's color", () => {
+test("context occupancy uses the theme color for its unrounded percentage", () => {
   const tinted = (percent) => {
     const calls = [];
     const m = mount({
@@ -648,9 +731,10 @@ test("a share that needs a look keeps its figure and takes the level's color", (
       paintTheme: { ...theme, fg: (tone, value) => (calls.push([tone, value]), value) },
     });
     const bar = paint(m)[1];
-    return [bar.match(/(\S+) │$/)[1], calls.find(([tone]) => /warning|error/.test(tone))];
+    const share = bar.match(/(\S+) │$/)[1];
+    return [share, calls.find(([, text]) => text === share)];
   };
-  assert.deepEqual(tinted(69.9), ["69%", undefined]);
+  assert.deepEqual(tinted(69.9), ["69%", ["success", "69%"]]);
   assert.deepEqual(tinted(70), ["70%", ["warning", "70%"]]);
   assert.deepEqual(tinted(93), ["93%", ["error", "93%"]]);
 });

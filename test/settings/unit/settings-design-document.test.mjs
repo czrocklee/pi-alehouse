@@ -76,6 +76,8 @@ test("workspace allows only its fields, regardless of the value of a user-only f
     ["delegation: {capacity: {}}", /delegation\.capacity:.*user-only/],
     ["delegation: {modes: {solo: {guideline: x}}}", /delegation\.modes:.*user-only/],
     ["ui: {footer: false}", /ui\.footer:.*user-only/],
+    ["ui: {contextUsage: {}}", /ui\.contextUsage:.*user-only/],
+    ["ui: {cacheHitRate: {colors: {critical: muted}}}", /ui\.cacheHitRate:.*user-only/],
     [
       "delegation:\n  capacity:\n    maxQueuedRuns: 2",
       /line 3, column 3: delegation\.capacity:.*user-only/,
@@ -85,6 +87,26 @@ test("workspace allows only its fields, regardless of the value of a user-only f
     parseSettingsDocument(text, "user");
     rejects(text, "workspace", reason);
   }
+});
+
+test("editor checks usage fields without inserting defaults or comparing siblings", () => {
+  const ui = {
+    contextUsage: { warningAt: 100, colors: {} },
+    cacheHitRate: { criticalBelow: 0, colors: { warning: "text" } },
+  };
+  assert.deepEqual(parseSettingsDocument(`version: 1\nui: ${JSON.stringify(ui)}`, "user").ui, ui);
+  for (const [section, reason] of [
+    ["contextUsage: {warningAt: '70'}", /warningAt.*integer/],
+    ["contextUsage: {criticalAt: 101}", /criticalAt.*100/],
+    ["cacheHitRate: {warningBelow: -1}", /warningBelow.*0/],
+    ["cacheHitRate: {criticalBelow: 89.5}", /criticalBelow.*integer/],
+    ["contextUsage: {colors: {normal: SECRET_VALUE}}", /colors\.normal/],
+    ["contextUsage: {colors: null}", /colors.*object/],
+    ["cacheHitRate: {colors: {warning: null}}", /colors\.warning.*string/],
+    ["cacheHitRate: {colors: {error: text}}", /colors.*unknown field/],
+    ["cacheHitRate: {warningAt: 70}", /unknown field/],
+  ])
+    rejects(`version: 1\nui: {${section}}`, "user", reason);
 });
 
 test("validation is schema-only, not a model catalogue or footer consumer", () => {

@@ -9,6 +9,7 @@ import {
   reportStart,
   safeValidatorError,
   sourceOf,
+  usageThresholdReport,
   type SettingsReport,
 } from "../../../src/settings/report.ts";
 import { resolveBeerMugs } from "../../../src/settings/ui.ts";
@@ -22,7 +23,11 @@ import {
   type DelegationCapacity,
 } from "../settings/delegation.ts";
 import { resolveRoleSettings } from "../settings/roles.ts";
-import { readDelegationSettings, settingsLocation } from "./delegation-settings.ts";
+import {
+  readDelegationSettings,
+  settingsLocation,
+  stewardUiWarning,
+} from "./delegation-settings.ts";
 import { packagedModes } from "./packaged-modes.ts";
 
 const MAX_LISTED_PRESETS = 32;
@@ -171,6 +176,7 @@ function formatDelegationSettingsReport(
     );
   }
 
+  const usage = usageThresholdReport(admitted);
   try {
     const mugs = resolveBeerMugs(admitted);
     lines.push(
@@ -178,12 +184,14 @@ function formatDelegationSettingsReport(
     );
   } catch (error) {
     hasError = true;
-    lines.push(
-      `ui.beerMugs: invalid (${safeValidatorError(error, "check ui.beerMugs in alehouse.yaml")})`,
-    );
+    const reason = safeValidatorError(error, "check ui.beerMugs in alehouse.yaml");
+    if (reason !== usage.uiError) lines.push(`ui.beerMugs: invalid (${reason})`);
   }
 
+  if (usage.uiError) lines.push(`Invalid: ${stewardUiWarning(usage.uiError)}`);
+  hasError ||= usage.hasError;
   lines.push(
+    ...usage.lines,
     "Steward snapshots alehouse.yaml when it opens each session's Owner; edits apply to the next session.",
     `Edit ${quoted(userPath, 512)} to change saved user settings; this report does not write it.`,
   );

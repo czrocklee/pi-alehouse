@@ -10,6 +10,7 @@ import {
   reportStart,
   safeValidatorError,
   sourceOf,
+  usageThresholdReport,
   type SettingsReport,
 } from "../../src/settings/report.ts";
 import { resolveBorderLabels } from "../../src/settings/ui.ts";
@@ -76,8 +77,11 @@ function formatLanternSettingsReport(
     lines.push(`  Invalid: ${safeValidatorError(error, "check ui.borderLabels in alehouse.yaml")}`);
   }
 
+  const usage = usageThresholdReport(admitted);
+  hasError ||= usage.hasError;
   lines.push(
-    "Lantern reads ui.footer and ui.borderLabels at the start of each interactive session.",
+    ...usage.lines,
+    "Lantern reads these settings at the start of each interactive session.",
     `Edit ${quoted(userPath, 512)} to change saved user settings and start a new interactive session.`,
   );
   return { message: lines.join("\n"), level: hasError ? "error" : "info" };

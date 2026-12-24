@@ -1,7 +1,13 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { RunView } from "../../hearth/core/index.ts";
 import { shortcutHint } from "../../joinery/controls.ts";
-import { renderActivity, GLYPHS, withoutBreaks, type Theme } from "./format.ts";
+import {
+  renderActivity,
+  GLYPHS,
+  withoutBreaks,
+  type Theme,
+  type UsageThresholds,
+} from "./format.ts";
 import { clipPlainText, singleLineText } from "./text.ts";
 import { active, activityPresentation, runPresentation, turnClock } from "./run-presentation.ts";
 import {
@@ -166,6 +172,7 @@ export function renderWidget(params: {
   disclosure?: boolean;
   /** Opt-in Easter egg; normal disclosure uses arrows. */
   beerMugs?: boolean;
+  thresholds?: UsageThresholds;
 }): WidgetFrame {
   const {
     runs,
@@ -324,7 +331,10 @@ export function renderWidget(params: {
   const prepared = new Map<WidgetRun, WidgetRow>();
   for (const { group, activity } of expanded ? pages.flat() : shown) {
     if (group.run)
-      prepared.set(group.run, prepareWidgetRow(group.run, group.activity && !activity));
+      prepared.set(
+        group.run,
+        prepareWidgetRow(group.run, group.activity && !activity, params.thresholds),
+      );
   }
   const rowWidth = Math.max(0, width - visibleWidth(BRANCH) - 1);
   const columns = widgetColumns([...prepared.values()], rowWidth) ?? null;

@@ -7,6 +7,8 @@ import { join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import {
   Container,
+  indexedColor,
+  rgbColor,
   StdinBuffer,
   stripTerminalSequences,
   TuiAltScreen,
@@ -1007,13 +1009,69 @@ if (process.argv[2] === "--rpc-fixture") {
     await command(runner, "cost");
     const screen = f.text().join("\n");
     assert.match(screen, /│ Total +20\+\? +\? +0 +≥\$0\.218 │/);
-    assert.match(screen, /│ known-part +10 +0% +0 +≥\$0\.093 │/);
+    assert.match(screen, /│ known-part +10 +0\.0% +0 +≥\$0\.093 │/);
     assert.match(screen, /│ unpriced sample +0 +\? +0 +\? │/);
     assert.match(screen, /│ free +5\+\? +\? +0 +\$0\.000 │/);
     assert.doesNotMatch(screen, /residue|bad-split|overclaimed|tiny-overclaim/);
     assert.match(f.footerLine(), /↑20\+\? ↓0 ≥\$0\.218/);
     assert.deepEqual(errors, []);
   });
+
+  for (const [cache, context, cacheFg, contextFg] of [
+    [
+      "warningBelow: 24, criticalBelow: 20, colors: {normal: accent}",
+      "colors: {normal: muted}",
+      "accent",
+      "muted",
+    ],
+    [
+      "colors: {critical: yellow}",
+      "colors: {normal: '#89DCEB'}",
+      indexedColor(3),
+      rgbColor(137, 220, 235),
+    ],
+    [
+      "criticalBelow: 24, colors: {warning: orange}",
+      "warningAt: 20, criticalAt: 25, colors: {critical: base0F}",
+      indexedColor(16),
+      indexedColor(17),
+    ],
+  ]) {
+    for (const withFooter of [true, false]) {
+      const mode = withFooter ? "with" : "without";
+      test(`one user snapshot colors Cost and Context ${mode} a footer after an edit: ${cache}, ${context}`, async (t) => {
+        const base = withFooter ? example : "version: 1\nui:\n";
+        configure(t, base + `  cacheHitRate: { ${cache} }\n  contextUsage: { ${context} }\n`);
+        const { f, runner, errors } = await tuiRunner(t);
+        await start(runner);
+        writeFileSync(settingsPath, example);
+        const theme = runner.createCommandContext().ui.theme;
+        await command(runner, "cost");
+        await command(runner, "context");
+        f.text();
+        const lines = f.host.renderer.getScreenLines();
+        const pins = lines.slice(0, -1);
+        const footer = lines.at(-1);
+        const check = (row, fg, text) =>
+          assert(
+            row?.includes(theme.style(text, { fg })),
+            `${JSON.stringify(fg)}: ${text}\n${JSON.stringify(row)}`,
+          );
+        const cost = pins.find((row) => plain(row).includes("original"));
+        const contextUsage = pins.find((row) => plain(row).includes("250/1.0k"));
+        check(cost, cacheFg, "  24.2%");
+        check(contextUsage, contextFg, "25%");
+        if (withFooter) {
+          check(footer, cacheFg, "(24.2%)");
+          check(footer, contextFg, "250/1.0k ██░░░░ 25%");
+        } else {
+          assert.deepEqual(f.footerWrites, []);
+          assert.match(plain(footer), /Built-in fixture footer/);
+        }
+        assert.deepEqual(errors, []);
+      });
+    }
+  }
 
   test("standalone Lantern resolves a relative Pi agent directory against process cwd", async (t) => {
     configure(t, example);
@@ -1063,7 +1121,7 @@ if (process.argv[2] === "--rpc-fixture") {
     await command(runner, "context");
     const lines = f.text().join("\n");
     assert.match(lines, /─ Cost /);
-    assert.match(lines, /│ original\s+330\s+24%\s+20\s+\$0\.125 │/);
+    assert.match(lines, /│ original\s+330\s+24\.2%\s+20\s+\$0\.125 │/);
     assert.match(lines, /Context/);
     assert.match(lines, /250\s*\/\s*1\.0k/);
     assert.match(lines, /Built-in fixture footer/);
@@ -1189,7 +1247,7 @@ if (process.argv[2] === "--rpc-fixture") {
     );
     await assertMonitoring(replacement.runner, f);
     const updated = f.text().join("\n");
-    assert.match(updated, /│ replacement\s+455\s+18%\s+20\s+\$0\.125 │/);
+    assert.match(updated, /│ replacement\s+455\s+17\.6%\s+20\s+\$0\.125 │/);
     assert.match(updated, /375\s*\/\s*1\.0k/);
     assert.doesNotMatch(updated, /│ original/);
     assert.deepEqual(errors, []);

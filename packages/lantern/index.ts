@@ -17,6 +17,6 @@ export default function lanternExtension(pi: ExtensionAPI): void {
       },
       commands,
     );
-    registerFooter(pi, registerMonitoring(pi, commands), settings);
+    registerFooter(pi, registerMonitoring(pi, commands, settings), settings);
   });
 }

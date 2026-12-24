@@ -1,10 +1,11 @@
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
-  formatOccupancy,
-  formatPercent,
-  formatTokens as count,
-  type OccupancyLevel,
-} from "../joinery/format.ts";
+  DEFAULT_USAGE_THRESHOLDS,
+  type UsageColor,
+  type UsageThresholds,
+} from "../../src/settings/ui.ts";
+import { contextFigure, usagePercent } from "../../src/shared/usage-figures.mjs";
+import { formatPercent, formatTokens as count } from "../joinery/format.ts";
 import type { ContextCategory, ContextItem, ContextSnapshot } from "./context-stats.ts";
 import { sanitizeSingleLine as safe } from "./stats-model-projection.ts";
 
@@ -57,10 +58,14 @@ function contextNote(snapshot: ContextSnapshot, coverage: ContextCoverage): stri
   return coverage.missing.size ? `Some source estimates are unknown, not zero. ${note}` : note;
 }
 
-export function contextSummary(snapshot: ContextSnapshot, reason: string): string {
+export function contextSummary(
+  snapshot: ContextSnapshot,
+  reason: string,
+  thresholds?: UsageThresholds,
+): string {
   const coverage = contextCoverage(snapshot);
   const proportional = snapshot.allocation === "proportional";
-  const lines = ["Context", contextUsage(snapshot)];
+  const lines = ["Context", contextUsage(snapshot, undefined, thresholds)];
   for (const row of snapshot.categories) {
     if (!hasContextData(row)) continue;
     if (row.id === "other" && !proportional) {
@@ -138,16 +143,26 @@ export function contextAmount(snapshot: ContextSnapshot): string {
   return `${count(snapshot.usage.tokens)}/${window ? count(window) : "?"}`;
 }
 
-/** `tint` colors a share that needs a look; without one the text stays plain. */
+/** Pi divides first, so exactly 57% can arrive as 56.99999999999999.
+ * Correct that calculation only; never infer a missing or different reading. */
+export function contextOccupancy({ tokens, contextWindow, percent }: ContextSnapshot["usage"]) {
+  if (percent === null || !Number.isFinite(percent) || percent < 0) return null;
+  if (tokens !== null && contextWindow > 0 && percent === (tokens / contextWindow) * 100)
+    return usagePercent(tokens, contextWindow);
+  return percent;
+}
+
 export function contextUsage(
   snapshot: ContextSnapshot,
-  tint: (level: OccupancyLevel, text: string) => string = (_level, text) => text,
+  tint: (color: UsageColor, text: string) => string = (_color, text) => text,
+  thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
   const window = number(snapshot.usage.contextWindow);
   const amount = contextAmount(snapshot);
-  if (!window || number(snapshot.usage.percent) === undefined) return amount;
-  const { text, level } = formatOccupancy(snapshot.usage.percent);
-  return `${amount} ${level ? tint(level, text) : text}`;
+  const occupancy = contextOccupancy(snapshot.usage);
+  if (!window || occupancy === null) return amount;
+  const { text, color } = contextFigure(occupancy, thresholds.contextUsage, formatPercent);
+  return `${amount} ${tint(color, text)}`;
 }
 
 /** Always full-window occupancy. Selection only affects paint, never allocation. */

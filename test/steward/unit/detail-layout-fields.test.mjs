@@ -138,7 +138,7 @@ test("the summary packs status, turns, context, token flow, cost and the turn cl
   assert.doesNotMatch(row, /ctx ≈\S+ \d+%/, "the ctx label never gains a percent");
   assert.match(row, /↑/, "input flow leads the token segment");
   assert.match(row, /↓/, "output flow closes the token segment");
-  assert.match(row, /\(\s*\d+(?:\.\d+)?%\s*\)/, "the cache-hit share is parenthesized");
+  assert.match(row, /\(24\.5%\)/, "the cache-hit share is parenthesized");
   assert.doesNotMatch(row, /\$/);
   assert.match(row, /1m33s/, "the cumulative elapsed time is bare");
   assert.doesNotMatch(row, /total 1m/);

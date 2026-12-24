@@ -98,7 +98,11 @@ test("a dock without the keyboard shows only what needs attention, on a quiet ed
   const focusSeen = [];
   let partial = false;
   const { done } = open(t, f, {
-    theme: { fg: (color, text) => (colored.push([color, text]), text), bold: (text) => text },
+    theme: {
+      style: (text, { fg }) => (colored.push([fg, text]), text),
+      fg: (color, text) => (colored.push([color, text]), text),
+      bold: (text) => text,
+    },
     renderBody: (_width, _rows, focused) => (focusSeen.push(focused), ["alpha"]),
     hints: () => [
       { key: "↑↓", label: "scroll", role: "move" },
@@ -107,6 +111,7 @@ test("a dock without the keyboard shows only what needs attention, on a quiet ed
   });
   assert.match(f.box().at(-1), /^╰─ ↑↓ scroll · notes · Esc close ─+╯$/u);
   assert(colored.some(([color]) => color === "borderAccent"));
+  assert(!colored.some(([color]) => color === "border"));
   const height = f.box().length;
 
   f.tui.setFocus(f.root);
@@ -114,6 +119,10 @@ test("a dock without the keyboard shows only what needs attention, on a quiet ed
   assert.match(f.box().at(-1), /^╰─+╯$/u);
   assert.equal(f.box().length, height, "losing the keyboard does not move the frame");
   assert(!colored.some(([color]) => color === "borderAccent"), "both edges are quiet");
+  assert(
+    colored.some(([color]) => color === "border"),
+    "the passive dock keeps its corners",
+  );
   assert.deepEqual([focusSeen[0], focusSeen.at(-1)], [true, false]);
 
   partial = true;

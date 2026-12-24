@@ -3,6 +3,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
 import { readUsageAttribution } from "../../../src/shared/usage-attribution.mjs";
+import { cacheHitRate } from "../../../src/shared/usage-figures.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -13,7 +14,7 @@ const { SourceStats } = await jiti.import("../../../packages/lantern/source-stat
 const { SessionStats } = await jiti.import("../../../packages/lantern/session-stats.ts");
 const { StatsView, statsSummary } = await jiti.import("../../../packages/lantern/stats-view.ts");
 const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
-const { sessionSource, usageReader, cacheHitRate } = await jiti.import(
+const { sessionSource, usageReader } = await jiti.import(
   "../../../packages/lantern/session-usage.ts",
 );
 const { costTable, createCostFramePainter, costSummary, formatUsageCost } = await jiti.import(
@@ -391,7 +392,7 @@ test("a lone model stands in for the total when a rounding remainder is too smal
   assert.equal(bill.rows.length, 1);
   assert.equal(formatUsageCost(bill.total), "≥$1.005");
   assert.equal(formatUsageCost(costTable(bill, 1).body[0].usage), "≥$1.005");
-  assert.equal(costSummary(bill), "Cost\nfixture/only: ↑1 (0%) ↓0 ≥$1.005");
+  assert.equal(costSummary(bill), "Cost\nfixture/only: ↑1 (0.0%) ↓0 ≥$1.005");
 });
 
 test("partial prompt components keep cache hits unknown across model, total and footer", () => {
@@ -425,7 +426,7 @@ test("partial prompt components keep cache hits unknown across model, total and 
   }
   const outputOnly = read("output");
   assert.equal(cacheHitRate(outputOnly.rows[0]), 100);
-  assert.match(costSummary(outputOnly), /child: ↑100 \(100%\) ↓10\+\? /u);
+  assert.match(costSummary(outputOnly), /child: ↑100 \(100\.0%\) ↓10\+\? /u);
   assert.equal(cacheHitRate(read("cost").rows[0]), 100);
 });
 

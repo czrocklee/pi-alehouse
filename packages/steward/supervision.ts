@@ -8,11 +8,11 @@ import {
   type HearthChildObserver,
   type OpenHearthSession,
 } from "../hearth/index.ts";
-import { applyPanelAppearance, type PanelAppearance } from "../joinery/controls.ts";
+import { applyPanelAppearance } from "../joinery/controls.ts";
 import { observeDisplay } from "./presentation/observe-display.ts";
 import { ChildActivityRegistry } from "./runtime/activity-observer.ts";
 import { planDelegationSave, saveDelegation } from "./runtime/delegation-save.ts";
-import { settingsLocation } from "./runtime/delegation-settings.ts";
+import { settingsLocation, type StewardPresentation } from "./runtime/delegation-settings.ts";
 import { requestUserStop } from "./runtime/user-stop.ts";
 import type { SessionRouting } from "./runtime/session-routing.ts";
 import type { PanelModel } from "./ui/delegation-panel.ts";
@@ -163,7 +163,7 @@ export class StewardSupervision {
   attach(
     ctx: ExtensionContext,
     session: OpenHearthSession,
-    presentation: { appearance?: PanelAppearance; beerMugs?: boolean } = {},
+    presentation: Partial<StewardPresentation> = {},
     routing?: SessionRouting,
   ): boolean {
     if (this.attached) throw new Error("Steward supervision is already attached");
@@ -173,7 +173,11 @@ export class StewardSupervision {
     try {
       if (presentation.appearance) applyPanelAppearance(presentation.appearance);
       if (presentation.beerMugs !== undefined) this.widget.setBeerMugs(presentation.beerMugs);
-      this.widget.setUi(ctx.ui);
+      if (presentation.warnings?.length) {
+        const warning = `Invalid alehouse.yaml: ${presentation.warnings.join("; ")}`;
+        observeDisplay(() => ctx.ui.notify(warning, "warning"));
+      }
+      this.widget.setUi(ctx.ui, presentation.thresholds);
       this.panels.attachHost(ctx, this.pi.events);
       if (routing) {
         this.statusUi = ctx;

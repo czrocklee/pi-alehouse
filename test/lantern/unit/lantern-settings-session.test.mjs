@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { DEFAULT_USAGE_THRESHOLDS } from "../../../src/settings/ui.ts";
 import { createUiFixture, isolateFixtureAgentDir } from "../../../scripts/checks/ui-fixture.mjs";
 
 const agentDir = isolateFixtureAgentDir();
@@ -57,7 +58,7 @@ test("settings and trust are sampled together; a read cannot change an already r
   };
   await f.emit("session_start");
   const first = f.snapshot();
-  assert.deepEqual(first, { footer: false });
+  assert.deepEqual(first, { footer: false, thresholds: DEFAULT_USAGE_THRESHOLDS });
   assert.equal(labels(), false, "the trusted workspace appearance applies to every panel");
   trusted = false;
   writeFileSync(userFile, "version: 1\nui: {footer: {left: [health], right: []}}\n");
@@ -65,7 +66,10 @@ test("settings and trust are sampled together; a read cannot change an already r
   assert.equal(labels(), false, "an edit applies at the next session start, not live");
   assert.equal(samples, 1);
   await f.emit("session_start");
-  assert.deepEqual(f.snapshot(), { footer: { left: ["health"], right: [] } });
+  assert.deepEqual(f.snapshot(), {
+    footer: { left: ["health"], right: [] },
+    thresholds: DEFAULT_USAGE_THRESHOLDS,
+  });
   assert.equal(labels(), true, "absence applies the default appearance");
   assert.equal(samples, 2);
   assert.deepEqual(f.warnings, []);
@@ -103,6 +107,41 @@ test("an unavailable trust decision or a throwing host getter cannot leak locati
   }
 });
 
+test("an invalid critical color resets only its group and stays out of diagnostics", async () => {
+  writeFileSync(
+    userFile,
+    `version: 1
+ui:
+  footer: {left: [cost], right: [context]}
+  contextUsage: {colors: {normal: muted}}
+  cacheHitRate: {warningBelow: 99, colors: {critical: PRIVATE-BAD}}
+`,
+  );
+  const f = setup();
+  await f.emit("session_start");
+  const { footer, thresholds } = f.snapshot();
+  assert.deepEqual(footer, { left: ["cost"], right: ["context"] });
+  assert.equal(thresholds.contextUsage.colors.normal, "muted");
+  assert.deepEqual(thresholds.cacheHitRate, DEFAULT_USAGE_THRESHOLDS.cacheHitRate);
+  assert.equal(f.warnings.length, 1);
+  assert.match(f.warnings[0][0], /ui\.cacheHitRate\.colors\.critical.*defaults/);
+  assert.doesNotMatch(f.warnings[0][0], /PRIVATE-BAD/);
+  await f.emit("session_shutdown");
+});
+
+test("a malformed ui reports the shared reason once, not once per projection", async () => {
+  writeFileSync(userFile, "version: 1\nui: {contextUsages: PRIVATE-BAD, footer: false}\n");
+  const f = setup();
+  applyPanelAppearance({ borderLabels: false });
+  await f.emit("session_start");
+  assert.deepEqual(f.warnings, [
+    ["Invalid alehouse.yaml: user settings: ui: unknown field", "warning"],
+  ]);
+  assert.deepEqual(f.snapshot(), { footer: false, thresholds: DEFAULT_USAGE_THRESHOLDS });
+  assert.equal(labels(), false);
+  await f.emit("session_shutdown");
+});
+
 test("an appearance warning does not veto the footer recipe", async () => {
   writeFileSync(
     userFile,
@@ -111,7 +150,10 @@ test("an appearance warning does not veto the footer recipe", async () => {
   const f = setup("tui");
   applyPanelAppearance({ borderLabels: false });
   await f.emit("session_start");
-  assert.deepEqual(f.snapshot(), { footer: { left: [], right: ["health"] } });
+  assert.deepEqual(f.snapshot(), {
+    footer: { left: [], right: ["health"] },
+    thresholds: DEFAULT_USAGE_THRESHOLDS,
+  });
   assert.equal(labels(), false, "an invalid appearance leaves the current one");
   assert.equal(f.warnings.length, 1);
   assert.match(f.warnings[0][0], /ui\.borderLabels/);

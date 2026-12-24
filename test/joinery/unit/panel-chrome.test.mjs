@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { panelChrome } from "../../../packages/joinery/controls.ts";
 import {
@@ -34,6 +35,34 @@ const ansi = {
     `\x1b[${color === "accent" ? 36 : color === "borderAccent" ? 34 : 2}m${text}\x1b[39m`,
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
 };
+
+const inks = { border: 94, borderMuted: 90, borderAccent: 34, accent: 36, muted: 37 };
+const piTheme = {
+  style(text, { fg }) {
+    return this.fg(fg, text);
+  },
+  fg(role, text) {
+    assert.ok(Object.hasOwn(inks, role), role);
+    return `\x1b[${inks[role]}m${text}\x1b[39m`;
+  },
+  bold: ansi.bold,
+};
+
+function inkCells(row) {
+  return row.split("\x1b[").flatMap((part, index) => {
+    const end = index === 0 ? -1 : part.indexOf("m");
+    const ink = index === 0 ? "39" : part.slice(0, end);
+    return Array.from(part.slice(end + 1), (glyph) => [glyph, ink]);
+  });
+}
+
+function painted(row, role) {
+  return row
+    .split(`\x1b[${inks[role]}m`)
+    .slice(1)
+    .map((part) => stripTerminalSequences(part.split("\x1b[39m")[0]))
+    .join("");
+}
 
 const original = panelAppearance().borderLabels;
 afterEach(() => applyPanelAppearance({ borderLabels: original }));
@@ -240,23 +269,23 @@ test("panelInlay keeps its border geometry and close tail", () => {
   assert.equal(bottom, "╰─ footer " + "─".repeat(29) + "╯");
   assert.equal(visibleWidth(bottom), 40);
 
-  const top = panelInlay(theme, 40, "title", "top", inlayMetrics, true);
+  const top = panelInlay(theme, 40, "title", "top", inlayMetrics, { closable: true });
   assert.equal(top, "╭─ title " + "─".repeat(26) + " ✕ ─╮");
   assert.equal(visibleWidth(top), 40);
 
-  const flushStart = panelInlay(theme, 40, "title", "top", inlayMetrics, true, false, {
-    start: true,
+  const flushStart = panelInlay(theme, 40, "title", "top", inlayMetrics, {
+    closable: true,
+    flush: { start: true },
   });
   assert.equal(flushStart, "╭──title " + "─".repeat(26) + " ✕ ─╮");
 
-  const flushEnd = panelInlay(theme, 40, "footer", "bottom", inlayMetrics, false, false, {
-    end: true,
+  const flushEnd = panelInlay(theme, 40, "footer", "bottom", inlayMetrics, {
+    flush: { end: true },
   });
   assert.equal(flushEnd, "╰─ footer" + "─".repeat(30) + "╯");
 
-  const both = panelInlay(theme, 40, "footer", "bottom", inlayMetrics, false, false, {
-    start: true,
-    end: true,
+  const both = panelInlay(theme, 40, "footer", "bottom", inlayMetrics, {
+    flush: { start: true, end: true },
   });
   assert.equal(both, "╰──footer" + "─".repeat(30) + "╯");
 });
@@ -282,9 +311,10 @@ test("a leading grapheme modifier keeps close hits aligned with both painted lab
 test("panelInlay degrades to a bare rule below six columns", () => {
   for (const width of [0, 1, 2, 3, 4, 5])
     for (const kind of ["top", "bottom"]) {
-      const row = panelInlay(theme, width, "title", kind, inlayMetrics, true, true, {
-        start: true,
-        end: true,
+      const row = panelInlay(theme, width, "title", kind, inlayMetrics, {
+        closable: true,
+        closeHovered: true,
+        flush: { start: true, end: true },
       });
       assert.equal(row, panelRule(theme, width, kind));
       assert.equal(visibleWidth(row), width);
@@ -298,8 +328,10 @@ test("panelInlay degrades to a bare rule below six columns", () => {
 test("panelInlay normalizes nonfinite geometry instead of overflowing", () => {
   for (const width of [NaN, Infinity, -Infinity, -5])
     for (const kind of ["top", "bottom"]) {
-      const row = panelInlay(theme, width, "title", kind, inlayMetrics, true, true, {
-        start: true,
+      const row = panelInlay(theme, width, "title", kind, inlayMetrics, {
+        closable: true,
+        closeHovered: true,
+        flush: { start: true },
       });
       assert.equal(row, panelRule(theme, 0, kind));
       assert.equal(visibleWidth(row), 0);
@@ -318,13 +350,13 @@ test("panelInlay keeps exact bytes at supported eight-plus widths", () => {
     assert.equal(panelInlay(theme, width, "x", "top", inlayMetrics), row);
     assert.equal(visibleWidth(row), width);
   }
-  assert.equal(panelInlay(theme, 9, "x", "top", inlayMetrics, true), "╭─ x ✕ ─╮");
+  assert.equal(panelInlay(theme, 9, "x", "top", inlayMetrics, { closable: true }), "╭─ x ✕ ─╮");
 });
 
 test("panelInlay bounds long and wide labels without overflow", () => {
   for (const width of [9, 14, 24, 40, 80])
     for (const label of ["x".repeat(200), "标题".repeat(40), ""]) {
-      const row = panelInlay(theme, width, label, "top", inlayMetrics, true);
+      const row = panelInlay(theme, width, label, "top", inlayMetrics, { closable: true });
       assert.equal(visibleWidth(row), width);
       assert.ok(stripTerminalSequences(row).endsWith(" ✕ ─╮"));
     }
@@ -463,6 +495,177 @@ test("close hover changes only glyph emphasis in the inset row", () => {
     closeHovered: true,
   });
   assert.deepEqual(hovered, idle);
+});
+
+test("an unfocused rule highlights only corners and the first stroke in from each end", () => {
+  const quiet = { focused: false };
+  const { fg } = piTheme;
+  for (const [width, expected] of [
+    [1, fg("borderMuted", "─")],
+    [2, fg("border", "╭╮")],
+    [3, fg("border", "╭─╮")],
+    [4, fg("border", "╭──╮")],
+    [7, fg("border", "╭─") + fg("borderMuted", "───") + fg("border", "─╮")],
+  ]) {
+    const row = panelChrome.rule(piTheme, width, "top", quiet);
+    assert.deepEqual(inkCells(row), inkCells(expected));
+    assert.equal(stripTerminalSequences(row), panelChrome.rule(theme, width, "top"));
+  }
+});
+
+test("quiet double edges leave split-label seams, sides and dividers muted", () => {
+  const edges = { top: false, bottom: true, left: true, right: false };
+  const label = { left: "L", right: "R" };
+  for (const borderLabels of [true, false]) {
+    const options = { focused: false, borderLabels, edges };
+    const rows = panelChrome.labelRows(piTheme, 12, label, "bottom", options);
+    const bottom = rows.at(-1);
+    const { fg } = piTheme;
+    const middle = borderLabels
+      ? " L " + fg("borderMuted", "══") + " R "
+      : fg("borderMuted", "═".repeat(8));
+    const expected = fg("border", "╚═") + middle + fg("border", "═╛");
+    assert.deepEqual(inkCells(bottom), inkCells(expected));
+    assert.deepEqual(
+      rows.map((row) => stripTerminalSequences(row)),
+      panelChrome.labelRows(theme, 12, label, "bottom", options),
+    );
+    if (!borderLabels) {
+      assert.equal(painted(rows[0], "borderMuted"), "╟──────────┤");
+      assert.equal(painted(rows[1], "borderMuted"), "║│");
+    }
+  }
+});
+
+test("explicit flush choices override only the specified end of a split label", () => {
+  const label = { left: "", right: "R" };
+  const edge = (flush) => panelChrome.labelRows(theme, 12, label, "bottom", { flush })[0];
+  assert.equal(edge({ end: true }), "╰────── R──╯");
+  assert.equal(edge({ start: false }), "╰─ ──── R ─╯");
+});
+
+test("a flush label adds muted strokes just inside the corner highlights", () => {
+  const [row] = panelChrome.labelRows(piTheme, 7, "X", "bottom", {
+    focused: false,
+    flush: { start: true, end: true },
+  });
+  assert.equal(stripTerminalSequences(row), "╰──X──╯");
+  for (const side of row.split("X")) assert.equal(painted(side, "borderMuted"), "─");
+  assert.equal(painted(row, "border"), "╰──╯");
+});
+
+test("quiet titles keep hover on the close glyph alone in either layout", () => {
+  for (const borderLabels of [true, false]) {
+    for (const closeHovered of [false, true]) {
+      const options = { focused: false, closable: true, borderLabels, closeHovered };
+      const rows = panelChrome.titleRows(piTheme, 14, "Tab", options);
+      assert.equal(painted(rows[0], "border"), "╭──╮");
+      const title = rows[borderLabels ? 0 : 1];
+      assert.equal(painted(title, "accent"), closeHovered ? "✕" : "");
+      const close = closeHovered ? piTheme.fg("accent", ansi.bold("✕")) : piTheme.fg("muted", "✕");
+      assert.ok(title.includes(close));
+    }
+  }
+});
+
+test("a quiet title tints a stroke before the corner but never the title padding", () => {
+  for (const [width, corners, muted] of [
+    [6, "╭─╮", ""],
+    [9, "╭──╮", "──"],
+  ]) {
+    const [row] = panelChrome.titleRows(piTheme, width, "X", { focused: false });
+    assert.ok(row.includes(ansi.bold(" X ")));
+    assert.equal(painted(row, "border"), corners);
+    assert.equal(painted(row, "borderMuted"), muted);
+  }
+});
+
+test("a bare closable rule keeps the entire edge bright only with focus", () => {
+  for (const options of [{}, { focused: true }, { focused: false }]) {
+    const row = panelChrome.rule(piTheme, 10, "top", { ...options, closable: true });
+    if (options.focused === false) {
+      assert.equal(painted(row, "border"), "╭──╮");
+      assert.equal(painted(row, "borderMuted"), "───");
+    } else {
+      assert.equal(painted(row, "borderAccent"), "╭─────╮");
+    }
+  }
+});
+
+test("a minimal theme never receives an unknown border role", () => {
+  const roles = new Set();
+  const minimal = {
+    fg(role, text) {
+      roles.add(role);
+      return text;
+    },
+  };
+  assert.equal(panelChrome.rule(minimal, 6, "bottom", { focused: false }), "╰────╯");
+  assert.deepEqual([...roles], ["borderMuted"]);
+});
+
+test("a public palette does not add a border role to a fixed fg adapter", () => {
+  const palette = { borderAccent: "\x1b[34m", borderMuted: "\x1b[90m" };
+  const roles = new Set();
+  const adapter = {
+    colors: { border: 123 },
+    fg(role, text) {
+      roles.add(role);
+      return palette[role] + text + "\x1b[39m";
+    },
+  };
+  for (const width of [2, 4, 9, 24]) {
+    const row = panelChrome.rule(adapter, width, "top", { focused: false });
+    assert.equal(visibleWidth(row), width);
+    assert.equal(painted(row, "borderMuted"), `╭${"─".repeat(width - 2)}╮`);
+  }
+  assert.deepEqual([...roles], ["borderMuted"]);
+});
+
+test("optional corner styling can add SGR but cannot replace, move or add glyphs", () => {
+  for (const style of [
+    () => {
+      throw new Error("unsupported role");
+    },
+    () => undefined,
+    (text) => piTheme.fg("border", "─".repeat(text.length)),
+    (text) => `\x1b[2C${text}`,
+    (text) => `undefined${text}`,
+  ]) {
+    const row = panelChrome.rule({ ...piTheme, style }, 9, "top", { focused: false });
+    assert.deepEqual(inkCells(row), inkCells(piTheme.fg("borderMuted", "╭───────╮")));
+  }
+});
+
+test("a passive edge falls back synchronously and contains a late style rejection", async () => {
+  const adapter = {
+    ...piTheme,
+    async style() {
+      await setImmediate();
+      throw new Error("unrelated async style");
+    },
+  };
+  const row = panelChrome.rule(adapter, 4, "top", { focused: false });
+  assert.deepEqual(inkCells(row), inkCells(piTheme.fg("borderMuted", "╭──╮")));
+  await setImmediate(); // Let node:test detect an unhandled rejection.
+});
+
+test("a required stroke failure is not retried as an optional corner failure", () => {
+  let failed = false;
+  const adapter = {
+    ...piTheme,
+    fg(role, text) {
+      if (role === "borderMuted" && !failed) {
+        failed = true;
+        throw new Error("required role failed");
+      }
+      return piTheme.fg(role, text);
+    },
+  };
+  assert.throws(
+    () => panelChrome.rule(adapter, 8, "top", { focused: false }),
+    /required role failed/,
+  );
 });
 
 test("panelChrome.labelRows follows the shared placement unless a panel overrides it", () => {

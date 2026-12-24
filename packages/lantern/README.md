@@ -16,7 +16,7 @@ Lantern starts with the main session only. A compatible in-process producer, suc
 
 ## Optional one-row footer
 
-Run `/stats footer` to print a read-only report of saved `ui.footer` and `ui.borderLabels` settings and the path to user `alehouse.yaml`. This inspection never writes or applies settings.
+Run `/stats footer` to print a read-only report of saved `ui.footer`, `ui.borderLabels` and usage colors, including validation messages and the path to user `alehouse.yaml`. This inspection never writes or applies settings.
 
 To mount the footer, put this recipe in `alehouse.yaml` in the Pi agent directory (usually `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) and start a new interactive session:
 
@@ -36,7 +36,11 @@ Set `ui.footer: false` or omit the key to keep your existing footer. `ui.footer`
 
 ## Panel label placement
 
-Lantern also reads `ui.borderLabels` when an interactive session starts and applies it to every Joinery panel in the process; Steward applies the same value when it opens an Owner. The default is `true` (Inlaid); `false` selects Inset, and an invalid value warns and leaves the current placement. A trusted workspace value can override the user value. Edit the YAML to change it; `/stats footer` shows the saved value and its source. Start a new interactive session to apply it: there is no watcher or live reload, and Lantern never writes settings. Lantern applies no other YAML settings.
+Lantern also reads `ui.borderLabels` when an interactive session starts and applies it to every Joinery panel in the process; Steward applies the same value when it opens an Owner. The default is `true` (Inlaid); `false` selects Inset, and an invalid value warns and leaves the current placement. A trusted workspace value can override the user value. Edit the YAML to change it; `/stats footer` shows the saved value and its source. Start a new interactive session to apply it: there is no watcher or live reload, and Lantern never writes settings.
+
+## Usage colors
+
+By default, context occupancy reaches warning at 70% and critical at 90%; cache share reaches warning below 95% and critical below 90%. In each group, `colors` lets you choose a Pi theme name, Base16 slot or alias, or quoted hex color for each level (`normal`, `warning`, `critical`). Cost amounts stay neutral. Set [usage colors](https://github.com/czrocklee/pi-alehouse/blob/main/docs/design/settings/README.md#usage-colors) in user `ui.contextUsage` and `ui.cacheHitRate` for the next interactive session, with or without a footer. An invalid or workspace group falls back to its own defaults.
 
 ## Attach a source
 

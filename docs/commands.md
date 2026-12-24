@@ -17,7 +17,7 @@ Check Pi's command picker first: a host command or prompt template can own the s
 | Installed plugin | `/alehouse` subcommands    | Direct commands               | What it does                                                                                           |
 | ---------------- | -------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Steward          | `delegation`               | `/alehouse-delegation`        | Open the Delegation panel, toggle `on`/`off`, choose a preset, or inspect saved settings (`settings`). |
-| Lantern          | `context`, `cost`, `stats` | `/context`, `/cost`, `/stats` | Observe this session. `/stats footer` prints a read-only report of `ui.footer` and `ui.borderLabels`.  |
+| Lantern          | `context`, `cost`, `stats` | `/context`, `/cost`, `/stats` | Observe this session. `/stats footer` reports saved footer, label placement and usage colors.          |
 
 In fullscreen, `/cost` pins Cost without taking focus. `/cost close` or `/alehouse cost close` unpins it even when hidden. With either entry, `--help` or any argument other than `close` shows usage without changing focus, opening or closing the panel, or printing a cost summary.
 
@@ -36,7 +36,7 @@ Each plugin contributes to the same `/alehouse` list. Hearth and Joinery are lib
 
 `/alehouse-delegation settings` (or `/alehouse delegation settings`) reads `<Pi agent directory>/alehouse.yaml` and, only with current Pi project trust, `<cwd>/.pi/alehouse.yaml` on demand. Neither report opens an Owner or checks live permissions. `--help` and unrecognized arguments do not read either file.
 
-- **Text:** Check file presence, workspace trust, the user path to edit and where each setting comes from. The report lists `enabled`, `mode`, mode names in settings order, `childSkills`, sorted role names, `defaultPreset`, `rolePresets`, preset names, `capacity` and `ui.beerMugs`. It omits instructions and guidelines. `+N more` means the list exceeded 32 presets or 16 provider overrides. A section marked `invalid` can appear alongside valid settings. Diagnostics give a location or a fixed reason, not the rejected input.
+- **Text:** Check file presence, workspace trust, the user path to edit and where each setting comes from. The report lists `enabled`, `mode`, mode names in settings order, `childSkills`, sorted role names, `defaultPreset`, `rolePresets`, preset names, `capacity`, `ui.beerMugs` and both [usage color groups](design/settings/README.md#usage-colors). It omits instructions and guidelines. `+N more` means the list exceeded 32 presets or 16 provider overrides. A section marked `invalid` can appear alongside valid settings. Diagnostics give a location or a fixed reason, not the rejected input.
 - **JSON:** `/alehouse-delegation settings --json` reports `{state, enabled, roles, preset?, rolePresets?}`. `no_roles` means no roles are defined. `configured` describes saved delegation settings, not live readiness, tool availability, a usable model or authority. Only explicit role overrides appear in `rolePresets`. A display-only error such as a bad `ui.beerMugs` value does not invalidate delegation.
 
 Unreadable files, invalid YAML or invalid delegation settings return only `{"state":"invalid_settings"}` in JSON. Check the text report for an undefined starting mode or default preset, a role without a route, or a role preset referring to an undefined role or preset.

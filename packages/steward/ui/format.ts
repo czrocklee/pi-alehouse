@@ -1,6 +1,8 @@
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, type Color } from "@earendil-works/pi-tui";
 import type { RunView } from "../../hearth/core/index.ts";
-import { formatClock, formatDuration } from "../../joinery/format.ts";
+import { formatClock, formatDuration, formatPercent } from "../../joinery/format.ts";
+import { contextFigure, usagePercent } from "../../../src/shared/usage-figures.mjs";
+import { DEFAULT_USAGE_THRESHOLDS } from "../../../src/settings/ui.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
 import {
   singleLineToolArgumentDisplay,
@@ -8,6 +10,10 @@ import {
 } from "../presentation/tool-argument-text.ts";
 import { clipPlainText, previewText, singleLineText } from "./text.ts";
 import { safeStyledRow } from "./styled-row.ts";
+
+export { DEFAULT_USAGE_THRESHOLDS, type UsageThresholds } from "../../../src/settings/ui.ts";
+export { paintFigure } from "../../../src/shared/usage-figures.mjs";
+export type FigureColor = string | { readonly fg: Color };
 
 export const GLYPHS = {
   turns: "↻",
@@ -25,6 +31,7 @@ export const GLYPHS = {
 export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 export type Theme = {
   fg(color: string, text: string): string;
+  style?(text: string, options: { fg: Color }): string;
   bold(text: string): string;
   italic?(text: string): string;
   /** Selected tab names use the host's underline, with accent/bold as the fallback. */
@@ -174,8 +181,16 @@ export function contextPercent(
     context.context_window <= 0
   )
     return undefined;
-  return (context.tokens / context.context_window) * 100;
+  return usagePercent(context.tokens, context.context_window);
 }
+
+export function formatContext(
+  context: NonNullable<RunView["runtime"]>["context"],
+  thresholds = DEFAULT_USAGE_THRESHOLDS,
+) {
+  return contextFigure(contextPercent(context), thresholds.contextUsage, formatPercent);
+}
+
 export const formatDrain = (drain: NonNullable<RunView["drain"]>): string =>
   `draining ${formatClock(drain.elapsed_ms)}, awaiting ${drain.waiting_for === "sdk_idle" ? "SDK idle" : "tracked inputs or abort"}`;
 /** Time ticks in whole seconds until it `ended`; then it says how long that took. */

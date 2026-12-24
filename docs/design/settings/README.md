@@ -7,7 +7,7 @@ Edit `<Pi agent directory>/alehouse.yaml` (normally `~/.pi/agent/alehouse.yaml`,
 Inspect saved values in Pi with the plugin that owns them. Neither command applies edits or writes YAML:
 
 - **Steward:** [`/alehouse-delegation settings`](../../commands.md#alehouse-delegation) shows the saved values and their sources. Add `--json` for `configured` or `no_roles`, `enabled`, sorted roles, the default preset if set and any explicit role presets. If the read fails or delegation settings are invalid, JSON reports only `{"state":"invalid_settings"}`. It never includes role instructions. `configured` does not mean the models or tools are available. [Plugin delegation](../../contract-steward.md#plugin-installation-target) and the [explicit host entry](../../contract-steward.md#explicit-host-integration) each take one snapshot per Owner; only the plugin offers a [gated save](#gated-writer-source).
-- **Lantern:** `/stats footer` shows the saved [footer recipe](../../joinery-footer.md) and panel label placement. Edits take effect at the next interactive session start.
+- **Lantern:** `/stats footer` shows the saved [footer recipe](../../joinery-footer.md), panel label placement and [usage colors](#usage-colors). Edits take effect at the next interactive session start.
 
 Nothing watches the files or applies edits to a live Owner. See the [offline editor schema](alehouse.schema.json) for document shape and the [interface guide](../../interface.md) for session controls.
 
@@ -32,6 +32,44 @@ No include tree, alternate extension, module list or project-root search. Settin
 - `beerMugs`: boolean, default `false` (arrows). Applied by Steward's plugin to its Subagents widget when it opens an Owner.
 - `borderLabels`: boolean, default `true` (Inlaid); `false` means Inset. Applied to every Joinery panel in the process by Lantern at interactive session start and by Steward's plugin when it opens an Owner. An invalid value leaves the current one.
 - `footer`: `false`, or an ordered recipe with `left` and `right` lists. User-only; uses the [existing parts and fitting rules](../../joinery-footer.md#compose-a-row). If omitted or `false`, Lantern leaves Pi's footer alone.
+
+### Usage colors
+
+In **user** `alehouse.yaml`, set either group under `ui` to change the colors of known percentages. Both groups and all fields are optional. These are the defaults:
+
+```yaml
+version: 1
+ui:
+  contextUsage:
+    warningAt: 70
+    criticalAt: 90
+    colors: { normal: success, warning: warning, critical: error }
+  cacheHitRate:
+    warningBelow: 95
+    criticalBelow: 90
+    colors: { normal: success, warning: warning, critical: error }
+```
+
+- **Context occupancy** reaches warning at 70% and critical at 90%. Set `warningAt` lower than `criticalAt`.
+- **Cache-read share** reaches warning below 95% and critical below 90%. Exactly 90% is a warning; exactly 95% is normal. Set `warningBelow` higher than `criticalBelow`.
+
+Thresholds are integers from 0 through 100. The order must hold after filling in omitted fields. The unrounded percentage sets the level, with critical taking precedence. `colors` changes only how each level looks, not its priority or how unknowns appear. Omitted colors keep their defaults.
+
+Each color in either group accepts:
+
+- **Pi theme:** `success`, `text`, `dim`, `muted`, `accent`, `warning` or `error`.
+- **Base16:** `base00` through `base0F` (also `base0a` through `base0f`), or a lowercase alias: `black` = `base00`, `white` = `base07`, `red` = `base08`, `orange` = `base09`, `yellow` = `base0A`, `green` = `base0B`, `cyan` = `base0C`, `blue` = `base0D`, `purple` or `magenta` = `base0E`, `brown` = `base0F`.
+- **sRGB:** quote `'#RRGGBB'` or `'#RGB'`, for example `colors: { normal: '#0cf' }`. An unquoted `#` starts a YAML comment. Pi uses the requested color in truecolor mode and an approximation in 256-color mode.
+
+Base16 uses the **terminal palette**, not private Pi theme variables. The extended layout maps `base00` through `base0F` to indices `0, 18, 19, 8, 20, 7, 21, 15, 1, 16, 3, 2, 6, 4, 5, 17` in order. Not every terminal assigns `orange` to 16 and `brown` to 17. For example, xterm's default index 16 is black. Use hex for a specific shade.
+
+The [optional `alehouse-base16-terminal` theme](../../products.md#optional-pi-theme-alehouse-base16-terminal) uses this same layout for Pi's interface. You can use Base16 slots and aliases with any Pi theme: `yellow` always selects index 3, while `warning` follows the selected theme.
+
+For example, add `colors: { normal: cyan, warning: orange, critical: red }` under `contextUsage` or `cacheHitRate`. This selects `base0C`, `base09` and `base08`, respectively.
+
+Check both groups with `/stats footer` or `/alehouse-delegation settings`. The text reports show validation messages and individual sources for `colors.normal`, `colors.warning` and `colors.critical`. If a group is invalid (including an unknown key or bad color) or appears in a trusted workspace file, the plugin reports the problem and uses **all defaults for that group only**. Even valid user overrides for that group are ignored. Other settings still apply.
+
+Lantern reads [usage colors](../../interface.md#usage-colors) at interactive session start, even without a footer. Steward reads them when it opens an Owner. Unlike `borderLabels`, these choices are not shared process-wide.
 
 ### YAML settings for delegated models
 
@@ -85,7 +123,7 @@ Both paths fix the role map for the Owner's lifetime. Editing the file or choosi
 
 ## Workspace overlay
 
-Consumers read one optional `<cwd>/.pi/alehouse.yaml` overlay for Pi's current trusted working directory. They do not look up the Git root or search ancestors. Without project trust, consumers do not probe or read that path, and a workspace save is refused. The user file can contain both `delegation` and `ui`. Workspace may contain `delegation.enabled`, `delegation.mode`, `delegation.childSkills`, `delegation.models.defaultPreset`, `delegation.models.presets`, `ui.beerMugs` and `ui.borderLabels`. The owning consumers reject workspace `delegation.capacity`, `delegation.roles`, `delegation.modes`, `delegation.models.rolePresets` and `ui.footer` on **presence**, including `{}` and `false`.
+Consumers read one optional `<cwd>/.pi/alehouse.yaml` overlay for Pi's current trusted working directory. They do not look up the Git root or search ancestors. Without project trust, consumers do not probe or read that path, and a workspace save is refused. The user file can contain both `delegation` and `ui`. Workspace may contain `delegation.enabled`, `delegation.mode`, `delegation.childSkills`, `delegation.models.defaultPreset`, `delegation.models.presets`, `ui.beerMugs` and `ui.borderLabels`. The owning consumers reject workspace `delegation.capacity`, `delegation.roles`, `delegation.modes`, `delegation.models.rolePresets`, `ui.footer`, `ui.contextUsage` and `ui.cacheHitRate` on **presence**, including `{}` and `false`.
 
 Fresh-session precedence is defaults → user → trusted workspace. A scalar overrides only when present, including explicit `false`. A same-name workspace preset replaces the **entire** user definition, efforts included.
 
@@ -121,6 +159,7 @@ After that common check, each consumer validates its own fields in both layers b
 | [`resolveRoleSettings(layers)`](../../../packages/steward/settings/roles.ts)                      | Checks both closed delegation mappings and returns only the user role map. Any workspace `roles` field is an error. It does not interpret other recognized delegation values.                                             |
 | [`resolveDelegationSettings(layers, packaged)`](../../../packages/steward/settings/delegation.ts) | Validates delegation behavior and capacity against Steward's packaged defaults. `selectFreshPreset(settings.models)` resolves the effective default preset without querying the model registry or provider.               |
 | [`resolvePanelAppearance(layers)`](../../../src/settings/ui.ts)                                   | Plain panel appearance data (`borderLabels`) for a product to apply to Joinery. Imports no Joinery and does not interpret beer mugs or the footer recipe.                                                                 |
+| [`resolveUsageThresholds(layers)`](../../../src/settings/ui.ts)                                   | Resolves each user-only usage group independently, including its colors, defaults and validation diagnostics.                                                                                                             |
 | [`resolveFooterSettings(layers)`](../../../packages/lantern/settings/footer.ts)                   | `undefined` for absent, `false` for explicitly disabled, otherwise a validated Lantern recipe. Rejects any workspace footer and repeated parts across the row. Absence keeps Pi's footer; this projection mounts nothing. |
 
 Shared envelope and appearance validation and the escaping and layer-source helpers for read-only reports (`src/settings/report.ts`) live in `src/settings/`, while each owning plugin holds its own section projections and report: Steward owns `packages/steward/settings/` (roles, presets, capacity and guidance), and Lantern owns `packages/lantern/settings/` (`ui.footer` and its recipe parts).

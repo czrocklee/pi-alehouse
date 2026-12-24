@@ -90,9 +90,9 @@ type PaneTheme = ExtensionContext["ui"]["theme"];
  * the same one with pi-tui for components it mounts itself. */
 type HostKeys = { matches(data: string, binding: string): boolean } | null | undefined;
 const inert = (): Component => ({ render: () => [], invalidate() {} });
-const detailEntry = ({ agent_id, view, live }: AgentDetail) => ({
+const detailEntry = ({ agent_id, view, live, thresholds }: AgentDetail) => ({
   agent_id,
-  input: { view, live },
+  input: { view, live, thresholds },
 });
 /** Floating pane width: 88% of the live terminal width, capped at 164 columns
  * so ultrawide terminals stay readable. Falls back to the plain percentage

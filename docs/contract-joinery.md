@@ -17,6 +17,9 @@
   hooks as public Pi or Joinery APIs. The host supplies Pi TUI, not a runtime bundled by Joinery.
 - Importing Joinery must not register Pi commands or tools, mount UI, read or write settings,
   start an Owner, or require a footer, model or permission service.
+- The tarball includes [an optional Pi theme](products.md#optional-pi-theme-alehouse-base16-terminal)
+  as static JSON. Pi loads it at the user's request. Joinery neither selects a theme nor
+  changes the terminal palette.
 - Joinery owns the `PanelAppearance` (`borderLabels`) that every panel in the
   process shares. A product applies the user's resolved choice with `applyPanelAppearance`;
   views follow it through `onPanelAppearanceChange`, both from `./controls`. Joinery itself never reads YAML.

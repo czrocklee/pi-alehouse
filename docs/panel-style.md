@@ -75,11 +75,15 @@ Several docks can be on screen, but keys go to one. Make it obvious which:
 | Panel            | Top and bottom edges | Title        | Key hints                |
 | ---------------- | -------------------- | ------------ | ------------------------ |
 | Has the keyboard | `borderAccent`       | Accent, bold | Shown                    |
-| Does not         | `borderMuted`        | Plain, bold  | Hidden, except `! notes` |
+| Does not         | Muted, see below     | Plain, bold  | Hidden, except `! notes` |
 
-Sides and dividers are always `borderMuted`. Content keeps its colors either
-way, so a pinned panel stays readable. Cost never takes the keyboard and is
-always quiet; `/cost close` closes it. Agent Detail, Stats and the save review
+Without focus (Cost, or a passive Context or Delegation panel), use `borderMuted`
+for the frame. With Pi's theme, Joinery uses `border` only for the four corners
+and up to one horizontal stroke per corner (`╭─` `─╮` `╰─` `─╯`). Sides and dividers
+stay `borderMuted` with or without focus.
+
+Content keeps its colors either way, so a pinned panel stays readable.
+Cost never takes the keyboard; `/cost close` closes it. Agent Detail, Stats and the save review
 are centered: they always have the keyboard while they show.
 
 ## Selection
@@ -149,7 +153,7 @@ Each takes the place of something, and the frame does not move.
 **A space joins a group, a dot separates groups, a line separates areas.**
 
 ```text
-⠋ opus/high · ↻4/80 ctx ≈42k/200k · ↑422k (97%) ↓8.0k $0.40 ($1.25 total) · 1m04s turn 9s
+⠋ opus/high · ↻4/80 ctx ≈42k/200k · ↑422k (97.0%) ↓8.0k $0.40 ($1.25 total) · 1m04s turn 9s
 Stats · main session
 Enter use · edit · Esc close
 ```
@@ -171,7 +175,7 @@ Group figures by the question they answer:
   a group of its own.
 - Every figure in a group carries its own mark or label (`↻`, `ctx`, `↑`, `$`,
   `turn`). Without one, a single space cannot keep two figures apart.
-- Parentheses qualify the figure just before them: `↑422k (97%)` is the cached
+- Parentheses qualify the figure just before them: `↑422k (97.0%)` is the cached
   share of that input.
 - Group monitoring figures; do not remove them to look simpler. Only a lack of
   width drops them, one figure at a time and least urgent first. What may be
@@ -209,7 +213,7 @@ shared by all products.
 | Tokens        | [`640`, `8.0k`, `42k`, `1.2M`](../packages/joinery/README.md#figures). Input `↑`, output `↓`                                        |
 | Cost          | `$1.234` in Lantern, where small amounts compare; `$1.23` for Agents. `$` stays on the figure                                       |
 | Run and total | `$0.40 ($1.25 total)`, or `$0.40` where both read the same. A slash would read as a limit, as in `↻4/80`. The total gives way first |
-| Percent       | `40%`, from [`formatPercent`](../packages/joinery/README.md#figures)                                                                |
+| Percent       | `40%` via [`formatPercent`](../packages/joinery/README.md#figures). For [usage](interface.md#usage-colors), see below.              |
 | Duration      | `850ms`, `9.4s`, `42s`, `1m04s`, `2h05m`. Time that is still counting uses whole seconds, `9s`, until it ends                       |
 | Age           | `now`, `4s ago`, `3m ago`                                                                                                           |
 | Turns         | `↻4/80`                                                                                                                             |
@@ -224,7 +228,9 @@ unknown amounts.
 
 ## Color
 
-Use the host theme's names, never fixed colors.
+Use the host theme's names (`theme.fg`). Only explicit [usage color overrides](design/settings/README.md#usage-colors)
+may select indexed terminal colors (Base16) or sRGB (`theme.style`).
+Never look up private theme variables.
 
 | Color          | Use                                                                                                             |
 | -------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -236,15 +242,24 @@ Use the host theme's names, never fixed colors.
 | `warning`      | Needs a look: a question, high occupancy, a refused choice                                                      |
 | `error`        | Something failed or is blocked                                                                                  |
 | `borderAccent` | Top and bottom edges of the focused panel, scroll thumb                                                         |
-| `borderMuted`  | Sides, dividers and every edge without focus                                                                    |
+| `border`       | Outer corners of an unfocused frame when available (see [Focus](#focus))                                        |
+| `borderMuted`  | Sides, dividers and the rest of the unfocused frame                                                             |
 
-Occupancy, such as context, takes its color from
-[`formatOccupancy`](../packages/joinery/README.md#figures). Cost is not a
-warning and a low cache share is not an error: both are plain text.
+For known context occupancy and cache-read share, use the plugin's
+[usage colors](interface.md#usage-colors), not a fixed Joinery level. Choose
+normal, warning or critical from the raw percentage, never the rounded label.
+Show whole percentages for context and one decimal place for cache hits.
+Never round across a threshold. Color must not change priority. Keep amounts and other core figures neutral.
 
-Bold is for titles, section headings, keys, the selection and totals. A section
-heading is plain bold text; accent is kept for the selection and keys. The one
-exception is the list that takes keys in a panel with [several](#selection).
+The Context bar shows composition, not alert levels. Blend the theme's accent
+with its panel background only when both are concrete colors. If either is a
+terminal index, use theme roles for the categories. When a category is selected,
+use bold `accent` for its segment and dim its peers. The terminal resolves
+its own palette.
+
+Use `muted` and bold for column headers, plain bold for section headings.
+Only the list taking keys in a panel with [several](#selection) gets an accent
+heading. Titles, keys, the selection and totals also use bold.
 
 ## Words
 
@@ -285,10 +300,10 @@ Cost and Context, as docks:
 ```text
 ╭─ Cost ──────────────────────────── ✕ ─╮
 │ Model          ↑  Cache     ↓    Cost │
-│ opus        422k    97%  8.0k  $1.234 │
-│ gpt          12k    25%  1.2k  $0.200 │
+│ opus        422k  97.0%  8.0k  $1.234 │
+│ gpt          12k  25.0%  1.2k  $0.200 │
 ├───────────────────────────────────────┤
-│ Total       434k    95%  9.2k  $1.434 │
+│ Total       434k  95.0%  9.2k  $1.434 │
 ╰───────────────────────────────────────╯
 
 ╭─ Context · All  System  Summary  Messages  Tools ────── ✕ ─╮

@@ -26,7 +26,11 @@ session's mode, preset and slot models and efforts; see the
 
 `/alehouse-delegation settings` reads fresh user YAML and, if Pi trusts the
 current project, workspace YAML, printing a text report of saved
-settings and their source layers. `--json` reports
+settings and their source layers. The text report also checks user-only
+`ui.contextUsage` and `ui.cacheHitRate`. The Subagents widget and Agent Detail
+use these [usage colors](https://github.com/czrocklee/pi-alehouse/blob/main/docs/design/settings/README.md#usage-colors)
+from Owner open. Invalid or workspace groups fall back independently without
+blocking delegation. `--json` reports
 `{ state: "no_roles" | "configured", enabled, roles, preset?, rolePresets? }`,
 with whether sessions start with delegation on, sorted role names and the
 effective default preset if set, never role instructions, plus `rolePresets`

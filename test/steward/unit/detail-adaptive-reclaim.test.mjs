@@ -30,12 +30,12 @@ const title = (overrides, width) =>
 // ---- The dock: a surviving model/effort reclaims cells freed by drops ----
 
 test("the model/effort text reclaims cells freed by a dropped elapsed time", () => {
-  // The bare elapsed time drops at 84; the model then grows back into every
+  // The bare elapsed time drops at 86; the model then grows back into every
   // freed cell, stopping at the full original text rather than at the floor.
   for (const [width, model] of [
-    [84, "claude-op…"],
-    [83, "claude-o…"],
-    [78, "claude-op…"],
+    [86, "claude-op…"],
+    [85, "claude-o…"],
+    [80, "claude-opus…"],
     [72, "claude-opus-5/med…"],
     [58, "claude-opus-5/…"],
   ]) {
@@ -50,10 +50,10 @@ test("reclaim never reintroduces a dropped metric or reorders the ladder", () =>
   // Exact rows at each rung: elapsed, then the cache ratio, the Agent's total,
   // the usage pair, cost, routine turns, the model, and finally the clock/context.
   for (const [width, expected] of [
-    [85, "⠋ clau… · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($3.46 total) · 1m33s turn 1s"],
-    [84, "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($3.46 total) · turn 1s"],
-    [79, "⠋ clau… · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($3.46 total) · turn 1s"],
-    [78, "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 ($3.46 total) · turn 1s"],
+    [87, "⠋ clau… · ↻3/256 ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k $1.23 ($3.46 total) · 1m33s turn 1s"],
+    [86, "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k $1.23 ($3.46 total) · turn 1s"],
+    [81, "⠋ clau… · ↻3/256 ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k $1.23 ($3.46 total) · turn 1s"],
+    [80, "⠋ claude-opus… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 ($3.46 total) · turn 1s"],
     [72, "⠋ claude-opus-5/med… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 · turn 1s"],
     [58, "⠋ claude-opus-5/… · ↻3/256 ctx ≈59k/500k · $1.23 · turn 1s"],
     [47, "⠋ claude-opus… · ↻3/256 ctx ≈59k/500k · turn 1s"],
@@ -109,7 +109,7 @@ test("CJK, emoji and ANSI reclaim terminal cells without splitting graphemes", (
 });
 
 test("a shortened model keeps its floor, and a full model is never padded to it", () => {
-  for (const width of [92, 85, 80, 79, 73, 59, 49, 40, 33]) {
+  for (const width of [92, 87, 82, 81, 73, 59, 49, 40, 33]) {
     const model = plain(row({}, width)).split(" · ")[0].slice(2);
     assert.ok(visibleWidth(model) >= 5, `${width}: shortened model ${JSON.stringify(model)}`);
   }

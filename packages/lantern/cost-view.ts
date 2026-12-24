@@ -1,11 +1,15 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { promptUsage } from "../../src/shared/usage-figures.mjs";
-import { panelAppearance, panelChrome } from "../joinery/controls.ts";
-import { formatCost, formatPercent, formatTokens } from "../joinery/format.ts";
 import {
-  cacheHitRate,
+  DEFAULT_USAGE_THRESHOLDS,
+  type UsageColor,
+  type UsageThresholds,
+} from "../../src/settings/ui.ts";
+import { cacheHitFigure, paintFigure, promptUsage } from "../../src/shared/usage-figures.mjs";
+import { panelAppearance, panelChrome } from "../joinery/controls.ts";
+import { formatCost, formatTokens } from "../joinery/format.ts";
+import {
   TOOL_USAGE_KEY,
   SUMMARY_USAGE_KEY,
   type ModelUsage,
@@ -21,22 +25,18 @@ export function formatPrompt(totals: UsageSum): string {
 }
 export const formatOutput = (t: UsageSum): string =>
   formatTokens(t.output, { partial: t.outputPartial });
-/** How much of the prompt was read from the cache. */
-export const formatCache = (t: UsageSum): string => formatPercent(cacheHitRate(t));
 export const formatUsageCost = (t: UsageSum): string =>
   formatCost(t.cost, { partial: t.costPartial, digits: 3 });
 
-/** The same figures in one line: `↑422k (97%) ↓8.0k $1.234`. Omit the
- * share for an empty or incomplete prompt; neither implies a 0% hit rate. */
-export const usageLine = (t: UsageSum): readonly [input: string, output: string, cost: string] => {
-  const cache = formatCache(t);
+export function usageFigures(t: UsageSum, thresholds = DEFAULT_USAGE_THRESHOLDS) {
   const cost = formatUsageCost(t);
-  return [
-    `${formatPrompt(t)}${cache === "?" ? "" : ` (${cache})`}`,
-    formatOutput(t),
-    cost === "?" ? "$?" : cost,
-  ];
-};
+  return {
+    input: formatPrompt(t),
+    cache: cacheHitFigure(t, thresholds.cacheHitRate),
+    output: formatOutput(t),
+    cost: cost === "?" ? "$?" : cost,
+  };
+}
 
 /** Project a safe display label without altering the accounting key. Shorten
  * to the model ID only when the compact table can use an unambiguous label. */
@@ -55,17 +55,26 @@ function rowLabel(key: string, qualified = false): string {
 }
 
 type Cell = { text: string; width: number };
+type FigureCell = Cell & { color: UsageColor };
 type CostColumn = {
   label: Cell;
   /** Lower positive values go first. Keep cost (0) only if it fits whole. */
   drop: number;
-  value: (totals: UsageSum) => string;
+  value: (
+    totals: UsageSum,
+    thresholds: UsageThresholds,
+  ) => string | { text: string; color: UsageColor };
 };
 
 type CostRow =
   | { key: string; usage: ModelUsage; kind: "model" | "bucket" }
   | { key: string; usage: UsageSum; kind: "total" };
-type CostTable = { body: CostRow[]; hidden: number; qualifiedWidth: number };
+type CostTable = {
+  body: CostRow[];
+  hidden: number;
+  qualifiedWidth: number;
+  thresholds: UsageThresholds;
+};
 
 const COST_TITLE = "Cost";
 const COST_NAMES = "Model";
@@ -78,7 +87,11 @@ export const costChromeRows = (): number => 5 + panelChrome.layout({ framed: tru
 const heading = (text: string): Cell => ({ text, width: visibleWidth(text) });
 const COST_COLUMNS: readonly CostColumn[] = [
   { label: heading("↑"), drop: 2, value: formatPrompt },
-  { label: heading("Cache"), drop: 1, value: formatCache },
+  {
+    label: heading("Cache"),
+    drop: 1,
+    value: (t, limits) => cacheHitFigure(t, limits.cacheHitRate) ?? { text: "?", color: "dim" },
+  },
   { label: heading("↓"), drop: 3, value: formatOutput },
   { label: heading("Cost"), drop: 0, value: formatUsageCost },
 ];
@@ -87,7 +100,9 @@ const leastKey = (table: CostTable): number => Math.max(COST_MIN_KEY, table.qual
 
 function fitName(name: string, width: number): string {
   const used = visibleWidth(name);
-  return used <= width ? name + " ".repeat(width - used) : truncateToWidth(name, width, "…", true);
+  return used <= width
+    ? name + " ".repeat(width - used)
+    : stripVTControlCharacters(truncateToWidth(name, width, "…", true));
 }
 
 const padStart = ({ text, width }: Cell, size: number): string => " ".repeat(size - width) + text;
@@ -110,7 +125,11 @@ function qualifiedLabels(rows: readonly ModelUsage[]) {
   };
 }
 
-export function costTable({ rows, total }: SessionUsage, maxRows: number): CostTable {
+export function costTable(
+  { rows, total }: SessionUsage,
+  maxRows: number,
+  thresholds = DEFAULT_USAGE_THRESHOLDS,
+): CostTable {
   const limit = Math.max(1, maxRows);
   const hasTotal = rows.length > 1;
   const body: CostRow[] = [];
@@ -154,21 +173,26 @@ export function costTable({ rows, total }: SessionUsage, maxRows: number): CostT
   }
   // The total covers every row, including the ones the viewport had no room for.
   if (hasTotal) body.push({ key: COST_TOTAL, usage: total, kind: "total" });
-  return { body, hidden, qualifiedWidth };
+  return { body, hidden, qualifiedWidth, thresholds };
 }
 
 const SUMMARY_ROWS = 8;
 
 /** Plain local accounting for hosts without a fullscreen panel. */
-export function costSummary({ rows, total }: SessionUsage, reason?: string): string {
+export function costSummary(
+  { rows, total }: SessionUsage,
+  reason?: string,
+  thresholds = DEFAULT_USAGE_THRESHOLDS,
+): string {
   const lines = [COST_TITLE];
   const hasTotal = rows.length > 1;
   const figures = (totals: UsageSum): string => {
-    const [input, output, cost] = usageLine(totals);
+    const { input, cache, output, cost } = usageFigures(totals, thresholds);
+    const share = cache ? ` (${cache.text})` : "";
     // Without a panel this is the only place for the count behind the share.
     const read =
       totals.cacheRead > 0 && formatTokens(totals.cacheRead, { partial: totals.cacheReadPartial });
-    return `↑${input} ↓${output} ${cost}${read ? ` · cache read ${read}` : ""}`;
+    return `↑${input}${share} ↓${output} ${cost}${read ? ` · cache read ${read}` : ""}`;
   };
   const fullLabel = qualifiedLabels(rows);
   for (const row of rows.slice(0, SUMMARY_ROWS)) {
@@ -182,13 +206,18 @@ export function costSummary({ rows, total }: SessionUsage, reason?: string): str
 }
 
 /** A paint reuses the figures it measured. A width probe need not keep them. */
-function measureColumn(body: CostRow[], column: CostColumn, values?: Cell[]): number {
+function measureColumn(
+  { body, thresholds }: CostTable,
+  column: CostColumn,
+  values?: FigureCell[],
+): number {
   let size = column.label.width;
   for (const row of body) {
-    const text = column.value(row.usage);
+    const figure = column.value(row.usage, thresholds);
+    const text = typeof figure === "string" ? figure : figure.text;
     const width = visibleWidth(text);
     size = Math.max(size, width);
-    values?.push({ text, width });
+    values?.push({ text, width, color: typeof figure === "string" ? "text" : figure.color });
   }
   return COST_GAP + size;
 }
@@ -200,7 +229,7 @@ export function costWidth(table: CostTable): number {
     leastKey(table),
   );
   const empty = table.body.length ? 0 : visibleWidth(COST_EMPTY);
-  const numeric = COST_COLUMNS.reduce((sum, column) => sum + measureColumn(table.body, column), 0);
+  const numeric = COST_COLUMNS.reduce((sum, column) => sum + measureColumn(table, column), 0);
   return Math.max(key + numeric, visibleWidth(COST_TITLE) + 2, empty) + 4;
 }
 
@@ -226,8 +255,8 @@ function fitColumns(table: CostTable, inner: number) {
   const minKey = leastKey(table);
   let keyWidth = inner;
   let columns = COST_COLUMNS.map((column) => {
-    const values: Cell[] = [];
-    const size = measureColumn(table.body, column, values);
+    const values: FigureCell[] = [];
+    const size = measureColumn(table, column, values);
     keyWidth -= size;
     return { label: column.label, drop: column.drop, size, values };
   });
@@ -257,12 +286,10 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
     lines.push(note(stripVTControlCharacters(truncateToWidth(COST_EMPTY, inner, "…"))));
   } else {
     const { columns, keyWidth } = fitColumns(table, inner);
-    lines.push(
-      row([
-        theme.fg("muted", fitName(COST_NAMES, keyWidth)),
-        ...columns.map(({ label, size }) => theme.fg("muted", padStart(label, size))),
-      ]),
-    );
+    const header =
+      fitName(COST_NAMES, keyWidth) +
+      columns.map(({ label, size }) => padStart(label, size)).join("");
+    lines.push(row([theme.fg("muted", theme.bold(header))]));
     for (const [index, entry] of table.body.entries()) {
       if (entry.kind === "total") lines.push(rule("divider"));
       const emphasize = (text: string): string =>
@@ -271,9 +298,10 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
       lines.push(
         row([
           emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),
-          ...columns.map(({ values, size }) =>
-            emphasize(theme.fg("text", padStart(values[index]!, size))),
-          ),
+          ...columns.map(({ values, size }) => {
+            const cell = values[index]!;
+            return emphasize(paintFigure(theme, cell.color, padStart(cell, size)));
+          }),
         ]),
       );
     }

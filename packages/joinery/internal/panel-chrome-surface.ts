@@ -20,6 +20,7 @@ import {
   panelCloseTail,
   panelRule,
   panelSide,
+  panelStroke,
   type FrameEdges,
   type FrameTheme,
 } from "./panel-frame.mjs";
@@ -54,25 +55,22 @@ export interface PanelRuleOptions {
   readonly closeHovered?: boolean | undefined;
 }
 
-/** An edge without the keyboard keeps its shape, in the color of the sides.
- * Delegates instead of inheriting: a host theme may keep private state. */
-function edgeTheme(theme: ChromeTheme, focused = true): ChromeTheme {
-  if (focused) return theme;
+function labelFrame(options?: PanelTitleOptions) {
   return {
-    fg: (color, text) => theme.fg(color === "borderAccent" ? "borderMuted" : color, text),
-    bold: (text) => theme.bold(text),
+    borderLabels: options?.borderLabels ?? borderLabelsEnabled(),
+    focused: options?.focused ?? true,
+    closable: options?.closable === true,
+    closeHovered: options?.closeHovered === true,
+    edges: options?.edges,
   };
 }
 
 function splitLabel(
   theme: ChromeTheme,
   width: number,
-  left: string,
-  right: string,
+  { left, right }: Exclude<PanelLabel, string>,
   kind: "top" | "bottom",
-  borderLabels: boolean,
-  closable: boolean,
-  edges?: FrameEdges,
+  { borderLabels, closable, focused, edges }: ReturnType<typeof labelFrame>,
 ): { text: string; flush?: InlayFlush } {
   const capacity = panelLabelWidth(width, kind, closable, borderLabels);
   if (!left && !right) return { text: "", flush: { start: true, end: true } };
@@ -80,11 +78,12 @@ function splitLabel(
   const rightWidth = visibleWidth(right);
   const gap = Math.max(0, capacity - leftWidth - rightWidth);
   if (!borderLabels) return { text: right ? left + " ".repeat(gap) + right : left };
-  const stroke = kind === "top" ? frameGlyphs(edges).top : frameGlyphs(edges).bottom;
+  const stroke = frameGlyphs(edges)[kind];
+  const fill = (length: number) => panelStroke(theme, focused, "", stroke.repeat(length), "");
   if (!left) {
     return gap >= 1
       ? {
-          text: theme.fg("borderAccent", stroke.repeat(gap - 1)) + " " + right,
+          text: fill(gap - 1) + " " + right,
           flush: { start: true },
         }
       : { text: right };
@@ -92,7 +91,7 @@ function splitLabel(
   if (!right) return { text: left };
   if (gap >= 3) {
     return {
-      text: left + " " + theme.fg("borderAccent", stroke.repeat(gap - 2)) + " " + right,
+      text: left + " " + fill(gap - 2) + " " + right,
     };
   }
   return { text: left + " ".repeat(gap) + right };
@@ -121,16 +120,15 @@ function rule(
   options?: PanelRuleOptions,
 ): string {
   const columns = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
-  // Only the close control, which needs a whole theme, uses bold.
-  theme = edgeTheme(theme as ChromeTheme, options?.focused);
+  const focused = options?.focused ?? true;
   if (kind === "top" && options?.closable && panelCloseHit(columns)) {
     const { tl, top } = frameGlyphs(options.edges);
     return (
-      theme.fg("borderAccent", tl + top.repeat(columns - 1 - PANEL_CLOSE_COLUMNS)) +
-      panelCloseTail(theme as ChromeTheme, options.closeHovered, options.edges)
+      panelStroke(theme, focused, tl, top.repeat(columns - 1 - PANEL_CLOSE_COLUMNS), "") +
+      panelCloseTail(theme, options.closeHovered, options.edges, focused)
     );
   }
-  return panelRule(theme, columns, kind, options?.edges);
+  return panelRule(theme, columns, kind, options?.edges, focused);
 }
 
 /** High-level panel frame and chrome helpers bound to Pi's terminal metrics. */
@@ -152,7 +150,7 @@ export const panelChrome = Object.freeze({
     options?: PanelTitleOptions,
   ): string[] {
     return panelTitleRows(
-      edgeTheme(theme, options?.focused),
+      theme,
       width,
       title,
       defaultMetrics,
@@ -170,35 +168,13 @@ export const panelChrome = Object.freeze({
     kind: "top" | "bottom",
     options?: PanelLabelOptions,
   ): string[] {
-    const borderLabels = options?.borderLabels ?? borderLabelsEnabled();
-    theme = edgeTheme(theme, options?.focused);
-    const closable = options?.closable === true;
-    const closeHovered = options?.closeHovered === true;
-    const edges = options?.edges;
+    const frame = labelFrame(options);
     const resolved =
-      typeof label === "string"
-        ? { text: label, flush: options?.flush }
-        : splitLabel(theme, width, label.left, label.right, kind, borderLabels, closable, edges);
+      typeof label === "string" ? { text: label } : splitLabel(theme, width, label, kind, frame);
+    if (!frame.borderLabels)
+      return panelInsetLabelRows(theme, width, resolved.text, kind, defaultMetrics, frame);
     const flush = { ...resolved.flush, ...options?.flush };
-    return borderLabels
-      ? [
-          panelInlay(
-            theme,
-            width,
-            resolved.text,
-            kind,
-            defaultMetrics,
-            closable,
-            closeHovered,
-            flush,
-            edges,
-          ),
-        ]
-      : panelInsetLabelRows(theme, width, resolved.text, kind, defaultMetrics, {
-          closable,
-          closeHovered,
-          edges,
-        });
+    return [panelInlay(theme, width, resolved.text, kind, defaultMetrics, { ...frame, flush })];
   },
   rule,
   side: panelSide,

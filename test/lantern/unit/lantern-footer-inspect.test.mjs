@@ -84,6 +84,55 @@ test("/stats footer reports saved ui.footer and ui.borderLabels with trust bound
   assertFilesUnchanged();
 });
 
+test("/stats footer shows user thresholds, including a safe diagnostic and the affected defaults", async (t) => {
+  const f = await fixture(t);
+  t.after(() => writeFileSync(userPath, initialUser));
+  const saved = `version: 1
+ui:
+  contextUsage: {warningAt: 70, criticalAt: 88, colors: {normal: '#a0F', warning: orange}}
+  cacheHitRate: {colors: {normal: text, critical: PRIVATE_BAD_COLOR}}
+`;
+  writeFileSync(userPath, saved);
+  await f.stats("footer");
+  const [{ message, level }] = f.notices;
+  assert.equal(level, "error");
+  assert.match(
+    message,
+    /ui\.contextUsage .*warningAt: 70 \(user\), criticalAt: 88 \(user\), colors\.normal: "#a0F" \(user\), colors\.warning: orange \(user\), colors\.critical: error \(default\)/,
+  );
+  assert.match(message, /Invalid: user settings: ui\.cacheHitRate\.colors\.critical/);
+  assert.match(
+    message,
+    /ui\.cacheHitRate .*warningBelow: 95 \(default\), criticalBelow: 90 \(default\), colors\.normal: success \(default\), colors\.warning: warning \(default\), colors\.critical: error \(default\)/,
+  );
+  assert.doesNotMatch(message, /PRIVATE_BAD_COLOR/);
+  assertFilesUnchanged(saved);
+});
+
+test("/stats footer marks explicitly saved default thresholds as user values", async (t) => {
+  const f = await fixture(t);
+  t.after(() => writeFileSync(userPath, initialUser));
+  const saved = `version: 1
+ui:
+  contextUsage: {warningAt: 70, criticalAt: 90, colors: {normal: success, warning: warning, critical: error}}
+  cacheHitRate: {warningBelow: 95, criticalBelow: 90, colors: {normal: success, warning: warning, critical: error}}
+`;
+  writeFileSync(userPath, saved);
+  await f.stats("footer");
+  assert.equal(f.notices.length, 1);
+  const [{ message, level }] = f.notices;
+  assert.equal(level, "info");
+  assert.match(
+    message,
+    /ui\.contextUsage .*warningAt: 70 \(user\), criticalAt: 90 \(user\), colors\.normal: success \(user\), colors\.warning: warning \(user\), colors\.critical: error \(user\)/,
+  );
+  assert.match(
+    message,
+    /ui\.cacheHitRate .*warningBelow: 95 \(user\), criticalBelow: 90 \(user\), colors\.normal: success \(user\), colors\.warning: warning \(user\), colors\.critical: error \(user\)/,
+  );
+  assertFilesUnchanged(saved);
+});
+
 test("/stats footer refuses unavailable project trust and redacts unsafe YAML errors", async (t) => {
   const f = await fixture(t);
   let cwdReads = 0;

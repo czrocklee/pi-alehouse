@@ -266,9 +266,11 @@ function grid<Row>(theme: StatsTheme, width: number, table: Grid<Row>): string[]
   const gap = " ".repeat(GAP);
 
   const head = padEnd(truncateToWidth(table.header, keyWidth, "…"), keyWidth);
+  const columns = shown.map(({ header, size }) => gap + padStart(header, size)).join("");
   const lines = [
-    (table.titled ? theme.bold(head) : theme.fg("muted", head)) +
-      theme.fg("muted", shown.map(({ header, size }) => gap + padStart(header, size)).join("")),
+    table.titled
+      ? theme.bold(head) + theme.fg("muted", theme.bold(columns))
+      : theme.fg("muted", theme.bold(head + columns)),
   ];
   for (const { section, indent, rows } of sections) {
     if (section.title) lines.push(theme.bold(section.title));
@@ -366,15 +368,14 @@ function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSn
   const messageWidth = Math.min(ERROR_MESSAGE_MAX, width - messageX);
   const nameWidth = keyWidth - INDENT.length - 2;
 
+  const columns =
+    (showWhen ? gap + padStart("When", whenWidth) : "") +
+    (modelWidth ? gap + padEnd("Model", modelWidth) : "") +
+    gap +
+    "Message";
   const lines = [
     theme.bold(padEnd(truncateToWidth(title, keyWidth, "…"), keyWidth)) +
-      theme.fg(
-        "muted",
-        (showWhen ? gap + padStart("When", whenWidth) : "") +
-          (modelWidth ? gap + padEnd("Model", modelWidth) : "") +
-          gap +
-          "Message",
-      ),
+      theme.fg("muted", theme.bold(columns)),
   ];
   for (const cell of cells) {
     const tone = cell.cleared ? "dim" : "text";

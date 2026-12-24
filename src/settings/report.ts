@@ -1,4 +1,5 @@
 import { parseSettingsLayers, type SettingsLayers } from "./layers.ts";
+import { DEFAULT_USAGE_THRESHOLDS, resolveUsageThresholds, type UsageColor } from "./ui.ts";
 
 /** A read-only `alehouse.yaml` report for a notification. */
 export type SettingsReport = { message: string; level: "info" | "error" };
@@ -59,6 +60,29 @@ export function safeValidatorError(error: unknown, fallback: string): string {
       error.message,
     );
   return match ? escapeAscii(match[0], 240) : fallback;
+}
+
+export function usageThresholdReport(layers: SettingsLayers) {
+  const { thresholds, warnings, uiError } = resolveUsageThresholds(layers);
+  const lines = warnings.map((warning) => `Invalid: ${warning}`);
+  for (const group of ["contextUsage", "cacheHitRate"] as const) {
+    const values = thresholds[group];
+    // An absent or rejected group uses the shared defaults, even over explicit user fields.
+    const defaults = values === DEFAULT_USAGE_THRESHOLDS[group];
+    const show = (value: number | UsageColor, ...path: string[]) => {
+      const source = defaults ? "default" : sourceOf(layers, ["ui", group, ...path]);
+      const label = typeof value === "object" ? value.label : value;
+      const shown = typeof label === "string" && label.startsWith("#") ? quoted(label) : label;
+      return `${path.join(".")}: ${shown} (${source})`;
+    };
+    const { colors, ...limits } = values;
+    const fields = [
+      ...Object.entries(limits).map(([key, value]) => show(value, key)),
+      ...Object.entries(colors).map(([key, value]) => show(value, "colors", key)),
+    ];
+    lines.push(`ui.${group} (user-only): ${fields.join(", ")}`);
+  }
+  return { lines, uiError, hasError: uiError !== undefined || warnings.length > 0 };
 }
 
 /** Pi's current project trust, or undefined when Pi cannot say. */

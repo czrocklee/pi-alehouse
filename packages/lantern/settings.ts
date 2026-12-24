@@ -1,12 +1,18 @@
 import { readSettingsFiles } from "../../src/shared/settings-files.mjs";
 import { parseSettingsLayers } from "../../src/settings/layers.ts";
-import { resolvePanelAppearance, type PanelAppearanceSettings } from "../../src/settings/ui.ts";
+import {
+  resolvePanelAppearance,
+  resolveUsageThresholds,
+  type PanelAppearanceSettings,
+} from "../../src/settings/ui.ts";
 import { resolveFooterSettings } from "./settings/footer.ts";
 import type { FooterRecipe } from "./settings/footer-recipe.ts";
 
 export type { FooterPart, FooterRecipe } from "./settings/footer-recipe.ts";
 
-type LanternSettings = {
+export type { UsageThresholds } from "../../src/settings/ui.ts";
+
+type LanternSettings = ReturnType<typeof resolveUsageThresholds> & {
   footer?: FooterRecipe | false;
   /** Absent when invalid: the current panel appearance stays. */
   appearance?: PanelAppearanceSettings;
@@ -28,7 +34,7 @@ export function readLanternSettings(
     );
   }
   const layers = parseSettingsLayers(files);
-  const settings: LanternSettings = {};
+  const settings: LanternSettings = resolveUsageThresholds(layers);
   try {
     settings.footer = resolveFooterSettings(layers);
   } catch (error) {

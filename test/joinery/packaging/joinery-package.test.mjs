@@ -46,6 +46,7 @@ function inspectMembers(paths) {
     "package/package.json",
     "package/README.md",
     "package/LICENSE",
+    "package/themes/alehouse-base16-terminal.json",
     ...[
       "index",
       "controls",
@@ -135,6 +136,11 @@ test("the private Joinery tarball is a standalone typed ESM library for pinned P
   const installDir = join(consumer, "node_modules", packageName);
   const tuiVersion = readJson(manifestPath(repo)).devDependencies[tuiName];
   const exports = inspectManifest(readJson(manifestPath(installDir)), tuiVersion);
+  assert.deepEqual(
+    readFileSync(join(installDir, "themes/alehouse-base16-terminal.json")),
+    readFileSync(join(repo, "packages/joinery/themes/alehouse-base16-terminal.json")),
+    "the optional Pi theme matches the reviewed JSON",
+  );
   for (const name of checkedInternals) {
     assert.deepEqual(
       readFileSync(join(installDir, "lib/internal", name)),
@@ -199,7 +205,7 @@ test("the private Joinery tarball is a standalone typed ESM library for pinned P
     ["NodeNext", ["--module", "NodeNext"]],
     ["Bundler", ["--module", "ESNext", "--moduleResolution", "Bundler"]],
   ]) {
-    await t.test(`${mode} emits portable declarations for inferred control results`, () => {
+    await t.test(`${mode} accepts existing themes and emits portable control types`, () => {
       const output = join(consumer, `declarations-${mode}`);
       run(
         process.execPath,

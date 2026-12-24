@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  sliceByColumn,
+  stripTerminalSequences,
+  styleText,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { resolveUsageThresholds } from "../../../src/settings/ui.ts";
+import { cacheShares } from "../../support/cost-bill.mjs";
 import { plainTheme as theme } from "../../support/detail-fixture.mjs";
 import { addToLedger, live, metricsView, reviewerSpec, usageFor } from "./detail-reviewer.mjs";
 
@@ -11,7 +18,7 @@ const jiti = createJiti(import.meta.url, { fsCache: false });
 const { renderDetailFooter } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-controls.ts",
 );
-const { renderDetailTitle, renderDetailSummary } = await jiti.import(
+const { renderDetailTitle, renderDetailSummary, renderDetailInfo } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
 const { formatCost } = await jiti.import("../../../packages/joinery/format.ts");
@@ -45,7 +52,7 @@ test("the dock is one glyph-led row: model, turns, context, usage, cost, elapsed
     /^⠋ claude-opus-5\/medium · /,
     /↻3\/256/,
     /ctx ≈59k\/500k/,
-    /↑80k \(75%\) ↓5\.0k/,
+    /↑80k \(75\.0%\) ↓5\.0k/,
     /\$1\.23/,
     /1m33s/,
     /turn 1s$/,
@@ -155,20 +162,26 @@ test("the status glyph follows the caller's spinner frame", () => {
 
 // ---- Unknowns, floors and the exact figures ----
 
+const tint = { success: 32, warning: 33, error: 31, accent: 34, muted: 35, dim: 90, text: 39 };
+const styled = {
+  ...ansi,
+  fg: (color, text) => `\x1b[${tint[color] ?? 37}m${text}\x1b[0m`,
+};
+
 test("context keeps only its token figures, tinted by the true percent", () => {
   const context = (tokens) => ({
     activity: "generating",
     context: { tokens, context_window: 500_000 },
   });
-  const hot = recorder();
-  renderDetailSummary(input({ runtime: context(459_000) }), hot.theme, 60);
-  assert.ok(hot.calls.some(([color, text]) => color === "error" && text === "ctx ≈459k/500k"));
-  const warm = recorder();
-  renderDetailSummary(input({ runtime: context(350_000) }), warm.theme, 60);
-  assert.ok(warm.calls.some(([color, text]) => color === "warning" && text === "ctx ≈350k/500k"));
-  const cool = recorder();
-  renderDetailSummary(input({ runtime: context(59_000) }), cool.theme, 60);
-  assert.ok(cool.calls.some(([color, text]) => color === "dim" && text === "ctx ≈59k/500k"));
+  for (const [tokens, color, text] of [
+    [459_000, "error", "ctx ≈459k/500k"],
+    [350_000, "warning", "ctx ≈350k/500k"],
+    [59_000, "success", "ctx ≈59k/500k"],
+    [null, "dim", "ctx ?/500k"],
+  ]) {
+    const [line] = renderDetailSummary(input({ runtime: context(tokens) }), styled, 60);
+    assert.ok(line.includes(styled.fg(color, text)), line);
+  }
   // Unknown tokens stay unknown: no invented zero or percent; the ctx label
   // marks the estimate without inventing a figure.
   const unknown = row({ runtime: context(null) }, 60);
@@ -177,9 +190,8 @@ test("context keeps only its token figures, tinted by the true percent", () => {
 });
 
 test("usage is the Run's cumulative input with its cache hit, and its output", () => {
-  assert.match(row(), /↑80k \(75%\) ↓5\.0k/);
-  // A whole-percent hit rate on the shared compact token spellings.
-  assert.match(row({ usage: usageFor(61_200, 3_100, 19_900, 0, null) }), /↑81k \(25%\) ↓3\.1k/);
+  assert.match(row(), /↑80k \(75\.0%\) ↓5\.0k/);
+  assert.match(row({ usage: usageFor(61_200, 3_100, 19_900, 0, null) }), /↑81k \(24\.5%\) ↓3\.1k/);
   // Preserve the known part without claiming the rounded count is a floor.
   const partial = addToLedger(
     usageFor(20_000, 5_000, 60_000, 0, 1.5),
@@ -208,11 +220,111 @@ test("usage is the Run's cumulative input with its cache hit, and its output", (
     { input: 0, output: null, cache_read: 0, cache_write: 0, cost: null },
     "anthropic/claude-opus-5",
   );
-  assert.match(row({ usage: outputFloor }), /↑80k \(75%\) ↓5\.0k\+\?/);
+  assert.match(row({ usage: outputFloor }), /↑80k \(75\.0%\) ↓5\.0k\+\?/);
   // An overflowed sum is unknown, not a rate: no 0.0% against Infinity.
   const overflow = row({ usage: usageFor(1e308, 5_000, 1e308, 1e308, null) });
   assert.match(overflow, /↑\? ↓5\.0k/);
   assert.doesNotMatch(overflow, /%\)|0%/);
+});
+
+test("only the parenthesized hit rate changes color, without rounding into another band", () => {
+  for (const [read, rate, color] of cacheShares) {
+    const usage = usageFor(10_000 - read, 50, read, 0, null);
+    const [line] = renderDetailSummary(input({ usage }), styled, 120);
+    const expected = [
+      styled.fg("text", "↑10k"),
+      styled.fg(color, `(${rate})`),
+      styled.fg("text", "↓50"),
+    ];
+    assert.ok(line.includes(expected.join(" ")), `${read}: ${line}`);
+  }
+});
+
+const thresholds = {
+  contextUsage: {
+    warningAt: 20,
+    criticalAt: 40,
+    colors: { normal: "accent", warning: "muted", critical: "warning" },
+  },
+  cacheHitRate: {
+    warningBelow: 75,
+    criticalBelow: 60,
+    colors: { normal: "muted", warning: "error", critical: "success" },
+  },
+};
+
+test("Info keeps the occupancy figure and color in the same configured band", () => {
+  for (const [tokens, color, text] of [
+    [199, "accent", "≈199/1.0k tokens · 19%"],
+    [399, "muted", "≈399/1.0k tokens · 39%"],
+    [400, "warning", "≈400/1.0k tokens · 40%"],
+    [null, "dim", "?/1.0k tokens"],
+  ]) {
+    const runtime = { activity: "generating", context: { tokens, context_window: 1000 } };
+    const info = renderDetailInfo({ ...input({ runtime }), thresholds }, styled, 100).join("\n");
+    assert.ok(info.includes(styled.fg(color, text)), info);
+  }
+});
+
+test("Detail paints Base16 and RGB with the current terminal mode, not as Pi token names", () => {
+  const ui = {
+    contextUsage: { colors: { normal: "base0C", warning: "#89DCEB" } },
+    cacheHitRate: {
+      warningBelow: 75,
+      criticalBelow: 60,
+      colors: { normal: "#89DCEB", critical: "brown" },
+    },
+  };
+  const detail = { ...input(), thresholds: resolveUsageThresholds({ user: { ui } }).thresholds };
+  for (const [mode, code] of [
+    ["truecolor", "2;137;220;235"],
+    ["256color", "5;116"],
+  ]) {
+    const host = { ...styled, style: (text, options) => styleText(text, options, mode) };
+    const [line] = renderDetailSummary(detail, host, 120);
+    assert.ok(line.includes("\x1b[38;5;6mctx ≈59k/500k\x1b[39m"), line);
+    assert.ok(line.includes(`\x1b[38;${code}m(75.0%)\x1b[39m`), line);
+    const info = renderDetailInfo(detail, host, 100).join("\n");
+    assert.ok(info.includes("\x1b[38;5;6m≈59k/500k tokens · 12%\x1b[39m"), info);
+    assert.equal(stripTerminalSequences(line), row());
+
+    const runtime = {
+      activity: "generating",
+      context: { tokens: 350_000, context_window: 500_000 },
+    };
+    const usage = usageFor(5000, 50, 5000, 0, null);
+    const [alerts] = renderDetailSummary(
+      { ...input({ runtime, usage }), thresholds: detail.thresholds },
+      host,
+      120,
+    );
+    assert.ok(alerts.includes(`\x1b[38;${code}mctx ≈350k/500k\x1b[39m`), alerts);
+    assert.ok(alerts.includes("\x1b[38;5;17m(50.0%)\x1b[39m"), alerts);
+  }
+});
+
+test("the dock applies independent context and cache thresholds until the rate yields", () => {
+  const paint = (v, width) => renderDetailSummary({ ...input(v), thresholds }, styled, width)[0];
+  const full = paint({}, 120);
+  assert.ok(full.includes(styled.fg("text", "claude-opus-5/medium")), full);
+  assert.ok(full.includes(styled.fg("text", "$1.23 ($? total)")), full);
+  assert.ok(full.includes(styled.fg("dim", "1m33s")), full);
+  assert.ok(full.includes(styled.fg("accent", "ctx ≈59k/500k")), full);
+  assert.ok(full.includes(styled.fg("muted", "(75.0%)")), full);
+  for (const [tokens, read, contextColor, cacheColor, rate] of [
+    [100_000, 7_499, "muted", "error", "74.9%"],
+    [200_000, 5_999, "warning", "success", "59.9%"],
+  ]) {
+    const runtime = { activity: "generating", context: { tokens, context_window: 500_000 } };
+    const usage = usageFor(10_000 - read, 50, read, 0, null);
+    const line = paint({ runtime, usage }, 120);
+    assert.ok(line.includes(styled.fg(contextColor, `ctx ≈${tokens / 1000}k/500k`)), line);
+    assert.ok(line.includes(styled.fg(cacheColor, `(${rate})`)), line);
+  }
+  const narrow = paint({}, 75);
+  assert.ok(narrow.includes(styled.fg("accent", "ctx ≈59k/500k")), narrow);
+  assert.ok(narrow.includes(styled.fg("text", "↑80k ↓5.0k")), narrow);
+  assert.ok(visibleWidth(narrow) <= 75);
 });
 
 test("cost uses the shared cents exactly, with floors for partial cost", () => {
@@ -261,20 +373,20 @@ const pricedRow = (width) => row({ agent_cost: { amount: 12.45, partial: false }
 
 test("the model shortens first; whole figures then yield least urgent first", () => {
   const full =
-    "⠋ claude-opus-5/medium · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($12.45 total) · 1m33s turn 1s";
-  assert.equal(pricedRow(101), full);
+    "⠋ claude-opus-5/medium · ↻3/256 ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k $1.23 ($12.45 total) · 1m33s turn 1s";
+  assert.equal(pricedRow(103), full);
   // One cell short of the full row: only the model shortens, nothing drops.
-  assert.equal(pricedRow(100), full.replace("medium", "medi…"));
-  assert.equal(pricedRow(86), full.replace("claude-opus-5/medium", "clau…"));
+  assert.equal(pricedRow(102), full.replace("medium", "medi…"));
+  assert.equal(pricedRow(88), full.replace("claude-opus-5/medium", "clau…"));
   // The cumulative elapsed time is the least priority: it drops first.
   assert.equal(
-    pricedRow(85),
-    "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($12.45 total) · turn 1s",
+    pricedRow(87),
+    "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k $1.23 ($12.45 total) · turn 1s",
   );
   // Then the cache percentage yields, while the token figures stay.
   assert.equal(
-    pricedRow(79),
-    "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 ($12.45 total) · turn 1s",
+    pricedRow(81),
+    "⠋ claude-opus… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 ($12.45 total) · turn 1s",
   );
   // Then the Agent's total, the whole usage pair, cost and routine turns.
   assert.equal(
@@ -375,7 +487,7 @@ test("every width fits, and numeric facts are never clipped mid-figure", () => {
     if (width >= 1) assert.match(text, /⠋/, `${width}: the glyph survives`);
     if (text.includes("↻")) assert.match(text, /↻\d+\/\d+/, `${width}: whole turns`);
     if (text.includes("↑"))
-      assert.match(text, /↑\S+(?: \(\d+(?:\.\d)?%\))? ↓\S+/, `${width}: whole usage`);
+      assert.match(text, /↑\S+(?: \(\d+\.\d%\))? ↓\S+/, `${width}: whole usage`);
     if (/\$|total/.test(text))
       assert.match(text, /\$1\.23 (?:\(\$12\.45 total\) )?·/, `${width}: whole costs`);
   }
@@ -391,9 +503,9 @@ test("CJK and ANSI content is measured in cells, never code points", () => {
   }
   // A shortened wide model still yields whole glyphs to an ellipsis rather
   // than exceeding the cell budget.
-  const shortened = renderDetailSummary(cjk, theme, 85)[0];
+  const shortened = renderDetailSummary(cjk, theme, 87)[0];
   assert.ok(shortened.includes("測試模…"), `${shortened}: whole glyphs survive reclamation`);
-  assert.ok(visibleWidth(shortened) <= 85, shortened);
+  assert.ok(visibleWidth(shortened) <= 87, shortened);
 });
 
 // ---- The title row: identity, role/difficulty, task, Run cue ----

@@ -44,12 +44,15 @@
   or unreadable footer input warns without mounting a default. Lantern also applies
   `ui.borderLabels` to Joinery's shared panel appearance at startup,
   allowing a trusted workspace override; an invalid value warns and leaves the current one.
+  The same snapshot supplies user-only [usage colors](design/settings/README.md#usage-colors)
+  for the footer and panels, not global appearance. Invalid or workspace groups warn
+  and fall back independently without preventing a valid footer from mounting.
   Lantern does not write settings, receive a save handoff, watch YAML or apply edits live.
 - `/stats footer` reads `alehouse.yaml` on demand (respecting Pi project trust) and prints a
-  read-only report of `ui.footer` (user-only) and `ui.borderLabels`, plus the user YAML path to
-  edit. Inspection does not replace the startup snapshot. Another extension's
-  figures, such as an account quota, reach the row only as published Pi statuses; Lantern starts
-  no observer for them.
+  read-only report of `ui.footer`, `ui.borderLabels` and both usage color groups,
+  including validation diagnostics and the user YAML path to edit. Inspection does not
+  replace the startup snapshot. Another extension's figures, such as an account quota,
+  reach the row only as published Pi statuses; Lantern starts no observer for them.
 
 ## Review and verification
 

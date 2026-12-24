@@ -27,7 +27,9 @@
   [observed figure rules](architecture.md#observed-figures) to the selected Run;
   a confirmed Stop targets that Run through Hearth. Session monitoring and
   Pi-accounted totals belong to Lantern, without adding Run usage to those
-  totals again.
+  totals again. The widget and Agent Detail use the Owner's snapshot of
+  [usage colors](design/settings/README.md#usage-colors). An invalid or workspace
+  group falls back to its defaults without blocking delegation.
 
 ## Allowed interactions
 
@@ -415,7 +417,8 @@ rule.
   is Steward's only Pi autoload. The read-only
   [`/alehouse-delegation settings`](commands.md#alehouse-delegation) (also
   `/alehouse delegation settings`) form reads fresh YAML on request and prints
-  a text report; `--json` reports
+  a text report including both usage color groups and their validation messages.
+  `--json` reports
   `{ state: "no_roles" | "configured", enabled, roles, preset?, rolePresets? }`
   with sorted role names, never role instructions. `preset` is present only
   with an effective default; `rolePresets` lists only explicit choices and is

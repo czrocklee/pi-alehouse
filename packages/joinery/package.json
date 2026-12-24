@@ -28,7 +28,8 @@
     }
   },
   "files": [
-    "lib"
+    "lib",
+    "themes/alehouse-base16-terminal.json"
   ],
   "peerDependencies": {
     "@earendil-works/pi-tui": "1.10.0"

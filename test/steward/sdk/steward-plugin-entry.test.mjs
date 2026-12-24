@@ -77,6 +77,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       plugin = steward,
       notify,
       setWidget,
+      custom,
+      usage,
       holdResponses = false,
       streamChild,
     } = {},
@@ -100,7 +102,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       api: provider,
       apiKey: "synthetic-not-a-credential",
       baseUrl: "https://invalid.invalid",
-      models: [{ id: "parent" }, { id: "child" }, { id: "scout-child" }],
+      models: [{ id: "parent" }, { id: "child", contextWindow: 100_000 }, { id: "scout-child" }],
       streamSimple(model, context, options) {
         firstRequest.resolve(model.id);
         requests.push({
@@ -124,6 +126,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
             cacheRead: 0,
             cacheWrite: 0,
             totalTokens: 0,
+            ...usage,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
         };
@@ -171,7 +174,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(extensionsResult.errors, []);
     await parent.bindExtensions({
       mode: setWidget ? "tui" : "rpc",
-      uiContext: { notify: notify ?? ((message) => notices.push(message)), setWidget },
+      uiContext: { notify: notify ?? ((message) => notices.push(message)), setWidget, custom },
       onError: (error) => errors.push(error),
     });
     return {
@@ -197,6 +200,28 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       },
     };
   }
+
+  test("invalid ui warns once at startup and does not disable configured delegation", async (t) => {
+    const notices = [];
+    const { parent } = await fixture(t, {
+      yaml: `${configured}ui: { contextUsages: PRIVATE-BAD, beerMugs: true }\n`,
+      notify: (...args) => notices.push(args),
+      setWidget() {},
+    });
+    const reason = "user settings: ui: unknown field";
+    assert.deepEqual(notices.splice(0), [
+      [
+        `Invalid alehouse.yaml: ${reason}; using defaults for ui.contextUsage and ui.cacheHitRate`,
+        "warning",
+      ],
+    ]);
+    assert(parent.getActiveToolNames().includes("agent_spawn"));
+    await parent.prompt("/alehouse-delegation settings", { preflightResult: () => {} });
+    const [[report, level]] = notices;
+    assert.equal(level, "error");
+    assert.equal(report.split(reason).length, 2);
+    assert.doesNotMatch(report, /PRIVATE-BAD|contextUsages|ui\.beerMugs: invalid/);
+  });
 
   test("late startup and command notification failures cannot undo a switch to Off", async (t) => {
     const late = Promise.withResolvers();
@@ -287,6 +312,55 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       f.release();
       await Promise.all(pending);
     }
+  });
+
+  test("the widget and Alt+A retain the Owner's usage colors after inspecting edited YAML", async (t) => {
+    const { styleText } = await import("@earendil-works/pi-tui");
+    const { plainTheme } = await import("../../support/detail-fixture.mjs");
+    sdk.initTheme("dark", false);
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+    const theme = {
+      ...plainTheme,
+      style: (text, options) => styleText(text, options, "truecolor"),
+    };
+    const tui = { mode: "regular", terminal: { columns: 120, rows: 40 }, requestRender() {} };
+    let widget, detail;
+    const f = await fixture(t, {
+      yaml: `${configured}ui:
+  contextUsage: {warningAt: 50, colors: {warning: cyan}}
+  cacheHitRate: {warningBelow: 80, criticalBelow: 75, colors: {normal: orange}}
+`,
+      usage: { input: 10_000, cacheRead: 40_000, totalTokens: 50_000 },
+      setWidget(key, factory) {
+        if (key === "alehouse-agents") widget = factory?.(tui, theme);
+      },
+      async custom(factory) {
+        const pane = factory(tui, theme, undefined, () => {});
+        detail = pane.render(120).join("\n");
+      },
+    });
+    await writeFile(userYaml, configured);
+    await f.parent.prompt("/alehouse-delegation settings", { preflightResult: () => {} });
+    const report = f.notices.pop();
+    assert.match(report, /warningAt: 70 \(default\)/);
+    assert.match(report, /warningBelow: 95 \(default\)/);
+
+    const result = await f.call("agent_spawn", {
+      agent: "finch",
+      role: "fixture",
+      reasoning_difficulty: 1,
+      prompt: "Report usage.",
+      label: "Usage",
+      wait: true,
+    });
+    assert.equal(result.tasks[0].status, "completed");
+    t.mock.timers.tick(0);
+    const row = widget.render(120).join("\n");
+    assert.ok(row.includes("\x1b[38;5;6mctx 50%\x1b[39m"), row);
+    await f.parent.extensionRunner.getShortcuts({}).get("alt+a").handler();
+    assert.deepEqual(f.notices, []);
+    assert.ok(detail.includes("\x1b[38;5;6mctx ≈50k/100k\x1b[39m"), detail);
+    assert.ok(detail.includes("\x1b[38;5;16m(80.0%)\x1b[39m"), detail);
   });
 
   test("a real child Run resets live tool counts on reuse but retains its Agent transcript", async (t) => {
@@ -1051,7 +1125,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.match(emptyReport, /ui\.beerMugs: false \(default; arrows\)/u);
 
     // Rich valid user YAML: report names source layers without dumping role instructions.
-    const rich = `${configured}  capacity:\n    concurrencyPerProvider: 6\n    byProvider: { "local\\nsecret": 2 }\nui:\n  beerMugs: true\n`;
+    const rich = `${configured}  capacity:\n    concurrencyPerProvider: 6\n    byProvider: { "local\\nsecret": 2 }\nui:\n  beerMugs: true\n  cacheHitRate: {warningBelow: 95, colors: {normal: cyan}}\n`;
     await writeFile(userYaml, rich);
     const [richReport] = await command("/alehouse-delegation settings");
     assert.match(richReport, /enabled: true \(user\)/u);
@@ -1063,6 +1137,10 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.match(richReport, /concurrencyPerProvider: 6 \(user\)/u);
     assert.match(richReport, /"local\\nsecret"=2 \(user\)/u);
     assert.match(richReport, /ui\.beerMugs: true \(user; mugs\)/u);
+    assert.match(
+      richReport,
+      /ui\.cacheHitRate .*warningBelow: 95 \(user\), criticalBelow: 90 \(default\), colors\.normal: cyan \(user\), colors\.warning: warning \(default\), colors\.critical: error \(default\)/u,
+    );
     assert(!richReport.includes(instructions), "report must not dump role instructions");
     assert.equal(await readFile(userYaml, "utf8"), rich);
 

@@ -80,6 +80,23 @@ leaves the current placement. Edit the file to change it; the change applies
 in a future interactive session.
 `/stats footer` shows the saved value and its source.
 
+### Usage colors
+
+The [usage color settings](design/settings/README.md#usage-colors) apply wherever
+you see context occupancy or cache-read share: Lantern's footer, Context panel
+and **Cache** column in Cost, plus Steward's Subagents widget and Agent Detail.
+By default, normal, warning and critical levels use Pi's `success`, `warning`
+and `error` colors, respectively. You can change each color independently.
+These colors say nothing about prices or savings.
+Cost amounts stay neutral and text reports stay plain.
+
+The unrounded percentage decides the color. Context uses whole percentages
+and cache share uses one decimal place. Neither rounds up across a threshold:
+with the defaults, 94.99% cached shows as `94.9%`, still a warning. At the
+extremes, `<0.1%` and `>99.9%` distinguish small differences from an actual
+`0.0%` or `100.0%` cache share. An unknown share disappears inline and shows
+as a dim `?` in the Cache column.
+
 ### Resize a centered panel
 
 In fullscreen, Joinery centered panels (such as **Stats** and **Agents**) can
@@ -480,8 +497,8 @@ round to zero, not a limit on the cost of unpriced requests.
 `$0.000` means a reported zero.
 Stats observations are not added to the session total in `/cost`.
 
-`/stats footer` prints a read-only report of saved `ui.footer` and
-`ui.borderLabels` settings along with the user `alehouse.yaml` path to edit.
+`/stats footer` reports the saved footer, label placement and [usage colors](#usage-colors)
+along with the user `alehouse.yaml` path to edit. It never applies edits.
 Model and tool durations can overlap. Tool execution time excludes Pi's
 permission gate; the age of a running tool includes that wait. See
 [UI limits](limitations.md#ui-scope).
