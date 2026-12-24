@@ -27,17 +27,22 @@ export function shortcutHint(theme, label, key, options = {}) {
   /** @param {string} text */
   const hotkey = (text) => theme.fg(options.keyColor ?? "accent", theme.bold(text));
   if (!key) return paint(label);
-  if (/^[A-Za-z0-9]$/.test(key)) {
-    // Original grapheme offsets avoid case-fold expansion shifting a match;
-    // keep any combining marks with their base letter inside the emphasis.
-    for (const { segment, index } of graphemes.segment(label)) {
-      const char = segment[0];
-      if (char && /^[A-Za-z0-9]$/.test(char) && char.toLowerCase() === key.toLowerCase())
-        return (
-          paint(label.slice(0, index)) +
-          hotkey(segment) +
-          paint(label.slice(index + segment.length))
-        );
+  if (label && /^[A-Za-z0-9]$/.test(key)) {
+    const letter = key.toLowerCase();
+    /** @param {number} index @param {string} segment */
+    const highlight = (index, segment) =>
+      paint(label.slice(0, index)) + hotkey(segment) + paint(label.slice(index + segment.length));
+    if (/^[ -~]+$/.test(label)) {
+      const index = label.toLowerCase().indexOf(letter);
+      if (index >= 0) return highlight(index, label.charAt(index));
+    } else {
+      // Fold only the base letter: case expansion can move offsets and a
+      // combining mark must stay inside its base letter's emphasis.
+      for (const { segment, index } of graphemes.segment(label)) {
+        const char = segment[0];
+        if (char && /^[A-Za-z0-9]$/.test(char) && char.toLowerCase() === letter)
+          return highlight(index, segment);
+      }
     }
   }
   return hotkey(key) + (label ? " " + paint(label) : "");

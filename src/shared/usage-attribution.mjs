@@ -26,20 +26,20 @@ function bill(usage) {
   const raw = /** @type {RawUsage | null | undefined} */ (usage);
   const declared = raw?.alehousePartial;
   const models = raw?.alehouseModels;
-  const flags = new Set(Array.isArray(declared) ? declared : []);
+  let flags = Array.isArray(declared) && declared.length ? new Set(declared) : undefined;
   if (Array.isArray(models)) {
     for (const row of models) {
       const partial = row?.partial;
-      if (Array.isArray(partial)) for (const key of partial) flags.add(key);
+      if (Array.isArray(partial)) for (const key of partial) (flags ??= new Set()).add(key);
     }
   }
   const totals = empty();
   for (const field of fields) {
     const value = field === "cost" ? raw?.cost?.total : raw?.[field];
     if (reported(value)) totals[field] = value;
-    else flags.add(components[field]);
+    else (flags ??= new Set()).add(components[field]);
   }
-  const partial = partialKeys.filter((key) => flags.has(key));
+  const partial = flags ? partialKeys.filter((key) => flags.has(key)) : [];
   return { totals, partial, models };
 }
 

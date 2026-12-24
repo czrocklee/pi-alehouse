@@ -630,6 +630,40 @@ test("transcript frame samples messages and streaming once, with stable settled 
   );
 });
 
+test("streaming frames fit only requested rows and preserve the captured tail across paints", (t) => {
+  const messages = [{ role: "user", content: "SETTLED", timestamp: 0 }];
+  let streaming;
+  const content = new TranscriptContent({
+    tui: { requestRender() {}, terminal: { columns: 80, rows: 24 } },
+    cwd: spec.cwd,
+    markdownTheme: getMarkdownTheme(),
+    source: {
+      messages: () => messages,
+      inFlight: () => streaming,
+      toolDefinition() {},
+    },
+  });
+  t.after(() => content.dispose());
+  const settled = content.frame(80);
+  const start = settled.lineCount;
+  assert.ok(start > 0);
+  const glyph = "👩‍💻";
+  const rows = ["first\x1b]52;c;hidden\x07", glyph.repeat(45)];
+  t.mock.method(AssistantMessageComponent.prototype, "render", () => rows);
+  const segment = t.mock.method(Intl.Segmenter.prototype, "segment");
+  const measuredTail = () => segment.mock.calls.some((call) => call.arguments[0].includes(glyph));
+  streaming = { role: "assistant", content: [{ type: "text", text: "draft" }] };
+  const held = content.frame(80);
+  assert.equal(held.lineCount, start + 2);
+  assert.deepEqual(held.slice(start - 1, 2), [...settled.slice(start - 1, 1), "first"]);
+  rows[1] = "replacement";
+  assert.deepEqual(content.frame(80).slice(start + 1, 1), ["replacement"]);
+  assert.equal(measuredTail(), false, "the off-screen emoji has not been measured");
+  const visible = held.slice(start + 1, 1);
+  assert.ok(measuredTail(), "requesting the emoji row performs SDK fitting");
+  assert.deepEqual(visible.map(stripTerminalSequences), [`${glyph.repeat(39)}…`]);
+});
+
 test("ordinary pane invalidation keeps assistant Markdown/parse caches; real palette changes rebuild ANSI correctly", async (t) => {
   initTheme("dark", false);
   t.after(() => initTheme(undefined, false));

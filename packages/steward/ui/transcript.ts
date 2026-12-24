@@ -345,18 +345,20 @@ export class TranscriptContent implements TranscriptRows {
         resolveAnchor: () => undefined,
       };
     const settled = this.settled(width),
-      tail = this.tail(width);
+      rawTail = this.rawTail(width);
     // Capture this frame's geometry so a later rebuild cannot change its anchors.
     const layout =
         this.layout?.rows === settled ? this.layout.layout : this.buildBlockLayout(settled),
       inFlight = this.inFlight;
     return {
-      lineCount: settled.length + tail.length,
+      lineCount: settled.length + rawTail.length,
       slice: (start, count) => {
         const end = start + count,
           out = settled.slice(start, Math.min(end, settled.length));
-        if (end > settled.length)
-          out.push(...tail.slice(Math.max(0, start - settled.length), end - settled.length));
+        if (end > settled.length) {
+          const visible = rawTail.slice(Math.max(0, start - settled.length), end - settled.length);
+          for (const line of visible) out.push(paneRow(line, width));
+        }
         return out;
       },
       anchorAt: (row) => {
@@ -378,7 +380,7 @@ export class TranscriptContent implements TranscriptRows {
             target: layout.blocks[low]!,
           } satisfies ReadAnchor;
         }
-        if (inFlight && tail.length > 0 && row < layout.total + tail.length)
+        if (inFlight && rawTail.length > 0 && row < layout.total + rawTail.length)
           return {
             kind: "inFlight",
             offset: row - layout.total,
@@ -397,8 +399,8 @@ export class TranscriptContent implements TranscriptRows {
         )
           return undefined;
         if (kind === "inFlight") {
-          if (target !== inFlight || tail.length === 0) return undefined;
-          return settled.length + Math.min(offset, tail.length - 1);
+          if (target !== inFlight || rawTail.length === 0) return undefined;
+          return settled.length + Math.min(offset, rawTail.length - 1);
         }
         // Identity, not index: a rewrite builds new block objects, so an
         // anchor into the old generation matches nothing this frame kept.
@@ -497,7 +499,7 @@ export class TranscriptContent implements TranscriptRows {
   }
 
   /** The streaming message, re-rendered independently of settled history. */
-  private tail(width: number): readonly string[] {
+  private rawTail(width: number): readonly string[] {
     const streaming = this.options.source.inFlight();
     if (!streaming || role(streaming) !== "assistant") {
       this.inFlight = undefined;
@@ -509,7 +511,9 @@ export class TranscriptContent implements TranscriptRows {
     // streaming transform catches up.
     this.inFlight ??= new AssistantMessageComponent(undefined, false, this.options.markdownTheme);
     this.inFlight.updateContent(streaming as MessageOf<"assistant">, true);
-    return this.inFlight.render(width).map((line) => paneRow(line, width));
+    // Snapshot the SDK rows for held frames. Filtering and fitting preserve row
+    // count, so only the viewport requested by slice() needs that work.
+    return this.inFlight.render(width).slice();
   }
 
   /** Revoke saved renderer callbacks before dropping the settled blocks. */

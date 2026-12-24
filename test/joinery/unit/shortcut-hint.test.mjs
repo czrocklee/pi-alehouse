@@ -29,6 +29,16 @@ test("mnemonics highlight one existing letter without duplication or width chang
   }
 });
 
+test("ASCII mnemonic hits and misses skip grapheme segmentation", (t) => {
+  const segment = t.mock.method(Intl.Segmenter.prototype, "segment");
+  shortcutHint(theme, "Save as default", "d");
+  shortcutHint(theme, "Settings", "P");
+  assert.equal(segment.mock.callCount(), 0);
+
+  shortcutHint(theme, "e\u0301mail", "e");
+  assert.ok(segment.mock.callCount() > 0);
+});
+
 test("a mnemonic inside a grapheme cluster is highlighted atomically", () => {
   // `e` + combining acute is one grapheme: the emphasis must wrap the whole
   // cluster, never split the combining mark into its own ANSI span.

@@ -47,15 +47,16 @@ function rowLabel(key: string, qualified = false): string {
   const label = (qualified ? model : model.slice(model.indexOf("/") + 1)).trim() || "unknown model";
   const name = compact ? `Agent compact · ${label}` : label;
   // Combining marks can cost no columns, so bound code points as well.
-  const prefix = name.match(/^.{0,96}/u)![0];
+  const prefix = name.length <= 96 ? name : name.match(/^.{0,96}/u)![0];
+  const bounded = prefix.length < name.length ? `${prefix}…` : prefix;
   // Pi's fitter can insert SGR resets even for plain text; the label stays plain.
-  return stripVTControlCharacters(
-    truncateToWidth(prefix + (prefix.length < name.length ? "…" : ""), 72, "…"),
-  );
+  if (visibleWidth(bounded) <= 72) return bounded;
+  return stripVTControlCharacters(truncateToWidth(bounded, 72, "…"));
 }
 
+type Cell = { text: string; width: number };
 type CostColumn = {
-  label: string;
+  label: Cell;
   /** Lower positive values go first. Keep cost (0) only if it fits whole. */
   drop: number;
   value: (totals: UsageSum) => string;
@@ -70,25 +71,26 @@ const COST_TITLE = "Cost";
 const COST_NAMES = "Model";
 const COST_TOTAL = "Total";
 const COST_EMPTY = "No usage yet.";
-const COST_MIN_KEY = 6;
+const COST_MIN_KEY = Math.max(6, visibleWidth(COST_NAMES));
 const COST_GAP = 2;
 /** Non-model rows: headings, total/separator, overflow and bottom edge, plus the top band. */
 export const costChromeRows = (): number => 5 + panelChrome.layout({ framed: true }).top.rows;
+const heading = (text: string): Cell => ({ text, width: visibleWidth(text) });
 const COST_COLUMNS: readonly CostColumn[] = [
-  { label: "↑", drop: 2, value: formatPrompt },
-  { label: "Cache", drop: 1, value: formatCache },
-  { label: "↓", drop: 3, value: formatOutput },
-  { label: "Cost", drop: 0, value: formatUsageCost },
+  { label: heading("↑"), drop: 2, value: formatPrompt },
+  { label: heading("Cache"), drop: 1, value: formatCache },
+  { label: heading("↓"), drop: 3, value: formatOutput },
+  { label: heading("Cost"), drop: 0, value: formatUsageCost },
 ];
 /** The narrowest name column that keeps every figure. */
-const leastKey = (table: CostTable): number =>
-  Math.max(COST_MIN_KEY, visibleWidth(COST_NAMES), table.qualifiedWidth);
+const leastKey = (table: CostTable): number => Math.max(COST_MIN_KEY, table.qualifiedWidth);
 
-const padEnd = (text: string, size: number): string =>
-  text + " ".repeat(Math.max(0, size - visibleWidth(text)));
+function fitName(name: string, width: number): string {
+  const used = visibleWidth(name);
+  return used <= width ? name + " ".repeat(width - used) : truncateToWidth(name, width, "…", true);
+}
 
-const padStart = (text: string, size: number): string =>
-  " ".repeat(Math.max(0, size - visibleWidth(text))) + text;
+const padStart = ({ text, width }: Cell, size: number): string => " ".repeat(size - width) + text;
 
 /** A legacy tool split can have no provider to distinguish it from Total.
  * Reserve the other full labels, even below the fold, before assigning aliases. */
@@ -179,19 +181,17 @@ export function costSummary({ rows, total }: SessionUsage, reason?: string): str
   return lines.join("\n");
 }
 
-/** Measure each column once, even when a narrow panel drops several. */
-function measureColumns(body: CostRow[]) {
-  return COST_COLUMNS.map((column) => ({
-    ...column,
-    size: body.reduce(
-      (max, row) => Math.max(max, visibleWidth(column.value(row.usage))),
-      visibleWidth(column.label),
-    ),
-  }));
+/** A paint reuses the figures it measured. A width probe need not keep them. */
+function measureColumn(body: CostRow[], column: CostColumn, values?: Cell[]): number {
+  let size = column.label.width;
+  for (const row of body) {
+    const text = column.value(row.usage);
+    const width = visibleWidth(text);
+    size = Math.max(size, width);
+    values?.push({ text, width });
+  }
+  return COST_GAP + size;
 }
-
-const columnsWidth = (columns: ReturnType<typeof measureColumns>): number =>
-  columns.reduce((sum, column) => sum + COST_GAP + column.size, 0);
 
 /** The width the table wants. The caller still clamps it to the terminal. */
 export function costWidth(table: CostTable): number {
@@ -200,10 +200,8 @@ export function costWidth(table: CostTable): number {
     leastKey(table),
   );
   const empty = table.body.length ? 0 : visibleWidth(COST_EMPTY);
-  return (
-    Math.max(key + columnsWidth(measureColumns(table.body)), visibleWidth(COST_TITLE) + 2, empty) +
-    4
-  );
+  const numeric = COST_COLUMNS.reduce((sum, column) => sum + measureColumn(table.body, column), 0);
+  return Math.max(key + numeric, visibleWidth(COST_TITLE) + 2, empty) + 4;
 }
 
 /** Header rows for the current chrome mode; the owner repaints these alone.
@@ -222,65 +220,61 @@ export function costTitle(theme: Theme, width: number, closeHovered = false): st
   return panelChrome.titleRows(theme, width, COST_TITLE, options);
 }
 
-function costLines(table: CostTable, theme: Theme, width: number): string[] {
-  const inner = Math.max(1, width - 4);
+function fitColumns(table: CostTable, inner: number) {
   // A narrow terminal gives up the least interesting columns before it starts
   // eating model names, which are what the Cost panel is for.
   const minKey = leastKey(table);
-  let columns = measureColumns(table.body);
-  const optional = columns.filter((column) => column.drop > 0).sort((a, b) => a.drop - b.drop);
-  for (const victim of optional) {
-    if (minKey + columnsWidth(columns) <= inner) break;
-    columns = columns.filter((column) => column !== victim);
+  let keyWidth = inner;
+  let columns = COST_COLUMNS.map((column) => {
+    const values: Cell[] = [];
+    const size = measureColumn(table.body, column, values);
+    keyWidth -= size;
+    return { label: column.label, drop: column.drop, size, values };
+  });
+  if (keyWidth < minKey) {
+    const optional = columns.filter((column) => column.drop > 0).sort((a, b) => a.drop - b.drop);
+    for (const victim of optional) {
+      columns = columns.filter((column) => column !== victim);
+      keyWidth += victim.size;
+      if (keyWidth >= minKey) break;
+    }
   }
   // Beside a clipped name the cost stays whole, or goes.
-  if (1 + columnsWidth(columns) > inner) columns = [];
-  const numeric = columnsWidth(columns);
-  // With no column left to give up, the names take whatever remains: a name is
-  // recoverable from a prefix, a frame missing its closing edge just looks broken.
-  const keyWidth = Math.max(1, inner - numeric);
+  return keyWidth < 1 ? { columns: [], keyWidth: inner } : { columns, keyWidth };
+}
+
+function costLines(table: CostTable, theme: Theme, width: number): string[] {
+  const inner = Math.max(1, width - 4);
   const rule = (kind: "bottom" | "divider"): string =>
     panelChrome.rule(theme, width, kind, { focused: false });
-  // `used` is the plain width of the cells, which is known before they are
-  // colored; measuring the escaped string instead would pad by the wrong amount.
-  const row = (cells: string[], used: number): string =>
-    `${panelChrome.side(theme)} ${cells.join("")}${" ".repeat(Math.max(0, inner - used))} ${panelChrome.side(theme)}`;
-
-  const note = (text: string): string => row([theme.fg("muted", text)], visibleWidth(text));
+  const row = (cells: string[]): string =>
+    `${panelChrome.side(theme)} ${cells.join("")} ${panelChrome.side(theme)}`;
+  const note = (text: string): string =>
+    row([theme.fg("muted", text), " ".repeat(Math.max(0, inner - visibleWidth(text)))]);
 
   const lines: string[] = [...costTitle(theme, width, false)];
   if (table.body.length === 0) {
     lines.push(note(stripVTControlCharacters(truncateToWidth(COST_EMPTY, inner, "…"))));
   } else {
-    const used = keyWidth + numeric;
+    const { columns, keyWidth } = fitColumns(table, inner);
     lines.push(
-      row(
-        [
-          theme.fg("muted", padEnd(truncateToWidth(COST_NAMES, keyWidth, "…"), keyWidth)),
-          ...columns.map(({ label, size }) =>
-            theme.fg("muted", " ".repeat(COST_GAP) + padStart(label, size)),
-          ),
-        ],
-        used,
-      ),
+      row([
+        theme.fg("muted", fitName(COST_NAMES, keyWidth)),
+        ...columns.map(({ label, size }) => theme.fg("muted", padStart(label, size))),
+      ]),
     );
-    for (const entry of table.body) {
+    for (const [index, entry] of table.body.entries()) {
       if (entry.kind === "total") lines.push(rule("divider"));
       const emphasize = (text: string): string =>
         entry.kind === "total" ? theme.bold(text) : text;
-      const key = padEnd(truncateToWidth(entry.key, keyWidth, "…"), keyWidth);
+      const key = fitName(entry.key, keyWidth);
       lines.push(
-        row(
-          [
-            emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),
-            ...columns.map(({ value, size }) =>
-              emphasize(
-                theme.fg("text", " ".repeat(COST_GAP) + padStart(value(entry.usage), size)),
-              ),
-            ),
-          ],
-          used,
-        ),
+        row([
+          emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),
+          ...columns.map(({ values, size }) =>
+            emphasize(theme.fg("text", padStart(values[index]!, size))),
+          ),
+        ]),
       );
     }
     const count = `+${table.hidden}`;

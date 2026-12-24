@@ -43,6 +43,41 @@ test("Context keeps unattributed SDK tokens separate from unknown and measured z
   assert.deepEqual(orderedContextItems(snapshot, "tools", [item.id]), [item, zero]);
 });
 
+test("Context restores surviving rows without comparing their IDs on every sort step", () => {
+  let reads = 0;
+  const kept = Array.from({ length: 64 }, (_, index) => ({
+    ...zero,
+    label: `old-${index}`,
+    get id() {
+      reads++;
+      return this.label;
+    },
+    rawTokens: index,
+  }));
+  const order = kept.map((row) => row.label);
+  const fresh = (label, rawTokens) => ({ ...zero, id: label, label, rawTokens });
+  const shuffled = kept.map((_, index) => kept[(index * 17) % kept.length]);
+  const duplicate = { ...fresh("heavier", 90), id: "old-1" };
+  const items = [fresh("small", 2), ...shuffled.slice(1), duplicate, fresh("large", 500)];
+  const rows = orderedContextItems({ ...snapshot, items }, "tools", order);
+  assert.deepEqual(
+    rows.map((row) => row.label),
+    ["heavier", ...order.slice(1), "large", "small"],
+  );
+  assert.ok(reads <= kept.length * 2, `repeated identity lookups: ${reads}`);
+});
+
+test("Context ranks duplicate IDs by their last position in the previous frame", () => {
+  const a9 = { ...zero, id: "a", rawTokens: 9 };
+  const b5 = { ...zero, id: "b", rawTokens: 5 };
+  const a1 = { ...zero, id: "a", rawTokens: 1 };
+  const data = { ...snapshot, items: [a1, b5, a9] };
+  const first = orderedContextItems(data, "tools", []);
+  assert.deepEqual(first, [a9, b5, a1]);
+  const order = first.map((row) => row.id);
+  assert.deepEqual(orderedContextItems(data, "tools", order), [b5, a9, a1]);
+});
+
 test("the notes tell an unknown raw estimate from a partial and a measured one", () => {
   const known = { ...zero, rawTokens: 12_000 };
   for (const [items, rawTokens, shown] of [

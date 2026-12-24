@@ -102,6 +102,15 @@ test("an edge keeps Esc, a problem, the position and then the other hints", () =
   assert.deepEqual(at(60, {}, { first: 1, last: 5, total: 9, next: "on" })[1], "1–5 of 9 ›");
 });
 
+test("an edge skips painting the arrows-only fallback when the range fits", (t) => {
+  const paint = { ...theme };
+  const fg = t.mock.method(paint, "fg");
+  const position = { first: 1, last: 5, total: 9, next: "on" };
+  const { label } = fitPanelEdge(paint, 40, [], position);
+  assert.equal(plain(label.right), "1–5 of 9 ›");
+  assert.equal(fg.mock.calls.filter(({ arguments: [, text] }) => text === "›").length, 1);
+});
+
 test("a range never displaces a warning that fits beside Esc", () => {
   const position = { first: 1, last: 2, total: 12, next: "next" };
   for (let width = 9; width <= 60; width++) {

@@ -210,6 +210,60 @@ for (const hasCount of [true, false])
     assert.equal(fullReads, hasCount ? 2 : 3, "tree navigation does not change the bill");
   });
 
+test("Cost only indexes journal IDs when it can use them for the next read", () => {
+  let fullRead = false;
+  let indexedFirst = false;
+  let leaf = "a";
+  const charge = {
+    type: "usage",
+    provider: "fixture",
+    model: "model",
+    usage: usageFor(1, { total: 1 }),
+  };
+  const first = {
+    ...charge,
+    parentId: null,
+    get id() {
+      indexedFirst = true;
+      return "a";
+    },
+  };
+  const entries = [first];
+  const manager = {
+    getSessionId: () => "session",
+    getLeafId: () => leaf,
+    getEntries: () => {
+      fullRead = true;
+      return entries.slice();
+    },
+    getEntry: (id) => entries.findLast((entry) => entry.id === id),
+  };
+  const read = usageReader();
+  function check(total, mode) {
+    fullRead = false;
+    indexedFirst = false;
+    const usage = read(sessionSource({ sessionManager: manager }));
+    assert.deepEqual(usage.total, usageFor(total, total));
+    assert.equal(fullRead, mode !== "suffix");
+    assert.equal(indexedFirst, mode === "reindex");
+  }
+  check(1, "scan");
+  manager.getEntryCount = () => entries.length;
+  check(1, "reindex");
+  entries.push({ ...charge, id: "b", parentId: "a" });
+  leaf = "b";
+  check(2, "suffix");
+
+  delete manager.getEntryCount;
+  entries.push({ ...charge, id: "c", parentId: "a" });
+  check(3, "scan");
+  manager.getEntryCount = () => entries.length;
+  check(3, "reindex");
+  entries.push({ ...charge, id: "d", parentId: "c" });
+  leaf = "d";
+  check(4, "suffix");
+});
+
 test("fullscreen Cost qualifies duplicate displayed model names, keeping distinct costs", () => {
   const rows = [
     { key: "openai/same", ...usageFor(12, 0.75) },
