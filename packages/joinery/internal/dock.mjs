@@ -381,9 +381,9 @@ export function joinDock(host) {
       }
       return { bottom, room: Math.max(0, rows - bottom - top) };
     },
-    /** Record the rows this panel last painted. Only panels above read it,
-     * and the renderer may already have placed them this frame, so a change
-     * asks for one more layout; heights flow upward only, so this settles. */
+    /** Reserve the natural height even if a sibling already painted above us
+     * forced a shorter frame. Only panels above use this for placement; if Pi
+     * already placed them, a change asks for one more layout to settle. */
     measure(height) {
       if (!slots.includes(slot)) return;
       const next = Math.max(0, Math.min(height, available()));

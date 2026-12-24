@@ -18,9 +18,8 @@ const layers = (user, workspace) =>
   parseSettingsLayers({ user: text(user), workspace: text(workspace) });
 
 function rejectsBoth(pair, message) {
-  for (const resolve of [resolveCapacitySettings, resolveDelegationSettings]) {
-    assert.throws(() => resolve(pair), { message });
-  }
+  assert.throws(() => resolveCapacitySettings(pair), { message });
+  assert.throws(() => resolveDelegationSettings(pair, packagedModes()), { message });
 }
 
 test("capacity uses the full resolver's defaults and exact, detached provider overrides", () => {

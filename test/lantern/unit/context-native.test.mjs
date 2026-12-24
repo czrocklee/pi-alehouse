@@ -2,18 +2,22 @@
 // terminal, create a session, resolve credentials or call a provider.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { resolve, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 import { TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
-import { formatTokenCount } from "../../../src/shared/token-format.mjs";
+import { formatTokens } from "../../../packages/joinery/format.ts";
 import {
   fixtureWorkspace,
   isolateFixtureAgentDir,
   widgetSetter,
 } from "../../../scripts/checks/ui-fixture.mjs";
-import { joinDock, stackedOverlayOptions } from "../../../packages/joinery/controls.ts";
+import {
+  applyPanelAppearance,
+  joinDock,
+  stackedOverlayOptions,
+} from "../../../packages/joinery/controls.ts";
 import { withTestFooter } from "../../support/footer-recipe.mjs";
 
 if (process.argv[2] !== "--worker") {
@@ -265,6 +269,41 @@ if (process.argv[2] !== "--worker") {
       throw new Error("Network is forbidden in Context UI checks");
     };
     try {
+      // Double-clicking back must not open the source that appears underneath.
+      let now = Date.now();
+      const clock = mock.method(Date, "now", () => now);
+      for (const borderLabels of [false, true]) {
+        const h = await fixture();
+        applyPanelAppearance({ borderLabels });
+        // With two sources the list puts Enter open after the movement hint.
+        const message = { role: "user", content: "Hi", timestamp: 1 };
+        h.state.projection = [
+          { sourceEntry: { type: "message", id: "user", message }, messages: [message] },
+        ];
+        await h.command();
+        h.tui.handleTerminalInput("\r");
+        const detail = h.paint();
+        const y = detail.findIndex((line) => line.includes("Esc back"));
+        assert.ok(y >= 0, detail.join("\n"));
+        const x = visibleWidth(detail[y].slice(0, detail[y].indexOf("back")));
+        const click = () => {
+          const mouse = `\x1b[<0;${x + 1};${y + 1}`;
+          h.tui.handleTerminalInput(`${mouse}M`);
+          h.tui.handleTerminalInput(`${mouse}m`);
+        };
+        click();
+        const list = h.paint();
+        assert.match(list[y], /Esc close/);
+        assert.match(list[y], /Enter open/);
+        assert.equal(visibleWidth(list[y].slice(0, list[y].indexOf("Enter open"))), x);
+        click();
+        assert.match(h.paint()[y], /Esc close/, "second click must not reopen the detail");
+        now += 1_000;
+        click();
+        assert.match(h.paint()[y], /Esc back/, "a fresh click opens the detail");
+        checks++;
+      }
+      clock.mock.restore();
       // A passive pin must not advertise editor keys, including the detail page.
       {
         const h = await fixture();
@@ -281,6 +320,36 @@ if (process.argv[2] !== "--worker") {
           panel.component.render(panel.options.width).map(plain).at(-1),
           /Esc|Enter|Tab|↑↓/,
         );
+        checks++;
+      }
+      // With only Other, the passive pin needs a way out of both text pages.
+      {
+        const h = await fixture();
+        h.ctx.getSystemPrompt = () => "";
+        h.openContext();
+        const click = (label) => {
+          const lines = h.paint();
+          const y = lines.findIndex((line) => line.includes(label));
+          assert(y >= 0, `missing ${label}: ${lines.join("\n")}`);
+          const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(label)));
+          const mouse = `\x1b[<0;${x + 1};${y + 1}`;
+          h.tui.handleTerminalInput(`${mouse}M`);
+          h.tui.handleTerminalInput(`${mouse}m`);
+          assert.equal(h.tui.getFocusedComponent(), h.editor);
+          return h.paint().join("\n");
+        };
+        const list = h.paint().join("\n");
+        assert.doesNotMatch(list, /Context · All/);
+        for (const label of ["notes", "Other (unattributed)"]) {
+          const page = click(label);
+          assert.match(page, /Context · All/);
+          assert.match(page, label === "notes" ? /Allocation:/ : /SDK allocation/);
+          assert.doesNotMatch(page, /Esc|Enter|Tab|↑↓/);
+          assert.equal(click("Context"), page, "the title is not a tab");
+          assert.equal(click("All"), list);
+        }
+        h.tui.handleTerminalInput("n");
+        assert.deepEqual(h.editor.inputs, ["n"]);
         checks++;
       }
       // Hidden explicit requests notify, then reveal at most once if input still belongs to the request.
@@ -535,14 +604,14 @@ if (process.argv[2] !== "--worker") {
             .every((row) => row.tokens === null),
         );
         const lines = panel.component.render(panel.options.width).map(plain);
-        assert.match(lines[2], /≈raw/);
-        assert.doesNotMatch(lines[2], /%used/);
+        assert.match(lines[2], /≈Raw/);
+        assert.doesNotMatch(lines[2], /Share/);
         const known = panel.component.rows
           .slice(panel.component.offset, panel.component.offset + panel.component.viewport)
           .find((row) => row.rawState === "estimate" && row.rawTokens > 0);
         assert(known, "visible source list retains known raw sources");
         const sourceLine = lines.find((line) => line.includes(known.label));
-        assert(sourceLine?.includes(formatTokenCount(known.rawTokens, { precision: "compact" })));
+        assert(sourceLine?.includes(formatTokens(known.rawTokens)));
         assert.match(lines.join("\n"), /120k\/200k/);
         assert.match(plain(h.footer.render(120)[0]), /120k\/200k/);
         assert(

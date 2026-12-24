@@ -2,37 +2,15 @@
  * Guard lifetime for transcript tool cards, through public TranscriptContent
  * only. Display callbacks save `context.invalidate`; retirement is observed on
  * that handle, never on helper fields.
- *
- * Message text stays on the HEAD contract: user text, tool name, recorded
- * arguments and result text. These cases do not claim bubble chrome, result
- * detachment, terminal-row filtering, blocked-name handling, timer
- * cancellation, or a sandbox around a renderer that calls its own component.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import test from "node:test";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { isolateHome } from "./isolated-home.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "alehouse-transcript-lifecycle-"));
-const xdg = join(home, "xdg");
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ["XDG_CONFIG_HOME", join(xdg, "config")],
-  ["XDG_DATA_HOME", join(xdg, "data")],
-  ["XDG_STATE_HOME", join(xdg, "state")],
-  ["XDG_CACHE_HOME", join(xdg, "cache")],
-  ["XDG_RUNTIME_DIR", join(xdg, "runtime")],
-]) {
-  if (key !== "HOME" && key !== "USERPROFILE") mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+await isolateHome("alehouse-transcript-lifecycle-");
 
 const runNode = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -154,7 +132,7 @@ function boundRead(t) {
       token = { generation: token.generation + 1 };
     },
     rewrite() {
-      // HEAD notices a replaced history array, not an in-place element swap.
+      // A same-length history rewrite must publish a different array.
       messages = [
         { role: "user", content: "PREFIX_REWRITTEN", timestamp: 9 },
         messages[1],
@@ -546,7 +524,8 @@ const messages = [
     timestamp: 1,
   },
 ];
-const before = JSON.stringify(messages);
+let constructing = true;
+let updating = false;
 const content = new TranscriptContent({
   tui: {
     requestRender() { renders += 1; },
@@ -568,9 +547,8 @@ const content = new TranscriptContent({
           return view;
         }
         state.passes = (state.passes ?? 0) + 1;
-        // The construct/setExpanded pair must not be enough. Only a coalesced
-        // follow-up recompute, after those two, paints the settled label.
-        state.label = state.passes < 3 ? "COALESCE_PENDING" : "COALESCE_DONE";
+        // A synchronous rebuild, however many passes it takes, cannot paint DONE.
+        state.label = constructing ? "COALESCE_PENDING" : "COALESCE_DONE";
         view.setText(state.label);
         if (state.passes === 1) {
           for (let n = 0; n < 5; n += 1) context.invalidate();
@@ -590,7 +568,7 @@ const content = new TranscriptContent({
           .map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "")
           .filter(Boolean)
           .join("\\n");
-        state.resultLabel = state.resultPasses < 3 ? "RESULT_PENDING" : "RESULT_DONE";
+        state.resultLabel = updating ? "RESULT_PENDING" : "RESULT_DONE";
         view.setText(state.resultLabel + "\\n" + recorded);
         if (state.resultPasses === 1) {
           for (let n = 0; n < 5; n += 1) context.invalidate();
@@ -605,8 +583,10 @@ const paint = () => {
   const frame = content.frame(WIDTH);
   return frame.slice(0, frame.lineCount).join("\\n");
 };
-paint();
-await new Promise((resolve) => setTimeout(resolve, 40));
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+const first = paint();
+constructing = false;
+await nextTurn();
 const afterConstruct = { calls, results, renders, text: paint() };
 messages.push({
   role: "toolResult",
@@ -616,26 +596,16 @@ messages.push({
   isError: false,
 });
 const withResult = JSON.stringify(messages);
-paint();
-await new Promise((resolve) => setTimeout(resolve, 40));
+updating = true;
+const updated = paint();
+updating = false;
+await nextTurn();
 const afterUpdate = { calls, results, renders, text: paint() };
-await new Promise((resolve) => setTimeout(resolve, 40));
+await nextTurn();
 const settled = { calls, results, renders };
 content.dispose();
-const report = { afterConstruct, afterUpdate, settled, intact: JSON.stringify(messages) === withResult };
-console.log(JSON.stringify(report));
-const grew = settled.calls !== afterUpdate.calls || settled.results !== afterUpdate.results || settled.renders !== afterUpdate.renders;
-const bounded = afterConstruct.calls >= 3 && afterConstruct.calls <= 6
-  && afterConstruct.renders <= 2
-  && afterUpdate.results >= 3 && afterUpdate.results <= 6
-  && afterUpdate.calls <= 8 && afterUpdate.renders <= 4;
-const shown = afterConstruct.text.includes("COALESCE_DONE")
-  && afterConstruct.text.includes("GUARD_USER_TEXT")
-  && !afterConstruct.text.includes("RUNAWAY")
-  && afterUpdate.text.includes("RESULT_DONE")
-  && afterUpdate.text.includes("RECORDED_OUTPUT")
-  && !afterUpdate.text.includes("RUNAWAY");
-if (grew || !bounded || !shown || !report.intact) process.exitCode = 1;
+console.log(JSON.stringify({ first, updated, afterConstruct, afterUpdate, settled,
+  intact: JSON.stringify(messages) === withResult }));
 `;
     const { stdout, stderr } = await runNode(
       process.execPath,
@@ -650,19 +620,19 @@ if (grew || !bounded || !shown || !report.intact) process.exitCode = 1;
     assert.equal(stderr, "", "the isolated coalesce probe must not write errors");
     const report = JSON.parse(stdout);
     assert.equal(report.intact, true, "the pane does not rewrite the recorded result");
-    assert.ok(
-      report.afterConstruct.calls >= 3 && report.afterConstruct.calls <= 6,
-      "construct invalidates recompute once, not once per nested call",
-    );
-    assert.ok(
-      report.afterConstruct.renders <= 2,
-      "five synchronous invalidates coalesce into one deferred wake",
-    );
-    assert.equal(report.afterConstruct.text.includes("COALESCE_DONE"), true);
-    assert.ok(report.afterUpdate.results >= 3 && report.afterUpdate.results <= 6);
-    assert.ok(report.afterUpdate.renders <= 4, "the update round coalesces too");
-    assert.equal(report.afterUpdate.text.includes("RESULT_DONE"), true);
-    assert.equal(report.settled.calls, report.afterUpdate.calls, "the coalesce chain stops");
-    assert.equal(report.settled.renders, report.afterUpdate.renders, "no further wakes are queued");
+    const { first, updated, afterConstruct, afterUpdate, settled } = report;
+    assert.match(first, /COALESCE_PENDING/);
+    assert.match(afterConstruct.text, /COALESCE_DONE/);
+    assert.match(afterConstruct.text, /GUARD_USER_TEXT/);
+    assert.equal(afterConstruct.renders, 1, "five invalidates coalesce into one deferred wake");
+    assert.ok(afterConstruct.calls <= 6);
+    assert.match(updated, /RESULT_PENDING/);
+    assert.match(afterUpdate.text, /RESULT_DONE/);
+    assert.match(afterUpdate.text, /RECORDED_OUTPUT/);
+    assert.equal(afterUpdate.renders, 2, "the update round also wakes the UI once");
+    assert.ok(afterUpdate.results <= 6 && afterUpdate.calls <= 8);
+    assert.doesNotMatch(afterConstruct.text + afterUpdate.text, /RUNAWAY/);
+    const { calls, results, renders } = afterUpdate;
+    assert.deepEqual(settled, { calls, results, renders }, "no further wakes or recomputes");
   },
 );

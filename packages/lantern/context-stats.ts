@@ -6,7 +6,12 @@ import {
   type ExtensionContext,
   type ProjectedSessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { MAX_NUMBER, sanitizeSingleLine } from "./stats-model-projection.ts";
+import {
+  addBounded,
+  finiteNonNegative,
+  label as metadata,
+  sanitizeSingleLine,
+} from "./stats-model-projection.ts";
 
 export type ContextCategory = "system" | "summary" | "messages" | "tools" | "other";
 
@@ -86,33 +91,15 @@ function physicalIdentity(value: unknown): ContextModelIdentity | null {
   return { provider, api, id };
 }
 
-function nonNegative(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.min(MAX_NUMBER, value)
-    : null;
-}
-
 function integer(value: unknown): number {
-  return Math.floor(nonNegative(value) ?? 0);
+  return Math.floor(finiteNonNegative(value) ?? 0);
 }
 
-function boundedSum(values: readonly number[]): number {
-  return values.reduce((sum, value) => Math.min(MAX_NUMBER, sum + value), 0);
-}
-
-/** Metadata only. Never pass message text, arbitrary arguments or shell commands here. */
-function metadata(value: unknown, fallback: string, max = 160): string {
-  const clean = sanitizeSingleLine(value);
-  if (!clean) return fallback;
-  const points = Array.from(clean);
-  return points.length > max ? `${points.slice(0, max - 1).join("")}…` : clean;
-}
-
+/** Metadata only: never show arbitrary arguments or shell commands. */
 function nativePath(name: string, args: unknown): string | undefined {
   if (name !== "read" && name !== "edit" && name !== "write") return undefined;
   if (!args || typeof args !== "object" || !("path" in args)) return undefined;
-  const path = metadata(args.path, "", Number.MAX_SAFE_INTEGER);
-  return path || undefined;
+  return sanitizeSingleLine(args.path) || undefined;
 }
 
 /** Lexical display only: no cwd lookup, path resolution or filesystem access. */
@@ -171,15 +158,15 @@ export function collectContextSnapshot(
   };
   // Do not sample SDK usage at a second instant when the caller supplied it.
   const sampled = options.usage !== undefined ? options.usage : safely(() => ctx.getContextUsage());
-  const rawTotal = safely(() => nonNegative(sampled?.tokens));
-  const total = rawTotal == null ? null : Math.floor(rawTotal);
+  const rawTotal = safely(() => finiteNonNegative(sampled?.tokens));
+  const total = rawTotal === undefined ? null : Math.floor(rawTotal);
   const usage = {
     tokens: total,
     contextWindow:
-      safely(() => nonNegative(sampled?.contextWindow)) ??
-      safely(() => nonNegative(ctx.model?.contextWindow)) ??
+      safely(() => finiteNonNegative(sampled?.contextWindow)) ??
+      safely(() => finiteNonNegative(ctx.model?.contextWindow)) ??
       0,
-    percent: total === null ? null : (safely(() => nonNegative(sampled?.percent)) ?? null),
+    percent: total === null ? null : (safely(() => finiteNonNegative(sampled?.percent)) ?? null),
   };
   const items: ContextItem[] = [];
   const add = (
@@ -206,8 +193,8 @@ export function collectContextSnapshot(
   };
   // Keep failure local to this estimate, even if unrelated APIs already marked the sample partial.
   const estimate = (message: Parameters<typeof estimateTokens>[0]): number | null => {
-    const value = nonNegative(safely(() => estimateTokens(message)));
-    return value === null ? null : Math.floor(value);
+    const value = finiteNonNegative(safely(() => estimateTokens(message)));
+    return value === undefined ? null : Math.floor(value);
   };
   const entries: ProjectedSessionEntry[] =
     safely(() => {
@@ -465,7 +452,7 @@ export function collectContextSnapshot(
       });
     }
   }
-  const rawTokens = boundedSum(items.map((item) => item.rawTokens));
+  const rawTokens = items.reduce((sum, item) => addBounded(sum, item.rawTokens), 0);
   const allocation: ContextSnapshot["allocation"] =
     total === null
       ? "raw"
@@ -493,20 +480,21 @@ export function collectContextSnapshot(
     allocate(items, total);
   }
   const ids: ContextCategory[] = ["system", "summary", "messages", "tools"];
-  if (items.some((item) => item.category === "other")) ids.push("other");
-  const categories = ids.map((id): ContextCategoryStats => {
-    const rows = items.filter((item) => item.category === id);
-    return {
-      id,
-      label: LABELS[id],
-      rawTokens: boundedSum(rows.map((item) => item.rawTokens)),
-      tokens:
-        allocation === "raw" || (allocation === "unattributed" && id !== "other")
-          ? null
-          : boundedSum(rows.map((item) => item.tokens ?? 0)),
-      count: boundedSum(rows.map((item) => item.count)),
-    };
-  });
+  if (allocation === "unattributed") ids.push("other");
+  const categories = ids.map((id): ContextCategoryStats => ({
+    id,
+    label: LABELS[id],
+    rawTokens: 0,
+    tokens: allocation === "proportional" || id === "other" ? 0 : null,
+    count: 0,
+  }));
+  const byId = new Map(categories.map((row) => [row.id, row]));
+  for (const item of items) {
+    const row = byId.get(item.category)!;
+    row.rawTokens = addBounded(row.rawTokens, item.rawTokens);
+    row.count = addBounded(row.count, item.count);
+    if (row.tokens !== null) row.tokens = addBounded(row.tokens, item.tokens ?? 0);
+  }
   return {
     usage,
     rawTokens,

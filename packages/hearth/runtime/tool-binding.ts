@@ -386,7 +386,7 @@ export function bindAgentTools(
   // Settled child usage is recorded as session usage entries through Pi's
   // appendUsage: at each tool result, at each turn end so a Run settling
   // under the final assistant message still reaches the parent totals, and
-  // at session shutdown before the Owner closes. The tool-result placement is
+  // after awaiting Owner shutdown so stopped Runs can settle first. The tool-result placement is
   // deliberate: usage entries produce no context messages, so nothing can
   // land between a tool call and its result in what the model or compaction
   // sees, and the footer stays fresh inside long turns.

@@ -7,7 +7,7 @@ export const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
   "<<",
 ]);
 
-// Field names and reasons are supplied by the schema, never by the document.
+// Reports display these diagnostics. Use fixed field paths and reasons, not raw input.
 export function invalid(scope: Scope, field: string, reason: string): never {
   throw new Error(`${scope} settings: ${field}: ${reason}`);
 }

@@ -7,8 +7,7 @@ export type UserRole = { description: string; instructions: string; tools: strin
 
 const ROLES = "delegation.roles";
 const ROLE = `${ROLES}.*`;
-/** A tool name as model providers accept it. Which tools a child can get is
- * decided where it opens, from the parent's session; the editor schema agrees. */
+/** Saved tool-name syntax only. The binding decides which roles it can offer. */
 export const ROLE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const MAX_ROLE_TOOLS = 64;
 const COMMUNICATION = new Set<string>(communicationToolNames);

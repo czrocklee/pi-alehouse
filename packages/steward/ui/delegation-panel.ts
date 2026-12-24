@@ -1,6 +1,12 @@
 import { decodeKittyPrintable, matchesKey } from "@earendil-works/pi-tui";
-import type { PanelPointerEvent, PanelRow } from "../../joinery/index.ts";
-import { DELEGATION_EFFORTS, type DelegationSlot } from "../settings/delegation.ts";
+import { movingKey, type MovingKey } from "../../joinery/controls.ts";
+import type { PanelHint, PanelPointerEvent, PanelRow } from "../../joinery/index.ts";
+import {
+  THINKING_LEVELS,
+  type DelegationSlot,
+  type Effort,
+  type ThinkingLevel,
+} from "../settings/delegation.ts";
 import {
   OFF,
   SLOTS,
@@ -11,7 +17,6 @@ import {
   type Note,
   type Target,
 } from "./delegation-layout.ts";
-import type { Effort, ThinkingLevel } from "../runtime/resolve-route.ts";
 import type { SessionRouting } from "../runtime/session-routing.ts";
 
 /** A physical model new Agents can be pinned to, and the thinking levels it accepts. */
@@ -31,15 +36,13 @@ export interface DelegationPanelSource {
   unfinished(): number;
 }
 
-/** Fixed thinking levels, lowest first. */
-const LEVELS = DELEGATION_EFFORTS.filter((effort) => effort !== "inherit");
-
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
-const HIDDEN: Note = {
-  text: "Enlarge the panel to change this: it is not fully on screen.",
-  tone: "warning",
-};
+const HIDDEN: Note = { text: "Enlarge the terminal to change this.", tone: "warning" };
+type ListKey = Exclude<MovingKey, "left" | "right">;
+
+const pressed = (data: string, letter: "e" | "g" | "m" | "o" | "r" | "w"): boolean =>
+  matchesKey(data, letter) || matchesKey(data, `shift+${letter}`);
 
 /** Filter text from a key or a paste: printable text only, never a control. */
 function typed(data: string): string | undefined {
@@ -68,6 +71,8 @@ export class DelegationPanel {
   private modelRef: string | undefined;
   /** Keys and pointer hits refer to the same paint. */
   private paint?: DelegationPaint;
+  /** Models in the painted list. Choosing one checks Pi's list again. */
+  private listed = 0;
   /** A drag along the mode bar: the stop a release would choose. */
   private preview: string | undefined;
   /** The target a press landed on; its click acts. */
@@ -121,7 +126,9 @@ export class DelegationPanel {
 
   private efforts(model: string): readonly Effort[] {
     const found = this.source.models().find(({ ref }) => ref === model);
-    const levels = found ? LEVELS.filter((level) => found.levels.includes(level)) : LEVELS;
+    const levels = found
+      ? THINKING_LEVELS.filter((level) => found.levels.includes(level))
+      : THINKING_LEVELS;
     return ["inherit", ...levels];
   }
 
@@ -132,12 +139,39 @@ export class DelegationPanel {
 
   private visible(key: string, paintedBodyRows: number): boolean {
     if (!this.paint) return false;
-    return this.paint.rows.some(
-      ({ keys, hits }, row) =>
-        row < paintedBodyRows &&
-        (keys?.includes(key) ||
-          hits?.some(({ target }) => target?.kind === "key" && target.data === key)),
+    return this.paint.rows.some(({ keys }, row) => row < paintedBodyRows && keys?.includes(key));
+  }
+
+  /** Count fitted entries, including slots whose ID but not model fits. */
+  private pageSize(paintedBodyRows: number): number {
+    const kind = { presets: "preset", slots: "slot", models: "model" }[this.focus];
+    const rows = this.paint?.rows.slice(0, paintedBodyRows) ?? [];
+    return (
+      rows.filter(
+        ({ whole, hits }) =>
+          whole?.kind === kind || hits?.some(({ target }) => target?.kind === kind),
+      ).length || 1
     );
+  }
+
+  private moveList(key: ListKey, paintedBodyRows: number): void {
+    const moved = (at: number, total: number) => {
+      if (key === "home") return 0;
+      if (key === "end") return Math.max(0, total - 1);
+      const step = key === "pageUp" || key === "pageDown" ? this.pageSize(paintedBodyRows) : 1;
+      const next = key === "up" || key === "pageUp" ? at - step : at + step;
+      return Math.max(0, Math.min(total - 1, next));
+    };
+    if (this.focus === "presets") this.row = moved(this.row, this.rows().length);
+    else if (this.focus === "slots") this.slotRow = moved(this.slotRow, SLOTS.length);
+    else {
+      const models = this.matches();
+      const index = Math.max(
+        0,
+        models.findIndex(({ ref }) => ref === this.modelRef),
+      );
+      this.modelRef = models[moved(index, models.length)]?.ref;
+    }
   }
 
   /** A preview changes the slider glyphs and guideline, not the controls.
@@ -147,15 +181,17 @@ export class DelegationPanel {
     return JSON.stringify([paint?.focus, paint?.mode, paint?.rows.slice(0, paintedBodyRows)]);
   }
 
-  render(width: number, maxRows: number): PanelRow[] {
+  render(width: number, maxRows: number, keyboard = true): PanelRow[] {
     const blocking = this.blocking();
     const preset = this.shown();
     const picking = this.focus === "models" && preset !== undefined;
     const catalogue = preset === undefined ? [] : this.source.models();
+    const models = picking ? this.matches(catalogue) : catalogue;
     const { rows, paint, modelRef } = layoutDelegation(
       {
         routing: this.routing,
         focus: this.focus,
+        keyboard,
         row: this.row,
         slotRow: this.slotRow,
         current: this.current(),
@@ -163,9 +199,8 @@ export class DelegationPanel {
         preview: this.preview,
         blocking,
         note: this.note,
-        save: !!this.requestSave,
         filter: this.filter,
-        models: picking ? this.matches(catalogue) : catalogue,
+        models,
         modelCount: catalogue.length,
         modelRef: this.modelRef,
       },
@@ -173,27 +208,109 @@ export class DelegationPanel {
       maxRows,
     );
     if (picking) this.modelRef = modelRef;
+    this.listed = models.length;
     this.paint = paint;
     return rows;
   }
 
-  /** End without choosing. A discarded preview needs a repaint. */
-  cancelGesture(): boolean {
-    const hadPreview = this.preview !== undefined;
+  /** Actions for the bottom edge, checked again when clicked. */
+  hints(blocked: () => boolean = () => false): readonly PanelHint[] {
+    const { focus } = this;
+    const preset = this.shown();
+    const action =
+      (data: string, stillCurrent?: () => boolean) =>
+      (paintedBodyRows: number): void => {
+        if (blocked() || focus !== this.focus || (stillCurrent && !stillCurrent())) return;
+        this.handleInput(data, paintedBodyRows);
+      };
+    // Joinery compares painted targets. The selection can also change before repaint.
+    const selectionKey = (preset: string | undefined) =>
+      JSON.stringify({
+        preset,
+        slot: focus === "presets" ? undefined : this.slot(),
+        ref: focus === "models" ? this.modelRef : undefined,
+      });
+    const target = selectionKey(preset);
+    const onSelection = (data: string) => ({
+      target,
+      action: action(data, () => target === selectionKey(this.shown())),
+    });
+    const move = (key: string, label: string): PanelHint => ({ key, label, role: "move" });
+    const use: PanelHint = {
+      key: "Enter",
+      label: "use",
+      role: "main",
+      ...onSelection("\r"),
+    };
+    if (focus === "models") {
+      if (!this.listed) return [];
+      return this.listed > 1 ? [move("↑↓", "choose"), use] : [use];
+    }
+    const save: readonly PanelHint[] =
+      this.requestSave && this.routing.unsaved
+        ? [
+            {
+              key: "G",
+              label: "save as default",
+              role: "main",
+              action: action("g"),
+              also: { key: "W", action: action("w") },
+            },
+          ]
+        : [];
+    if (focus === "slots") {
+      const { changed } = this.routing.slot(preset!, this.slot());
+      return [
+        move("↑↓", "slot"),
+        move("←→", "effort"),
+        { key: "M", label: "model", role: "main", ...onSelection("m") },
+        ...(changed.model || changed.effort
+          ? [{ key: "R", label: "reset", ...onSelection("r") }]
+          : []),
+        { key: "Tab", label: "presets", action: action("\t") },
+        ...save,
+      ];
+    }
+    const mode = this.current();
+    return [
+      move("←→", "mode"),
+      ...(this.rows().length > 1 ? [move("↑↓", "preset")] : []),
+      ...(this.routing.followsDefault && preset !== this.routing.preset ? [use] : []),
+      ...(preset === undefined ? [] : [{ key: "E", label: "edit", ...onSelection("e") }]),
+      {
+        key: "O",
+        label: mode === OFF ? "on" : "off",
+        target: mode,
+        action: action("o", () => mode === this.current()),
+      },
+      ...save,
+    ];
+  }
+
+  /** The model picker covers the slots: leaving it returns to the same slot. */
+  back() {
+    if (this.focus !== "models") return undefined;
+    return {
+      name: `models:${this.shown()}:${this.slot()}`,
+      run: () => {
+        this.cancelGesture();
+        this.focus = "slots";
+      },
+    };
+  }
+
+  /** End a press without choosing. */
+  cancelGesture(): void {
     this.preview = undefined;
     this.pressed = undefined;
-    return hadPreview;
   }
 
   handleInput(data: string, paintedBodyRows = this.paint?.rows.length ?? 0): void {
     this.cancelGesture();
+    this.note = undefined;
     if (this.focus !== "models" && this.requestSave) {
-      for (const key of ["g", "w"] as const) {
-        if (!matchesKey(data, key) && !matchesKey(data, `shift+${key}`)) continue;
-        if (!this.visible(key, paintedBodyRows)) this.note = HIDDEN;
-        else this.requestSave(key === "g" ? "user" : "workspace");
-        return;
-      }
+      if (pressed(data, "g")) return this.requestSave("user");
+      if (pressed(data, "w")) return this.requestSave("workspace");
     }
     if (this.focus === "models") this.modelInput(data, paintedBodyRows);
     else if (this.focus === "slots") this.slotInput(data, paintedBodyRows);
@@ -211,7 +328,7 @@ export class DelegationPanel {
     const { type, row, column } = event;
     if (type === "wheel") {
       const target = this.targetAt(row, column, paintedBodyRows);
-      return this.wheel(target, Math.sign(event.wheelDelta ?? 0));
+      return this.wheel(target, event.wheelDelta ?? 0, paintedBodyRows);
     }
     if (type === "press") {
       this.cancelGesture();
@@ -264,23 +381,14 @@ export class DelegationPanel {
     return best?.mode;
   }
 
-  private wheel(target: Target | undefined, delta: number): boolean {
+  private wheel(target: Target | undefined, delta: number, paintedBodyRows: number): boolean {
     if (!delta || !target) return false;
-    this.note = undefined;
-    if (target.kind === "preset") {
-      this.focus = "presets";
-      this.row = Math.max(0, Math.min(this.rows().length - 1, this.row + delta));
-    } else if (target.kind === "slot" || target.kind === "model-cell" || target.kind === "effort") {
+    if (target.kind === "preset") this.focus = "presets";
+    else if (target.kind === "slot" || target.kind === "model-cell" || target.kind === "effort")
       this.focus = "slots";
-      this.slotRow = Math.max(0, Math.min(SLOTS.length - 1, this.slotRow + delta));
-    } else if (target.kind === "model") {
-      const models = this.matches();
-      const index = Math.max(
-        0,
-        models.findIndex(({ ref }) => ref === this.modelRef),
-      );
-      this.modelRef = models[Math.max(0, Math.min(models.length - 1, index + delta))]?.ref;
-    } else return false;
+    else if (target.kind !== "model" || this.focus !== "models") return false;
+    this.note = undefined;
+    this.moveList(delta < 0 ? "up" : "down", paintedBodyRows);
     return true;
   }
 
@@ -289,6 +397,7 @@ export class DelegationPanel {
   }
 
   private act(target: Target, paintedBodyRows: number): void {
+    this.note = undefined;
     switch (target.kind) {
       case "mode-step":
         if (!this.modeVisible(paintedBodyRows)) return;
@@ -313,7 +422,6 @@ export class DelegationPanel {
         }
         this.focus = "slots";
         this.slotRow = SLOTS.indexOf(target.slot);
-        this.note = undefined;
         if (target.kind === "model-cell") this.openModels(preset);
         else if (target.kind === "effort") this.stepEffort(preset, target.delta);
         return;
@@ -321,21 +429,6 @@ export class DelegationPanel {
       case "model":
         this.modelRef = target.ref;
         return this.chooseModel(paintedBodyRows);
-      case "key": {
-        if (this.paint?.focus !== this.focus) return;
-        if (target.data === "o" && this.paint.mode !== this.current()) return;
-        // A key may move the highlight before repaint. A click still belongs
-        // to the selection the hint was painted for, even across a held press.
-        const { selection } = target;
-        if (
-          selection &&
-          (selection.preset !== this.shown() ||
-            (this.focus !== "presets" && selection.slot !== this.slot()) ||
-            (this.focus === "models" && selection.ref !== this.modelRef))
-        )
-          return;
-        return this.handleInput(target.data, paintedBodyRows);
-      }
       case "slider":
       case "mode":
         return; // A press there starts a drag; its release chooses.
@@ -343,28 +436,20 @@ export class DelegationPanel {
   }
 
   private presetInput(data: string, paintedBodyRows: number): void {
-    const rows = this.rows();
-    if (matchesKey(data, "up")) this.row = Math.max(0, this.row - 1);
-    else if (matchesKey(data, "down")) this.row = Math.min(rows.length - 1, this.row + 1);
+    const move = movingKey(data);
+    const sideways = move === "left" || move === "right";
+    if (move && !sideways) this.moveList(move, paintedBodyRows);
     else if (matchesKey(data, "enter")) {
-      const name = rows[this.row];
+      const name = this.shown();
       if (name === undefined) return;
       if (this.visible(`preset:${name}`, paintedBodyRows)) this.apply(name);
       else this.note = HIDDEN;
-    } else if (
-      matchesKey(data, "o") ||
-      matchesKey(data, "shift+o") ||
-      matchesKey(data, "left") ||
-      matchesKey(data, "right")
-    ) {
+    } else if (sideways || pressed(data, "o")) {
       if (!this.visible("mode", paintedBodyRows)) this.note = HIDDEN;
-      else if (matchesKey(data, "left")) this.choose(this.stepped(-1));
-      else if (matchesKey(data, "right")) this.choose(this.stepped(1));
+      else if (sideways) this.choose(this.stepped(move === "left" ? -1 : 1));
       else this.toggle();
-    } else if (matchesKey(data, "tab") || matchesKey(data, "e") || matchesKey(data, "shift+e")) {
-      if (this.shown() === undefined) return;
-      this.focus = "slots";
-      this.note = undefined;
+    } else if (matchesKey(data, "tab") || pressed(data, "e")) {
+      if (this.shown() !== undefined) this.focus = "slots";
     }
   }
 
@@ -398,22 +483,17 @@ export class DelegationPanel {
 
   /** Move to `stop`: Off, or a mode, which turns delegation on. */
   private choose(stop: string): void {
+    this.note = undefined;
     if (stop === this.current()) return;
     if (stop === OFF) return this.turnOff();
     this.routing.setMode(stop);
-    if (this.routing.enabled) this.note = undefined;
-    else this.turnOn();
+    this.routing.setEnabled(true);
   }
 
   /** `O`: Off, or on again in the mode it had. */
   private toggle(): void {
     if (this.routing.enabled) this.turnOff();
-    else this.turnOn();
-  }
-
-  private turnOn(): void {
-    this.routing.setEnabled(true);
-    this.note = { text: "On: new Agents can start in this session.", tone: "success" };
+    else this.routing.setEnabled(true);
   }
 
   private turnOff(): void {
@@ -423,10 +503,6 @@ export class DelegationPanel {
       return;
     }
     this.routing.setEnabled(false);
-    this.note = {
-      text: "Off: the agent_* tools are hidden until you choose a mode or press O.",
-      tone: "success",
-    };
   }
 
   private slotInput(data: string, paintedBodyRows: number): void {
@@ -437,33 +513,24 @@ export class DelegationPanel {
       return;
     }
     const digit = /^[1-5]$/.test(data) ? Number(data) : undefined;
-    const edits =
-      matchesKey(data, "left") ||
-      matchesKey(data, "right") ||
-      matchesKey(data, "m") ||
-      matchesKey(data, "shift+m") ||
-      matchesKey(data, "r") ||
-      matchesKey(data, "shift+r");
+    const move = movingKey(data);
+    const sideways = move === "left" || move === "right";
+    const edits = sideways || pressed(data, "m") || pressed(data, "r");
     if (edits && !this.visible(`slot:${preset}:${this.slot()}`, paintedBodyRows)) {
       this.note = HIDDEN;
       return;
     }
     if (digit !== undefined) this.slotRow = SLOTS.indexOf(`d${digit}` as DelegationSlot);
-    else if (matchesKey(data, "up")) this.slotRow = Math.max(0, this.slotRow - 1);
-    else if (matchesKey(data, "down")) this.slotRow = Math.min(SLOTS.length - 1, this.slotRow + 1);
-    else if (matchesKey(data, "left") || matchesKey(data, "right")) {
-      this.stepEffort(preset, matchesKey(data, "left") ? -1 : 1);
-    } else if (matchesKey(data, "m") || matchesKey(data, "shift+m")) this.openModels(preset);
-    else if (matchesKey(data, "r") || matchesKey(data, "shift+r")) {
+    else if (sideways) this.stepEffort(preset, move === "left" ? -1 : 1);
+    else if (move) this.moveList(move, paintedBodyRows);
+    else if (pressed(data, "m")) this.openModels(preset);
+    else if (pressed(data, "r")) {
       routing.resetSlot(preset, this.slot());
       const warning = this.inheritanceWarning(preset);
       this.note = warning
         ? { ...warning, text: `Reset to settings. ${warning.text}` }
         : { text: `${preset} ${this.slot()} is back to its settings.`, tone: "success" };
-    } else if (matchesKey(data, "tab")) {
-      this.focus = "presets";
-      this.note = undefined;
-    }
+    } else if (matchesKey(data, "tab")) this.focus = "presets";
   }
 
   private stepEffort(preset: string, delta: -1 | 1): void {
@@ -487,7 +554,7 @@ export class DelegationPanel {
     if (this.routing.canInherit(parent, model.levels)) return;
     const fix = model.levels.includes("off")
       ? "Set effort to off or choose another model."
-      : LEVELS.some((level) => model.levels.includes(level))
+      : THINKING_LEVELS.some((level) => model.levels.includes(level))
         ? "Choose a fixed effort or another model."
         : "Choose another model.";
     const change = previous ? ` Changed ${previous} to inherit.` : "";
@@ -501,32 +568,26 @@ export class DelegationPanel {
     this.filter = "";
     this.modelRef = this.routing.slot(preset, this.slot()).model;
     this.focus = "models";
-    this.note = undefined;
   }
 
   private modelInput(data: string, paintedBodyRows: number): void {
-    const preset = this.shown();
-    if (preset === undefined || matchesKey(data, "tab")) {
+    if (this.shown() === undefined || matchesKey(data, "tab")) {
       this.focus = "slots";
-      return;
-    }
-    if (matchesKey(data, "up") || matchesKey(data, "down")) {
-      const models = this.matches();
-      const index = Math.max(
-        0,
-        models.findIndex(({ ref }) => ref === this.modelRef),
-      );
-      const delta = matchesKey(data, "up") ? -1 : 1;
-      this.modelRef = models[Math.max(0, Math.min(models.length - 1, index + delta))]?.ref;
     } else if (matchesKey(data, "backspace")) {
       this.filter = [...this.filter].slice(0, -1).join("");
       this.modelRef = undefined;
     } else if (matchesKey(data, "enter")) this.chooseModel(paintedBodyRows);
     else {
+      // H/J/K/L are filter text here, not movement.
       const text = typed(data);
-      if (text === undefined) return;
-      this.filter += text;
-      this.modelRef = undefined;
+      if (text !== undefined) {
+        this.filter += text;
+        this.modelRef = undefined;
+        return;
+      }
+      const move = movingKey(data);
+      if (move === "up" || move === "down" || move === "pageUp" || move === "pageDown")
+        this.moveList(move, paintedBodyRows);
     }
   }
 

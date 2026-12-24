@@ -4,7 +4,8 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import type { DetailFooterFrame } from "./agent-detail-controls.ts";
+import { scrollThumb, type PanelScroll } from "../../joinery/controls.ts";
+import type { DetailFooterFrame, EscapeLayer } from "./agent-detail-controls.ts";
 import {
   getDetailAttentionNotes,
   renderDetailAttention,
@@ -14,7 +15,13 @@ import {
 } from "./agent-detail-fields.ts";
 import type { DetailActionsMenu } from "./detail-actions-menu.ts";
 import type { Theme } from "./format.ts";
-import { panelBottom, panelLabelRows, panelSide, type FrameEdges } from "./panel-frame.ts";
+import {
+  panelBottom,
+  panelDivider,
+  panelLabelRows,
+  panelSide,
+  type FrameEdges,
+} from "./panel-frame.ts";
 
 export const MIN_VIEWPORT = 3;
 /** One side cell and one gutter cell on each side of a framed pane. */
@@ -41,7 +48,7 @@ function attentionNotes(input: DetailInput, recentSteer: boolean): readonly Deta
       glyph: "✓",
       color: "dim",
       severity: "info",
-      text: "Steer accepted · delivery unconfirmed",
+      text: "Steer accepted, delivery unconfirmed",
     },
   ];
 }
@@ -80,6 +87,8 @@ export function layoutDetailDock(
   return {
     back,
     fixed,
+    /** The rule among the fixed rows, which a frame joins to its sides. */
+    ruleAt: ruleRows ? notices.length : undefined,
     bands: { fixedHeight: back.length + fixed.length, bodyFloor },
     trayRows,
     // Partial overflow belongs on Info. The footer warns only if no note fits.
@@ -110,7 +119,10 @@ export function detailBounds(
 
 /** A clickable range in pane cells. Run identity and input eligibility stay in the pane. */
 export type ChromeHit = { y: number; from: number; to: number } & (
-  { kind: "agent"; agent_id: string } | { kind: "tail" | "transcript" | "info" | "tools" | "menu" }
+  | { kind: "agent"; agent_id: string }
+  | { kind: "tail" | "transcript" | "info" | "tools" | "menu" | "send" }
+  /** `layer` is what its label promised to leave. */
+  | { kind: "escape"; layer: EscapeLayer }
 );
 
 export function detailChromeHits(
@@ -119,16 +131,30 @@ export function detailChromeHits(
   contentX: number,
   bodyY: number,
   back: boolean,
+  layer: EscapeLayer,
 ): ChromeHit[] {
   const hits: ChromeHit[] = (footer.tabs ?? []).map((tab) => ({ kind: "agent", y: edge, ...tab }));
   if (footer.tail) hits.push({ kind: "tail", y: edge, ...footer.tail });
   if (footer.menu) hits.push({ kind: "menu", y: edge, ...footer.menu });
+  hits.push(...draftHits(footer, edge, layer));
   if (back)
     hits.push({ kind: "transcript", y: bodyY, from: contentX, to: contentX + visibleWidth(BACK) });
   return hits;
 }
 
-/** Only the menu toggle and the popup items remain active over the page. */
+/** `Enter send` and Esc, on the edge or beside the draft's heading. */
+export function draftHits(
+  { send, escape }: Pick<DetailFooterFrame, "send" | "escape">,
+  y: number,
+  layer: EscapeLayer,
+): ChromeHit[] {
+  return [
+    ...(send ? [{ kind: "send" as const, y, ...send }] : []),
+    ...(escape ? [{ kind: "escape" as const, y, layer, ...escape }] : []),
+  ];
+}
+
+/** Mask page hits so a click outside the menu dismisses it without acting underneath. */
 export function overlayDetailMenu(
   window: readonly string[],
   menu: DetailActionsMenu,
@@ -156,11 +182,9 @@ export function overlayDetailMenu(
   return { rows, chrome };
 }
 
-export interface DetailScroll {
+export interface DetailScroll extends PanelScroll {
+  /** The body row the reading area starts at. */
   from: number;
-  height: number;
-  offset: number;
-  total: number;
 }
 
 /** Framed panes have a one-cell gutter on each side of the reading area. */
@@ -175,9 +199,11 @@ export function renderDetailFrame(
     hovered: boolean;
     edges?: FrameEdges;
     scroll?: DetailScroll;
+    /** The body row to draw as a divider joined to both sides. */
+    divider?: number;
   },
 ): string[] {
-  const { width, title, body, footer, insetFooter, hovered, edges, scroll } = options;
+  const { width, title, body, footer, insetFooter, hovered, edges, scroll, divider } = options;
   const left = panelSide(theme, edges, "left");
   const right = panelSide(theme, edges, "right");
   const top = panelLabelRows(theme, width, title, "top", true, hovered, undefined, edges);
@@ -188,20 +214,13 @@ export function renderDetailFrame(
       ? panelLabelRows(theme, width, footer.text, "bottom", false, false, footer.flush, edges)
       : [panelBottom(theme, width, edges)];
   const columns = width - DETAIL_INSET * 2;
-  let thumbStart = 0;
-  let thumb = 0;
-  if (scroll && scroll.total > scroll.height && scroll.height > 0) {
-    thumb = Math.max(1, Math.floor((scroll.height * scroll.height) / scroll.total));
-    thumbStart =
-      scroll.from +
-      Math.round((scroll.offset / (scroll.total - scroll.height)) * (scroll.height - thumb));
-  }
+  const thumb = scroll ? scrollThumb(theme, scroll) : undefined;
   return [
     ...top,
     ...body.map((row, i) => {
-      const edge =
-        i >= thumbStart && i < thumbStart + thumb ? theme.fg("borderAccent", "┃") : right;
-      const line = truncateToWidth(row, columns);
+      if (i === divider) return panelDivider(theme, width, edges);
+      const edge = thumb?.(i - scroll!.from) ?? right;
+      const line = truncateToWidth(row, columns, "…");
       return left + " " + line + " ".repeat(Math.max(0, columns - visibleWidth(line))) + " " + edge;
     }),
     ...bottom,

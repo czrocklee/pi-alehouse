@@ -21,7 +21,7 @@ delegation:
         slots:
           d1: { model: user/d1 }
           d2: { model: user/d2 }
-          d3: { model: user/d3 }
+          d3: { model: user/d3, effort: high }
           d4: { model: user/d4 }
           d5: { model: user/d5 }`,
     workspace: `version: 1
@@ -46,7 +46,7 @@ test("YAML routing uses the selected slot and the merged YAML effort policy only
   const cases = [
     [1, undefined, ["minimal"], "minimal"], // The workspace definition replaces the user's, efforts included.
     [2, undefined, ["low"], "low"],
-    [3, "medium", ["low", "medium", "max"], "medium"], // No effort follows the parent's level.
+    [3, "medium", ["low", "medium", "high"], "medium"], // Omission inherits, replacing user high.
     [4, "medium", ["max", "high", "low", "future", "high"], "high"], // Maps upward.
     [5, "high", ["off"], "off"], // A fixed effort ignores the parent.
   ];
@@ -112,12 +112,14 @@ test("each role routes through its own preset, else the default", () => {
   const physical = { provider: "cheap", id: "d3" };
   const route = (role, catalogue) =>
     resolveYamlRoute(roleModels, role, 3, "low", catalogue, () => ["low"]);
-  assert.deepEqual(route("scout", [physical]), {
+  const catalogue = [model(3), physical];
+  assert.deepEqual(route("scout", catalogue), {
     provider: "cheap",
     model: "d3",
     thinking: "low",
   });
-  assert.equal(route("worker", [model(3)]).model, "family/d3");
+  assert.equal(route("worker", catalogue).model, "family/d3");
+  assert.throws(() => route("scout", [model(3)]), { code: "PRESET_MODEL_UNAVAILABLE" });
 });
 
 test("YAML routing refuses missing, approximate, ambiguous and virtual models", () => {

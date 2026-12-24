@@ -57,7 +57,7 @@ test("Lantern keeps bare /stats and contributes its existing commands to /alehou
   assert.deepEqual([...f.commands.keys()].sort(), ["alehouse", "context", "cost", "stats"]);
   await f.stats("");
   assert.equal(f.notices.length, 1);
-  assert.match(f.notices[0].message, /^Stats · main session, since opening/u);
+  assert.match(f.notices[0].message, /^Stats · main session\n/u);
   assertFilesUnchanged();
 });
 
@@ -129,5 +129,5 @@ test("registerStats without showFooterHelp does not opt into the standalone foot
   const f = await fixture(t, { extension: (pi) => registerStats(pi) });
   await f.stats("footer");
   assert.equal(f.notices.length, 1);
-  assert.match(f.notices[0].message, /^Stats · main session, since opening/u);
+  assert.match(f.notices[0].message, /^Stats · main session\n/u);
 });

@@ -1,6 +1,7 @@
 import type {
   OverlayHandle,
   OverlayOptions,
+  TUI,
   TuiMouseEvent,
   TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
@@ -9,32 +10,36 @@ import {
   centeredPanelOptions,
   createBackdropDismiss,
   createCenteredPanel,
+  createClickTargets,
   createPanelCloseControl,
   createPanelTextSelection,
+  dialogHasKeyboard,
+  fitKeyHints,
+  fitPanelEdge,
+  fitTabs,
+  movingKey,
   onPanelAppearanceChange,
   panelAppearance,
   panelChrome,
-  shortcutHint,
+  scrollThumb,
+  type ClickTarget,
   type FrameEdges,
+  type KeyHint,
 } from "../joinery/controls.ts";
 import {
+  statsHaveGaps,
+  statsNotes,
   statsRows,
   statsStatus,
   type StatsDashboardSnapshot,
   type StatsTheme,
   type Tab,
-  type ThemeColor,
 } from "./stats-rows.ts";
 
 export { statsSummary, type StatsDashboardSnapshot } from "./stats-rows.ts";
 
-type StatsTui = {
-  readonly terminal: { readonly rows: number; readonly columns?: number };
-  requestRender(): void;
-};
-
 export interface StatsViewOptions {
-  tui: StatsTui;
+  tui: TUI;
   theme: StatsTheme;
   /** Enabled only by the owner of the centered fullscreen overlay. */
   centeredResize?: boolean;
@@ -43,7 +48,12 @@ export interface StatsViewOptions {
   close: () => void;
 }
 
-const TABS = ["Overview", "Models", "Tools"] as const;
+const TABS = [
+  ["Overview", "Ovr", "O"],
+  ["Models", "Mod", "M"],
+  ["Tools", "Tool", "T"],
+] as const;
+const VIEWS: readonly Tab[] = [0, 1, 2];
 const TITLE = "Stats";
 const MAIN_TITLE = `${TITLE} · main session`;
 const SOURCE_TITLE = `${MAIN_TITLE} + sources`;
@@ -56,42 +66,12 @@ export function statsTitle(snapshot: StatsDashboardSnapshot | undefined): string
 const TAB_ROWS = 2;
 const STATUS_GAP = 2;
 const MIN_WIDTH = 40;
+// Pi can clamp below minWidth. Allow seven cells each for a name and age,
+// their two-cell gap and the four cells of frame and padding.
+const MIN_TABLE_WIDTH = 20;
 const AUTO_HEIGHT_PERCENT = 75;
-/** Footer hint ladders as label/key pairs: an empty label is a bare chord or
- * arrow key. The plain form drives fitting; the styled form paints helper
- * fragments, so no outer fg wraps the whole hint and resets a nested key. */
-type HintPiece = readonly [label: string, key: string];
-const SCROLL_HINTS: readonly (readonly HintPiece[])[] = [
-  [
-    ["view", "1-3/Tab"],
-    ["scroll", "↑↓ PgUp/PgDn"],
-    ["close", "Esc"],
-  ],
-  [
-    ["", "Tab"],
-    ["", "↑↓"],
-    ["", "Esc"],
-  ],
-  [["", "Esc"]],
-];
-const STATIC_HINTS: readonly (readonly HintPiece[])[] = [
-  [
-    ["view", "1-3/Tab"],
-    ["close", "Esc"],
-  ],
-  [
-    ["", "Tab"],
-    ["", "Esc"],
-  ],
-  [["", "Esc"]],
-];
-const plainHint = (pieces: readonly HintPiece[]): string =>
-  pieces.map(([label, key]) => (label ? `${key} ${label}` : key)).join(" · ");
-const styledHint = (theme: StatsTheme, pieces: readonly HintPiece[]): string =>
-  pieces
-    .map(([label, key]) => shortcutHint(theme, label, key, { color: "dim" }))
-    .join(theme.fg("dim", " · "));
-
+const TOO_SMALL = "Enlarge the terminal to see Stats.";
+const BODY_X = 2;
 const finite = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
@@ -100,28 +80,25 @@ export class StatsView {
   private tab: Tab = 0;
   /** Per-tab positions survive refreshes and a trip through another tab. */
   private readonly offsets: [number, number, number] = [0, 0, 0];
+  /** The notes page of this tab covers its tables. */
+  private showingNotes = false;
+  private notesOffset = 0;
+  /** Only a painted view has figures to explain. */
+  private hasNotes = false;
   private disposed = false;
   private readonly backdrop = createBackdropDismiss();
   private readonly closeHover: ReturnType<typeof createPanelCloseControl>;
   private readonly resize?: ReturnType<typeof createCenteredPanel>;
-  /** Body-local text selection. Registers the painted text viewport only; the
-   * helper binds the host's own selection gesture, so no mouse path here. */
   private readonly selection: ReturnType<typeof createPanelTextSelection>;
-  /** Last painted tab/scroll pair, so the viewport key is not reallocated. */
-  private selectionTab = -1;
-  private selectionOffset = -1;
-  private selectionVersion = 0;
   private readonly unwatchBorderLabels: () => void;
-  private paintedTabRow = -1;
   private paintedViewport = 0;
   private paintedMaxScroll = 0;
-  private tabTargets: { start: number; end: number; tab: Tab }[] = [];
+  private readonly targets = createClickTargets();
   /** Widest content seen while open; see `preferredWidth`. */
   private wanted = 0;
   private frameSnapshot?: {
     value: StatsDashboardSnapshot | undefined;
     phase: "pre-render" | "post-render";
-    token: object;
   };
 
   constructor(private readonly options: StatsViewOptions) {
@@ -132,6 +109,7 @@ export class StatsView {
     this.selection = createPanelTextSelection({ host: options.tui, component: this });
     if (options.centeredResize) {
       this.resize = createCenteredPanel({
+        backdrop: this.backdrop,
         terminal: () => ({
           columns: options.tui.terminal.columns ?? 0,
           rows: options.tui.terminal.rows,
@@ -146,8 +124,6 @@ export class StatsView {
         changed: () => this.retirePaintedGeometry(),
       });
     }
-    // A border-label switch is a geometry change: retire painted hit geometry
-    // and request a repaint so input cannot act on the retired layout.
     this.unwatchBorderLabels = onPanelAppearanceChange(() => {
       this.resize?.reset();
       this.retirePaintedGeometry();
@@ -171,24 +147,19 @@ export class StatsView {
     const layout = panelChrome.layout({ framed: true }, borderLabels);
     const exactHeight = this.resize?.height;
     const rows = Math.max(0, Math.floor(finite(this.options.tui.terminal.rows) ?? 0));
-    // A very narrow, explicitly sized top uses one rule row instead of an inset title.
-    const topRows = exactHeight !== undefined && columns < 4 ? 1 : layout.top.rows;
+    const chrome = layout.rows + TAB_ROWS;
+    const budget = exactHeight ?? Math.floor((rows * AUTO_HEIGHT_PERCENT) / 100);
     return {
       borderLabels,
       layout,
       exactHeight,
-      chrome: topRows + TAB_ROWS + layout.bottom.rows,
-      budget: exactHeight ?? Math.floor((rows * AUTO_HEIGHT_PERCENT) / 100),
+      chrome,
+      budget,
+      compact: columns < MIN_TABLE_WIDTH || budget <= chrome,
     };
   }
 
-  /**
-   * Columns the content wants, at most `max`. The box hugs its tables rather
-   * than stretching a few narrow columns across a wide terminal, and it is
-   * sized for its widest tab so it does not move when the tab changes. It
-   * never narrows while open: a figure losing a digit must not make the
-   * centered box twitch at the next refresh.
-   */
+  /** Hug the widest tab seen while open, up to the terminal's limit. */
   preferredWidth(max: number): number {
     return this.measureWidth(max, false);
   }
@@ -196,24 +167,19 @@ export class StatsView {
   private measureWidth(max: number, shareFrameSnapshot: boolean): number {
     const limit = Math.max(1, Math.floor(finite(max) ?? 1));
     if (this.disposed) return limit;
-    const { budget, chrome } = this.frameSize(limit);
-    // Pi queries width even when render() can show only the compact frame.
-    // Keep any previously measured width without reading invisible tables.
-    if (budget < chrome + 1) return Math.min(limit, Math.max(MIN_WIDTH, this.wanted));
+    // Pi asks for width even when there is no room for a table.
+    if (this.frameSize(limit).compact) return Math.min(limit, Math.max(MIN_WIDTH, this.wanted));
     const snapshot = shareFrameSnapshot ? this.takeFrameSnapshot(false) : this.readSnapshot();
-    const figures = ([0, 1, 2] as const).flatMap((tab) =>
-      statsRows(this.options, snapshot, tab, Math.max(1, limit - 4), "figures"),
-    );
-    const tabs = this.tabLabels(Number.MAX_SAFE_INTEGER).reduce(
-      (sum, label) => sum + visibleWidth(label) + 2,
-      0,
-    );
+    const figures = VIEWS.flatMap((tab) => statsRows(this.options, snapshot, tab, limit - 4));
+    const tabs = this.fitTabs(Infinity).width;
     this.wanted = Math.max(
       this.wanted,
       4 + figures.reduce((widest, line) => Math.max(widest, visibleWidth(line)), 0),
       4 +
         tabs +
-        (snapshot ? STATUS_GAP + visibleWidth(statsStatus(this.options.theme, snapshot)) : 0),
+        (snapshot
+          ? STATUS_GAP + visibleWidth(statsStatus(this.options.theme, snapshot, "measure"))
+          : 0),
       // `╭─`, the padded title, one rule column and the five-cell ` ✕ ─╮` close tail.
       2 + visibleWidth(statsTitle(snapshot)) + 2 + 1 + 5,
     );
@@ -226,7 +192,11 @@ export class StatsView {
   set focused(value: boolean) {
     const wasFocused = this.backdrop.focused;
     this.backdrop.focused = value;
-    if (wasFocused && !value) this.resize?.reset();
+    if (wasFocused && !value) {
+      this.closeHover.cancel();
+      this.targets.cancel();
+      this.resize?.reset();
+    }
   }
   attachBackdrop(handle: OverlayHandle): () => void {
     return this.backdrop.attach(this.options.tui, handle, this.options.close);
@@ -234,27 +204,31 @@ export class StatsView {
 
   handleInput(data: string): void {
     if (this.disposed) return;
+    this.targets.cancel();
     if (this.resize?.input(data)) return;
-    if (matchesKey(data, "escape")) return this.finish();
-    if (matchesKey(data, "1")) return this.select(0);
-    if (matchesKey(data, "2")) return this.select(1);
-    if (matchesKey(data, "3")) return this.select(2);
-    if (matchesKey(data, "tab")) return this.select(((this.tab + 1) % TABS.length) as Tab);
-    if (matchesKey(data, "shift+tab"))
-      return this.select(((this.tab + TABS.length - 1) % TABS.length) as Tab);
+    if (matchesKey(data, "escape")) return this.back();
+    for (const tab of VIEWS) if (matchesKey(data, `${tab + 1}` as "1")) return this.select(tab);
+    const move = movingKey(data);
+    if (matchesKey(data, "tab") || move === "right") return this.cycle(1);
+    if (matchesKey(data, "shift+tab") || move === "left") return this.cycle(-1);
+    if (matchesKey(data, "n") || matchesKey(data, "shift+n")) return this.openNotes();
     if (this.paintedViewport === 0) return;
 
-    if (matchesKey(data, "home")) return this.scrollTo(0);
-    if (matchesKey(data, "end")) return this.scrollTo(this.paintedMaxScroll);
-    if (matchesKey(data, "up")) return this.scrollBy(-1);
-    if (matchesKey(data, "down")) return this.scrollBy(1);
-    if (matchesKey(data, "pageUp") || matchesKey(data, "shift+up"))
-      return this.scrollBy(-this.paintedViewport);
-    if (matchesKey(data, "pageDown") || matchesKey(data, "shift+down"))
-      return this.scrollBy(this.paintedViewport);
+    if (move === "home") return this.scrollTo(0);
+    if (move === "end") return this.scrollTo(this.paintedMaxScroll);
+    if (move === "up") return this.scrollBy(-1);
+    if (move === "down") return this.scrollBy(1);
+    if (move === "pageUp") return this.scrollBy(-this.paintedViewport);
+    if (move === "pageDown") return this.scrollBy(this.paintedViewport);
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const blocked = dialogHasKeyboard(this.options.tui);
+    const { clicked } = this.targets.mouse(event, () => !blocked && !this.disposed);
+    if (blocked) {
+      this.targets.cancel();
+      return event.type === "press" || event.type === "wheel" ? { handled: true } : undefined;
+    }
     const resize = this.resize?.mouse(event);
     if (resize) return resize;
     // Eligibility is a flag, not a gate: the control still observes the event
@@ -271,21 +245,17 @@ export class StatsView {
       // Keep a wheel over this modal view out of the transcript behind it.
       return { handled: true };
     }
-    if (event.type !== "click" || event.button !== "left") return undefined;
-    if (event.y === this.paintedTabRow) {
-      const target = this.tabTargets.find(({ start, end }) => event.x >= start && event.x < end);
-      if (target) this.select(target.tab);
-    }
+    if (clicked) clicked.run();
+    else if (event.type !== "click" || event.button !== "left") return undefined;
     return { handled: true };
   }
 
   render(width: number): string[] {
     if (this.disposed) return [];
     const columns = Math.max(0, Math.floor(finite(width) ?? 0));
-    const { borderLabels, layout, exactHeight, chrome, budget } = this.frameSize(columns);
-    this.paintedTabRow = -1;
-    this.tabTargets = [];
-    this.paintedViewport = this.paintedMaxScroll = 0;
+    const { borderLabels, layout, exactHeight, chrome, budget, compact } = this.frameSize(columns);
+    this.forgetPage();
+    this.hasNotes = false;
     if (columns === 0 || budget === 0) {
       this.frameSnapshot = undefined;
       this.closeHover.paint(columns, false, 0);
@@ -293,38 +263,39 @@ export class StatsView {
       this.resize?.paint([], columns);
       return [];
     }
-    if (budget < chrome + 1) {
+    if (compact) {
       this.frameSnapshot = undefined;
       this.resize?.paint([], columns);
-      return this.compact(columns, budget, exactHeight !== undefined, borderLabels);
+      const height = exactHeight ?? Math.min(budget, chrome);
+      return this.compact(columns, height, exactHeight !== undefined, borderLabels);
     }
     const snapshot = this.takeFrameSnapshot(true);
-    const inner = Math.max(1, columns - 4);
+    this.hasNotes = !!snapshot;
+    const inner = columns - 4;
     const body = (tab: Tab): string[] => statsRows(this.options, snapshot, tab, inner);
-    // An untouched box hugs its longest tab. A user-sized box instead fills
-    // its requested height even when every tab could fit in fewer rows.
-    const bodies = exactHeight === undefined ? ([0, 1, 2] as const).map(body) : undefined;
-    const content = bodies?.[this.tab] ?? body(this.tab);
+    // An untouched box hugs its longest tab, and its notes scroll within that. A
+    // user-sized box instead fills its requested height even when every tab
+    // could fit in fewer rows.
+    const bodies = exactHeight === undefined ? VIEWS.map(body) : undefined;
+    const content = this.showingNotes
+      ? statsNotes(this.options, snapshot, this.tab, inner)
+      : (bodies?.[this.tab] ?? body(this.tab));
     const viewport = bodies
       ? Math.max(1, Math.min(budget - chrome, Math.max(...bodies.map((lines) => lines.length))))
       : budget - chrome;
     const maxScroll = Math.max(0, content.length - viewport);
-    const offset = Math.min(this.offsets[this.tab], maxScroll);
-    this.offsets[this.tab] = offset;
+    const offset = Math.min(this.offset, maxScroll);
+    this.offset = offset;
     this.paintedViewport = viewport;
     this.paintedMaxScroll = maxScroll;
-    this.closeHover.paint(
-      columns,
-      !!panelChrome.closeHit(columns, borderLabels),
-      viewport + chrome,
-    );
+    this.closeHover.paint(columns, true, viewport + chrome);
 
     const edges = this.resize?.edges;
     // Leave a space and one rule cell before maximize so the border still
     // offers a top-edge resize handle after the title.
     const titleBudget = this.resize
       ? this.resize.titleWidth(columns) - 2
-      : panelChrome.labelWidth(columns, "top", true);
+      : panelChrome.labelWidth(columns, "top", true, borderLabels);
     const title =
       [statsTitle(snapshot), snapshot?.sources ? "Stats · main + sources" : "Stats · main"].find(
         (label) => visibleWidth(label) <= titleBudget,
@@ -333,18 +304,15 @@ export class StatsView {
     const tabRow = lines.length;
     lines.push(this.tabs(columns, snapshot, tabRow, edges));
     lines.push(panelChrome.rule(this.options.theme, columns, "divider", { edges }));
-    for (const line of content.slice(offset, offset + viewport))
-      lines.push(this.row(line, columns, edges));
-    while (lines.length < tabRow + TAB_ROWS + viewport) lines.push(this.row("", columns, edges));
-    lines.push(...this.bottomRows(columns, content.length, offset, viewport, borderLabels, edges));
-    // Selectable text is the scroll viewport under the tab row and its
-    // divider, above the bottom band: never the frame, gutter or footer. The
-    // key advances only when the painted tab or scroll position changes.
-    if (this.tab !== this.selectionTab || offset !== this.selectionOffset) {
-      this.selectionTab = this.tab;
-      this.selectionOffset = offset;
-      this.selectionVersion++;
-    }
+    const thumb = scrollThumb(this.options.theme, {
+      offset,
+      height: viewport,
+      total: content.length,
+    });
+    for (let index = 0; index < viewport; index++)
+      lines.push(this.row(content[offset + index] ?? "", columns, edges, thumb(index)));
+    const hintsY = lines.length + layout.bottom.labelY;
+    lines.push(...this.bottomRows(columns, hintsY, borderLabels, edges, snapshot, maxScroll > 0));
     const fitted = lines.map((line) => this.fit(line, columns));
     const frame = this.resize?.paint(fitted, columns, visibleWidth(title)) ?? fitted;
     this.selection.paint(
@@ -353,22 +321,15 @@ export class StatsView {
         : panelChrome.textRect(
             columns,
             lines.length,
-            {
-              inset: 2,
-              top: tabRow + TAB_ROWS,
-              bottom: layout.bottom.rows,
-            },
+            { inset: BODY_X, top: tabRow + TAB_ROWS },
             borderLabels,
           ),
-      this.selectionVersion,
+      `${this.tab}:${this.showingNotes}:${offset}`,
     );
     return frame;
   }
 
-  /** Pi calls this on theme/data invalidation; refresh ownership remains outside.
-   * A palette change repaints the same rows, so the bound selection is retired
-   * here exactly as ContextView's invalidate path does. Painted hit geometry
-   * stays with `retirePaintedGeometry`, which owns the tab/scroll retirement. */
+  /** A theme change retires the selection but not the painted controls. */
   invalidate(): void {
     this.frameSnapshot = undefined;
     this.closeHover.reset(false);
@@ -392,21 +353,26 @@ export class StatsView {
         // A retiring renderer may reject redraw. Still detach every observer.
       }
     }
-    this.tabTargets = [];
-    this.paintedViewport = 0;
-    this.paintedMaxScroll = 0;
+    this.forgetPage();
   }
 
   /** Retires painted hit geometry without touching retained tab/scroll state. */
   private retirePaintedGeometry(): void {
-    this.frameSnapshot = undefined;
-    this.closeHover.reset(false);
-    this.selection.reset();
-    this.tabTargets = [];
-    this.paintedTabRow = -1;
-    this.paintedViewport = 0;
-    this.paintedMaxScroll = 0;
-    if (!this.disposed) this.options.tui.requestRender();
+    this.targets.cancel();
+    this.forgetPage();
+    this.invalidate();
+  }
+
+  /** Until the next paint nothing can be clicked, and how far to scroll is unknown. */
+  private forgetPage(): void {
+    this.targets.clear();
+    this.paintedViewport = this.paintedMaxScroll = 0;
+  }
+
+  /** The screen still shows the page before this one. */
+  private turned(): void {
+    this.forgetPage();
+    this.options.tui.requestRender();
   }
 
   private finish(): void {
@@ -415,21 +381,49 @@ export class StatsView {
     this.options.close();
   }
 
+  /** Close one layer: the notes return to the same rows of their view. */
+  private back(): void {
+    if (!this.showingNotes) return this.finish();
+    this.showingNotes = false;
+    this.turned();
+  }
+
+  private openNotes(): void {
+    if (this.disposed || this.showingNotes || !this.hasNotes) return;
+    this.showingNotes = true;
+    this.notesOffset = 0;
+    this.turned();
+  }
+
+  private cycle(step: 1 | -1): void {
+    this.select(((this.tab + step + VIEWS.length) % VIEWS.length) as Tab);
+  }
+
+  /** Another view has its own notes, so a switch leaves them. */
   private select(next: Tab): void {
-    if (this.disposed || next === this.tab) return;
+    if (this.disposed || (next === this.tab && !this.showingNotes)) return;
     this.tab = next;
-    this.options.tui.requestRender();
+    this.showingNotes = false;
+    this.turned();
+  }
+
+  private get offset(): number {
+    return this.showingNotes ? this.notesOffset : this.offsets[this.tab];
+  }
+  private set offset(value: number) {
+    if (this.showingNotes) this.notesOffset = value;
+    else this.offsets[this.tab] = value;
   }
 
   private scrollBy(delta: number): void {
-    this.scrollTo(this.offsets[this.tab] + delta);
+    this.scrollTo(this.offset + delta);
   }
 
   private scrollTo(next: number): void {
-    if (this.disposed) return;
+    if (this.disposed || this.paintedViewport === 0) return;
     const offset = Math.max(0, Math.min(this.paintedMaxScroll, Math.floor(next)));
-    if (offset === this.offsets[this.tab]) return;
-    this.offsets[this.tab] = offset;
+    if (offset === this.offset) return;
+    this.offset = offset;
     this.options.tui.requestRender();
   }
 
@@ -444,10 +438,10 @@ export class StatsView {
       return current.value;
     }
     const value = this.readSnapshot();
-    const token = {};
-    this.frameSnapshot = { value, phase: forRender ? "post-render" : "pre-render", token };
+    this.frameSnapshot = { value, phase: forRender ? "post-render" : "pre-render" };
+    const frame = this.frameSnapshot;
     queueMicrotask(() => {
-      if (this.frameSnapshot?.token === token) this.frameSnapshot = undefined;
+      if (this.frameSnapshot === frame) this.frameSnapshot = undefined;
     });
     return value;
   }
@@ -463,158 +457,142 @@ export class StatsView {
   }
 
   private compact(width: number, budget: number, exactHeight: boolean, labels: boolean): string[] {
-    // No scroll viewport is painted here, so there is no selectable body.
     this.selection.paint(undefined);
-    // Border labels off, below room for both shared inset bands: a readonly
-    // minimal frame, never a partial inset. No close glyph is painted, so the
-    // control stays disabled and Esc remains the only way out.
-    const topRows = this.top(width, TITLE, labels);
-    const bottomRows = this.bottomRows(width, 0, 0, 0, labels);
-    const full = !labels && budget >= topRows.length + bottomRows.length;
-    this.closeHover.paint(width, !!panelChrome.closeHit(width, labels) && (labels || full), budget);
-    const message = this.row(this.options.theme.fg("dim", "Terminal too short for Stats"), width);
-    if (labels || full) {
-      // tabs() publishes hit targets as a side effect, so it runs only when
-      // its row survives the budget: a dropped row must not leave a phantom
-      // target on the bottom edge.
-      const room = Math.max(0, budget - topRows.length - bottomRows.length);
-      const lines = [...topRows];
-      if (room >= 1) lines.push(this.tabs(width, undefined, topRows.length));
-      if (room >= 2) lines.push(message);
-      while (lines.length < budget - bottomRows.length) lines.push(this.row("", width));
-      if (budget > 1) lines.push(...bottomRows);
-      return lines.map((line) => this.fit(line, width));
+    const { theme } = this.options;
+    const layout = panelChrome.layout({ framed: true }, labels);
+    const full = budget >= layout.rows && !!panelChrome.closeHit(width, labels);
+    this.closeHover.paint(width, full, budget);
+    const lines: string[] = [];
+    if (full) {
+      const title = labels && budget === layout.rows ? "Stats · Enlarge terminal" : TITLE;
+      lines.push(...this.top(width, title, labels));
+      // At exactly six inset rows, use the adjacent dividers' first row for the message.
+      if (!labels && budget === layout.rows) lines.pop();
+      const bottom = this.bottomRows(width, budget - layout.footerFromBottom, labels);
+      if (lines.length + bottom.length < budget)
+        lines.push(this.row(theme.fg("muted", TOO_SMALL), width));
+      while (lines.length + bottom.length < budget) lines.push(this.row("", width));
+      lines.push(...bottom);
+    } else {
+      // No room for both bands. The visible Esc stays live on the message row.
+      const framed = budget >= 3 && width >= 7;
+      const inset = framed ? BODY_X : 0;
+      const room = width - 2 * inset;
+      const hint = fitKeyHints(theme, room, this.hints(undefined, false));
+      this.targets.add(inset, framed ? 1 : 0, hint.areas);
+      const remaining = room - hint.width - 2;
+      const text = remaining >= TOO_SMALL.length ? TOO_SMALL : "Enlarge terminal.";
+      const message = hint.text + (remaining > 0 ? "  " + theme.fg("muted", text) : "");
+      if (framed) lines.push(panelChrome.rule(theme, width, "top"));
+      lines.push(framed ? this.row(message, width) : truncateToWidth(message, width, "…"));
+      while (exactHeight && lines.length < budget - Number(framed)) lines.push(this.row("", width));
+      if (framed) lines.push(panelChrome.rule(theme, width, "bottom"));
     }
-    if (budget < 3) {
-      const text = this.options.theme.fg("dim", "Terminal too short for Stats");
-      return exactHeight && budget === 2
-        ? [this.fit(text, width), this.fit("", width)]
-        : [this.fit(text, width)];
-    }
-    const lines = [panelChrome.rule(this.options.theme, width, "top"), message];
-    // Even when the live terminal clamps a user-sized box below the full
-    // layout, keep its bottom edge at the requested height.
-    while (exactHeight && lines.length < budget - 1) lines.push(this.row("", width));
-    lines.push(panelChrome.rule(this.options.theme, width, "bottom"));
     return lines.map((line) => this.fit(line, width));
   }
 
   private bottomRows(
     width: number,
-    total: number,
-    offset: number,
-    viewport: number,
+    y: number,
     borderLabels: boolean,
     edges?: FrameEdges,
+    snapshot?: StatsDashboardSnapshot,
+    scrolls = false,
   ): string[] {
     const theme = this.options.theme;
-    if (borderLabels && width < 8) return [panelChrome.rule(theme, width, "bottom", { edges })];
-    const capacity = panelChrome.labelWidth(width, "bottom");
-    const scrollable = total > viewport && viewport > 0;
-    let right = scrollable ? `${Math.min(total, offset + viewport)}/${total} lines` : "";
-    let rightWidth = visibleWidth(right);
-    // Inlaid bottom edges reserve space + rule + space between hint and line count.
-    if (borderLabels && right && capacity - rightWidth - 3 < 3) {
-      right = "";
-      rightWidth = 0;
-    }
-    const hintRoom = borderLabels && right ? capacity - rightWidth - 3 : capacity - rightWidth;
-    const hint = (scrollable ? SCROLL_HINTS : STATIC_HINTS).find(
-      (pieces) => visibleWidth(plainHint(pieces)) <= hintRoom,
+    const { label, areas } = fitPanelEdge(
+      theme,
+      panelChrome.labelWidth(width, "bottom", false, borderLabels),
+      this.hints(snapshot, scrolls),
     );
-    const left = hint ? styledHint(theme, hint) : "";
-    const rightStyled = right && rightWidth <= capacity ? theme.fg("dim", right) : "";
-    if (borderLabels && !left && !rightStyled)
-      return [panelChrome.rule(theme, width, "bottom", { edges })];
-    return panelChrome.labelRows(theme, width, { left, right: rightStyled }, "bottom", {
-      edges,
-      borderLabels,
-    });
+    this.targets.add(panelChrome.labelColumn(borderLabels), y, areas);
+    return panelChrome.labelRows(theme, width, label, "bottom", { edges, borderLabels });
+  }
+
+  /** Only what works now: the compact form has no view to switch or explain, and
+   * resize mode names its own keys in the title. */
+  private hints(
+    snapshot: StatsDashboardSnapshot | undefined,
+    scrolls: boolean,
+  ): KeyHint<ClickTarget>[] {
+    if (this.resize?.modal) return [];
+    const label = this.showingNotes ? "back" : "close";
+    const escape: KeyHint<ClickTarget> = {
+      key: "Esc",
+      label,
+      role: "escape",
+      action: { name: label, leaves: true, run: () => this.back() },
+    };
+    if (!snapshot) return [escape];
+    return [
+      ...(scrolls ? [{ key: "↑↓", label: "scroll", role: "move" } as const] : []),
+      { key: "Tab", label: "view", action: { name: "view", run: () => this.cycle(1) } },
+      ...(this.showingNotes
+        ? []
+        : [
+            {
+              key: "N",
+              label: "notes",
+              attention:
+                this.tab === 1
+                  ? statsHaveGaps(snapshot)
+                  : snapshot.partial || snapshot.sources?.partial,
+              action: { name: "notes", run: () => this.openNotes() },
+            },
+          ]),
+      escape,
+    ];
   }
 
   private top(width: number, title: string, borderLabels: boolean, edges?: FrameEdges): string[] {
-    if (width < 3)
-      return [
-        this.fit(
-          this.options.theme.fg("borderAccent", (edges?.top ? "═" : "─").repeat(width)),
-          width,
-        ),
-      ];
-    if (width < 4) return [panelChrome.rule(this.options.theme, width, "top", { edges })];
     return panelChrome.titleRows(this.options.theme, width, title, {
-      closable: !!panelChrome.closeHit(width, borderLabels),
+      closable: true,
       closeHovered: this.closeHover.hovered,
       edges,
       borderLabels,
     });
   }
 
-  /** Tabs on the left; on the right, what the dock indicator said, and for how long. */
+  private fitTabs(width: number) {
+    return fitTabs(
+      this.options.theme,
+      width,
+      VIEWS.map((tab) => ({
+        labels: TABS[tab],
+        selected: tab === this.tab,
+        action: { name: `tab ${tab}`, run: () => this.select(tab) },
+      })),
+    );
+  }
+
+  /** Tabs on the left; on the right, what the footer's mark said, and for how long. */
   private tabs(
     width: number,
     snapshot: StatsDashboardSnapshot | undefined,
     y: number,
     edges?: FrameEdges,
   ): string {
-    const theme = this.options.theme;
     const inner = Math.max(0, width - 4);
-    const choices = this.tabLabels(inner);
-    let used = 0;
-    const pieces: string[] = [];
-    this.paintedTabRow = y;
-    // Bold each selected fragment on its own. The helper's key-only hook
-    // adds underline, rather than introducing a nested bold reset.
-    const selectedTheme = {
-      fg: (color: ThemeColor, text: string) => theme.fg(color, theme.bold(text)),
-      bold: (text: string) => theme.underline?.(text) ?? text,
-    };
-    const marker = (text: string): string => selectedTheme.fg("accent", text);
-    for (let index = 0; index < choices.length; index++) {
-      const label = choices[index]!;
-      const tab = index as Tab;
-      const selected = tab === this.tab;
-      const hinted = shortcutHint(selected ? selectedTheme : theme, label, String(index + 1), {
-        color: selected ? "accent" : "muted",
-      });
-      const raw = selected ? marker("›") + hinted + marker("‹") : ` ${hinted} `;
-      const segmentWidth = visibleWidth(raw);
-      if (used + segmentWidth > inner) break;
-      const styled = selected ? (theme.bg?.("selectedBg", raw) ?? raw) : raw;
-      pieces.push(styled);
-      // Content starts after the side border and its one-column pad.
-      this.tabTargets.push({ start: 2 + used, end: 2 + used + segmentWidth, tab });
-      used += segmentWidth;
+    const tabs = this.fitTabs(inner);
+    this.targets.add(BODY_X, y, tabs.areas);
+    const room = inner - tabs.width - STATUS_GAP;
+    let status = "";
+    for (const elapsed of ["show", "hide"] as const) {
+      if (!snapshot || status) break;
+      const text = statsStatus(this.options.theme, snapshot, elapsed);
+      if (visibleWidth(text) <= room)
+        status = " ".repeat(inner - tabs.width - visibleWidth(text)) + text;
     }
-    const left = pieces.join("");
-    if (!snapshot) return this.row(left, width, edges);
-    const fits = (text: string): boolean => used + STATUS_GAP + visibleWidth(text) <= inner;
-    const full = statsStatus(this.options.theme, snapshot);
-    const right = fits(full) ? full : [statsStatus(this.options.theme, snapshot, false)].find(fits);
-    return this.row(
-      right ? left + " ".repeat(inner - used - visibleWidth(right)) + right : left,
-      width,
-      edges,
-    );
+    return this.row(tabs.text + status, width, edges);
   }
 
-  private tabLabels(inner: number): readonly string[] {
-    const full = ["1 Overview", "2 Models", "3 Tools"] as const;
-    const short = ["1 Ovr", "2 Mod", "3 Tool"] as const;
-    const tiny = ["1", "2", "3"] as const;
-    const width = (labels: readonly string[]) =>
-      labels.reduce((sum, label) => sum + visibleWidth(label) + 2, 0);
-    if (width(full) <= inner) return full;
-    if (width(short) <= inner) return short;
-    return tiny;
-  }
-
-  private row(content: string, width: number, edges?: FrameEdges): string {
+  private row(content: string, width: number, edges?: FrameEdges, right?: string): string {
     if (width < 4) return this.fit(content, width);
     const inner = width - 4;
     const clipped = truncateToWidth(content, inner, "…");
     const padded = clipped + " ".repeat(Math.max(0, inner - visibleWidth(clipped)));
     const theme = this.options.theme;
-    return `${panelChrome.side(theme, edges, "left")} ${padded} ${panelChrome.side(theme, edges, "right")}`;
+    return `${panelChrome.side(theme, edges, "left")} ${padded} ${right ?? panelChrome.side(theme, edges, "right")}`;
   }
 
   private fit(line: string, width: number): string {

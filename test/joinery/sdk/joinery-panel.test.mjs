@@ -7,8 +7,8 @@ import {
   applyPanelAppearance,
   joinDock,
   mountOverlay,
-  panelAppearance,
 } from "../../../packages/joinery/controls.ts";
+import { plainTheme as theme, startPanelScreen, testTerminal } from "./terminal.mjs";
 
 const { createInteractiveTuiReference } = await import(
   new URL(
@@ -16,7 +16,6 @@ const { createInteractiveTuiReference } = await import(
     import.meta.resolve("@earendil-works/pi-coding-agent"),
   ).href
 );
-const theme = { fg: (_role, s) => s, bold: (s) => s };
 
 class NestedTui extends TuiAltScreen {
   showOverlay(component, options) {
@@ -28,42 +27,10 @@ class NestedTui extends TuiAltScreen {
   }
 }
 
-// Use Pi's native terminal input callback and compositor without opening a TTY.
 function fixture(t, Tui = TuiAltScreen) {
-  let input;
-  const terminal = {
-    columns: 80,
-    rows: 24,
-    start(callback) {
-      input = callback;
-    },
-    stop() {},
-    write() {},
-    hideCursor() {},
-    showCursor() {},
-  };
-  const previous = panelAppearance();
-  applyPanelAppearance({ borderLabels: true });
+  const { terminal, key, press, release, click } = testTerminal();
   const tui = new Tui(terminal, false, undefined, { copyOnSelect: false });
-  // Stands in for Pi's editor, which has the keyboard by default.
-  const root = {
-    render: () => Array(terminal.rows).fill(".".repeat(terminal.columns)),
-    invalidate() {},
-    getText: () => "",
-    setText() {},
-  };
-  tui.setLayoutRoot(root);
-  tui.setFocus(root);
-  tui.start();
-  t.after(() => {
-    tui.stop({ preserveScreen: true });
-    applyPanelAppearance(previous);
-  });
-  const send = ([x, y], action) => input(`\x1b[<0;${x + 1};${y + 1}${action}`);
-  const paint = () => {
-    tui.renderNow();
-    return tui.getScreenLines().map(stripTerminalSequences);
-  };
+  const { root, paint } = startPanelScreen(t, tui, terminal);
   const closed = [];
   return {
     tui,
@@ -72,13 +39,10 @@ function fixture(t, Tui = TuiAltScreen) {
     get closed() {
       return [...closed];
     },
-    sendKey: (data) => input(data),
-    press: (point) => send(point, "M"),
-    release: (point) => send(point, "m"),
-    click(point) {
-      send(point, "M");
-      send(point, "m");
-    },
+    sendKey: key,
+    press,
+    release,
+    click,
     glyph(mark, title) {
       const rows = paint();
       const y = rows.findIndex((row) => row.includes(title) && row.includes(mark));

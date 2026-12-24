@@ -20,8 +20,6 @@ import { renderDetailFields } from "../../../dist/packages/steward/ui/agent-deta
 import { TranscriptContent } from "../../../dist/packages/steward/ui/transcript.js";
 import { deferred, until } from "../../support/controller-fixture.mjs";
 
-// The activity observer is under active child tool-renderer changes: load
-// the real source, never a stale dist build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { ChildActivity } = await jiti.import(
   "../../../packages/steward/runtime/activity-observer.ts",
@@ -48,11 +46,11 @@ async function fixture(t, respond, { retry = false } = {}) {
   });
   let session, owner;
   t.after(async () => {
-    if (owner) {
-      const report = await owner.shutdown(2000);
-      assert.equal(report.closed, true, "fixture must confirm shutdown");
-    } else session?.dispose();
     try {
+      if (owner) {
+        const report = await owner.shutdown(2000);
+        assert.equal(report.closed, true, "fixture must confirm shutdown");
+      } else session?.dispose();
       assert.equal(network.mock.callCount(), 0);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -408,28 +406,30 @@ test(
       });
     });
     const original = f.port.run.bind(f.port);
-    t.mock.method(f.port, "run", (prompt, callbacks) =>
-      original(prompt, {
-        ...callbacks,
-        turnEnd(...args) {
-          callbacks.turnEnd(...args);
-          throw new Error("CONTROLLED_TERMINAL_CALLBACK_FAILURE");
+    t.mock.method(f.port, "run", (prompt, callbacks, identity) =>
+      original(
+        prompt,
+        {
+          ...callbacks,
+          turnEnd(...args) {
+            callbacks.turnEnd(...args);
+            throw new Error("CONTROLLED_TERMINAL_CALLBACK_FAILURE");
+          },
         },
-      }),
+        identity,
+      ),
     );
     const disposed = t.mock.method(f.session, "dispose", f.session.dispose.bind(f.session));
     const run = await f.submit();
     await streaming.promise;
     sdk.initTheme(undefined, false);
+    const cache = createTranscriptMessageCache();
     const transcript = new TranscriptContent({
       tui: { requestRender() {}, terminal: { columns: 100, rows: 30 } },
       cwd: f.root,
       markdownTheme: sdk.getMarkdownTheme(),
       source: {
-        messages: () =>
-          sdk
-            .buildContextEntries(f.activity.entries() ?? [])
-            .flatMap(sdk.sessionEntryToContextMessages),
+        messages: () => cache.messages(f.activity),
         inFlight: () => f.activity.inFlight(),
         toolDefinition: () => undefined,
       },
@@ -478,7 +478,7 @@ test(
     assert.match(
       paint(72),
       /RETAINED_TRANSCRIPT_MARKER/,
-      "a width change still re-reads retained settled entries",
+      "a width change still paints the retained result without a live draft",
     );
   },
 );

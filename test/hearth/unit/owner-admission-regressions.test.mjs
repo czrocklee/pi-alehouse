@@ -35,7 +35,6 @@ test("an answer interrupted in its prepare hook is not admitted and keeps the qu
     { run, port, token } = await asking(f);
   const agent = c.agents.get(run.agent_id);
   const snapshot = () => ({
-    sequence: c.sequence,
     queue: [...c.queue],
     requests: structuredClone([...c.requests]),
     records: [...c.runs.values()].map((value) => structuredClone(value.record)),
@@ -62,6 +61,7 @@ test("an answer interrupted in its prepare hook is not admitted and keeps the qu
   assert.equal(c.view(run.run_id).question_id, token);
 
   const answer = await c.answer("answer", run.agent_id, token, "Use version 2.");
+  assert.equal(answer.enqueue_sequence, run.enqueue_sequence + 1);
   await until(() => port.calls.length === 2);
   port.finish("done");
   await ended(c, answer);

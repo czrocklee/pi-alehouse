@@ -14,20 +14,29 @@ preset and changed preset slots. Sessions
 start [Off](#off) unless the file sets `delegation.enabled: true`; spawning an
 Agent requires at least one [role](#agent-roles) and a preset for each role.
 
+For a first setup, combine [a model preset](#model-presets) and
+[a role](#agent-roles) in the same `delegation` map in
+`<Pi agent directory>/alehouse.yaml`. Replace the example model IDs with
+physical models in your Pi registry. Run `/alehouse-delegation settings` to
+check the saved role names, presets and source layers. This does not test
+models or tools, or open delegation in the current session.
+
 With plugin delegation open, the [Delegation panel](interface.md#delegation-panel)
 (`Alt+S`, fullscreen only) changes this session's mode, default preset and
 slot models and efforts, and turns delegation on or off. The
 [`/alehouse-delegation`](commands.md#alehouse-delegation) command can turn
 delegation on or off or select a default preset without the panel. These
 choices start from the snapshot, apply to new Agents only and do not write
-settings. The set of offered roles stays as the Owner opened it. The explicit
-host entry has no session choices.
+settings. The Owner's offered roles stay fixed. The explicit host entry has no
+session choices.
 
-`pi -c`, `/resume` and `/tree` restore the [default preset chosen on that
-branch](contract-steward.md#session-preset) by name. Its slots come from the
-current settings. Choose the YAML default again to clear the override. A
-removed preset falls back to that default. On/Off, mode and slot edits are
-not restored from history. `/new`, fork and clone start from YAML; only a new
+If every offered role has a [role preset](#role-presets), Steward skips default
+preset selection and restoration. You can still edit the slots of those presets.
+Otherwise `pi -c`, `/resume` and `/tree` restore the [default preset chosen on that
+branch](contract-steward.md#session-preset) by name. Choose the YAML default
+again to clear the override. A removed preset falls back to that default.
+Resume takes On/Off, mode and slots from fresh YAML; `/tree` leaves these
+session choices alone. `/new`, fork and clone start from YAML; only a new
 session started through Steward's [session handoff](contract-steward.md#session-handoff)
 keeps the previous choices.
 
@@ -71,10 +80,9 @@ delegation:
 ```
 
 The parent model receives the current mode's guideline with `agent_spawn`: the
-snapshot's mode, or this session's choice in the plugin. Pi adds a changed
-guideline to the conversation as a system prompt update before the parent's
-next turn. This is guidance, not a permission gate: no mode blocks
-`agent_spawn`. Use [Off](#off) to prevent new Agent work.
+snapshot's mode, or this session's choice in the plugin. Before the parent's
+next turn Pi updates or rebuilds the system prompt, depending on the provider.
+This is guidance, not a permission gate: no mode blocks `agent_spawn`. Use [Off](#off) to prevent new Agent work.
 
 ## Off
 
@@ -83,18 +91,20 @@ defaults to `false`. Off is distinct from any mode, such as Manual, and from
 Pi's `off` thinking level. `on`, `off` and `settings` are not preset names, and
 `on` and `off` are not mode names.
 
-With configured roles, plugin delegation opens the Owner either way. While
-delegation is Off, the whole `agent_*` tool group is hidden and the Owner admits
+If at least one configured role can run here, plugin delegation opens the
+Owner whether delegation starts on or Off. While delegation is Off, the
+whole `agent_*` tool group is hidden and the Owner admits
 no new work, answers or messages. The
 [Delegation panel](interface.md#delegation-panel) shows Off as the first stop of
 its mode slider: choose a mode to turn delegation on for the session, Off to
 turn it off, or press `O` to switch; `/alehouse-delegation on` and `off` do the
 same. Off is refused while any task is running, queued, finishing or waiting for
-an answer; any result that completed meanwhile is delivered once delegation is
-on again. Choosing a preset does not turn delegation on.
+an answer. Unread results wait until delegation is on again. Choosing a preset
+does not turn delegation on.
 
-`@pi-alehouse/steward/host` has no session switch: with `enabled: false` it
-opens no Owner and returns `{ state: "off" }`.
+`@pi-alehouse/steward/host` has no session switch. With valid settings it
+returns `{ state: "no_roles" }` for an empty or missing role map, otherwise
+`{ state: "off" }` when `enabled` is false. Neither opens an Owner.
 
 A workspace may set `enabled` either way. The panel never saves On/Off;
 edit `delegation.enabled` in YAML to change how sessions start. To stop offering
@@ -121,8 +131,14 @@ for a slot, for the rest of the session; only Agents admitted afterwards use
 it.
 
 In `alehouse.yaml`, define presets under `delegation.models.presets` and select
-one with `delegation.models.defaultPreset`. Preset names match
-`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (`on`, `off` and `settings` are reserved); each preset needs a
+one with `delegation.models.defaultPreset` for roles without their own preset.
+A trusted workspace can replace a same-name user preset **in full**, including
+its version and all five slots. This also changes what a user-only
+[role preset](#role-presets) of that name routes to. An omitted effort in the
+replacement means `inherit`, not the user file's effort.
+
+Preset names match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (`on`, `off`,
+`settings`, `constructor` and `prototype` are reserved); each preset needs a
 nonempty `version` string (up to 64 UTF-16 units) and all five `slots`
 (`d1`–`d5`). See the
 [annotated example](design/settings/alehouse.example.yaml) and
@@ -151,24 +167,22 @@ To route roles differently, map role IDs to preset names in the user-only
 `delegation.models.rolePresets`. A role without an entry uses
 `defaultPreset`, which may be left out only when every role has an entry. For
 example, a scout can use a small, fast preset while other roles use the
-default:
+default. With `scout` defined under `roles` and `quick` defined alongside
+`local-team` under `presets`, merge this fragment into the user file's
+`delegation.models` map, keeping `defaultPreset` and `presets`:
 
 ```yaml
-version: 1
-delegation:
-  models:
-    defaultPreset: team # Define team and quick under presets, as above.
-    rolePresets:
-      scout: quick
+rolePresets:
+  scout: quick
 ```
 
 Each key must name a role in `delegation.roles` and each value a defined
 preset, or the saved settings are invalid. At most 16 entries are
 allowed. Any `rolePresets` key in trusted workspace YAML (even `{}`) is
 invalid; a workspace may still change `defaultPreset`, which roles without an
-entry follow. [`/alehouse-delegation settings`](commands.md#alehouse-delegation) lists the
-explicit choices. The slots, effort policy and fixed route below
-apply per preset, and an admitted Agent keeps its route when reused.
+entry follow. [`/alehouse-delegation settings`](commands.md#alehouse-delegation)
+lists the explicit choices. An unavailable slot in a role preset does not fall
+back to the default preset.
 
 ## Difficulty
 
@@ -262,25 +276,29 @@ units), literal inline `instructions` (up to 8192 UTF-16 units) and an exact
 to 64), naming any tool the parent session has: Pi's own (`read`, `bash`,
 `edit`, `write`, `grep`, `find`, `ls`) or one an installed extension
 registers, such as `web_search`. A name has 1–64 letters, digits, underscores
-or hyphens:
+or hyphens.
+
+Merge this fragment into the user file's `delegation` map, alongside
+[`models` above](#model-presets). The role needs that default preset or a
+[role preset](#role-presets); `roles` alone is not a valid setup.
 
 ```yaml
-version: 1
-delegation:
-  roles:
-    file-review:
-      description: Review a specified file without edits
-      instructions: |
-        Report findings with file and line references.
-        Separate confirmed defects from open questions.
-      tools: [read]
+roles:
+  file-review:
+    description: Review a specified file without edits
+    instructions: |
+      Report findings with file and line references.
+      Separate confirmed defects from open questions.
+    tools: [read]
 ```
 
 A valid YAML tool list is a request, not a guarantee that the active runtime
-supplies every tool: Pi delegation offers a role only when the parent has
-each of its tools active and a child can get it (from Pi, or from its own copy
-of the same extension), while `@pi-alehouse/steward/host` delegates tool provisioning
-and any required guards to the host, which can declare its `supportedTools`. See [security](security.md).
+supplies every tool. [Plugin delegation](contract-steward.md#plugin-installation-target)
+checks each requested tool's source and active status in the parent at startup.
+Even for an offered role, the child must get each tool from the same source
+as the parent or it cannot start. `@pi-alehouse/steward/host` delegates tool
+provisioning and any required guards to the host, which can declare its
+`supportedTools`. See [security](security.md).
 
 Any `delegation.roles` key in trusted workspace YAML (even `{}`) is invalid.
 The Owner snapshots its roles at opening, and Agents keep their admitted role

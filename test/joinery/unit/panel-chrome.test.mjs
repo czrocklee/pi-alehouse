@@ -358,7 +358,7 @@ for (const [name, th] of [
             }
             assert.equal(body[0], "│");
             assert.equal(body[body.length - 1], "│");
-            if (width >= 7) assert.ok(body.startsWith("│  "));
+            if (width >= 7) assert.ok(body.startsWith("│ "));
             const close = kind === "top" && closable && panelCloseHit(width);
             if (close) {
               const index = body.indexOf("✕");
@@ -369,7 +369,7 @@ for (const [name, th] of [
               assert.ok(!body.includes("─"));
             } else {
               assert.ok(!body.includes("✕"));
-              if (width >= 7) assert.ok(body.endsWith("  │"));
+              if (width >= 7) assert.ok(body.endsWith(" │"));
             }
           }
     });
@@ -401,14 +401,20 @@ test("inset label rows reject nonfinite geometry without overflow", () => {
   }
 });
 
-test("inset label starts at the shared inlay column", () => {
+test("an inset label lines up with the body text on both sides", () => {
   for (const width of [24, 64])
     for (const closable of [false, true]) {
       const rows = panelInsetLabelRows(theme, width, "Stats", "top", titleMetrics, { closable });
       const body = stripTerminalSequences(rows[1]);
-      assert.ok(body.startsWith("│  Stats"));
-      assert.equal(body.indexOf("Stats"), 3);
+      assert.ok(body.startsWith("│ Stats"));
+      assert.equal(body.indexOf("Stats"), panelChrome.labelColumn(false));
     }
+  const { x, width } = panelChrome.textRect(24, 9, { inset: 2 }, false);
+  assert.equal(panelChrome.labelColumn(false), x);
+  assert.equal(panelChrome.labelWidth(24, "bottom", false, false), width);
+  const label = { left: "keys", right: "1–4 of 9" };
+  const [, row] = panelChrome.labelRows(theme, 24, label, "bottom", { borderLabels: false });
+  assert.equal(stripTerminalSequences(row), "│ keys        1–4 of 9 │");
 });
 
 test("close glyph keeps the shared x and moves to the inset row", () => {
@@ -468,12 +474,12 @@ test("panelChrome.labelRows follows the shared placement unless a panel override
   applyPanelAppearance({ borderLabels: false });
   assert.deepEqual(panelChrome.labelRows(theme, 14, "footer", "bottom"), [
     "├────────────┤",
-    "│  footer    │",
+    "│ footer     │",
     "╰────────────╯",
   ]);
   assert.deepEqual(panelChrome.labelRows(theme, 14, "title", "top", close), [
     "╭────────────╮",
-    "│  title  ✕  │",
+    "│ title   ✕  │",
     "├────────────┤",
   ]);
   assert.deepEqual(

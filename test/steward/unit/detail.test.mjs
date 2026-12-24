@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { addToLedger, live, scoutView as view, usageFor } from "./detail-reviewer.mjs";
 
 // Direct source verification: this suite exercises the pane against the
 // current src/ tree, never a possibly stale dist/ build. The unit lane's
@@ -18,53 +20,7 @@ const {
   wrapPlainText: wrapText,
 } = await jiti.import("../../../packages/steward/ui/text.ts");
 const { renderWidget } = await jiti.import("../../../packages/steward/ui/subagents-widget.ts");
-const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");
 
-const usageFor = (
-  input,
-  output,
-  cache_read,
-  cache_write,
-  cost,
-  model = "anthropic/claude-opus-5",
-) => addToLedger(undefined, { input, output, cache_read, cache_write, cost }, model);
-
-const theme = { fg: (_color, text) => text, bold: (text) => text };
-const cwd = "/workspace/project";
-const view = (overrides = {}) => ({
-  owner_id: "o",
-  generation: "g",
-  agent_id: "a-19b7",
-  run_id: "r-8f3a",
-  name: "reviewer",
-  description: "Review the lifecycle contract of controller.ts",
-  spec: {
-    provider: "anthropic",
-    model: "claude-opus-5",
-    thinking: "medium",
-    role: "scout",
-    difficulty: 5,
-    cwd,
-    context_mode: "none",
-  },
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resumable: true,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 93000,
-  turn_elapsed_ms: 1100,
-  turns: 3,
-  max_turns: 256,
-  execution_elapsed_ms: 93000,
-  usage: usageFor(61200, 3100, 19900, 0, null),
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...overrides,
-});
-const live = (overrides = {}) => ({ active_tools: [], tool_uses: 12, preview: "", ...overrides });
 const body = (v = {}, l = {}, width = 90) =>
   renderDetailFields({ view: view(v), live: live(l) }, theme, width);
 const joined = (...args) => body(...args).join("\n");
@@ -222,22 +178,20 @@ test("detail fields preserve the model id and show context totals separately fro
     });
   assert.match(context(231000), /model\s+gpt-5\.6-sol/);
   assert.doesNotMatch(context(231000), /openai-codex/);
-  assert.match(context(231000), /context\s+≈231k\/272k tokens · 84\.9%/);
-  assert.match(context(null), /context\s+unknown\/272k tokens · \?/);
-  assert.match(context(0), /context\s+≈0\/272k tokens · 0\.0%/);
-  assert.match(context(231000), /tokens\s+in 61\.2k/, "the usage ledger is a separate figure");
+  assert.match(context(231000), /context\s+≈231k\/272k tokens · 85%/);
+  assert.match(context(null), /context\s+\?\/272k tokens$/m);
+  assert.match(context(0), /context\s+≈0\/272k tokens · 0%/);
+  assert.match(context(231000), /tokens\s+input 61k/, "the usage ledger is a separate figure");
   assert.doesNotMatch(joined(), /context\s+/, "no snapshot is not an invented zero");
 });
 
 test("detail context and all billed-token components promote their rounded unit without touching the ledger", () => {
-  for (const [value, billed, context] of [
-    [1000, "1.0k", "1k"],
-    [999499, "999.5k", "999k"],
-    [999500, "999.5k", "1.0M"],
-    [999949, "999.9k", "1.0M"],
-    [999950, "1.0M", "1.0M"],
-    [999999, "1.0M", "1.0M"],
-    [1000000, "1.0M", "1.0M"],
+  for (const [value, figure] of [
+    [1000, "1.0k"],
+    [999499, "999k"],
+    [999500, "1.0M"],
+    [999999, "1.0M"],
+    [1000000, "1.0M"],
   ]) {
     const usage = usageFor(value, value, value, value, 0.0042);
     const before = structuredClone(usage);
@@ -251,14 +205,16 @@ test("detail context and all billed-token components promote their rounded unit 
     );
     const tokens = lines.find((line) => /^ {2}tokens\s/.test(line));
     assert.ok(
-      tokens?.endsWith(`in ${billed} · out ${billed} · cache r ${billed} · w ${billed}`),
+      tokens?.endsWith(
+        `input ${figure} · output ${figure} · cache read ${figure} · cache write ${figure}`,
+      ),
       tokens,
     );
     assert.ok(
-      lines.some((line) => line.includes(`≈${context}/2.0M tokens`)),
+      lines.some((line) => line.includes(`≈${figure}/2.0M tokens`)),
       String(value),
     );
-    assert.ok(lines.some((line) => /cost\s+\$0\.004/.test(line)));
+    assert.ok(lines.some((line) => /cost\s+<\$0\.01/.test(line)));
     assert.doesNotMatch(lines.join("\n"), /1000(?:\.0)?k/);
     assert.deepEqual(usage, before, "formatting cannot round the ledger itself");
   }
@@ -316,7 +272,7 @@ test("execution display distinguishes unstarted Runs from zero elapsed without a
     assert.match(text, /execution\s+not started/);
     assert.doesNotMatch(text, /deadline|execution limit|requests stop/);
   }
-  assert.match(joined({ execution_elapsed_ms: 0 }), /execution\s+0\.0s/);
+  assert.match(joined({ execution_elapsed_ms: 0 }), /execution\s+0s/);
   const finished = joined({
     execution_elapsed_ms: 1000,
     status: "completed",
@@ -328,9 +284,9 @@ test("execution display distinguishes unstarted Runs from zero elapsed without a
 
 test("both clocks and the full usage split are spelled out", () => {
   const text = joined();
-  assert.match(text, /turns\s+↻3≤256 · this turn 1\.1s · total 1m33s/);
+  assert.match(text, /turns\s+↻3\/256 · this turn 1s · total 1m33s/);
   // The unit belongs in the label, not four times over in the value.
-  assert.match(text, /tokens\s+in 61\.2k · out 3\.1k · cache r 19\.9k · w 0$/m);
+  assert.match(text, /tokens\s+input 61k · output 3\.1k · cache read 20k · cache write 0$/m);
   assert.match(text, /calls\s+12 uses/);
   // Missing telemetry is unknown, never an invented zero.
   assert.match(joined({ usage: undefined }), /tokens\s+not reported/);
@@ -349,16 +305,19 @@ test("a figure some response left out is shown as a floor, not as nothing", () =
     "anthropic/claude-opus-5",
   );
   const text = joined({ usage: priced, agent_cost: { amount: 3.75, partial: true } });
-  assert.match(text, /cost\s+≥\$2\.500\/3\.750/, text);
+  assert.match(text, /cost\s+≥\$2\.50 \(≥\$3\.75 total\)/, text);
   // Tokens every response did report carry no floor marker.
-  assert.match(text, /tokens\s+in 1\.5k · out 150 /, text);
+  assert.match(text, /tokens\s+input 1\.5k · output 150 /, text);
   // Nothing reported at all is still "?", which is not the same as a floor.
   const unpriced = addToLedger(
     undefined,
     { input: null, output: 10, cache_read: null, cache_write: null, cost: null },
     "anthropic/claude-opus-5",
   );
-  assert.match(joined({ usage: unpriced }), /tokens\s+in \? · out 10 · cache r \? · w \?/);
+  assert.match(
+    joined({ usage: unpriced }),
+    /tokens\s+input \? · output 10 · cache read \? · cache write \?/,
+  );
   assert.match(joined({ usage: unpriced }), /cost\s+not reported/);
 });
 
@@ -439,6 +398,8 @@ test("a click on an Agent row resolves to that Agent, and chrome rows resolve to
     resident: true,
     name: "",
     role: "editor",
+    model: "gpt-5",
+    effort: "high",
     description: "Task",
   };
   const run = (id, overrides) => ({ ...base, agent_id: id, run_id: `${id}-run`, ...overrides });
@@ -486,6 +447,8 @@ test("an overflowing widget still answers correctly for the rows it did paint", 
     resident: true,
     name: "",
     role: "editor",
+    model: "gpt-5",
+    effort: "high",
     description: "Task",
     status: "running",
   };
@@ -583,7 +546,7 @@ test("the transcript opens under the header and the dock closes the body, with n
   );
   // The one dock row and its plain separator close the body.
   assert.match(lines.at(-2), /↻3\/256/, "the dock carries the turns ratio");
-  assert.match(lines.at(-2), /· 1m33s ·/, "and the bare elapsed total");
+  assert.match(lines.at(-2), /· 1m33s /, "and the bare elapsed total");
   assert.match(lines.at(-3), /^─+$/);
   assert.ok(!lines.at(-3).includes("Transcript"), "the separator carries no page labels");
 });
@@ -610,7 +573,7 @@ for (const input of ["keyboard", "wheel"])
     t.after(() => p.dispose());
     assert.equal(strip(p.render(80)).at(-1), "T199");
     available = false;
-    assert.match(p.render(80).join("\n"), /No agents/);
+    assert.match(p.render(80).join("\n"), /No Agents to show\./);
     if (input === "keyboard")
       p.handleInput("\u001b[H"); // Home must not pin an invisible body.
     else assert.equal(p.handleMouse({ type: "wheel", wheelDelta: -1 }), undefined);
@@ -1000,7 +963,9 @@ test("a floating pane uses Joinery panel chrome", (t) => {
   assert.ok(colors.includes("borderAccent"), "outer corners are accent, not dim");
   assert.ok(colors.includes("borderMuted"), "sides use the muted border");
   assert.ok(!colors.includes("border"), "the generic border color is not used");
-  for (const line of lines.slice(1, -1)) {
+  // The rule above the summary joins the frame.
+  assert.match(lines.at(-3), /^├─+┤$/);
+  for (const line of [...lines.slice(1, -3), lines.at(-2)]) {
     assert.equal(line[0], "\u2502");
     assert.equal(line.at(-1), "\u2502");
   }
@@ -1032,11 +997,8 @@ test("a floating pane spends its larger height budget on chrome, never on rows",
   assert.doesNotMatch(b[0], / {3}/, `top border left open: ${JSON.stringify(b[0])}`);
   assert.doesNotMatch(b[0], / {2}✕/, `extra space before close: ${JSON.stringify(b[0])}`);
   assert.doesNotMatch(b.at(-1), / {3}/, `bottom border left open: ${JSON.stringify(b.at(-1))}`);
-  // The separator is a rule of the same row, so it reaches the frame it sits inside.
-  const rule = b.find((line) => /^│ ─+ │$/.test(line));
-  assert.ok(rule, "the floating body keeps its plain separator");
-  assert.doesNotMatch(rule, / {3}/, `rule leaves the frame open: ${JSON.stringify(rule)}`);
-  for (const line of b.slice(1, -1)) {
+  assert.match(b.at(-3), /^├─+┤$/, "the rule above the summary joins the frame");
+  for (const line of [...b.slice(1, -3), b.at(-2)]) {
     assert.match(line, /^\u2502/, "body rows are bounded left");
     // A scrolled pane marks its thumb on the right edge in place of the border.
     assert.match(line, /[\u2502\u2503]$/, "body rows are bounded right");

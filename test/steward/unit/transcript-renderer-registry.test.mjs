@@ -11,11 +11,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 
-// Source-only through jiti (`fsCache: false`), never a stale dist build. The
-// renderer registry contract under test is the pane's own: display callbacks
-// only, detached projections in, bounded raw fallback for everything the
-// registry cannot or must not answer. Real native renderer functions and the
-// SDK session surface belong to the SDK/API lanes, not this UI projection.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { TranscriptContent } = await jiti.import("../../../packages/steward/ui/transcript.ts");
 const { parentToolNames } = await jiti.import("../../../packages/hearth/tools/tool-names.ts");
@@ -102,9 +97,9 @@ test("native public tool names select their registry renderers; execute is never
   const registry = new Map();
   const logs = [];
   for (const name of native) {
-    const { renderers, log } = recordingRenderers(`MARK_${name.toUpperCase()}`);
+    const { renderers, log, calls } = recordingRenderers(`MARK_${name.toUpperCase()}`);
     registry.set(name, renderers);
-    logs.push({ name, log });
+    logs.push({ name, log, calls });
   }
   const custom = recordingRenderers("MARK_CUSTOM", []);
   registry.set("mcp_docs__search", custom.renderers);
@@ -140,7 +135,10 @@ test("native public tool names select their registry renderers; execute is never
       "the registry is queried once per recorded call, by name",
     );
     assert.equal(custom.calls.execute, 0, "display rendering never executes a tool");
-    for (const { log } of logs) assert.equal(log.length > 0, true);
+    for (const { name, log, calls } of logs) {
+      assert.ok(log.length > 0);
+      assert.equal(calls.execute, 0, `display rendering never executes ${name}`);
+    }
     assert.deepEqual(messages, before, "rendering rewrites no recorded history");
   } finally {
     content.dispose();
@@ -253,7 +251,7 @@ test("malformed communication records stay raw without a disguised resolver mess
   }
 });
 
-test("parent parent tool names never query the registry", () => {
+test("parent tool names never query the registry", () => {
   const { renderers } = recordingRenderers("MARK_ALLOWED");
   const messages = [
     assistant([
@@ -281,13 +279,14 @@ test("a throwing registry lookup falls back to raw instead of dropping the recor
     assistant([call("b1", "bash", { command: "npm test" })]),
     result("b1", "bash", "RECORDED_OUTPUT"),
   ];
-  const { content } = contentOver(messages, {
+  const { content, lookups } = contentOver(messages, {
     lookup: () => {
       throw new Error("REGISTRY_LOOKUP_FAILED");
     },
   });
   try {
     const text = paint(content);
+    assert.deepEqual(lookups, ["bash"]);
     assert.match(text, /bash/, "the recorded call stays on screen");
     assert.match(text, /command="npm test"/, "with its bounded raw argument preview");
     assert.match(text, /RECORDED_OUTPUT/, "and its recorded result still lands");
@@ -573,23 +572,28 @@ for (const [entry, drive] of [
     }
   });
 
-test("public native tool definitions render real callbacks without executing or reading the worktree", async (t) => {
+test("native callbacks paint recorded results without executing tools or enabling edit previews", async (t) => {
   const cwd = "/w";
+  const execute = t.mock.fn();
+  const edit = createEditToolDefinition(cwd);
+  const previewFlags = [];
   const definitions = new Map(
     [
       ["read", createReadToolDefinition(cwd)],
       ["bash", createBashToolDefinition(cwd)],
-      ["edit", createEditToolDefinition(cwd)],
-    ].map(([name, definition]) => [
-      name,
-      // Any invocation of the execution path fails loudly instead of running.
-      {
-        ...definition,
-        execute: () => {
-          throw new Error(`NATIVE_${name.toUpperCase()}_EXECUTE_MUST_NOT_RUN`);
+      [
+        "edit",
+        {
+          ...edit,
+          renderCall(args, theme, context) {
+            // Pi 1.10.0 starts a worktree diff when argsComplete is true.
+            previewFlags.push(context.argsComplete);
+            if (context.argsComplete) throw new Error("Unexpected live preview");
+            return edit.renderCall(args, theme, context);
+          },
         },
-      },
-    ]),
+      ],
+    ].map(([name, definition]) => [name, { ...definition, execute }]),
   );
   // The production lookup: the public session read surface only, projected to
   // the three display keys. The native renderers must survive that projection.
@@ -607,10 +611,10 @@ test("public native tool definitions render real callbacks without executing or 
     assistant(
       [
         call("r1", "read", { path: "recorded/only.txt" }),
-        call("b1", "bash", { command: "echo RECORDED_BASH_OUTPUT" }),
+        call("b1", "bash", { command: "echo COMMAND_ONLY" }),
         call("e1", "edit", {
           path: "recorded/only.txt",
-          edits: [{ oldText: "ORIGINAL_BASEMENT_TEXT", newText: "REPLACED_LOFT_TEXT" }],
+          edits: [{ oldText: "old", newText: "new" }],
         }),
       ],
       { timestamp: 1 },
@@ -662,8 +666,6 @@ test("public native tool definitions render real callbacks without executing or 
   );
   content.setToolsExpanded(true); // The read renderer shows results only expanded.
   const text = paint(content, 200);
-  // read: the recorded call and result, from the record only -- the file does
-  // not exist under the pane's cwd, so any worktree read would show nothing.
   assert.match(text, /recorded\/only\.txt/, "the read call shows its recorded path");
   assert.match(text, /RECORDED_FILE_LINE_ONE/);
   assert.match(text, /RECORDED_FILE_LINE_TWO/);
@@ -672,23 +674,20 @@ test("public native tool definitions render real callbacks without executing or 
     /\[Truncated: showing 2 of 5 lines/,
     "the recorded read details (truncation) render",
   );
-  // bash: the native $ prompt and the recorded output text.
-  assert.match(text, /\$ echo RECORDED_BASH_OUTPUT/);
-  // edit: the recorded diff and firstChangedLine from the result details.
+  // Result markers are absent from the call, so an arguments-only card cannot pass.
+  assert.match(text, /\$ echo COMMAND_ONLY/);
+  assert.match(text, /RECORDED_BASH_OUTPUT/);
   assert.match(text, /ORIGINAL_BASEMENT_TEXT/, "the recorded removed line renders");
   assert.match(text, /REPLACED_LOFT_TEXT/, "and the recorded added line");
   assert.equal(complete.mock.callCount(), 0, "native rendering never completes arguments");
   assert.equal(started.mock.callCount(), 0, "native rendering never marks execution started");
   assert.deepEqual(messages, before, "rendering rewrites no recorded history");
-  // The edit call renderer reads the worktree only once arguments are
-  // complete; they never are here, so no async preview can even start.
   await new Promise((resolve) => setImmediate(resolve));
   paint(content, 200);
-  assert.equal(
-    rendered.requestRender,
-    0,
-    "no native renderer read the worktree or invalidated the pane",
-  );
+  assert.ok(previewFlags.length > 0, "the native edit call was rendered");
+  assert.deepEqual(new Set(previewFlags), new Set([false]));
+  assert.equal(execute.mock.callCount(), 0);
+  assert.equal(rendered.requestRender, 0, "no asynchronous repaint was requested this turn");
 });
 
 test("a native edit diff carrying terminal protocols is filtered in painted rows only", (t) => {

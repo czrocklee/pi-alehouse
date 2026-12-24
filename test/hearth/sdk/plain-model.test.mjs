@@ -77,6 +77,16 @@ async function checkTransport() {
     /physical model/,
   );
 
+  // A rejected async assertion must neither mask the refusal nor escape the subprocess.
+  await assert.rejects(
+    createPlainModelRuntime(registry, provider, modelId, () =>
+      Object.defineProperty(Promise.reject(new Error("async assertion")), "catch", {
+        get: () => assert.fail("must not read a shadowed Promise method"),
+      }),
+    ),
+    { message: "Plain child parent assertion must be synchronous" },
+  );
+
   const child = await createPlainModelRuntime(registry, provider, modelId, assertParentCurrent);
   assert(child instanceof ModelRuntime && child !== parent);
   assert.deepEqual(await child.listCredentials(), []);
@@ -139,8 +149,13 @@ async function checkTransport() {
   assert.match(retired.errorMessage, /Fixture parent binding retired/);
   assert.equal(handoffs, 1, "No new request entered the parent registry");
 
+  // Isolate loss of the provider from the stale supervisor tested above.
+  current = true;
+  holdAvailability = undefined;
   registry.unregisterProvider(provider);
+  assert.equal(registry.find(provider, modelId), undefined);
   assert.equal((await child.completeSimple(model, ctx)).stopReason, "error");
+  assert.equal(handoffs, 1, "a removed provider cannot receive a request");
   assert.equal(script.requests.length, 1);
 }
 

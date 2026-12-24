@@ -4,36 +4,16 @@
  * drop frame/lineCount/slice or adjacent history, and it must not surface an
  * unhandled rejection.
  *
- * Async callbacks are refused, not awaited. Message text stays on the HEAD
- * contract (tool name, recorded arguments and result text). No bubble chrome,
- * result-detachment, terminal-row filter, blocked-name, or execute-isolation
- * claims. Renderer-owned timers are out of scope.
+ * Async callbacks are refused, not awaited. Renderer-owned timers are out of scope.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import test from "node:test";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { isolateHome } from "./isolated-home.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "alehouse-transcript-failures-"));
-const xdg = join(home, "xdg");
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ["XDG_CONFIG_HOME", join(xdg, "config")],
-  ["XDG_DATA_HOME", join(xdg, "data")],
-  ["XDG_STATE_HOME", join(xdg, "state")],
-  ["XDG_CACHE_HOME", join(xdg, "cache")],
-  ["XDG_RUNTIME_DIR", join(xdg, "runtime")],
-]) {
-  if (key !== "HOME" && key !== "USERPROFILE") mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+await isolateHome("alehouse-transcript-failures-");
 
 const runNode = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -91,7 +71,6 @@ function readPane(content, width = WIDTH) {
   return {
     count: frame.lineCount,
     slice: framed,
-    frameCount: frame.lineCount,
     text: framed.join("\n"),
   };
 }
@@ -99,7 +78,6 @@ function readPane(content, width = WIDTH) {
 function assertHistory(sample, { name, path, output }) {
   assert.ok(sample.count > 0);
   assert.equal(sample.slice.length, sample.count);
-  assert.equal(sample.frameCount, sample.count);
   assert.match(sample.text, /BEFORE_HISTORY/);
   assert.match(sample.text, /AFTER_HISTORY/);
   assert.match(sample.text, new RegExp(name));
@@ -117,17 +95,20 @@ test("renderShell self and default both fall back to bounded raw when the callba
     user("AFTER_HISTORY", 2),
   ];
   const before = structuredClone(messages);
+  const attempted = new Set();
   const content = open(messages, (name) =>
     name === "read"
       ? {
           renderShell: "self",
           renderCall() {
+            attempted.add(name);
             throw new Error("SELF_CALL_THROW");
           },
         }
       : {
           renderShell: "default",
           renderCall() {
+            attempted.add(name);
             throw new Error("DEFAULT_CALL_THROW");
           },
         },
@@ -136,6 +117,7 @@ test("renderShell self and default both fall back to bounded raw when the callba
   const sample = readPane(content);
   assertHistory(sample, { name: "read", path: "recorded/only.txt" });
   assertHistory(sample, { name: "fail_native", path: "fail/native.txt" });
+  assert.deepEqual(attempted, new Set(["read", "fail_native"]));
   assert.doesNotMatch(sample.text, /SELF_CALL_THROW|DEFAULT_CALL_THROW/);
   assert.deepEqual(messages, before);
 });
@@ -391,7 +373,13 @@ const result = (id, name, text) => ({
   role: "toolResult", toolCallId: id, toolName: name,
   content: [{ type: "text", text }], isError: false,
 });
+let attempts = 0;
+function attempted(value) {
+  attempts++;
+  return value;
+}
 function sample(name, path, renderers, output, invalidate = false) {
+  const previous = attempts;
   const messages = [
     user("BEFORE_HISTORY", 0),
     assistant([call("id", name, { path })]),
@@ -425,6 +413,7 @@ function sample(name, path, renderers, output, invalidate = false) {
   }
   return {
     threw,
+    exercised: attempts > previous,
     intact: JSON.stringify(messages) === before,
     hasUser: text.includes("BEFORE_HISTORY") && text.includes("AFTER_HISTORY"),
     hasName: text.includes(name),
@@ -433,15 +422,16 @@ function sample(name, path, renderers, output, invalidate = false) {
     hasMarker: text.includes("ASYNC_MARKER"),
   };
 }
-const marker = () => new Text("ASYNC_MARKER", 0, 0);
+const marker = () => attempted(new Text("ASYNC_MARKER", 0, 0));
+const failure = (name) => attempted(new Error(name));
 const cases = {
   callAsyncResolve: sample("read", "recorded/only.txt", { renderCall: async () => marker() }),
   callAsyncReject: sample("read", "recorded/only.txt", {
-    renderCall: async () => { throw new Error("ASYNC_CALL_REJECT"); },
+    renderCall: async () => { throw failure("ASYNC_CALL_REJECT"); },
   }),
   callPromiseResolve: sample("read", "recorded/only.txt", { renderCall: () => Promise.resolve(marker()) }),
   callPromiseReject: sample("read", "recorded/only.txt", {
-    renderCall: () => Promise.reject(new Error("CALL_PROMISE_REJECT")),
+    renderCall: () => Promise.reject(failure("CALL_PROMISE_REJECT")),
   }),
   resultAsyncResolve: sample("fail_native", "fail/native.txt", {
     renderCall: () => new Text("fail_native fail/native.txt", 0, 0),
@@ -449,7 +439,7 @@ const cases = {
   }, "FAIL_NATIVE_OUTPUT"),
   resultAsyncReject: sample("fail_native", "fail/native.txt", {
     renderCall: () => new Text("fail_native fail/native.txt", 0, 0),
-    renderResult: async () => { throw new Error("ASYNC_RESULT_REJECT"); },
+    renderResult: async () => { throw failure("ASYNC_RESULT_REJECT"); },
   }, "FAIL_NATIVE_OUTPUT"),
   resultPromiseResolve: sample("fail_native", "fail/native.txt", {
     renderCall: () => new Text("fail_native fail/native.txt", 0, 0),
@@ -457,32 +447,32 @@ const cases = {
   }, "FAIL_NATIVE_OUTPUT"),
   resultPromiseReject: sample("fail_native", "fail/native.txt", {
     renderCall: () => new Text("fail_native fail/native.txt", 0, 0),
-    renderResult: () => Promise.reject(new Error("RESULT_PROMISE_REJECT")),
+    renderResult: () => Promise.reject(failure("RESULT_PROMISE_REJECT")),
   }, "FAIL_NATIVE_OUTPUT"),
   renderReturnsRejection: sample("fail_native", "fail/native.txt", {
     renderShell: "self",
     renderCall: () => ({
-      render() { return Promise.reject(new Error("ASYNC_RENDER")); },
+      render() { return Promise.reject(failure("ASYNC_RENDER")); },
       invalidate() {},
     }),
   }),
   invalidateReturnsRejection: sample("read", "recorded/only.txt", {
     renderShell: "default",
     renderCall: () => ({
-      render() { return ["read recorded/only.txt"]; },
-      invalidate() { return Promise.reject(new Error("ASYNC_INVALIDATE")); },
+      render() { return ["ASYNC_MARKER"]; },
+      invalidate() { return Promise.reject(failure("ASYNC_INVALIDATE")); },
     }),
-  }),
+  }, undefined, true),
 };
 for (const Kind of [Container, Box]) {
   for (const method of ["render", "invalidate"]) {
     const tree = new Kind();
     tree.addChild({
       render() {
-        return method === "render" ? Promise.reject(new Error("NESTED_RENDER")) : ["ASYNC_MARKER"];
+        return method === "render" ? Promise.reject(failure("NESTED_RENDER")) : ["ASYNC_MARKER"];
       },
       invalidate() {
-        if (method === "invalidate") return Promise.reject(new Error("NESTED_INVALIDATE"));
+        if (method === "invalidate") return Promise.reject(failure("NESTED_INVALIDATE"));
       },
     });
     const children = tree.children;
@@ -492,8 +482,8 @@ for (const Kind of [Container, Box]) {
     }, undefined, method === "invalidate");
     if (tree.children !== children || tree.children[0] !== child) throw new Error("Child identities changed");
     const leaf = {
-      render() { return method === "render" ? Promise.reject(new Error("GROWING_RENDER")) : ["ASYNC_MARKER"]; },
-      invalidate() { if (method === "invalidate") return Promise.reject(new Error("GROWING_INVALIDATE")); },
+      render() { return method === "render" ? Promise.reject(failure("GROWING_RENDER")) : ["ASYNC_MARKER"]; },
+      invalidate() { if (method === "invalidate") return Promise.reject(failure("GROWING_INVALIDATE")); },
     };
     class Growing extends Kind {
       grown = false;
@@ -519,49 +509,10 @@ for (const Kind of [Container, Box]) {
     if (growing.children[0] !== leaf) throw new Error("Added child identity changed");
   }
 }
-const invalidateCase = new TranscriptContent({
-  tui: { requestRender() {}, terminal: { columns: 80, rows: 24 } },
-  cwd: "/w",
-  markdownTheme: getMarkdownTheme(),
-  source: {
-    messages: () => [
-      user("BEFORE_HISTORY", 0),
-      assistant([call("r1", "read", { path: "recorded/only.txt" })]),
-      user("AFTER_HISTORY", 2),
-    ],
-    inFlight: () => undefined,
-    toolDefinition: () => ({
-      renderCall: () => ({
-        render() { return ["SYNC_RENDER"]; },
-        invalidate() { return Promise.reject(new Error("ASYNC_INVALIDATE_PANE")); },
-      }),
-    }),
-    toolRenderersRevision: () => token,
-  },
-});
-let invalidateThrew = false;
-let invalidateText = "";
-try {
-  invalidateCase.frame(WIDTH);
-  invalidateCase.invalidateLayout();
-  const frame = invalidateCase.frame(WIDTH);
-  invalidateText = frame.slice(0, frame.lineCount).join("\\n");
-} catch (error) {
-  invalidateThrew = String(error && error.message ? error.message : error);
-}
-invalidateCase.dispose();
-await new Promise((resolve) => setTimeout(resolve, 150));
-const report = {
-  unhandled,
-  cases,
-  invalidateThrew,
-  invalidateHasBefore: invalidateText.includes("BEFORE_HISTORY"),
-  invalidateHasAfter: invalidateText.includes("AFTER_HISTORY"),
-};
-console.log(JSON.stringify(report));
-const failed = unhandled.length || invalidateThrew || Object.values(cases).some((entry) =>
-  entry.threw || !entry.intact || !entry.hasUser || !entry.hasName || !entry.hasPath || !entry.hasOutput || entry.hasMarker);
-if (failed) process.exitCode = 1;
+// Each rejected promise above is created synchronously. Let Node report
+// unhandled rejections before sending the observations to the test runner.
+await new Promise((resolve) => setImmediate(resolve));
+console.log(JSON.stringify({ unhandled, cases }));
 `;
     const { stdout, stderr } = await runNode(
       process.execPath,
@@ -576,14 +527,8 @@ if (failed) process.exitCode = 1;
     assert.equal(stderr, "", "the isolated probe must not write errors");
     const report = JSON.parse(stdout);
     assert.deepEqual(report.unhandled, [], "async refusal leaves no unhandled rejection");
-    assert.equal(
-      report.invalidateThrew,
-      false,
-      "async invalidate rejection does not escape the pane",
-    );
-    assert.equal(report.invalidateHasBefore, true, "async invalidate keeps the preceding history");
-    assert.equal(report.invalidateHasAfter, true, "async invalidate keeps the following history");
     for (const [name, entry] of Object.entries(report.cases)) {
+      assert.equal(entry.exercised, true, `${name} reached the async method`);
       assert.equal(entry.threw, false, `${name} does not throw out of frame/lineCount/slice`);
       assert.equal(entry.intact, true, `${name} leaves the record unchanged`);
       assert.equal(entry.hasUser, true, `${name} keeps adjacent history`);

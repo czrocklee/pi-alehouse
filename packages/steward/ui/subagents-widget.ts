@@ -11,12 +11,13 @@ import type {
 } from "../runtime/activity-observer.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
 import type { Theme } from "./format.ts";
+import { active, type ActivityState } from "./run-presentation.ts";
 import { lineBudget, renderWidget, type WidgetFrame } from "./widget-render.ts";
 
 export { renderWidget, type WidgetFrame } from "./widget-render.ts";
 
 /** One rendered Agent row: the Agent's latest Run plus its ephemeral activity. */
-export interface WidgetRun extends GenerationPreview {
+export interface WidgetRun extends GenerationPreview, ActivityState {
   agent_id: string;
   task: number;
   resident: boolean;
@@ -28,21 +29,14 @@ export interface WidgetRun extends GenerationPreview {
   /** Effective creation-time effort/thinking level. */
   effort: string;
   description: string;
-  status: RunView["status"];
-  /** Execution exited but the Run has not settled: shown as "finishing". */
-  finishing: boolean;
-  execution_exited?: boolean;
   turns: number;
   max_turns: number;
   elapsed_ms: number;
-  turn_elapsed_ms?: number;
   /** Provider-reported Run cost in USD, or undefined when nothing was reported. */
   cost?: number;
   cost_partial?: boolean;
   /** Observed Agent cost through the displayed Run. */
   agent_cost?: RunView["agent_cost"];
-  runtime?: RunView["runtime"];
-  drain?: RunView["drain"];
   tool_uses: number;
   active_tools: readonly ActiveTool[];
   /** Latest Run's Owner question flag, distinct from historical outcome text. */
@@ -66,7 +60,20 @@ export interface WidgetOwner {
 }
 
 type ActivityRun = Pick<WidgetRun, "agent_id" | "task">;
-const active = (run: WidgetRun): boolean => !terminal(run.status);
+
+/** Both surfaces tick from their own sample time, never from a previous paint.
+ * Execution time is Detail-only and freezes at exit, before Run settlement. */
+function projectedClocks(
+  run: Pick<RunView, "status" | "elapsed_ms" | "turn_elapsed_ms" | "drain">,
+  delta: number,
+) {
+  const clocks: Pick<RunView, "elapsed_ms" | "turn_elapsed_ms" | "drain"> = {
+    elapsed_ms: run.elapsed_ms + (active(run) ? delta : 0),
+  };
+  if (run.turn_elapsed_ms !== undefined) clocks.turn_elapsed_ms = run.turn_elapsed_ms + delta;
+  if (run.drain) clocks.drain = { ...run.drain, elapsed_ms: run.drain.elapsed_ms + delta };
+  return clocks;
+}
 
 export interface WidgetTui {
   readonly terminal: { readonly columns: number; readonly rows?: number };
@@ -186,6 +193,7 @@ export class SubagentsWidget {
   private expanded = false;
   private beerMugs = false;
   private open?: (agent_id: string) => void;
+  private inputRevision?: () => number | null;
   private rosterUpdate?: (inspectableCount: number) => void;
   /** Latest Run's linger per Agent. Expired ages remain as small tombstones so
    * reading a retained released result cannot start its linger over again. */
@@ -219,9 +227,13 @@ export class SubagentsWidget {
     instance.paint = undefined;
     this.requestRender(mount);
   }
-  /** What a click on an Agent row does. Unset until the host can mount a pane. */
-  onOpen(handler: ((agent_id: string) => void) | undefined): void {
+  /** A null input revision blocks roster gestures; a change cancels a held press. */
+  onOpen(
+    handler: ((agent_id: string) => void) | undefined,
+    inputRevision?: () => number | null,
+  ): void {
     this.open = handler;
+    this.inputRevision = inputRevision;
   }
   /** Update projections notify pane coordination, never paint/inspection reads. */
   onRosterUpdate(handler: ((inspectableCount: number) => void) | undefined): void {
@@ -252,16 +264,10 @@ export class SubagentsWidget {
           ? view
           : {
               ...view,
-              elapsed_ms: view.elapsed_ms + delta,
-              ...(view.turn_elapsed_ms === undefined
-                ? {}
-                : { turn_elapsed_ms: view.turn_elapsed_ms + delta }),
+              ...projectedClocks(view, delta),
               ...(view.execution_elapsed_ms === undefined || view.execution_exited
                 ? {}
                 : { execution_elapsed_ms: view.execution_elapsed_ms + delta }),
-              ...(view.drain
-                ? { drain: { ...view.drain, elapsed_ms: view.drain.elapsed_ms + delta } }
-                : {}),
             },
       ),
     );
@@ -527,13 +533,12 @@ export class SubagentsWidget {
       /* Optional subscriber cannot break widget updates. */
     }
     const { runs, owner } = snapshot;
-    const running = runs.filter((run) => !terminal(run.status) && run.status !== "queued").length;
-    const queued = runs.filter((run) => run.status === "queued").length;
+    const animating = runs.some(active);
     // Keep the cached component available for renderer discovery/inspection.
     // Only fullscreen paints an ordinary idle heading; other modes retain
     // capacity/attention facts, not a mouse entry they cannot activate.
     const showing =
-      running + queued > 0 ||
+      animating ||
       owner.blocked ||
       owner.resident > 0 ||
       runs.some((run) => terminal(run.status) && this.lingering(run.agent_id, run.status));
@@ -542,7 +547,7 @@ export class SubagentsWidget {
       return;
     }
     // Only active work animates; a static idle or lingering roster has no loop.
-    if (running || queued) this.timer ??= setInterval(() => this.updateFromTimer(), 80);
+    if (animating) this.timer ??= setInterval(() => this.updateFromTimer(), 80);
     else this.stopTimer();
 
     this.frame++;
@@ -604,7 +609,9 @@ export class SubagentsWidget {
     // undefined: click-only host may use the paint; null: observed or cancelled
     // press without a target. Keep the gesture local to this renderer instance.
     let pressed:
-      { event: WidgetMouseEvent; paint: Paint; hit: Hit; released: boolean } | null | undefined;
+      | { event: WidgetMouseEvent; paint: Paint; hit: Hit; revision?: number; released: boolean }
+      | null
+      | undefined;
     const hitAt = (paint: Paint, { x, y }: WidgetMouseEvent): Hit | undefined => {
       const { frame } = paint;
       if (!Number.isInteger(y) || !Number.isFinite(x) || x < 0) return;
@@ -647,6 +654,7 @@ export class SubagentsWidget {
           // dock reflow. Cancel across any painted row-layout change, even if
           // the original geometry returns before release. Content can repaint.
           if (
+            pressed.revision !== this.inputRevision?.() ||
             before.columns !== paint.columns ||
             before.rows !== paint.rows ||
             before.width !== paint.width ||
@@ -668,6 +676,7 @@ export class SubagentsWidget {
           return;
         }
         const paint = instance.paint;
+        const revision = this.inputRevision?.();
         const hit =
           paint &&
           tui.mode === "fullscreen" &&
@@ -675,10 +684,27 @@ export class SubagentsWidget {
           paint.rows === tui.terminal.rows
             ? hitAt(paint, event)
             : undefined;
+        if (event.type === "press") {
+          if (event.button !== "left" || !hit || !paint) {
+            pressed = null;
+            return;
+          }
+          // A blocked control still claims the press so Pi cannot start text selection.
+          pressed =
+            revision === null
+              ? null
+              : { event: { ...event }, hit, paint, revision, released: false };
+          return { handled: true, render: false };
+        }
+        if (revision === null) {
+          pressed = event.type === "click" ? undefined : null;
+          return;
+        }
         const matchesPress = () => {
           if (!pressed || !paint || !hit) return false;
           const { event: first, hit: expected } = pressed;
           return (
+            pressed.revision === revision &&
             first.x === event.x &&
             first.y === event.y &&
             first.screenX === event.screenX &&
@@ -686,15 +712,6 @@ export class SubagentsWidget {
             sameHit(expected, hit)
           );
         };
-        if (event.type === "press") {
-          pressed =
-            event.button === "left" && hit && paint
-              ? { event: { ...event }, hit, paint, released: false }
-              : null;
-          // Claim controls, not blank/text-only rows, and leave the roster
-          // unchanged on a press. Pi will deliver the release and counted click.
-          return pressed ? { handled: true, render: false } : undefined;
-        }
         if (event.type === "release") {
           if (pressed && (event.button === "left" || event.button === "none") && matchesPress())
             pressed.released = true;
@@ -710,6 +727,24 @@ export class SubagentsWidget {
           : pressed === undefined && !native;
         pressed = undefined;
         if (!accepted || !hit || event.button !== "left") return;
+        if (hit.kind === "agent") {
+          // A fresh read may itself replace the widget or its painted row.
+          const open = this.open;
+          try {
+            if (!open || !this.views().some((view) => view.agent_id === hit.id)) return;
+          } catch {
+            return;
+          }
+          if (
+            !current() ||
+            instance.paint !== paint ||
+            this.open !== open ||
+            this.inputRevision?.() !== revision
+          )
+            return;
+          open(hit.id);
+          return { handled: true };
+        }
         if (hit.kind === "heading") {
           // Explicit inspection refreshes presentation, never model-facing ACKs.
           try {
@@ -731,29 +766,11 @@ export class SubagentsWidget {
           }
           this.expanded = !this.expanded;
           instance.page = 0;
-          instance.pending = undefined;
-          instance.paint = undefined;
-          this.requestRender(mount);
-          return { handled: true, render: true };
-        }
-        if (hit.kind !== "agent") {
-          instance.page += hit.kind === "prev" ? -1 : 1;
-          instance.pending = undefined;
-          instance.paint = undefined;
-          this.requestRender(mount);
-          return { handled: true, render: true };
-        }
-        // An Agent row is navigation, not a Run command, but a retained paint
-        // alone cannot authorize opening or toggling a vanished Agent.
-        const open = this.open;
-        try {
-          if (!open || !this.views().some((view) => view.agent_id === hit.id)) return;
-        } catch {
-          return;
-        }
-        if (!current() || instance.paint !== paint || this.open !== open) return;
-        open(hit.id);
-        return { handled: true };
+        } else instance.page += hit.kind === "prev" ? -1 : 1;
+        instance.pending = undefined;
+        instance.paint = undefined;
+        this.requestRender(mount);
+        return { handled: true, render: true };
       },
       invalidate: () => {
         if (!current()) return;
@@ -841,13 +858,7 @@ export class SubagentsWidget {
             thinking: live.thinking,
             channel: live.channel,
             preparing_tool: live.preparing_tool,
-            elapsed_ms: run.elapsed_ms + (active(run) ? delta : 0),
-            ...(run.turn_elapsed_ms === undefined
-              ? {}
-              : { turn_elapsed_ms: run.turn_elapsed_ms + delta }),
-            ...(run.drain
-              ? { drain: { ...run.drain, elapsed_ms: run.drain.elapsed_ms + delta } }
-              : {}),
+            ...projectedClocks(run, delta),
           };
         }),
       };
@@ -899,6 +910,7 @@ export class SubagentsWidget {
     } finally {
       this.ui = undefined;
       this.open = undefined;
+      this.inputRevision = undefined;
       this.rosterUpdate = undefined;
       this.age.clear();
       this.liveCache.clear();

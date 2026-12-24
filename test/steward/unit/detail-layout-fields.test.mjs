@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { addToLedger, live, scoutView as view, usageFor } from "./detail-reviewer.mjs";
 
 // The host `Theme` styles through chalk, which detects colour support once at
 // module load and reports none in a test pipe. Force its level before the SDK
@@ -24,52 +26,7 @@ const {
 const { renderDetailAgentStrip, renderDetailFooter, renderDetailComposeHeading } =
   await jiti.import("../../../packages/steward/ui/agent-detail-controls.ts");
 const { wrapPlainText: wrapText } = await jiti.import("../../../packages/steward/ui/text.ts");
-const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");
 
-const theme = { fg: (_color, text) => text, bold: (text) => text };
-const cwd = "/workspace/project";
-const usageFor = (
-  input,
-  output,
-  cache_read,
-  cache_write,
-  cost,
-  model = "anthropic/claude-opus-5",
-) => addToLedger(undefined, { input, output, cache_read, cache_write, cost }, model);
-const view = (overrides = {}) => ({
-  owner_id: "o",
-  generation: "g",
-  agent_id: "a-19b7",
-  run_id: "r-8f3a",
-  name: "reviewer",
-  description: "Review the lifecycle contract of controller.ts",
-  spec: {
-    provider: "anthropic",
-    model: "claude-opus-5",
-    thinking: "medium",
-    role: "scout",
-    difficulty: 5,
-    cwd,
-    context_mode: "none",
-  },
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resumable: true,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 93_000,
-  turn_elapsed_ms: 1_100,
-  turns: 3,
-  max_turns: 256,
-  execution_elapsed_ms: 93_000,
-  usage: usageFor(61_200, 3_100, 19_900, 0, null),
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...overrides,
-});
-const live = (overrides = {}) => ({ active_tools: [], tool_uses: 12, preview: "", ...overrides });
 const input = (v = {}, l = {}) => ({ view: view(v), live: live(l) });
 
 // ---- The title row: identity, task and the reuse cue; status lives in the dock ----
@@ -78,7 +35,7 @@ test("the title carries identity, task and the reuse cue, never the lifecycle st
   // The pane's inlay pads the row and draws the rule to its close control, so
   // the helper itself returns content only and adds nothing for the frame.
   const title = renderDetailTitle(input(), theme, 100);
-  assert.match(title, /^reviewer \(scout\/d5\) {2}Review the lifecycle contract/);
+  assert.match(title, /^reviewer \(scout\/d5\) · r-8f3a Review the lifecycle contract/);
   assert(visibleWidth(title) <= 100, JSON.stringify(title));
   assert.match(title, /reviewer/);
   assert.match(title, /scout/);
@@ -173,7 +130,7 @@ test("the summary packs status, turns, context, token flow, cost and the turn cl
   );
   assert.equal(rows.length, 1, "the bottom dock is exactly one row");
   const [row] = rows;
-  assert.match(row, /^⠋ · /, "normal running work leads with its glyph alone");
+  assert.match(row, /^⠋ (?!running)\S/, "normal running work leads with its glyph alone");
   assert.doesNotMatch(row, /running/, "the glyph needs no label");
   assert.match(row, /↻3\/256/, "turns use a slash");
   assert.doesNotMatch(row, /▸/, "the dock never counts tool calls");
@@ -184,7 +141,7 @@ test("the summary packs status, turns, context, token flow, cost and the turn cl
   assert.match(row, /\(\s*\d+(?:\.\d+)?%\s*\)/, "the cache-hit share is parenthesized");
   assert.doesNotMatch(row, /\$/);
   assert.match(row, /1m33s/, "the cumulative elapsed time is bare");
-  assert.doesNotMatch(row, /total/);
+  assert.doesNotMatch(row, /total 1m/);
   assert.match(row, /turn 1s$/, "the live turn clock closes the row");
   assert(visibleWidth(row) <= 120, JSON.stringify(row));
 });
@@ -325,7 +282,7 @@ test("attention renders drain and user-steer admission without acknowledging the
     80,
   );
   assert.equal(rows.length, 2);
-  assert.match(rows[0], /! draining 1\.2s · awaiting SDK idle/);
+  assert.match(rows[0], /! draining 1s, awaiting SDK idle/);
   assert.match(rows[1], /✓ user message admitted/);
   assert.doesNotMatch(rows.join("\n"), /deliver|acknowledg|consumed/i);
   assert.equal(renderDetailAttention(input(), theme, 80).length, 0, "no notes, no rows");
@@ -341,11 +298,11 @@ test("info pairs Run and Agent cost with independent floors and unknowns", () =>
     "anthropic/claude-opus-5",
   );
   for (const [u, total, expected] of [
-    [usage, { amount: 1.2509, partial: false }, "$0.401/1.251"],
-    [partial, { amount: 1.2509, partial: true }, "≥$0.400/1.250"],
-    [usage, { amount: 1.2509, partial: true }, "$0.401/≥1.250"],
-    [undefined, { amount: 1.25, partial: false }, "?/$1.250"],
-    [usage, undefined, "$0.401/?"],
+    [usage, { amount: 1.2509, partial: false }, "$0.40 ($1.25 total)"],
+    [partial, { amount: 1.2509, partial: true }, "≥$0.40 (≥$1.25 total)"],
+    [usage, { amount: 1.2509, partial: true }, "$0.40 (≥$1.25 total)"],
+    [undefined, { amount: 1.25, partial: false }, "$? ($1.25 total)"],
+    [usage, undefined, "$0.40 ($? total)"],
     [undefined, undefined, "not reported"],
   ]) {
     const text = renderDetailInfo(input({ usage: u, agent_cost: total }), theme, 100).join("\n");
@@ -376,7 +333,7 @@ test("wide info lays the complete fields out in two balanced columns", () => {
     else if (restored && /^\s{12}/.test(line)) restored += line.trim();
   }
   assert.equal(restored.replace(/\s+/g, ""), long.replace(/\s+/g, ""));
-  assert.match(text, /tokens\s+in 61\.2k/);
+  assert.match(text, /tokens\s+input 61k/);
   assert.match(text, /≈231k\/272k/);
   assert.match(text, /task\s+Review the lifecycle contract/);
 });
@@ -602,8 +559,8 @@ const slice = (frame, range, offset = 0) =>
 
 test("the edge is tabs and actions only: no counters, status, context or key legend", () => {
   const frame = footer();
-  assert.match(frame.text, /^‹ ⠋ a {2}⠋ b {2}⠋ c ›/);
-  assert.match(frame.text, /Esc {2}message$/);
+  assert.match(frame.text, /^⠋ a {2}⠋ b {2}⠋ c /);
+  assert.match(frame.text, /message · Esc close$/);
   for (const repeated of [
     /agents/,
     /lines/,
@@ -614,31 +571,29 @@ test("the edge is tabs and actions only: no counters, status, context or key leg
     /T tools/,
     /←→/,
     /following/,
-    /Esc close/,
+    /[‹›]/,
   ])
     assert.doesNotMatch(frame.text, repeated);
   assert.ok(visibleWidth(frame.text) <= 120);
-  // Every tab, `‹` and `›` names the Agent a click selects; `‹ ›` wrap around.
+  // Every tab names the Agent a click selects.
   const targets = frame.tabs.map((tab) => [slice(frame, tab).trim(), tab.agent_id]);
   assert.deepEqual(targets, [
-    ["‹", "c"],
     ["⠋ a", "a"],
     ["⠋ b", "b"],
     ["⠋ c", "c"],
-    ["›", "b"],
   ]);
 });
 
-test("framed tabs are space-separated while the corner pad keeps its rule", () => {
+test("framed tabs are space-separated and start where every label does", () => {
   const frame = footer({ framed: true, messaging: false, below: 0 });
-  assert.match(frame.text, /^‹ ⠋ a {2}⠋ b {2}⠋ c ›$/);
-  assert.equal(frame.flush?.start, false, "an arrow keeps the corner's pad");
+  assert.match(frame.text, /^⠋ a {2}⠋ b {2}⠋ c ─+ Esc close$/);
+  assert.equal(frame.flush?.start, false, "the frame's pad is the first tab's own");
   assert.equal(frame.flush?.end, false);
   // Hit ranges are pane columns: past the frame's `╰─ ` offset.
   for (const tab of frame.tabs) assert.ok(tab.from >= 3, JSON.stringify(tab));
   const confirming = footer({ framed: true, available: true, confirming: true });
-  assert.match(confirming.text, /^ ⠋ a {2}\+2 /, confirming.text);
-  assert.equal(confirming.flush?.start, true, "a padded tab meets the corner's rule");
+  assert.match(confirming.text, /^⠋ a {2}\+2 /, confirming.text);
+  assert.equal(confirming.flush?.start, false);
   const lone = renderDetailFooter({
     width: 60,
     entries: [peer("a")],
@@ -651,7 +606,7 @@ test("framed tabs are space-separated while the corner pad keeps its rule", () =
     theme,
     framed: true,
   });
-  assert.equal(lone.text, "", "an edge with nothing on it is plain border");
+  assert.match(lone.text, /^─+ Esc close$/, "a lone Agent needs no tab");
 });
 
 test("the message control is a hit range inside the painted row, offset by the frame", () => {
@@ -667,18 +622,25 @@ test("the message control is a hit range inside the painted row, offset by the f
   }
 });
 
-test("Stop stays outermost, after the docked Esc hint, with its fit safety and offsets", () => {
+test("Stop comes before Esc, with its fit safety and offsets", () => {
   const frame = footer({ available: true });
   assert.equal(frame.action.kind, "stop");
-  assert.match(frame.text, /Esc {2}message stop$/);
-  assert.equal(frame.action.to, 120);
-  assert.equal(frame.action.from, 120 - "stop".length);
+  assert.match(frame.text, /message · stop · Esc close$/);
+  assert.equal(slice(frame, frame.action), "stop");
+  assert.equal(slice(frame, frame.escape), "Esc close");
+  assert.equal(frame.escape.to, 120);
   const framed = footer({ available: true, framed: true });
-  assert.equal(framed.action.from, 3 + 120 - "stop".length);
-  assert.doesNotMatch(framed.text, /Esc/, "framed, the close control replaces the hint");
-  // The whole confirmation must fit beside a minimal selected tab.
-  assert.equal(footer({ available: true, width: 52 }).action, undefined);
-  assert.equal(footer({ available: true, width: 53 }).action?.to, 53);
+  assert.equal(slice(framed, framed.action, 3), "stop");
+  assert.equal(slice(framed, framed.escape, 3), "Esc close");
+  assert.equal(framed.escape.to, 3 + 120);
+  // Stop is offered only where its whole prompt would fit.
+  const prompt = "Stop a? · Ctrl+S stop · Esc cancel".length;
+  assert.equal(footer({ available: true, width: prompt - 1 }).action, undefined);
+  assert.equal(footer({ available: true, width: prompt }).action?.kind, "stop");
+  assert.equal(
+    footer({ available: true, confirming: true, width: prompt }).text.trim(),
+    "Stop a? · Ctrl+S stop · Esc cancel",
+  );
   assert.equal(footer({ available: true, width: 20 }).action, undefined);
 });
 
@@ -689,7 +651,7 @@ test("the actions menu is an optional footer control before Message and Stop", (
   const at = frame.text.indexOf(". more");
   assert.ok(at >= 0, frame.text);
   assert.ok(at < frame.text.indexOf("message"), "the menu precedes Message");
-  assert.ok(frame.text.indexOf("message") < frame.text.indexOf("stop"), "Stop stays rightmost");
+  assert.ok(frame.text.indexOf("message") < frame.text.indexOf("stop"), "then Stop");
   assert.equal(footer().menu, undefined, "the control is opt-in");
   assert.equal(footer({ menu: false }).menu, undefined);
   // The caller decides: the pane suppresses the menu while a draft owns the
@@ -700,11 +662,11 @@ test("the actions menu is an optional footer control before Message and Stop", (
   const framed = footer({ menu: true, framed: true });
   assert.ok(framed.menu.from >= 3, JSON.stringify(framed.menu));
   assert.equal(slice(framed, framed.menu, 3), ". more");
-  // It yields whole under width pressure, never as a clipped label.
+  // It is whole or its key alone under width pressure, never a clipped label.
   for (let width = 20; width <= 120; width++) {
     const narrow = footer({ menu: true, width });
     assert(visibleWidth(narrow.text) <= width, `${width}: ${narrow.text}`);
-    if (narrow.menu) assert.equal(slice(narrow, narrow.menu), ". more", `${width}`);
+    if (narrow.menu) assert.match(slice(narrow, narrow.menu), /^\.(?: more)?$/, `${width}`);
   }
 });
 
@@ -719,7 +681,7 @@ test("the tail cue counts the rows below and jumps back to them", () => {
     },
   };
   const frame = footer({ below: 37, live: true, theme: recording, available: true });
-  assert.match(frame.text, /↓ 37 more {2}Esc {2}message stop$/);
+  assert.match(frame.text, /↓ 37 more {2}message · stop · Esc close$/);
   assert.equal(slice(frame, frame.tail), "↓ 37 more");
   assert.ok(colors.some(([color, text]) => color === "accent" && text === "↓ 37 more"));
   colors.length = 0;
@@ -730,7 +692,7 @@ test("the tail cue counts the rows below and jumps back to them", () => {
   );
 });
 
-test("under width pressure peers fold first, then arrows, then the tail (framed) or M (docked)", () => {
+test("under width pressure peers fold first, then the tail (framed) or the hints (docked)", () => {
   const many = ["a", ..."bcdefghij"].map((id) => peer(id));
   for (const framed of [false, true])
     for (let width = 40; width <= 140; width++) {
@@ -750,20 +712,49 @@ test("under width pressure peers fold first, then arrows, then the tail (framed)
       const at = `${framed} ${width}: ${frame.text}`;
       assert(visibleWidth(frame.text) <= width, at);
       assert.match(frame.text, /⠋ e/, `${at}: the selected tab never yields`);
-      if (width >= 55) assert.equal(frame.action?.to, (framed ? 3 : 0) + width, `${at}: Stop`);
+      assert.equal(frame.escape?.to, (framed ? 3 : 0) + width, `${at}: Esc never yields`);
+      assert.ok(frame.action, `${at}: Stop never yields while its prompt fits`);
       const folded = /\+\d/.test(frame.text);
-      const arrows = /[‹›]/.test(frame.text);
       const tail = /↓ 120 more/.test(frame.text) ? 2 : /↓120/.test(frame.text) ? 1 : 0;
-      const message = / message/.test(frame.text) ? 2 : / msg/.test(frame.text) ? 1 : 0;
-      if (!arrows) assert.ok(folded, `${at}: arrows yield only after peers fold`);
-      if (framed) {
-        if (tail < 2) assert.ok(!arrows, `${at}: the tail cue yields after the arrows`);
-        if (message < 2) assert.equal(tail, 0, `${at}: M yields after the tail cue`);
-      } else {
-        if (message < 2) assert.ok(!arrows, `${at}: M yields after the arrows`);
-        if (tail < 2) assert.equal(message, 0, `${at}: docked, the tail cue outlasts M`);
-      }
+      const message = / message/.test(frame.text) ? 2 : / M /.test(frame.text) ? 1 : 0;
+      if (tail < 2 || message < 2) assert.ok(folded, `${at}: peers fold first`);
+      if (message < 2) assert.ok(framed ? tail === 0 : tail === 1, `${at}: then the tail or M`);
     }
+});
+
+test("the keys that open, stop and close outlast every tab", () => {
+  const asking = { status: "needs_input", outcome: { question: "x" }, pending_updates: 1 };
+  const mine = peer("mountain-hemlock");
+  for (const entries of [
+    [mine],
+    [peer("oak"), mine, peer("ash")],
+    [peer("oak", asking), mine, peer("ash", asking)],
+    [peer("oak", { status: "failed" }), mine, ...[..."bcdefgh"].map((id) => peer(id, asking))],
+  ])
+    for (const framed of [false, true])
+      for (const hiddenNotes of [0, 2])
+        for (let width = 20; width <= 120; width++) {
+          const frame = footer({
+            width,
+            entries,
+            selected: "mountain-hemlock",
+            view: mine.input.view,
+            available: true,
+            menu: true,
+            below: 12,
+            framed,
+            hiddenNotes,
+          });
+          const at = `${entries.length} ${framed} ${width}: ${frame.text}`;
+          assert(visibleWidth(frame.text) <= width, at);
+          assert.ok(frame.menu, `${at}: the menu`);
+          assert.ok(frame.escape, `${at}: Esc`);
+          // `Stop mountain-hemlock? · Ctrl+S stop · Esc cancel`
+          assert.equal(!!frame.action, width >= 49, `${at}: Stop`);
+          const offset = framed ? 3 : 0;
+          assert.match(slice(frame, frame.menu, offset), /^\.(?: more)?$/, at);
+          if (frame.action) assert.match(slice(frame, frame.action, offset), /^(?:S|stop)$/, at);
+        }
 });
 
 test("while composing, the edge drops every key the draft would swallow", () => {
@@ -774,17 +765,19 @@ test("while composing, the edge drops every key the draft would swallow", () => 
   assert.match(frame.text, /↓ 4 more {2}stop$/, "scrolling still works beside the draft");
   assert.equal(frame.action.kind, "stop");
   assert.equal(frame.action.from, 120 - "stop".length);
+  assert.equal(frame.escape, undefined, "Esc belongs to the draft");
 });
 
 test("an armed Stop folds every peer and keeps its whole hint", () => {
   for (const composing of [false, true]) {
     const frame = footer({ confirming: true, available: true, composing, below: 9 });
-    assert.match(frame.text, /^ ⠋ a {2}\+2 /, frame.text);
-    assert.match(frame.text, /best-effort · Ctrl\+S · Esc cancel · confirm stop$/);
+    assert.match(frame.text, /^⠋ a {2}\+2 /, frame.text);
+    assert.match(frame.text, /Stop a\? · Ctrl\+S stop · Esc cancel$/);
     assert.doesNotMatch(frame.text, /[‹›]|↓|message/);
     assert.equal(frame.action.kind, "confirm");
     assert.equal(frame.messageAction, undefined);
-    assert.equal(slice(frame, frame.action), "confirm stop");
+    assert.equal(slice(frame, frame.action), "Ctrl+S stop");
+    assert.equal(slice(frame, frame.escape), "Esc cancel");
   }
 });
 
@@ -792,7 +785,7 @@ test("hidden attention rides the selected tab's marker, else a !N cue leads the 
   assert.doesNotMatch(footer().text, /!\d/);
   assert.doesNotMatch(footer({ hiddenNotes: 0 }).text, /!0/);
   // An unmarked selected tab cannot carry it: the cue leads.
-  assert.match(footer({ hiddenNotes: 7 }).text, /^!7 ‹ ⠋ a/);
+  assert.match(footer({ hiddenNotes: 7 }).text, /^!7 ⠋ a/);
   // A warning marks the tab itself, so the cue would repeat it.
   const marked = footer({
     hiddenNotes: 7,
@@ -823,8 +816,8 @@ test("hidden attention rides the selected tab's marker, else a !N cue leads the 
     assert.match(narrow.text, /^!5/, `${width}: the cue is never silently dropped`);
   }
   const stop = lone(56, { available: true, hiddenNotes: 9 });
-  assert.match(stop.text, /^!9 .*stop$/);
-  assert.equal(stop.action.to, 56);
+  assert.match(stop.text, /^!9 .*stop · Esc close$/);
+  assert.equal(slice(stop, stop.action), "stop");
   const tiny = lone(20, { hiddenNotes: 1_234_567 });
   assert.match(tiny.text, /!/);
   assert(visibleWidth(tiny.text) <= 20);
@@ -941,7 +934,7 @@ test("hit ranges slice by terminal column through real ANSI, CJK and emoji", () 
 // ---- The compose heading: Steer name #N, Enter/Esc hints ----
 
 test("the compose heading names its target and its keys", () => {
-  const heading = renderDetailComposeHeading({
+  const { text: heading } = renderDetailComposeHeading({
     width: 80,
     name: "reviewer",
     task: 27,
@@ -951,7 +944,7 @@ test("the compose heading names its target and its keys", () => {
   assert.match(heading, /Steer reviewer #27/);
   assert.match(heading, /Enter send · Esc discard/);
   assert(visibleWidth(heading) <= 80);
-  const ended = renderDetailComposeHeading({
+  const { text: ended } = renderDetailComposeHeading({
     width: 80,
     name: "reviewer",
     sendable: false,
@@ -959,7 +952,7 @@ test("the compose heading names its target and its keys", () => {
   });
   assert.match(ended, /input unavailable · Esc discard/);
   assert.doesNotMatch(ended, /#/, "no task ordinal is invented");
-  const empty = renderDetailComposeHeading({
+  const { text: empty } = renderDetailComposeHeading({
     width: 80,
     name: "reviewer",
     task: 3,
@@ -973,7 +966,7 @@ test("the compose heading names its target and its keys", () => {
 test("the compose heading fits CJK names and narrow rows without breaking", () => {
   const raw = "昵称\u001b[31mx\u001b[0m\u0007\u202e\tname";
   for (const width of [60, 40, 24, 14]) {
-    const heading = renderDetailComposeHeading({
+    const { text: heading } = renderDetailComposeHeading({
       width,
       name: raw,
       task: 4,

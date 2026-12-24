@@ -1,8 +1,5 @@
-import { createHash } from "node:crypto";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 type AgentMessage = AgentSession["messages"][number];
-
-export const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** No tools, tool results, images or reasoning blocks; no silent truncation. */
 export function textSnapshot(messages: readonly AgentMessage[], maxBytes = 64 * 1024): string {

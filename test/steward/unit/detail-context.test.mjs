@@ -202,13 +202,13 @@ for (const frame of [false, true]) {
 
   for (const fits of [false, true]) {
     // A lone Agent's edge needs only the 48-column confirmation (+6 framed).
-    const width = (frame ? 54 : 48) - (fits ? 0 : 1);
+    const width = (frame ? 40 : 34) - (fits ? 0 : 1);
     test(`context never displaces protected Stop confirmation (frame=${frame}, width=${width})`, (t) => {
       const stopped = [];
       const h = paneFixture(t, frame, { width, onStop: (id) => stopped.push(id) });
       const initial = h.paint();
       assert.ok(initial.every((line) => visibleWidth(line) <= width));
-      assert.match(initial.at(-2), /⠋ · /, "the dock carries the live glyph");
+      assert.match(initial.at(-2), /⠋ \S/, "the dock carries the live glyph");
       assert.doesNotMatch(initial.at(-2), /running/, "normal running work is glyph-only");
       if (!fits) {
         assert.doesNotMatch(initial.at(-1), /\bstop\b/);
@@ -222,8 +222,8 @@ for (const frame of [false, true]) {
       h.pane.handleInput("s");
       const armed = h.paint();
       assert.equal(armed.length, initial.length);
-      assert.match(armed.at(-2), /⠋ · /, "the sticky dock keeps the live glyph");
-      assert.match(armed.at(-1), /best-effort · Ctrl\+S · Esc cancel · confirm stop/);
+      assert.match(armed.at(-2), /⠋ \S/, "the sticky dock keeps the live glyph");
+      assert.match(armed.at(-1), /Stop a\? · Ctrl\+S stop · Esc cancel/);
       assert.doesNotMatch(armed.at(-1), /ctx|agents|lines/);
       assert.ok(armed.every((line) => visibleWidth(line) <= width));
       h.pane.handleInput("\x13");

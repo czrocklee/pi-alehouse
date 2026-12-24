@@ -1,48 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-const fixtureFlag = "ALEHOUSE_STEWARD_PLUGIN_ENTRY_FIXTURE";
-if (process.env[fixtureFlag] === "1") {
-  await registerCases();
-} else {
-  test("Steward plugin entry with the offline pinned SDK", (t) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "alehouse-plugin-entry-")));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const dir = (name) => {
-      const path = join(root, name);
-      mkdirSync(path);
-      return path;
-    };
-    // Do not inherit credentials, active Pi state, or executable search paths.
-    const result = spawnSync(process.execPath, ["--test", import.meta.filename], {
-      cwd: dir("workspace"),
-      env: {
-        [fixtureFlag]: "1",
-        HOME: dir("home"),
-        PATH: dir("empty-path"),
-        XDG_CONFIG_HOME: dir("config"),
-        XDG_CACHE_HOME: dir("cache"),
-        XDG_DATA_HOME: dir("data"),
-        XDG_STATE_HOME: dir("state"),
-        XDG_RUNTIME_DIR: dir("runtime"),
-        TMPDIR: dir("tmp"),
-        PI_CODING_AGENT_DIR: dir("agent"),
-        PI_CODING_AGENT_SESSION_DIR: dir("sessions"),
-        PI_OFFLINE: "1",
-      },
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  });
-}
+import { offlineSdkSuite } from "../../support/offline-sdk.mjs";
+
+await offlineSdkSuite(import.meta.filename, "Steward plugin entry", registerCases);
 
 async function registerCases() {
   const sdk = await import("@earendil-works/pi-coding-agent");
@@ -88,8 +52,14 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
   const presetEntry = "pi-alehouse:steward:session-preset:v1";
   const noRoutes =
     "No saved role can run here: each lists a tool that is not active in this session or that a child cannot load (MCP, or from -e or an SDK host).";
-  const delegationUsage =
-    "Usage: /alehouse-delegation [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings inspects saved alehouse.yaml values (--json prints machine-readable status).";
+  /** What the command says without an argument: `mode/preset`, or `off`. */
+  const choiceIn = (text) => {
+    const [, mode, preset] =
+      /^Delegation · this session\n\nmode: (\S+)\ndefault preset: (\S+)\npresets: .+\n\n.+ Use fullscreen Pi to see the full panel\.$/u.exec(
+        text,
+      ) ?? assert.fail(text);
+    return mode === "off" ? mode : `${mode}/${preset}`;
+  };
   const unexpected = (operation) => () => assert.fail(`Unexpected ${operation}`);
 
   const settings = () =>
@@ -417,7 +387,15 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(f.notices, []);
     assert.deepEqual(parentTools(), []);
     assert.deepEqual(await command("/alehouse-delegation"), [
-      `Delegation: off. Presets: team.\n${delegationUsage}`,
+      [
+        "Delegation · this session",
+        "",
+        "mode: off",
+        "default preset: team",
+        "presets: team",
+        "",
+        "Change it with /alehouse-delegation on, off or a preset name. Use fullscreen Pi to see the full panel.",
+      ].join("\n"),
     ]);
     assert.deepEqual(await command("/alehouse-delegation on"), [
       "Delegation is on for this session.",
@@ -556,7 +534,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(await f.status(), { state: "invalid_settings" });
   });
 
-  test("/alehouse-delegation routes new Agents for this session only, and Off waits for unfinished work", async (t) => {
+  test("/alehouse-delegation routes new Agents and refuses Off while work is unfinished", async (t) => {
     const f = await fixture(t, { yaml: wide, holdResponses: true });
     const command = async (text) => {
       const dispositions = [];
@@ -586,11 +564,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     ]);
     await spawn("finch");
     const [refused] = await command("/alehouse-delegation off");
-    assert.match(refused, /^Delegation stays on: [1-9]\d* unfinished/);
-    assert.match(
-      refused,
-      /For questions, ask the parent to answer with agent_answer or release the Agent with agent_kill/,
-    );
+    assert.match(refused, /^Cannot turn off: [1-9]\d* unfinished/);
+    assert.match(refused, /\(agent_answer\) or release the Agent \(agent_kill\)\.$/);
     assert(parentTools().includes("agent_spawn"));
     f.release();
     const waited = await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 }, "wait-finch");
@@ -616,20 +591,33 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     ]);
     assert(parentTools().includes("agent_spawn"));
     await spawn("robin");
-    await f.call("agent_wait", { agents: ["robin"], timeout_sec: 1 }, "wait-robin");
+    const robin = await f.call("agent_wait", { agents: ["robin"], timeout_sec: 1 }, "wait-robin");
+    assert.equal(robin.tasks[0].status, "completed");
+    const reuse = await f.call(
+      "agent_run",
+      {
+        agent: "finch",
+        prompt: "Continue.",
+        continues: "its first task",
+        label: "Reuse",
+        wait: true,
+      },
+      "reuse-finch",
+    );
+    assert.equal(reuse.tasks[0].status, "completed");
     assert.deepEqual(
       f.requests.map(({ model }) => model),
-      ["scout-child", "child"],
+      ["scout-child", "child", "scout-child"],
+      "changing the preset routes robin but does not reroute finch",
     );
 
     assert.match(
       (await command("/alehouse-delegation nope"))[0],
       /No preset named nope. Presets: wide, team\./,
     );
-    assert.match(
-      (await command("/alehouse-delegation"))[0],
-      /^Delegation: lead\/team\. Presets: wide, team\./,
-    );
+    const [summary] = await command("/alehouse-delegation");
+    assert.equal(choiceIn(summary), "lead/team");
+    assert.match(summary, /\npresets: wide, team\n/);
     // Only the session preset changed: settings still reads the file's default.
     assert.equal(await readFile(userYaml, "utf8"), wide);
     assert.equal((await f.status()).preset, "team");
@@ -726,7 +714,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       assert.deepEqual(dispositions, ["handled"]);
       return notices.splice(0);
     };
-    const status = async () => (await command("/alehouse-delegation"))[0][0].split(".")[0];
+    const status = async () => choiceIn((await command("/alehouse-delegation"))[0][0]);
     return { runtime, notices, command, status };
   }
 
@@ -791,7 +779,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(next.notices, [], "the old Owner released its claim");
     assert(next.parent.getActiveToolNames().includes("agent_spawn"));
     await next.parent.prompt("/alehouse-delegation");
-    assert.match(next.notices.pop(), /^Delegation: lead\/wide\./);
+    assert.equal(choiceIn(next.notices.pop()), "lead/wide");
   });
 
   test("history selects a current preset, never On/Off, mode or a slot's model", async (t) => {
@@ -810,7 +798,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert(!f.parent.getActiveToolNames().includes("agent_spawn"));
     await f.parent.prompt("/alehouse-delegation on");
     await f.parent.prompt("/alehouse-delegation");
-    assert.match(f.notices.at(-1), /^Delegation: lead\/wide\./);
+    assert.equal(choiceIn(f.notices.at(-1)), "lead/wide");
     await f.call("agent_spawn", {
       agent: "finch",
       role: "fixture",
@@ -831,7 +819,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     sessionManager.appendCustomEntry(presetEntry, { sessionId, preset: "wide" });
     sessionManager.appendCustomEntry(presetEntry, { sessionId, preset: "removed" });
     const { status } = await handoffFixture(t, { yaml: wide, sessionManager });
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
   });
 
   test("resume restores the active branch's preset without replaying other choices or appending history", async (t) => {
@@ -856,19 +844,19 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       [{ sessionId, preset: "wide" }],
     );
     await runtime.newSession();
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
     await runtime.switchSession(file);
-    assert.equal(await status(), "Delegation: lead/wide");
+    assert.equal(await status(), "lead/wide");
     await command("/alehouse-delegation team");
     const [selected, reset] = records();
     assert.deepEqual(reset.data, { sessionId, preset: null });
     await runtime.newSession();
     await runtime.switchSession(file);
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
     await runtime.session.navigateTree(selected.id);
-    assert.equal(await status(), "Delegation: lead/wide");
+    assert.equal(await status(), "lead/wide");
     await runtime.session.navigateTree(reset.id);
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
     assert.equal(records().length, 2, "no writes on resume or tree navigation");
     assert.equal(await readFile(userYaml, "utf8"), wide);
   });
@@ -876,16 +864,16 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
   test("a /clear through Steward's session handoff keeps unsaved choices; a plain new session does not", async (t) => {
     const { runtime, notices, command, status } = await handoffFixture(t, { yaml: wide });
     const first = runtime.session.sessionManager.getSessionId();
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
     await command("/alehouse-delegation wide");
     await command("/alehouse-delegation off");
     assert.deepEqual(await command("/clear"), [
       ["Kept the previous session's delegation choices: off.", "info"],
     ]);
     assert.notEqual(runtime.session.sessionManager.getSessionId(), first);
-    assert.equal(await status(), "Delegation: off");
+    assert.equal(await status(), "off");
     await command("/alehouse-delegation on");
-    assert.equal(await status(), "Delegation: lead/wide", "the default preset came too");
+    assert.equal(await status(), "lead/wide", "the default preset came too");
     const next = runtime.session.sessionManager;
     assert.deepEqual(
       next
@@ -898,9 +886,9 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     // Pi's own new session starts from the file, and so does /clear with nothing changed.
     await runtime.newSession();
     assert.deepEqual(notices.splice(0), []);
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
     assert.deepEqual(await command("/clear"), []);
-    assert.equal(await status(), "Delegation: lead/team");
+    assert.equal(await status(), "lead/team");
     assert.equal(await readFile(userYaml, "utf8"), wide, "no YAML change");
   });
 
@@ -913,7 +901,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const { runtime, notices, command, status } = await handoffFixture(t);
     const first = runtime.session.sessionManager.getSessionId();
     await command("/alehouse-delegation off");
-    assert.equal(await status(), "Delegation: off");
+    assert.equal(await status(), "off");
     await writeFile(userYaml, "version: 1\ndelegation: [\n");
 
     const couldNotOpen = ["Delegation could not open for this session.", "warning"];
@@ -942,7 +930,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     });
     const first = runtime.session.sessionManager.getSessionId();
     await command("/alehouse-delegation off");
-    assert.equal(await status(), "Delegation: off");
+    assert.equal(await status(), "off");
     reserveNext = true;
 
     assert.deepEqual(await command("/clear"), [
@@ -956,24 +944,48 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert(!runtime.session.getActiveToolNames().some((name) => name.startsWith("agent_")));
 
     assert.deepEqual(await command("/clear"), []);
-    assert.equal(
-      await status(),
-      "Delegation: lead/team",
-      "the failed handoff does not carry again",
-    );
+    assert.equal(await status(), "lead/team", "the failed handoff does not carry again");
   });
+
+  for (const [tool, presets] of [
+    ["read", ["wide", "team"]],
+    ["missing_fixture_tool", []],
+  ]) {
+    test(`/alehouse-delegation completes presets only for offered roles following the default (${tool})`, async (t) => {
+      const yaml = wide.replace(
+        "  models:\n",
+        `    helper:
+      description: Helper role
+      instructions: Help with the fixture.
+      tools: [${tool}]
+  models:
+    rolePresets: { fixture: wide }
+`,
+      );
+      const { parent } = await fixture(t, { yaml });
+      const command = parent.extensionRunner.getCommand("alehouse-delegation");
+      const complete = (prefix) => command.getArgumentCompletions(prefix).map(({ value }) => value);
+      assert.deepEqual(complete(""), ["settings", "on", "off", ...presets]);
+      assert.deepEqual(
+        complete("w"),
+        presets.filter((name) => name.startsWith("w")),
+      );
+      assert.deepEqual(complete("settings --j"), ["settings --json"]);
+    });
+  }
 
   test("/alehouse-delegation on resumes when every role has its own preset", async (t) => {
     const f = await fixture(t, {
-      yaml: configured.replace(
-        "    presets:\n",
-        "    rolePresets: { fixture: team }\n    presets:\n",
-      ),
+      yaml: wide.replace("    presets:\n", "    rolePresets: { fixture: wide }\n    presets:\n"),
     });
     const command = async (text) => {
       await f.parent.prompt(text, { preflightResult: () => {} });
       return f.notices.splice(0);
     };
+    const [summary] = await command("/alehouse-delegation");
+    assert.match(summary, /Every role in this session uses its own role preset/);
+    assert.match(summary, /Change it with \/alehouse-delegation on or off\./);
+    assert.doesNotMatch(summary, /default preset:|or a preset name/);
     assert.deepEqual(await command("/alehouse-delegation team"), [
       "Every role in this session uses its own role preset; the default changes no route.",
     ]);
@@ -988,6 +1000,28 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       "Delegation is on for this session.",
     ]);
     assert(f.parent.getActiveToolNames().includes("agent_spawn"));
+  });
+
+  test("a role preset can run without any default preset", async (t) => {
+    const f = await fixture(t, {
+      yaml: wide
+        .replace("      wide:", "      alternate:")
+        .replace("defaultPreset: team", "rolePresets: { fixture: team }"),
+    });
+    assert.equal((await f.status()).preset, undefined);
+    const result = await f.call("agent_spawn", {
+      agent: "finch",
+      role: "fixture",
+      reasoning_difficulty: 2,
+      prompt: "Use this role's preset.",
+      label: "Role preset",
+      wait: true,
+    });
+    assert.equal(result.tasks[0].status, "completed");
+    assert.deepEqual(
+      f.requests.map(({ model }) => model),
+      ["child"],
+    );
   });
 
   test("settings reports text layers, redacts unsafe parse input, and withholds untrusted workspace", async (t) => {
@@ -1066,9 +1100,5 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       unnamed,
       /delegation: invalid \(effective: delegation\.mode: does not name a defined mode; choose one, or define it under delegation\.modes\)/u,
     );
-
-    // Invalid flags return usage without touching files.
-    const [badArgs] = await command("/alehouse-delegation settings --unknown");
-    assert.match(badArgs, /^Usage: \/alehouse-delegation settings/u);
   });
 }

@@ -7,6 +7,7 @@ import { stripVTControlCharacters as plain } from "node:util";
 import * as tuiSdk from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { isolateFixtureAgentDir } from "../../../scripts/checks/ui-fixture.mjs";
+import { costBill } from "../../support/cost-bill.mjs";
 
 isolateFixtureAgentDir();
 const { visibleWidth } = tuiSdk;
@@ -94,7 +95,7 @@ test("shared close hit stays put and moves from the border to the interior row",
 
 test("Cost panel title and chrome budget share the top band size", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
-  const table = costTable([usageRow], 20);
+  const table = costTable(costBill([usageRow]), 20);
   withBorderLabels(true);
   const onTitle = costTitle(theme, 80);
   assert.equal(onTitle.length, 1);
@@ -110,8 +111,8 @@ test("Cost panel title and chrome budget share the top band size", (t) => {
   assert.equal(costChromeRows(), 8, "budget includes the two inserted rows");
   const offFrame = costFrame(table, theme, 80);
   assert.equal(offFrame.length, onFrame.length + 2, "frame grows by exactly the band");
-  assert.equal(plain(offFrame[0]).includes("cost by model"), false);
-  assert.equal(plain(offFrame[1]).includes("cost by model"), true);
+  assert.equal(plain(offFrame[0]).includes("Cost"), false);
+  assert.equal(plain(offFrame[1]).includes("Cost"), true);
   assert.equal(plain(offFrame[1]).includes("✕"), true);
   assert.match(plain(offFrame[2]), /^├─+┤$/);
   for (const line of offFrame) assert.equal(visibleWidth(line), 80);
@@ -132,7 +133,8 @@ test("Cost paints bounded single-line model labels without changing accounting k
     cost: 0,
     costPartial: true,
   }));
-  const table = costTable(rows, 20);
+  const bill = costBill(rows);
+  const table = costTable(bill, 20);
   const labels = table.body.slice(0, rows.length).map((row) => row.key);
   assert.deepEqual(
     table.body.slice(0, rows.length).map((row) => row.usage.key),
@@ -149,30 +151,30 @@ test("Cost paints bounded single-line model labels without changing accounting k
   const frame = costFrame(table, plainTheme, 120);
   assert.ok(frame.some((line) => /Agent compact · meter part next row\s.*\? │/u.test(line)));
   for (const line of frame) assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
-  const summary = costSummary(rows).split("\n");
+  const summary = costSummary(bill).split("\n");
   assert.equal(summary.length, 5);
-  assert.match(summary[1], /^Agent compact · local\/meter part next row: .*cost \?/u);
+  assert.match(summary[1], /^Agent compact · local\/meter part next row: .* \$\?$/u);
   for (const line of summary) assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
 });
 
 test("default Cost titles keep a narrow-width readability floor", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
   withBorderLabels(true);
-  for (let width = 8; width < 22; width++) {
+  for (let width = 8; width < 14; width++) {
     const [title] = costTitle(theme, width).map(plain);
-    assert.match(title, width >= 9 ? /^╭─+ ✕ ─╮$/ : /^╭─+╮$/);
     assert.equal(visibleWidth(title), width);
-    assert.doesNotMatch(title, /cost|…/);
+    assert.doesNotMatch(title, /…/, "whole or absent");
+    if (!title.includes("Cost")) assert.match(title, width >= 9 ? /^╭─+ ✕ ─╮$/ : /^╭─+╮$/);
   }
-  assert.match(plain(costTitle(theme, 22)[0]), /cost by model/);
+  assert.match(plain(costTitle(theme, 14)[0]), /^╭─ Cost ─* ✕ ─╮$/);
   withBorderLabels(false);
   assert.match(plain(costTitle(theme, 20)[0]), /^╭─+╮$/);
-  assert.match(plain(costTitle(theme, 20)[1]), /cost/);
+  assert.match(plain(costTitle(theme, 20)[1]), /Cost/);
 });
 
 test("narrow widths keep exact line widths in both modes", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
-  const table = costTable([usageRow], 20);
+  const table = costTable(costBill([usageRow]), 20);
   for (const width of [1, 2, 3, 5, 6, 7, 8, 9, 12, 20]) {
     for (const enabled of [true, false]) {
       withBorderLabels(enabled);
@@ -215,7 +217,7 @@ function footerFixture(usageRows = [usageRow], panelTheme = theme) {
     ctx: { hasUI: true, ui: {} },
     tui,
     theme: panelTheme,
-    usage: () => usageRows,
+    usage: () => costBill(usageRows),
     contextSnapshot,
     compaction: () => undefined,
     isCurrent: () => true,
@@ -247,8 +249,8 @@ test("footer Cost panel re-budgets and repaints on a live switch flip", (t) => {
   assert.equal(h.renders, onRenders + 1, "open footer panel repaints on the switch");
   const off = h.paint();
   assert.equal(off.length, on.length + 2, "painted stack height tracks the new band");
-  assert.equal(plain(off[0]).includes("cost by model"), false);
-  assert.equal(plain(off[1]).includes("cost by model"), true);
+  assert.equal(plain(off[0]).includes("Cost"), false);
+  assert.equal(plain(off[1]).includes("Cost"), true);
 
   h.panels.dispose();
   const afterDispose = h.renders;
@@ -263,11 +265,10 @@ test("repeated Cost panel paints preserve exact styled bytes and follow live cha
     ...usageRow,
     key: `fixture/\x1b]8;;https://example.invalid/\x1b\\模型 e\u0301 ${index} long label\x1b]8;;\x1b\\`,
   }));
-  let accent = 36;
+  let muted = 90;
   const liveTheme = {
     ...theme,
-    fg: (tone, text) =>
-      tone === "accent" ? `\x1b[${accent}m${text}\x1b[0m` : theme.fg(tone, text),
+    fg: (tone, text) => (tone === "muted" ? `\x1b[${muted}m${text}\x1b[0m` : theme.fg(tone, text)),
   };
   const h = footerFixture(usageRows, liveTheme);
   t.after(() => h.panels.dispose());
@@ -277,7 +278,8 @@ test("repeated Cost panel paints preserve exact styled bytes and follow live cha
     assert(options.visible());
     const { columns, rows } = h.tui.terminal;
     const width = Math.min(columns, options.width);
-    const expected = costFrame(costTable(usageRows, rows - 1 - costChromeRows()), liveTheme, width);
+    const table = costTable(costBill(usageRows), rows - 1 - costChromeRows());
+    const expected = costFrame(table, liveTheme, width);
     const actual = component.render(width);
     assert.deepEqual(actual, expected, "memoized paint must byte-match a fresh SDK fit");
     return actual;
@@ -288,7 +290,7 @@ test("repeated Cost panel paints preserve exact styled bytes and follow live cha
   checkPaint();
 
   const oldTheme = checkPaint();
-  accent = 35;
+  muted = 35;
   assert.notDeepEqual(checkPaint(), oldTheme, "same theme object can produce new styling");
   const oldCost = checkPaint();
   usageRows[0].cost = 9.876;
@@ -323,20 +325,21 @@ test("Cost panel clips styled overflow on a miss and reuses those exact bytes on
   const usageRows = [{ ...usageRow, key: "fixture/e\u0301" }];
   const linkedTheme = {
     ...theme,
-    fg: (tone, text) => (tone === "warning" ? linked(theme.fg(tone, text)) : theme.fg(tone, text)),
+    fg: (tone, text) => (tone === "text" ? linked(theme.fg(tone, text)) : theme.fg(tone, text)),
   };
   const h = footerFixture(usageRows, linkedTheme);
   t.after(() => h.panels.dispose());
-  h.tui.terminal.columns = 8;
+  // Narrower than a frame around one cell; at any other width a row fits as it is.
+  h.tui.terminal.columns = 3;
   h.panels.toggleCost();
   const paint = () => traceFinalFits(() => h.paint(h.tui.terminal.columns));
 
-  const table = costTable(usageRows, 20);
-  const narrow = traceFinalFits(() => costFrame(table, linkedTheme, 8));
+  const table = costTable(costBill(usageRows), 20);
+  const narrow = traceFinalFits(() => costFrame(table, linkedTheme, 3));
   const model = narrow.fits[2];
-  assert(visibleWidth(model.input) > 8, "the mandatory cost column overflows the raw row");
+  assert(visibleWidth(model.input) > 3, "the frame and one cell overflow the raw row");
   assert.notEqual(model.fitted, model.input, "final clipping must actually change the bytes");
-  assert.equal(visibleWidth(model.fitted), 8);
+  assert.equal(visibleWidth(model.fitted), 3);
 
   assert.deepEqual(paint(), narrow, "cold paint uses the exact SDK fit");
   const warm = paint();
@@ -347,14 +350,14 @@ test("Cost panel clips styled overflow on a miss and reuses those exact bytes on
   );
   assert.deepEqual(warm.fits, [], "an identical short frame skips all final fits");
 
-  const wider = traceFinalFits(() => costFrame(table, linkedTheme, 9));
+  const wider = traceFinalFits(() => costFrame(table, linkedTheme, 4));
   assert.equal(wider.fits[2].input, model.input, "resize leaves the raw model row unchanged");
   assert.notEqual(
     wider.lines[2],
     narrow.lines[2],
     "the same raw row clips differently at the new width",
   );
-  h.tui.terminal.columns = 9;
+  h.tui.terminal.columns = 4;
   assert.deepEqual(paint(), wider, "resize refits even identical raw rows");
 });
 
@@ -365,7 +368,7 @@ test("Cost painter only reuses the first 32 rows of a stable frame", (t) => {
     ...usageRow,
     key: `fixture/model-${i}`,
   }));
-  const table = costTable(usageRows, usageRows.length);
+  const table = costTable(costBill(usageRows), usageRows.length);
   const painter = createCostFramePainter();
   const expected = traceFinalFits(() => costFrame(table, theme, 80));
   assert(expected.fits.length > 32);
@@ -387,11 +390,11 @@ test("Cost painter only reuses the first 32 rows of a stable frame", (t) => {
 test("Cost painter bounds both raw and fitted strings at 2048 UTF-16 units", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
   withBorderLabels(true);
-  const table = costTable([{ ...usageRow, key: "fixture/a" }], 1);
+  const table = costTable(costBill([{ ...usageRow, key: "fixture/a" }]), 1);
   const modelRow = 2;
   for (const [bounded, other, width] of [
-    ["input", "fitted", 8],
-    ["fitted", "input", 11],
+    ["input", "fitted", 2],
+    ["fitted", "input", 4],
   ]) {
     // To isolate the raw limit, put the long OSC bytes past the clip. To
     // isolate the fitted limit, keep the OSC bytes and clip just one plain
@@ -399,7 +402,7 @@ test("Cost painter bounds both raw and fitted strings at 2048 UTF-16 units", (t)
     const paddedTheme = (path) => ({
       bold: (text) => text,
       fg(tone, text) {
-        if (tone !== "warning") return text;
+        if (tone !== "text") return text;
         return bounded === "input" ? text + linked("", path) : linked(text, path);
       },
     });

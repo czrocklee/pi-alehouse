@@ -100,13 +100,9 @@ const supervisionClosure = Object.freeze([
       presentation,
     ),
   ]),
-  ...[
-    "overlay-protocol",
-    "stats-protocol",
-    "token-format",
-    "ui-prompt-observer",
-    "usage-figures",
-  ].flatMap((name) => [`${shared(name)}.mjs`, `${shared(name)}.d.mts`]),
+  ...["overlay-protocol", "stats-protocol", "ui-prompt-observer", "usage-figures"].flatMap(
+    (name) => [`${shared(name)}.mjs`, `${shared(name)}.d.mts`],
+  ),
 ]);
 export const stewardModules = Object.freeze({
   ".": Object.freeze([
@@ -138,6 +134,7 @@ const localEdges = new Map([
       runtime("session-preset"),
       runtime("session-routing"),
       runtime("settings-report"),
+      ui("delegation-layout"),
     ],
   ],
   [hostEntry, [delegationSettings, router, settings("delegation")]],
@@ -164,7 +161,6 @@ const localEdges = new Map([
   [settingsModule("save"), ["document", "layers", "source-edit"].map(settingsModule)],
   [settingsModule("source-edit"), [settingsModule("document")]],
   [settingsWrite, [settingsFiles]],
-  [shared("usage-figures"), [shared("token-format")]],
   [
     delegationSave,
     [
@@ -221,6 +217,7 @@ const localEdges = new Map([
   ],
   [runtime("line-preview"), [presentation("plain-text")]],
   [runtime("source-stats"), [presentation("observe-display"), shared("stats-protocol")]],
+  [presentation("plain-text"), [presentation("tool-argument-text")]],
   [presentation("tool-identity"), [presentation("plain-text"), presentation("tool-argument-text")]],
   [
     ui("agent-detail"),
@@ -256,6 +253,7 @@ const localEdges = new Map([
       runtime("activity-observer"),
       runtime("activity-types"),
       ui("format"),
+      ui("run-presentation"),
       ui("widget-render"),
     ],
   ],
@@ -263,14 +261,7 @@ const localEdges = new Map([
   [ui("detail-actions-menu"), [ui("format"), ui("panel-frame"), ui("text")]],
   [
     ui("format"),
-    [
-      presentation("tool-argument-text"),
-      runtime("activity-types"),
-      ui("styled-row"),
-      ui("text"),
-      ui("widget-cost"),
-      shared("token-format"),
-    ],
+    [presentation("tool-argument-text"), runtime("activity-types"), ui("styled-row"), ui("text")],
   ],
   [
     ui("panel-coordinator"),
@@ -290,6 +281,7 @@ const localEdges = new Map([
   ],
   [ui("permission-dialog-yield"), [ui("overlay-request"), shared("ui-prompt-observer")]],
   [ui("run-presentation"), [difficulty, ui("format"), ui("text")]],
+  [ui("styled-row"), [presentation("plain-text")]],
   [ui("text"), [presentation("plain-text")]],
   [ui("tool-result-projection"), [presentation("display-data")]],
   [
@@ -305,7 +297,6 @@ const localEdges = new Map([
     ],
   ],
   [ui("transcript-tool-card"), [presentation("display-data"), ui("tool-result-projection")]],
-  [ui("widget-cost"), [shared("usage-figures")]],
   [
     ui("widget-render"),
     [ui("subagents-widget"), ui("format"), ui("run-presentation"), ui("text"), ui("widget-row")],
@@ -329,7 +320,7 @@ const typeOnlyEdges = new Map([
     ui("agent-detail-layout"),
     [ui("agent-detail-controls"), ui("detail-actions-menu"), ui("format")],
   ],
-  [ui("delegation-panel"), [resolveRoute, runtime("session-routing")]],
+  [ui("delegation-panel"), [runtime("session-routing")]],
   [ui("delegation-layout"), [runtime("session-routing")]],
   [ui("delegation-save-review"), [delegationSave]],
   [ui("panel-coordinator"), [delegationSave]],
@@ -349,6 +340,7 @@ const hearth = "@pi-alehouse/hearth";
 const hearthCore = `${hearth}/core`;
 const joinery = "@pi-alehouse/joinery";
 const joineryControls = "@pi-alehouse/joinery/controls";
+const joineryFormat = "@pi-alehouse/joinery/format";
 const typebox = "typebox";
 const path = "node:path";
 const util = "node:util";
@@ -360,6 +352,7 @@ export const stewardSiblingSourceEntries = Object.freeze({
   "packages/hearth/core/index.ts": hearthCore,
   "packages/joinery/index.ts": joinery,
   "packages/joinery/controls.ts": joineryControls,
+  "packages/joinery/format.ts": joineryFormat,
 });
 
 // Review the exact bare specifiers for each module pair, including imports
@@ -390,27 +383,27 @@ const externals = new Map([
   [presentation("observe-display"), ["node:util/types"]],
   [presentation("plain-text"), [tui]],
   [ui("agent-detail"), [tui, hearth, hearthCore, joineryControls]],
-  [ui("agent-detail-controls"), [tui, hearth, joineryControls]],
-  [ui("agent-detail-fields"), [tui, hearth, hearthCore, joineryControls]],
-  [ui("agent-detail-layout"), [tui]],
-  [ui("delegation-layout"), [tui, joinery]],
+  [ui("agent-detail-controls"), [tui, hearth, hearthCore, joineryControls]],
+  [ui("agent-detail-fields"), [tui, hearth, hearthCore, joineryControls, joineryFormat]],
+  [ui("agent-detail-layout"), [tui, joineryControls]],
+  [ui("delegation-layout"), [tui, joinery, joineryFormat]],
   [ui("subagents-widget"), [sdk, tui, hearth, hearthCore]],
   [ui("communication-bubble"), [sdk, tui]],
   [ui("detail-actions-menu"), [tui, joineryControls]],
   [ui("detail-transcript-cache"), [sdk]],
-  [ui("format"), [tui, hearthCore]],
+  [ui("format"), [tui, hearthCore, joineryFormat]],
   [ui("panel-coordinator"), [sdk, tui, hearth, joinery, joineryControls]],
-  [ui("delegation-panel"), [tui, joinery]],
+  [ui("delegation-panel"), [tui, joinery, joineryControls]],
   [ui("delegation-save-review"), [tui, joineryControls]],
   [ui("panel-frame"), [tui, joineryControls]],
-  [ui("run-presentation"), [hearthCore]],
+  [ui("run-presentation"), [hearthCore, joineryFormat]],
   [ui("text"), [tui]],
   [ui("tool-result-projection"), [sdk]],
   [ui("transcript"), [sdk, tui, hearth, hearthCore]],
   [ui("transcript-tool-card"), [sdk, tui]],
-  [ui("widget-cost"), [hearthCore]],
+  [ui("widget-cost"), [hearthCore, joineryFormat]],
   [ui("widget-render"), [tui, hearthCore, joineryControls]],
-  [ui("widget-row"), [tui]],
+  [ui("widget-row"), [tui, joineryFormat]],
   [shared("ui-prompt-observer"), [util]],
 ]);
 export function allowsStewardExternal(importer, specifier) {

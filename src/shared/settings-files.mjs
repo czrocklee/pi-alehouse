@@ -12,10 +12,11 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 
 // Only filesystem admission and UTF-8 decoding live here. No settings discovery,
 // YAML interpretation, deployment defaults, writes, or import-time I/O.
-const MAX_BYTES = 1024 * 1024;
-const NAME = "alehouse.yaml";
-/** A save marker can outlast a successful write or contain only part of a backup. */
-const SAVING = `${NAME}.saving`;
+export const MAX_BYTES = 1024 * 1024;
+export const NAME = "alehouse.yaml";
+/** Readers wait from marker creation, before the backup is complete. A
+ * leftover marker alone proves neither a usable backup nor a failed write. */
+export const SAVING = `${NAME}.saving`;
 /** How long a read waits for a save to finish, in steps. */
 const WAIT_MS = 20;
 const WAIT_STEPS = 50;
@@ -28,15 +29,15 @@ class SettingsFileError extends Error {}
 function invalid(message) {
   throw new SettingsFileError(message);
 }
-/** @param {unknown} path */
-function directory(path) {
+/** @param {unknown} path @param {(message: string) => never} [reject] */
+export function directory(path, reject = invalid) {
   if (
     typeof path !== "string" ||
     !isAbsolute(path) ||
     path.includes("\0") ||
     path.split("/").includes("..")
   )
-    invalid("Expected an absolute settings directory without parent traversal");
+    return reject("Expected an absolute settings directory without parent traversal");
   return resolve(path);
 }
 
@@ -182,20 +183,26 @@ function openFile(path, expected, held, absent) {
   if (!sameFile(entry, stat)) throw new PendingSave();
   return { fd, stat, expected, path, absent };
 }
-/** The file's bytes from its start, or undefined when they are not the size
- * it was opened with. @param {NonNullable<ReturnType<typeof openFile>>} file */
-function bytesOf({ fd, stat, expected, absent }) {
-  const bytes = Buffer.alloc(Number(stat.size) + 1);
+/** Allow one extra byte to detect growth, including at the size limit.
+ * @param {number} fd @param {number} [size] */
+export function readSettingsBytes(fd, size = fstatSync(fd).size) {
+  const bytes = Buffer.alloc(Math.min(size, MAX_BYTES) + 1);
   let length = 0;
   while (length < bytes.length) {
     const n = readSync(fd, bytes, length, bytes.length - length, length);
     if (!n) break;
     length += n;
   }
-  verifyPath(fd, expected, absent);
-  if (length !== Number(stat.size) || !sameFile(stat, fstatSync(fd, { bigint: true })))
-    return undefined;
   return bytes.subarray(0, length);
+}
+
+/** @param {NonNullable<ReturnType<typeof openFile>>} file */
+function bytesOf({ fd, stat, expected, absent }) {
+  const bytes = readSettingsBytes(fd, Number(stat.size));
+  verifyPath(fd, expected, absent);
+  if (bytes.length !== Number(stat.size) || !sameFile(stat, fstatSync(fd, { bigint: true })))
+    return undefined;
+  return bytes;
 }
 /** The file's text, once no save is writing it: read twice, with no save
  * marker before, between or after, and the same bytes both times. Undefined
@@ -245,9 +252,9 @@ function openWorkspace(cwd, held) {
   return file;
 }
 
-/** Read only the two named settings sources. Only absence yields undefined;
- * text (including an empty file, BOM and line endings) is not parsed settings.
- * A file a save is writing is read once the save ends: never part written.
+/** Return the original text (including an empty file, BOM and line endings).
+ * Undefined means absent or withheld by project trust. Retry an in-progress
+ * save within a bound, then refuse rather than return a partial snapshot.
  * @param {{agentDir: string, cwd: string, projectTrusted: boolean}} options
  * @returns {{user: string | undefined, workspace: string | undefined}} */
 export function readSettingsFiles(options) {

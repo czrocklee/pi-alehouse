@@ -39,7 +39,8 @@ export function leaf(value: unknown, path: readonly string[]): unknown {
   return value;
 }
 
-/** The layer that decides the value at `path`. */
+/** The highest layer defining `path`. For whole-preset replacement, ask
+ * about the preset itself: an omitted effort never falls through to user YAML. */
 export function sourceOf(
   layers: SettingsLayers,
   path: readonly string[],
@@ -49,8 +50,8 @@ export function sourceOf(
   return "default";
 }
 
-/** A validator's fixed field path and reason, or `fallback` for any other
- * error, so a report never echoes input text. */
+/** Use only for validators that supply safe reasons. The pattern checks
+ * the diagnostic's shape, not whether its reason contains private text. */
 export function safeValidatorError(error: unknown, fallback: string): string {
   if (!(error instanceof Error)) return fallback;
   const match =
@@ -93,8 +94,8 @@ export function reportStart(
   };
 }
 
-/** Read both files once and format them. A failed read or parse reports only
- * the YAML position, never input text, and changes nothing. */
+/** Inspect one admitted snapshot. On a read or parse failure, show the YAML
+ * position or the caller's fixed message, never the underlying error text. */
 export function readSettingsReport(options: {
   projectTrusted: boolean | undefined;
   userPath: string;

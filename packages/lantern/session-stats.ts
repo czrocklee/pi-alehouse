@@ -1,35 +1,57 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { observeApprovalUi } from "../../src/shared/ui-prompt-observer.mjs";
+import {
+  MAX_OPEN_APPROVALS,
+  observeApprovalUi,
+  type ApprovalSnapshot,
+} from "../../src/shared/ui-prompt-observer.mjs";
 import {
   addBounded,
+  copyAggregates,
   finiteNonNegative,
+  label,
   MAX_NUMBER,
   modelAggregate,
   projectModelRows,
-  sanitizeSingleLine,
   toolAggregate,
   type ModelAggregate,
   type SessionModelStats,
   type SessionToolStats,
 } from "./stats-model-projection.ts";
 
-export type { SessionModelStats, SessionToolStats };
+export { label, type SessionModelStats, type SessionToolStats };
 export type SessionHealth = "unknown" | "idle" | "busy" | "waiting" | "error";
 
-/** One failed response, kept so the details view can say what the red indicator means. */
+/** A failed response or Run behind a current or cleared Stats warning. */
 export interface SessionErrorStats {
   /** Age of the failure; the collector keeps no wall timestamps. */
   ageMs: number;
   provider?: string;
-  /** Model that answered, or that was requested; omitted for a Run-level failure. */
+  /** Model that answered or was requested, if known. */
   model?: string;
-  /** The provider's error text, one bounded line. Omitted when none was reported. */
+  /** One bounded line. Attached sources supply safe summaries, not raw provider errors. */
   message?: string;
-  /** No longer red: a later response succeeded, or a later run began. */
+  /** No longer an active warning. A source disconnect also clears it. */
   cleared: boolean;
 }
 
-export interface SessionStatsSnapshot {
+export interface ObservationStatus {
+  /** Live, incomplete or missing observations, not merely the scope of this window. */
+  partial: boolean;
+  /** The only pending figures are the execution times of calls still running. */
+  pendingToolsOnly?: true;
+}
+
+export function observationStatus(incomplete: boolean, activeTools: number): ObservationStatus {
+  return !incomplete && activeTools > 0
+    ? { partial: true, pendingToolsOnly: true }
+    : { partial: incomplete };
+}
+
+export function hasObservationGaps(scope?: ObservationStatus): boolean {
+  return scope?.partial === true && !scope.pendingToolsOnly;
+}
+
+export interface SessionStatsSnapshot extends ObservationStatus {
   elapsedMs: number;
   /** Union of observed foreground activity intervals. */
   busyMs: number;
@@ -60,8 +82,6 @@ export interface SessionStatsSnapshot {
   lastTextMs?: number;
   /** Most recently completed request's end-to-end reported-token rate. */
   lastTps?: number;
-  /** True only for live/incomplete/missing/overflowed observations, not merely this window's scope. */
-  partial: boolean;
   models: SessionModelStats[];
   tools: SessionToolStats[];
   /** Newest first, at most MAX_RECENT_ERRORS. Counters keep the full totals. */
@@ -99,8 +119,6 @@ interface ActiveTool {
 }
 
 const MAX_ACTIVE_TOOLS = 128;
-const MAX_PENDING_APPROVALS = 128;
-const MAX_LABEL_LENGTH = 160;
 const MAX_ID_LENGTH = 512;
 const UNKNOWN = "(unknown)";
 export const MAX_RECENT_ERRORS = 5;
@@ -128,14 +146,6 @@ export function selectRecentErrors<T extends RecentError>(errors: T[]) {
     recentErrors: [...prioritized].slice(0, MAX_RECENT_ERRORS).sort(newestFirst),
     ...(hiddenActiveWarnings > 0 ? { hiddenActiveWarnings } : {}),
   };
-}
-
-/** One display line: escape sequences go, and a line break still separates words. */
-export function label(value: unknown, fallback = UNKNOWN, max = MAX_LABEL_LENGTH): string {
-  const clean = sanitizeSingleLine(value);
-  if (!clean) return fallback;
-  const characters = Array.from(clean);
-  return characters.length <= max ? clean : `${characters.slice(0, max - 1).join("")}…`;
 }
 
 function identifier(value: unknown): string | undefined {
@@ -191,6 +201,7 @@ export class SessionStats {
   readonly #activeTools = new Map<string, ActiveTool | { ambiguous: number }>();
   #toolCapacityLost = false;
   readonly #pendingApprovals = new Set<string>();
+  #approvalTrackingLost = false;
   #approvalStartedAt?: number;
   #approvalMs = 0;
   #llmMs = 0;
@@ -237,8 +248,9 @@ export class SessionStats {
     return this.#lastNow;
   }
 
-  #touch(now: number): void {
+  #touch(now = this.#now()): number {
     this.#lastEventAt = now;
+    return now;
   }
 
   #duration(startedAt: number, now: number): number {
@@ -273,8 +285,7 @@ export class SessionStats {
   }
 
   startActivity(): void {
-    const now = this.#now();
-    this.#touch(now);
+    const now = this.#touch();
     if (this.#activityStartedAt !== undefined) return;
     this.#activityStartedAt = now;
     this.#hasActivityEvidence = true;
@@ -295,9 +306,7 @@ export class SessionStats {
     this.#lastRunSucceeded = false;
     const startedAt = this.#activityStartedAt;
     if (startedAt === undefined) return;
-    const now = this.#now();
-    this.#touch(now);
-    this.#finishActivity(startedAt, now, aborted);
+    this.#finishActivity(startedAt, this.#touch(), aborted);
   }
 
   /** A source Run end or disconnect retires observations, but supplies no SDK settlement time. */
@@ -311,7 +320,7 @@ export class SessionStats {
   #finishActivity(startedAt: number, through: number, aborted: boolean): void {
     this.#busyMs = addBounded(this.#busyMs, this.#duration(startedAt, through));
     this.#activityStartedAt = undefined;
-    if (this.#request) this.#finishRequest(undefined, through, true);
+    if (this.#request) this.#finishRequest(through);
     const cutShort = this.#activeTools.size > 0;
     for (const active of this.#activeTools.values()) {
       if (!("ambiguous" in active)) this.#finishTool(active, false, undefined);
@@ -329,7 +338,7 @@ export class SessionStats {
     const now = this.#now();
     if (this.#activityStartedAt === undefined) return;
     this.#touch(now);
-    if (this.#request) this.#finishRequest(undefined, now, true);
+    if (this.#request) this.#finishRequest(now);
     this.#request = {
       startedAt: now,
       model: label(model),
@@ -367,8 +376,7 @@ export class SessionStats {
   delta(kind: string, delta: string): void {
     if (!this.#request || typeof delta !== "string" || delta.length === 0) return;
     if (kind !== "text_delta" && kind !== "thinking_delta" && kind !== "toolcall_delta") return;
-    const now = this.#now();
-    this.#touch(now);
+    const now = this.#touch();
     this.#request.firstOutputAt ??= now;
     if (kind === "text_delta") this.#request.firstTextAt ??= now;
   }
@@ -380,19 +388,17 @@ export class SessionStats {
       if (this.#activityStartedAt !== undefined) this.#runFailure(message);
       return;
     }
-    let role: unknown;
+    let response: Record<string, unknown> | undefined;
     try {
-      role = record(message)?.role;
+      response = record(message);
+      if (response?.role !== "assistant") return;
     } catch {
       this.#request.requested = undefined;
       this.#partial = true;
       this.#runStop = undefined;
       return;
     }
-    if (role !== "assistant") return;
-    const now = this.#now();
-    this.#touch(now);
-    this.#finishRequest(message, now, false);
+    this.#finishRequest(this.#touch(), response);
   }
 
   /**
@@ -406,8 +412,7 @@ export class SessionStats {
       if (response?.role !== "assistant") return;
       this.#runStop = response.stopReason;
       if (response.stopReason !== "error") return;
-      const now = this.#now();
-      this.#touch(now);
+      const now = this.#touch();
       this.#lastResponseSucceeded = false;
       this.#latch(
         now,
@@ -472,7 +477,7 @@ export class SessionStats {
     if (!safeId) return;
     const active = this.#activeTools.get(safeId);
     if (!active) return;
-    this.#touch(this.#now());
+    this.#touch();
     if ("ambiguous" in active) {
       if (--active.ambiguous === 0) this.#activeTools.delete(safeId);
       return;
@@ -481,15 +486,29 @@ export class SessionStats {
     this.#finishTool(active, isError === true, finiteNonNegative(durationMs));
   }
 
+  /** Refuse a new overlay after overflow, but count wait time only for
+   * dialogs we can observe, not for the rest of the session. */
+  get approvalTrackingLost(): boolean {
+    return this.#approvalTrackingLost;
+  }
+
+  restoreApprovals({ ids, saturated }: ApprovalSnapshot): void {
+    if (saturated) this.#partial = this.#approvalTrackingLost = true;
+    for (const id of ids) this.approvalStart(id);
+  }
+
   approvalStart(id: string): void {
-    const now = this.#now();
     const safeId = identifier(id);
-    if (!safeId || this.#pendingApprovals.size >= MAX_PENDING_APPROVALS) {
+    if (!safeId) {
       this.#partial = true;
       return;
     }
     if (this.#pendingApprovals.has(safeId)) return;
-    this.#touch(now);
+    if (this.#pendingApprovals.size >= MAX_OPEN_APPROVALS) {
+      this.#partial = this.#approvalTrackingLost = true;
+      return;
+    }
+    const now = this.#touch();
     if (this.#pendingApprovals.size === 0) this.#approvalStartedAt = now;
     this.#pendingApprovals.add(safeId);
   }
@@ -497,13 +516,13 @@ export class SessionStats {
   approvalEnd(id: string): void {
     const safeId = identifier(id);
     if (!safeId || !this.#pendingApprovals.has(safeId)) return;
-    const now = this.#now();
-    this.#touch(now);
+    const now = this.#touch();
     this.#pendingApprovals.delete(safeId);
     if (this.#pendingApprovals.size === 0) this.#closeApprovalInterval(now);
   }
 
-  #finishRequest(message: unknown, now: number, forcedPartial: boolean): void {
+  /** No response means another request or settlement cut this one short. */
+  #finishRequest(now: number, response?: Record<string, unknown>): void {
     const active = this.#request;
     if (!active) return;
     this.#request = undefined;
@@ -518,22 +537,17 @@ export class SessionStats {
     let reportedOutput: unknown;
     let cost: number | undefined;
     let malformed = false;
-    if (message !== undefined) {
+    if (response) {
       try {
-        const response = record(message);
-        if (!response) {
-          malformed = true;
-        } else {
-          provider = label(response.provider, provider ?? UNKNOWN);
-          model = label(response.responseModel ?? response.model, model);
-          stopReason = response.stopReason;
-          if (stopReason === "error")
-            errorMessage = label(response.errorMessage, "", MAX_ERROR_LENGTH) || undefined;
-          const usage = record(response.usage);
-          reportedOutput = usage?.output;
-          outputTokens = finiteNonNegative(reportedOutput);
-          cost = finiteNonNegative(record(usage?.cost)?.total);
-        }
+        provider = label(response.provider, provider ?? UNKNOWN);
+        model = label(response.responseModel ?? response.model, model);
+        stopReason = response.stopReason;
+        if (stopReason === "error")
+          errorMessage = label(response.errorMessage, "", MAX_ERROR_LENGTH) || undefined;
+        const usage = record(response.usage);
+        reportedOutput = usage?.output;
+        outputTokens = finiteNonNegative(reportedOutput);
+        cost = finiteNonNegative(record(usage?.cost)?.total);
       } catch {
         malformed = true;
       }
@@ -542,24 +556,22 @@ export class SessionStats {
     const isError = stopReason === "error";
     const aborted = stopReason === "aborted";
     const missingUsage = outputTokens === undefined || cost === undefined;
-    const partial = forcedPartial || malformed || aborted || isError || missingUsage;
+    const partial = !response || malformed || aborted || isError || missingUsage;
     const { value: aggregate, overflow } = modelAggregate(this.#models, provider, model);
     aggregate.requests = addBounded(aggregate.requests, 1);
     aggregate.errors = addBounded(aggregate.errors, isError ? 1 : 0);
     aggregate.llmMs = addBounded(aggregate.llmMs, duration);
     aggregate.partial ||= partial || overflow;
 
+    this.#lastTps = undefined;
     if (outputTokens !== undefined) {
       aggregate.outputTokens = addBounded(aggregate.outputTokens ?? 0, outputTokens);
       if (duration > 0) {
         aggregate.tpsTokens = addBounded(aggregate.tpsTokens, outputTokens);
         aggregate.tpsMs = addBounded(aggregate.tpsMs, duration);
+        aggregate.tpsSamples = addBounded(aggregate.tpsSamples, 1);
         this.#lastTps = outputTokens / (duration / 1_000);
-      } else {
-        this.#lastTps = undefined;
       }
-    } else {
-      this.#lastTps = undefined;
     }
     if (cost !== undefined) aggregate.cost = addBounded(aggregate.cost ?? 0, cost);
 
@@ -590,7 +602,7 @@ export class SessionStats {
       this.#onSuccessfulRequest &&
       active.requested &&
       active.clockReliable &&
-      !forcedPartial &&
+      response &&
       !malformed &&
       this.#lastResponseSucceeded &&
       typeof reportedOutput === "number" &&
@@ -599,10 +611,9 @@ export class SessionStats {
       duration > 0
     ) {
       try {
-        const response = record(message);
         const requested = active.requested;
         if (
-          response?.provider === requested.provider &&
+          response.provider === requested.provider &&
           response.model === requested.model &&
           response.api === requested.api &&
           response.thinkingLevel === requested.thinkingLevel
@@ -655,7 +666,7 @@ export class SessionStats {
     if (this.#request) {
       const duration = this.#duration(this.#request.startedAt, now);
       llmMs = addBounded(llmMs, duration);
-      const liveModels = new Map(Array.from(this.#models, ([key, value]) => [key, { ...value }]));
+      const liveModels = copyAggregates(this.#models);
       const { value: aggregate } = modelAggregate(
         liveModels,
         this.#request.provider,
@@ -710,12 +721,10 @@ export class SessionStats {
       ...(this.#lastTtftMs === undefined ? {} : { lastTtftMs: this.#lastTtftMs }),
       ...(this.#lastTextMs === undefined ? {} : { lastTextMs: this.#lastTextMs }),
       ...(this.#lastTps === undefined ? {} : { lastTps: this.#lastTps }),
-      partial:
-        this.#partial ||
-        this.#busyPartial ||
-        this.#toolTrackingPartial ||
-        Boolean(this.#request) ||
-        this.#activeTools.size > 0,
+      ...observationStatus(
+        this.#partial || this.#busyPartial || this.#toolTrackingPartial || !!this.#request,
+        activeTools,
+      ),
       models,
       tools,
       recentErrors: this.#recentErrors.map(({ at, ...error }) => ({
@@ -751,12 +760,7 @@ export function bindStatsEvents(
       if (!stats) return;
       const before = stats.health;
       operation(stats);
-      if (stats.health === before) return;
-      try {
-        changed();
-      } catch {
-        // Rendering is less important than the event being observed fail-open.
-      }
+      if (stats.health !== before) changed();
     } catch {
       // Telemetry must never become lifecycle authority.
     }

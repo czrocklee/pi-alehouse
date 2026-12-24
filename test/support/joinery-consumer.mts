@@ -10,9 +10,11 @@ import type {
   OverlayOptions,
   Terminal,
   TUI,
+  TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import type {
   PanelHandle,
+  PanelHint,
   PanelOptions,
   PanelRow,
   PanelSpan,
@@ -23,6 +25,7 @@ import type {
   CenteredPanelLayout,
   CenteredResize,
   FrameEdges,
+  PanelEdge,
   ResizeMouse,
   StackMember,
 } from "@pi-alehouse/joinery/controls";
@@ -45,6 +48,7 @@ const { stripTerminalSequences, TuiAltScreen, TuiMainScreen, visibleWidth } =
 const { openCenteredPanel, openDockedPanel } = await import("@pi-alehouse/joinery");
 const controls = await import("@pi-alehouse/joinery/controls");
 const { applyPanelAppearance, panelAppearance } = controls;
+const format = await import("@pi-alehouse/joinery/format");
 const other = await import("./other/entry.mjs");
 const deepImport: string = "@pi-alehouse/joinery/lib/internal/panel-chrome.mjs";
 await assert.rejects(import(deepImport), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
@@ -52,6 +56,11 @@ await assert.rejects(import(deepImport), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED"
 const theme: PanelTheme = { fg: (_role, text) => text, bold: (text) => text };
 assert.equal(controls.shortcutHint(theme, "accept", "c"), "accept");
 assert.equal(controls.shortcutHint(theme, "close", "Esc"), "Esc close");
+assert.equal(
+  controls.fitKeyHints(theme, 40, [{ key: "Esc", label: "close", role: "escape" }]).text,
+  "Esc close",
+);
+assert.deepEqual(format.formatOccupancy(93), { text: "93%", level: "error" });
 for (const removed of [
   "bindBottomFooter",
   "layoutFooterTray",
@@ -300,6 +309,11 @@ try {
   assert.ok(inlaid.some((row) => row.includes("Fixture footer")));
 
   const press = `\x1b[<0;${initial.col + 3};${initial.row + 2}`;
+  center.setInputBlocked(true);
+  input(`${press}M`);
+  center.setInputBlocked(false);
+  input(`${press}m`);
+  assert.deepEqual(pointerInput, []);
   input(`${press}M`);
   revision++;
   paint();
@@ -366,10 +380,20 @@ try {
     true,
     "both copies share the controls appearance",
   );
+  let page: string | undefined = "models";
   const bottom = openDockedPanel(tui, theme, {
     title: "Dock bottom",
     width: 31,
-    renderBody: () => ["First docked body"],
+    renderBody: () => [page ?? "First docked body"],
+    back: () =>
+      page === undefined
+        ? undefined
+        : {
+            name: page,
+            run: () => {
+              page = undefined;
+            },
+          },
     onClose() {
       closed.push("bottom");
     },
@@ -379,6 +403,13 @@ try {
   const narrow = bounds(bottomHandle);
   assert.equal(narrow.width, 31);
   assert.equal(bottomHandle.isFocused(), true);
+  page = "roles";
+  input(esc);
+  assert.equal(page, "roles", "the painted back layer has been replaced");
+  paint();
+  input(esc);
+  assert.equal(page, undefined, "the next Escape leaves the visible layer");
+  paint();
   // This consumer has only the TUI peer. Mirror Pi's stable widget reference:
   // methods (including valueOf) receive the live renderer as their receiver.
   const reference = new Proxy({} as TUI, {
@@ -390,6 +421,8 @@ try {
   const top = other.openDockedPanel(reference, theme, {
     title: "Dock top",
     width: 44,
+    allowCloseWhileBlocked: true,
+    closeKey: "alt+s",
     renderBody: () => ["Second docked body"],
     onClose() {
       closed.push("top");
@@ -414,7 +447,9 @@ try {
   assert.equal(topHandle.isFocused(), true);
   assert.equal(bottomHandle.isFocused(), false);
 
-  top.close();
+  top.setInputBlocked(true);
+  input("\x1bs");
+  assert.deepEqual(closed, ["center", "top"], "the blocked dock still accepts its close key");
   top.close();
   paint();
   assert.equal(bottomHandle.isFocused(), true, "disposing the top restores the underlying focus");
@@ -443,9 +478,18 @@ try {
 
 // Compile-time checks only: ensure a strict consumer doesn't see an untyped
 // entry or acquire permissive signatures for these model-independent controls.
-function checkTypes(host: TUI) {
+function checkTypes(host: TUI, event: TuiMouseEvent) {
+  const clicks = controls.createClickTargets();
+  const { pressed, clicked } = clicks.mouse(event, (target) => target.name !== "disabled");
+  if (pressed) clicks.cancel();
+  clicked?.run();
+  const reset: PanelHint = { key: "R", label: "reset", target: "slot-2", action: noop };
+  const actions: PanelHint[] = [reset];
+  // @ts-expect-error targets are stable names, not callbacks
+  actions.push({ ...reset, target: noop });
   const layout: CenteredPanelLayout = {
     host,
+    backdrop: controls.createBackdropDismiss(),
     theme,
     requestRender: () => host.requestRender(),
     terminal: () => host.terminal,
@@ -468,6 +512,14 @@ function checkTypes(host: TUI) {
   controls.panelChrome.rule(theme, 38, "left", { edges: edge });
   // @ts-expect-error shortcut hints take a textual key
   controls.shortcutHint(theme, "select", 1);
+  const hints: PanelEdge<() => void> = controls.fitPanelEdge(theme, 38, [
+    { key: "Enter", label: "open", role: "main", action: noop },
+  ]);
+  hints.areas.forEach(({ action }) => action());
+  // @ts-expect-error a hint's importance is one of the four roles
+  controls.fitKeyHints(theme, 38, [{ key: "Enter", label: "open", role: "first" }]);
+  // @ts-expect-error a share is a number
+  format.formatPercent("40");
   // @ts-expect-error border labels are a boolean, not a placement name
   assert.throws(() => applyPanelAppearance({ borderLabels: "border" }), TypeError);
   // @ts-expect-error body rendering must return text rows

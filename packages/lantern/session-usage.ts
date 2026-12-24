@@ -1,31 +1,21 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import {
-  splitToolUsage,
-  usagePartial,
-  usageTotals,
-  type UsageTotals,
-} from "../../src/shared/usage-attribution.mjs";
+import { attributeUsage, type UsageTotals } from "../../src/shared/usage-attribution.mjs";
+import { usageWarnings, type UsageWarnings } from "../../src/shared/usage-figures.mjs";
 
-/** Completeness of each displayed figure, independent of the observed amount. */
-type UsageWarnings = {
-  costPartial?: true;
-  promptPartial?: true;
-  cacheReadPartial?: true;
-  outputPartial?: true;
-};
 export type UsageSum = UsageTotals & UsageWarnings;
 
 /** One row of the Cost panel: what a single model, or one of the buckets below,
  * spent across the whole session. */
 export type ModelUsage = UsageSum & { key: string };
+export type SessionUsage = { rows: ModelUsage[]; total: UsageSum };
 
 /** Usage no assistant message of this session claims. `tools` is what an
  * extension put on a tool result -- Pi fills that for no built-in tool, so it
  * means a third-party extension (or a session persisted before delegated
  * child usage became session usage entries) billing its parent through a bare
- * Usage with no model on it; a backend that names its models (see
- * `splitToolUsage`) gets rows instead and only the remainder lands here. Pi's
+ * Usage with no model on it; a backend that names its models gets rows
+ * instead and only the remainder lands here. Pi's
  * `/session` lumps these two together as "Tools/summaries"; they answer
  * different questions, so they stay apart. */
 export const TOOL_USAGE_KEY = "tools";
@@ -35,18 +25,7 @@ function newTotals(): UsageSum {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 }
 
-function usageWarnings(usage: Usage): UsageWarnings {
-  const partial = usagePartial(usage);
-  const warnings: UsageWarnings = {};
-  if (partial.includes("cost")) warnings.costPartial = true;
-  if (partial.includes("output")) warnings.outputPartial = true;
-  if (partial.includes("cache_read")) warnings.cacheReadPartial = true;
-  if (warnings.cacheReadPartial || partial.includes("input") || partial.includes("cache_write"))
-    warnings.promptPartial = true;
-  return warnings;
-}
-
-function addTotals(totals: UsageSum, other: UsageSum, warnings: UsageWarnings = other): void {
+function addTotals(totals: UsageSum, other: UsageTotals, warnings: UsageWarnings): void {
   totals.input += other.input;
   totals.output += other.output;
   totals.cacheRead += other.cacheRead;
@@ -63,13 +42,13 @@ const tokenCount = (totals: UsageTotals): number =>
 
 const hasAmount = (totals: UsageTotals): boolean => totals.cost > 0 || tokenCount(totals) > 0;
 
-/**
- * Session usage grouped by the model that actually answered, the way Pi's own
- * `/session` breakdown groups it. The footer line sums these rows rather than
- * walking the entries a second time, so the overlay can never disagree with the
- * totals the user clicked.
- */
-function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEntry[]): void {
+/** Sum Pi's flat charges in journal order. Regrouping or sorting model shares
+ * before addition can change the last displayed decimal of a cost or floor. */
+function accrueEntries(
+  byKey: Map<string, UsageSum>,
+  total: UsageSum,
+  entries: readonly SessionEntry[],
+): void {
   const bucket = (key: string): UsageSum => {
     const existing = byKey.get(key);
     if (existing) return existing;
@@ -77,8 +56,12 @@ function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEn
     byKey.set(key, totals);
     return totals;
   };
-  const addUsage = (key: string, usage: Usage | undefined): void => {
-    if (usage) addTotals(bucket(key), usageTotals(usage), usageWarnings(usage));
+  const addUsage = (usage: Usage | undefined, model?: string): void => {
+    if (!usage) return;
+    const { rows, totals, partial } = attributeUsage(usage, model, TOOL_USAGE_KEY);
+    const warnings = usageWarnings(partial);
+    addTotals(total, totals, warnings);
+    for (const row of rows) addTotals(bucket(row.model), row, warnings);
   };
 
   for (const entry of entries) {
@@ -86,29 +69,28 @@ function accrueEntries(byKey: Map<string, UsageSum>, entries: readonly SessionEn
       // A router alias is not a model: bill the one that answered, when known.
       const message = entry.message;
       const model = message.responseModel ?? message.model;
-      addUsage(`${message.provider}/${model}`, message.usage);
+      addUsage(message.usage, `${message.provider}/${model}`);
     } else if (entry.type === "message" && entry.message.role === "toolResult") {
-      const usage = entry.message.usage;
-      if (!usage) continue;
-      const warnings = usageWarnings(usage);
-      for (const share of splitToolUsage(usage, TOOL_USAGE_KEY))
-        addTotals(bucket(share.model), share, warnings);
+      addUsage(entry.message.usage);
     } else if (entry.type === "usage") {
       // SDK cache warming and Hearth's child usage (and future kinds) are
       // independently billed usage, not a conversation message or a second
       // copy of tool/summary usage.
-      addUsage(`${entry.provider}/${entry.model}`, entry.usage);
+      addUsage(entry.usage, `${entry.provider}/${entry.model}`);
     } else if (entry.type === "compaction" || entry.type === "branch_summary") {
-      addUsage(SUMMARY_USAGE_KEY, entry.usage);
+      addUsage(entry.usage, SUMMARY_USAGE_KEY);
     }
   }
 }
 
-function usageRows(byKey: Map<string, UsageSum>): ModelUsage[] {
-  return [...byKey]
+function usageRows(byKey: Map<string, UsageSum>, total: UsageSum): ModelUsage[] {
+  const rows = [...byKey]
     .map(([key, totals]) => ({ key, ...totals }))
     .filter((row) => hasAmount(row) || row.costPartial || row.promptPartial || row.outputPartial)
     .sort((a, b) => b.cost - a.cost || tokenCount(b) - tokenCount(a) || a.key.localeCompare(b.key));
+  // A lone row doubles as Total, even when a split left a sub-epsilon remainder.
+  if (rows.length === 1) rows[0]!.cost = total.cost;
+  return rows;
 }
 
 type SessionStamp = { id: string; leaf: string | null; count?: number };
@@ -162,11 +144,11 @@ export function presentationMemo<T>() {
 /** Full-session accounting, not a branch projection. A parent walk is usable
  * only when it accounts for EVERY newly appended entry; otherwise rebuild from
  * all entries, including abandoned branches. No SDK-owned arrays are retained. */
-export function usageReader(): (source: SessionSource) => ModelUsage[] {
+export function usageReader(): (source: SessionSource) => SessionUsage {
   let manager: ExtensionContext["sessionManager"] | undefined;
   let identity: string | undefined;
   let count: number | undefined;
-  let rows: ModelUsage[] = [];
+  let snapshot: SessionUsage = { rows: [], total: newTotals() };
   const seen = new Set<string>();
   const byKey = new Map<string, UsageSum>();
   return (source) => {
@@ -177,7 +159,7 @@ export function usageReader(): (source: SessionSource) => ModelUsage[] {
     // cannot be detected from the leaf. Read all usage freshly in that case.
     if (sameSession && stamp?.count !== undefined && count !== undefined && stamp.count >= count) {
       const delta = stamp.count - count;
-      if (delta === 0) return rows; // Tree navigation never subtracts session usage.
+      if (delta === 0) return snapshot; // Tree navigation never subtracts session usage.
       if (typeof source.manager.getEntry === "function") {
         try {
           const pending: SessionEntry[] = [];
@@ -196,25 +178,20 @@ export function usageReader(): (source: SessionSource) => ModelUsage[] {
         }
       }
     }
+    const total = added ? { ...snapshot.total } : newTotals();
     if (!added) {
       added = source.manager.getEntries();
       byKey.clear();
       seen.clear();
     }
-    accrueEntries(byKey, added);
+    accrueEntries(byKey, total, added);
     for (const entry of added) seen.add(entry.id);
-    rows = usageRows(byKey);
+    snapshot = { rows: usageRows(byKey, total), total };
     manager = source.manager;
     identity = stamp?.id;
     count = stamp?.count;
-    return rows;
+    return snapshot;
   };
-}
-
-export function sumUsage(rows: readonly ModelUsage[]): UsageSum {
-  const totals = newTotals();
-  for (const row of rows) addTotals(totals, row);
-  return totals;
 }
 
 export { cacheHitRate } from "../../src/shared/usage-figures.mjs";

@@ -20,18 +20,19 @@ Bare `/alehouse` lists available subcommands; `--help` on the direct or short
 delegation command shows usage without reading settings. Once delegation opens in
 the TUI, the plugin also shows the Subagents widget above the editor, Agent
 Detail (`Alt+A`) for transcripts, Run info, Stop and messages, and the
-Delegation panel (`Alt+S`) to turn delegation on or off and change this
+fullscreen Delegation panel (`Alt+S`) to turn delegation on or off and change this
 session's mode, preset and slot models and efforts; see the
 [panel guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/interface.md#subagents-widget).
 
 `/alehouse-delegation settings` reads fresh user YAML and, if Pi trusts the
 current project, workspace YAML, printing a text report of saved
 settings and their source layers. `--json` reports
-`{ state: "no_roles" | "configured", enabled, roles, preset }`,
+`{ state: "no_roles" | "configured", enabled, roles, preset?, rolePresets? }`,
 with whether sessions start with delegation on, sorted role names and the
 effective default preset if set, never role instructions, plus `rolePresets`
 when any role has an explicit choice.
-Invalid settings return only `{ state: "invalid_settings" }`. Settings inspection is a
+Unreadable or invalid delegation settings return only
+`{ state: "invalid_settings" }`. Settings inspection is a
 read-only view of saved settings, not live readiness or an authority probe.
 It does not open an Owner or register tools. The artifact ships no CLI, cold
 history or permission backend.
@@ -49,16 +50,22 @@ and asks Hearth to open a plugin Owner. Hearth registers the parent tools in
 `resources_discover` after `session_start`, so explicitly installed Owners can
 open first. Configure `delegation.roles` in user YAML and select a named
 `delegation.models.defaultPreset`, a per-role `delegation.models.rolePresets`
-entry, or both, so that every role has a preset. The parent's work guidance
+entry, or both, so that every role has a preset. A trusted workspace can
+replace a named preset in full, including one selected by a user role preset.
+See the [routing guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/routing.md)
+for examples. The parent's work guidance
 follows the current mode: Steward ships `manual`, `lead` (the default) and
 `supervisor` in `lib/packages/steward/defaults.yaml`, and a user
 `delegation.modes` map replaces them whole. Sessions start Off, with the
 parent tools hidden, unless `delegation.enabled` is `true`. No roles or invalid
 selected YAML leave settings inspection available without an Owner or parent tools. File
-edits do not change the Owner's snapshot. The Delegation panel and
-`/alehouse-delegation on|off|NAME` change delegation for new Agents in this
-session only, choosing a preset does not turn delegation on, and Off waits
-until no task is unfinished. Session choices themselves never write YAML.
+edits do not change the Owner's snapshot.
+
+Session choices in the Delegation panel and `/alehouse-delegation on|off|NAME`
+apply to new Agents and never write YAML. Off is refused while any task is
+running, queued, finishing or waiting for an answer.
+Choosing a preset never turns delegation on. If every offered role has its own
+preset, Steward neither offers nor restores a default preset choice. Otherwise
 `pi -c`, `/resume` and `/tree` restore the selected preset by name on the
 active branch, not On/Off, mode or slot edits. Choosing the YAML default
 clears the override. New sessions, forks and clones start from YAML.
@@ -114,16 +121,20 @@ the switch. If work stops but child cleanup is still unconfirmed, the session
 stays. Retry the same session action to decide whether to leave anyway; declining
 or being unable to answer keeps the session. Shutdown seals the tool executors and
 attempts cleanup but cannot veto exit or `/reload`. Release Agents before
-leaving; do not reload with live work. After `/reload`, delegation waits for
-the session's previous Owner to close before opening.
+leaving. Do not `/reload` with an open Owner, even when idle. Waiting for
+the previous Owner to close after `/reload` is a safeguard, not support for
+live reload.
 Validate the exact tarballs with `npm run check:plugin-delegation -- "$previews"`:
 the parent must see the child's real `read` result for the same Run and confirm
 release, not just report saved status.
 
 ## Explicit host integration
 
-Trusted code in a Pi host can import `openStewardSession` from
-`@pi-alehouse/steward/host` and pass its live parent context and SDK resources:
+Importing `@pi-alehouse/steward/host` starts nothing. **Calling
+`openStewardSession` reserves this parent session ID for explicit hosts** in
+this Pi runtime, even on failure or a return without an Owner. Do not use it
+as a settings probe. To keep plugin delegation off for this parent, call it
+during `session_start` with the live parent context and SDK resources:
 
 ```ts
 import { openStewardSession } from "@pi-alehouse/steward/host";
@@ -132,14 +143,14 @@ const opened = await openStewardSession(ctx, { sdk: { modelRuntime, prepare } })
 ```
 
 With this form Hearth constructs the child; the caller does not implement
-`openChild`. Importing the host subpath starts nothing; this entry opens an
-Owner only on an explicit configured call.
+`openChild`. The helper reads one `alehouse.yaml` snapshot. Invalid delegation
+settings reject the open. Missing or empty roles return `no_roles`; with roles
+but `delegation.enabled` not `true`, it returns `off`. Otherwise an optional
+`supportedTools` list alongside `sdk` or `openChild` filters out roles needing
+unlisted tools. If none remain, it returns `no_routes`. These three results
+open no Owner and take no lease.
 
-The helper reads one `alehouse.yaml` snapshot. Invalid settings reject the
-open; missing roles return `no_roles` and `delegation.enabled` not `true`
-returns `off` without an Owner, as does `no_routes` when `supportedTools`
-excludes every role. Calling it reserves the parent for this host, so plugin delegation
-stays off for that session even if the open fails. For configured delegation, open once and reuse the returned
+For configured delegation, open once and reuse the returned
 `{ state: "open", tools, shutdown(timeoutMs?) }` handle. Exclusivity is
 in-memory for the parent session ID in the same Pi runtime: another open
 rejects with `OWNER_LOCKED` until confirmed close. Do not resume the same
@@ -188,7 +199,7 @@ const opened = await openStewardSession(ctx, {
 before child startup. The two required assertions on a selected lifecycle
 verify that same binding and, after SDK disposal, clean up and verify its
 release. `beforeBind` may be async; a failure aborts setup. The assertions must
-return synchronously or throw. Supply
+return `undefined` synchronously or throw. Supply
 `parentEvents: pi.events` only if you want child lifecycle events: Hearth's
 `pi-alehouse:hearth:child-*:v1` events, each repeated under pi-subagents'
 `subagents:child:*` name for permission plugins that link children that way.

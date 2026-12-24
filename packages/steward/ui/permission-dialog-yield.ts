@@ -1,4 +1,8 @@
-import { observeApprovalUi } from "../../../src/shared/ui-prompt-observer.mjs";
+import {
+  MAX_OPEN_APPROVALS,
+  observeApprovalUi,
+  type ApprovalSnapshot,
+} from "../../../src/shared/ui-prompt-observer.mjs";
 import { OverlayRequest } from "./overlay-request.ts";
 
 /**
@@ -14,15 +18,12 @@ import { OverlayRequest } from "./overlay-request.ts";
  *   Payloads are read defensively: a watcher that threw inside a bus handler
  *   would break the dialog it exists to protect.
  */
-/** At most this many simultaneous open dialog IDs are tracked. Beyond that the
- * pane stays out of the way until this session ends. */
-export const MAX_OPEN_APPROVALS = 128;
 type ApprovalBus = Parameters<typeof observeApprovalUi>[0];
 
 export interface ApprovalHandlers {
   /** A dialog is about to be shown: release anything holding the prompt queue. */
   onPrompt(): void;
-  /** Every shown ask has been decided or its UI operation has settled. */
+  /** All reported approval spans have closed. This says nothing about decisions. */
   onIdle(): void;
 }
 /**
@@ -57,11 +58,7 @@ export class PaneYield {
   }
 }
 
-/**
- * Everything the yield protocol touches, so the protocol itself can live in one
- * function instead of being spelled out at the call site and then again, from
- * memory, in a test. Every member is read at handler time, never captured.
- */
+/** Read live state again after teardown: a second dialog can arrive before reopen. */
 export interface YieldHost {
   /** The pane floats: Joinery steps it aside for a dialog. */
   floating(): boolean;
@@ -69,12 +66,11 @@ export interface YieldHost {
   open(): boolean;
   /** Cancels an opening request or settles a mounted pane's `ui.custom`. */
   close(): (() => void) | undefined;
-  /** How many asks are on screen right now. */
+  /** Holds on reopening, including pending dialogs not yet on screen. */
   pending(): number;
   /** Build the docked pane again. */
   reopen(): void;
-  /** Run this past the closing mount's own teardown -- `setTimeout(_, 0)` in
-   * production, whatever a test can drive by hand. */
+  /** Run after the closing mount's teardown. */
   defer(task: () => void): void;
 }
 /**
@@ -82,10 +78,8 @@ export interface YieldHost {
  *
  * `showExtensionCustom` clears the editor container without settling what was
  * in it, so mounting over a live permission dialog abandons that ask -- which
- * the forwarding path turns into a denial written back to the child. `pending`
- * is an ask on screen; an active yield is the window after a docked pane has
- * closed to step aside but before the decision lands, where nothing is on
- * screen yet and the dialog is still coming.
+ * a forwarding integration may record as a denial. Even with no pending
+ * dialogs, a docked pane may still be tearing down after yielding.
  */
 export const mountable = (yielding: PaneYield, pending: number): boolean =>
   !yielding.active && !pending;
@@ -137,24 +131,28 @@ export const paneYieldHandlers = (yielding: PaneYield, host: YieldHost): Approva
 });
 
 export class ApprovalWatch {
-  /** Dialogs shown on this session whose span has not closed, by request ID. */
+  /** Tracked open spans on this session, including dialogs still in the queue. */
   private readonly shown = new Set<string>();
-  private saturated = false;
+  #saturated = false;
   constructor(private readonly handlers: ApprovalHandlers) {}
+  get saturated(): boolean {
+    return this.#saturated;
+  }
   get pending(): number {
     return this.shown.size + (this.saturated ? 1 : 0);
   }
   /** Observe spans for the session that displays the dialog, even when another
    * session requested the action. Spans for any other session are ignored.
-   * `open`: the dialogs already open on it, which count as pending. */
+   * Restore the same hold even if tracking overflowed before binding. */
   bind(
     bus: ApprovalBus,
     sessionId: () => string | undefined,
-    open: readonly string[] = [],
+    initial?: ApprovalSnapshot,
   ): () => void {
-    for (const requestId of open)
-      if (this.shown.size < MAX_OPEN_APPROVALS) this.shown.add(requestId);
-      else this.saturated = true;
+    if (initial) {
+      this.#saturated = initial.saturated;
+      for (const id of initial.ids) this.shown.add(id);
+    }
     const off = observeApprovalUi(bus, sessionId, (phase, requestId) =>
       phase === "open" ? this.prompt(requestId) : this.complete(requestId),
     );
@@ -166,14 +164,14 @@ export class ApprovalWatch {
         off();
       } finally {
         this.shown.clear();
-        this.saturated = false;
+        this.#saturated = false;
       }
     };
   }
   private prompt(requestId: string): void {
     if (this.shown.has(requestId)) return;
     if (this.shown.size < MAX_OPEN_APPROVALS) this.shown.add(requestId);
-    else this.saturated = true;
+    else this.#saturated = true;
     // A throwing observer must not take the dialog down with it.
     try {
       this.handlers.onPrompt();

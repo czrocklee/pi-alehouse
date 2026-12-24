@@ -41,7 +41,7 @@ test("plain footer metadata drops controls before styling and keeps published st
     thinkingLevel: "lo\nw",
     route: { id: "犬\u0007", thinkingLevel: "med\u0085ium" },
   });
-  assert.match(plain(row), /^~\/外側 \(main\) · 猫 \(lo w\) → 犬 \(med ium\) +構築$/u);
+  assert.match(plain(row), /^~\/外側 \(main\) · 猫\/lo w → 犬\/med ium +構築$/u);
   assert(row.includes(style("構築")));
   for (const control of "\u0000\u0007\u007f\u0085\u202e") assert(!row.includes(control));
 });
@@ -52,8 +52,8 @@ test("wildcard consumes only remaining ordinary statuses across both sides; hits
     ["model", "status:cost", "location", "context", "approval"],
   );
   const text = plain(row);
-  const lhs = "workers: 設計 · 構築 · ↑12 (0.0%) ↓7 $2.000 · ●";
-  const rhs = "猫 · 独立 · ~/外 · 30/60 ███░░░ 50.0% · YOLO";
+  const lhs = "workers: 設計 · 構築 · ↑12 (0%) ↓7 $2.000 · ●";
+  const rhs = "猫 · 独立 · ~/外 · 30/60 ███░░░ 50% · YOLO";
   assert.equal(text, lhs + " ".repeat(input.width - visibleWidth(lhs + rhs)) + rhs);
   assert.ok(
     row.includes(`workers: ${style("設計")}`),
@@ -63,12 +63,12 @@ test("wildcard consumes only remaining ordinary statuses across both sides; hits
   assert.deepEqual(hits, [
     span(text, "workers: 設計", { key: "crew" }),
     span(text, "構築", { key: "job" }),
-    span(text, "↑12 (0.0%)", { key: undefined }),
+    span(text, "↑12 (0%)", { key: undefined }),
     span(text, "↓7", { key: undefined }),
     span(text, "$2.000", { key: undefined }),
     span(text, "●", { key: HEALTH_INDICATOR }),
     span(text, "独立", { key: "cost" }),
-    span(text, "30/60 ███░░░ 50.0%", { context: true }),
+    span(text, "30/60 ███░░░ 50%", { context: true }),
     span(text, "YOLO", { key: APPROVAL_INDICATOR }),
   ]);
 });
@@ -82,7 +82,7 @@ test("unknown context occupancy is not an empty bar, even during compaction", ()
     assert.deepEqual(hits, [{ x: 0, width: visibleWidth(label), context: true }]);
   }
   const zero = paint(["context"], [], { context: { ...context, tokens: 0, percent: 0 } });
-  assert.equal(plain(zero.row).trim(), "0/200k ░░░░░░ 0.0%");
+  assert.equal(plain(zero.row).trim(), "0/200k ░░░░░░ 0%");
 });
 
 test("named status before wildcard, optional absences and no implicit status tray", () => {

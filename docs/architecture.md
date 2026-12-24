@@ -12,17 +12,17 @@ backend service. For the Agent, Run and Owner concepts, see
 The [product contracts](contracts.md) decide which module may own an effect.
 The map below locates the implementation in this repository.
 
-| Area                                                      | Responsibility                                                                                                  |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `packages/hearth/core/`                                   | SDK-free Owner lifecycle, scheduling, retention, paging and accounting.                                         |
-| `packages/hearth/runtime/`                                | Pi child sessions, parent claims, tool group binding, child-usage delivery and the child opener.                |
-| `packages/hearth/tools/`                                  | Parent tool schemas/executors and the `tell_parent`/`ask_parent` communication tools.                           |
-| `packages/steward/index.ts`, `host.ts`                    | Pi delegation plugin (`.`) and explicit host entry.                                                             |
-| `packages/steward/router.ts`, `runtime/`, `settings/`     | Per-role preset routing, YAML snapshots and reports, plugin save planning and commit, child activity and Stats. |
-| `packages/steward/supervision.ts`, `ui/`, `presentation/` | The plugin's Agents widget, Agent Detail, Delegation and save review, plus width-independent text projections.  |
-| `packages/lantern/`                                       | Standalone Pi monitoring plugin (`/stats`, `/context`, `/cost`) and optional footer.                            |
-| `packages/joinery/`                                       | Centered and docked panels, focus, selection and resize controls for Pi TUI.                                    |
-| `src/commands/`, `src/settings/`, `src/shared/`           | Shared `/alehouse` registrar, YAML envelope/appearance/report helpers and protocols.                            |
+| Area                                                      | Responsibility                                                                                                |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `packages/hearth/core/`                                   | SDK-free Owner lifecycle, scheduling, retention, paging and accounting.                                       |
+| `packages/hearth/runtime/`                                | Pi child sessions, parent claims, tool group binding, child-usage delivery and the child opener.              |
+| `packages/hearth/tools/`                                  | Parent tool schemas/executors and the `tell_parent`/`ask_parent` communication tools.                         |
+| `packages/steward/index.ts`, `host.ts`                    | Pi delegation plugin (`.`) and explicit host entry.                                                           |
+| `packages/steward/router.ts`, `runtime/`, `settings/`     | Role routing, YAML snapshots and reports, save planning and commit, child activity and optional Stats source. |
+| `packages/steward/supervision.ts`, `ui/`, `presentation/` | The Subagents widget, Agent Detail, Delegation and save review, plus width-independent text projections.      |
+| `packages/lantern/`                                       | Standalone Pi monitoring plugin (`/stats`, `/context`, `/cost`) and optional footer.                          |
+| `packages/joinery/`                                       | Centered and docked panels, focus, selection, resize controls and shared number formatting for Pi TUI.        |
+| `src/commands/`, `src/settings/`, `src/shared/`           | Shared `/alehouse` registrar, YAML envelope/appearance/report helpers and protocols.                          |
 
 In the [packed previews](products.md#preview-slice), Hearth's typed package
 root is the Pi subagent runtime (`openPluginSession`, `openHearthSession`,
@@ -40,9 +40,10 @@ Owner, whose real parent tools Hearth registers in `resources_discover` after
 Owner's children load the parent's installed extensions, without Alehouse's
 own plugins. Steward's separate
 [`@pi-alehouse/steward/host` entry](contract-steward.md#explicit-host-integration)
-explicitly opens a parent-bound Hearth Owner from one YAML snapshot; Hearth
-keeps in-memory exclusivity for that parent session ID and reserves it from
-plugin delegation. The host binds the real child sessions and any required guards,
+reserves the parent for the host before reading YAML. Even a refusal or failed
+open keeps plugin delegation off for that parent in this runtime. A successful
+open creates a parent-bound Hearth Owner from one snapshot; Hearth enforces
+one Owner per parent session ID in memory. The host binds the real child sessions and any required guards,
 registers the parent tools and owns teardown. Neither product chooses a
 permission backend or requires one when the host uses none.
 
@@ -143,9 +144,10 @@ If the executor reports no usage, the Owner marks the roll-up incomplete
 without inventing a model share or charge. A Run that never reached the
 executor adds no such marker.
 
-The root tool binding records settled usage on the parent session at each tool
-result and turn end. It drains again when it closes the Owner, including at
-session shutdown, to count Runs stopped by the close. If a listener throws,
+Hearth's `bindAgentTools` records settled usage on the parent session at each
+tool result and turn end. It drains again when it closes the Owner, including at
+session shutdown, to count Runs stopped by the close. Registering the returned
+tools by hand does not install these hooks. If a listener throws,
 Hearth checks the entire Pi 1.10.0 session for the exact usage object, even if
 the listener moved the leaf. The Owner retries known unstored rows
 (`unreported_usage`) at the next drain. If the journal check itself fails,
@@ -161,8 +163,9 @@ complete billing.
 
 Hearth and Lantern use [usage attribution](../src/shared/usage-attribution.mjs)
 to interpret Pi entries. Steward and Lantern use [usage figures](../src/shared/usage-figures.mjs)
-to display the selected Run and the whole session respectively. They share
-calculations, not a live ledger. A component's observed subtotal and whether
+for the selected Run and the whole session respectively, and Joinery's
+[formatters](../packages/joinery/README.md#figures) to print them. They share calculations,
+not a live ledger. A component's observed subtotal and whether
 anything was missing are separate facts:
 
 | Observed subtotal | Complete        | Incomplete     |

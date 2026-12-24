@@ -68,11 +68,11 @@ test("an inlaid edge keeps the same outer colors and never leaves the box open",
   }
 });
 
-test("inlays keep the SDK default ellipsis independently of title styling", () => {
+test("inlays and titles are cut with a one-cell ellipsis", () => {
   const { theme } = record();
   const line = panelLabelRows(theme, 20, "long-label-".repeat(10), "top")[0];
-  assert.ok(line.includes("..."), line);
-  assert.ok(!line.includes("…"), line);
+  assert.ok(line.includes("…"), line);
+  assert.ok(!line.includes("..."), line);
   assert.equal(visibleWidth(line), 20);
   assert.ok(panelTitleRows(theme, 20, "long-label-".repeat(10))[0].includes("…"));
 });

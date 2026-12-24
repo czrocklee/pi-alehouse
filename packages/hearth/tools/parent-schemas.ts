@@ -1,5 +1,6 @@
 import { Type, type Static, type TObject, type TSchema } from "typebox";
 import { Check } from "typebox/value";
+import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
   isModelAgentName,
   MODEL_AGENT_NAME_PATTERN,
@@ -57,16 +58,19 @@ const waitField = optional(
     description: `Default false (returns at once). True waits up to ${MODEL_WAIT_MAX_SEC} s for this single task; for several tasks, submit all then call one agent_wait. Timeout/abort never stops work.`,
   }),
 );
-type RoleChoices = Readonly<Record<string, { description: string; tools: readonly string[] }>>;
+export type RoleChoices = Readonly<
+  Record<string, { description: string; tools: readonly string[] }>
+>;
 
 /** Model-facing agent_spawn fields contributed by a router, such as Steward's
  * reasoning_difficulty. Hearth owns every other field of the tool contract. */
 export interface SpawnFields {
   /** Extra agent_spawn properties. Names must not collide with Hearth's own. */
   readonly schema: Readonly<Record<string, TSchema>>;
-  /** Targeted validation before generic schema diagnostics. Throw OrchestrationError. */
+  /** Validate synchronously before generic diagnostics. Throw OrchestrationError
+   * to refuse; returning a Promise fails agent_spawn with INVALID_ROUTER. */
   readonly check?: (raw: Readonly<Record<string, unknown>>) => void;
-  /** Model-facing agent_list fields from an Agent's spec. */
+  /** Project agent_list fields synchronously. A throw or Promise omits these fields. */
   readonly row?: (spec: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>;
 }
 
@@ -131,20 +135,9 @@ export interface SpawnSchemaOptions {
   fields?: SpawnFields;
 }
 
-/** Rebuild an object schema in place order, adding router fields after
- * role. The static type stays the full Hearth shape; router fields are read
- * by name. */
-function arrange<S extends TObject>(schema: S, options: SpawnSchemaOptions): S {
-  const properties: Record<string, TSchema> = {};
-  for (const [key, value] of Object.entries(schema.properties)) {
-    properties[key] = value;
-    if (key === "role") Object.assign(properties, options.fields?.schema);
-  }
-  return Type.Object(properties, { additionalProperties: false }) as unknown as S;
-}
-
-const spawnShape = (roles: RoleChoices) =>
-  Type.Object(
+export function createSpawnSchema(roles: RoleChoices, options: SpawnSchemaOptions = {}) {
+  spawnFieldNames(options.fields);
+  return Type.Object(
     {
       agent: agentName(
         "Unique short nickname from one theme, not a task name; stays taken after kill.",
@@ -155,6 +148,7 @@ const spawnShape = (roles: RoleChoices) =>
       ),
       label: labelField,
       role: roleChoice(roles),
+      ...options.fields?.schema,
       inherit_context: optional(
         Type.Boolean({
           default: false,
@@ -176,11 +170,7 @@ const spawnShape = (roles: RoleChoices) =>
     },
     { additionalProperties: false },
   );
-
-export const createSpawnSchema = (roles: RoleChoices, options: SpawnSchemaOptions = {}) => {
-  spawnFieldNames(options.fields);
-  return arrange(spawnShape(roles), options);
-};
+}
 
 export const runSchema = Type.Object(
   {
@@ -312,6 +302,13 @@ export const agentKillDescription =
 export const agentListDescription =
   "Read-only roster of resident Agents and their latest task status, plus recently released names. Not a progress check: shows no results, questions or updates; use agent_wait.";
 
+function invalidAgentName(key: string): never {
+  throw new OrchestrationError("INVALID_PARAMETERS", {
+    key,
+    resolution: `${key} must be a complete Agent name matching the tool's naming pattern.`,
+  });
+}
+
 /** Schema and name checks shared by prepare and execute. Hooks can mutate
  * arguments, so execution repeats this rather than trusting preparation. */
 export function checkParentToolArguments<S extends TObject>(
@@ -329,28 +326,21 @@ export function checkParentToolArguments<S extends TObject>(
         allowed: [...allowed],
       });
     }
-    spawnFields?.check?.(raw as Record<string, unknown>);
+    if (discardNativePromise(spawnFields?.check?.(raw as Record<string, unknown>)))
+      throw new OrchestrationError("INVALID_ROUTER");
   }
   checkParentTextArguments(name, raw);
   if (!Check(schema, raw)) throw parentSchemaFailure(schema, raw);
   const fields = raw as Record<string, unknown>;
-  const addressedNames: (readonly [string, unknown])[] = [
-    ...(fields.agent === undefined ? [] : [["agent", fields.agent] as const]),
-    ...(Array.isArray(fields.agents)
-      ? fields.agents.map((value: unknown, index: number) => [`agents.${index}`, value] as const)
-      : []),
-    ...(Array.isArray(fields.after)
-      ? fields.after.map((value: unknown, index: number) => [`after.${index}`, value] as const)
-      : []),
-  ];
-  // Keep core's complete-name admission rule as a defensive boundary check,
-  // retaining the public field/index if it disagrees with schema validation.
-  const invalidName = addressedNames.find(([, value]) => !isModelAgentName(value));
-  if (invalidName)
-    throw new OrchestrationError("INVALID_PARAMETERS", {
-      key: invalidName[0],
-      resolution: `${invalidName[0]} must be a complete Agent name matching the tool's naming pattern.`,
-    });
+  // Retain the public field/index if core's complete-name rule disagrees with the schema.
+  if (fields.agent !== undefined && !isModelAgentName(fields.agent)) invalidAgentName("agent");
+  for (const key of ["agents", "after"] as const) {
+    const values = fields[key];
+    if (!Array.isArray(values)) continue;
+    const count = values.length;
+    for (let index = 0; index < count; index++)
+      if (!isModelAgentName(values[index])) invalidAgentName(`${key}.${index}`);
+  }
   if (name === "agent_read" && fields.task !== undefined && fields.cursor !== undefined)
     throw new OrchestrationError("INVALID_PARAMETERS", {
       key: "task",

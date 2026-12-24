@@ -96,7 +96,7 @@ test("twelve warned peers cannot clip the selected tab's warning away", (t) => {
   assert.match(painted.at(-1), /✓ current-reviewer !/, painted.at(-1));
 });
 
-test("arming Stop never erases every warning beside its whole confirmation", (t) => {
+test("arming Stop keeps the warning beside its whole prompt", (t) => {
   const entries = ["aspen", "cedar"].map((id) =>
     entry(
       view(id, {
@@ -107,26 +107,24 @@ test("arming Stop never erases every warning beside its whole confirmation", (t)
       }),
     ),
   );
-  const p = pane(t, { width: 61, entries, chosen: "aspen", onStop() {} });
-  const before = plain(p, 61).at(-1);
-  assert.match(before, /⠋ aspen ! {2}⠋ cedar !/, before);
-  p.handleInput("s");
-  const painted = plain(p, 61);
-  assert(
-    painted.every((line) => visibleWidth(line) <= 61),
-    painted.join("\n"),
-  );
-  const edge = painted.at(-1);
-  // The selected tab keeps its own marker beside the whole confirmation, so
-  // the footer's `!N` cue would only repeat it.
-  assert.match(edge, /╰── ⠋ ! ─/, edge);
-  assert.match(edge, /⠋/, "the real lifecycle glyph stays");
-  assert.doesNotMatch(edge, /!1/, "the painted marker suppresses the cue");
-  assert.match(edge, /best-effort · Ctrl\+S · Esc cancel · confirm stop/, edge);
-  assert.ok(
-    edge.includes("best-effort · Ctrl+S · Esc cancel · confirm stop"),
-    "the confirmation stays complete",
-  );
+  const armed = (width, rows) => {
+    const p = pane(t, { width, rows, entries, chosen: "aspen", onStop() {} });
+    assert.match(plain(p, width).at(-1), /⠋ aspen !/);
+    p.handleInput("s");
+    const painted = plain(p, width);
+    assert(
+      painted.every((line) => visibleWidth(line) <= width),
+      painted.join("\n"),
+    );
+    const edge = painted.at(-1);
+    assert.ok(edge.includes("Stop aspen? · Ctrl+S stop · Esc cancel"), "the prompt stays complete");
+    return { painted, edge };
+  };
+  // The whole selected tab keeps its own marker beside the prompt.
+  assert.match(armed(70).edge, /⠋ aspen ! /);
+  // The prompt names the Agent, so a tab that does not fit whole goes and the
+  // cue stands in for its marker, also where no notice row fits.
+  for (const rows of [undefined, 7]) assert.match(armed(61, rows).edge, /^╰─ !1 ─/);
 });
 
 test("a non-ASCII nickname cannot clip the warning away", (t) => {
@@ -162,6 +160,54 @@ test("a question keeps its `?` through a clipped tab as well", (t) => {
   assert.doesNotMatch(edge, /✗/, "a question is not turned into a failure");
 });
 
+const waiting = (extra = {}) =>
+  entry(
+    view("aspen", {
+      status: "needs_input",
+      outcome: { status: "needs_input", question: "Which branch?", limit_reached: false },
+      ...extra,
+    }),
+  );
+
+test("a waiting Agent's lifecycle glyph alone covers the question on a short pane", (t) => {
+  const entries = [waiting(), entry(view("cedar"))];
+  for (const width of [80, 20]) {
+    const p = pane(t, { width, entries, chosen: "aspen" });
+    const edge = plain(p, width).at(-1);
+    assert.match(edge, width === 80 ? /\? aspen/ : /\?/);
+    assert.doesNotMatch(edge, /!|\?.*\?/, edge);
+    assert(visibleWidth(edge) <= width, edge);
+  }
+});
+
+test("without Agent tabs a hidden question still needs the footer cue", (t) => {
+  const p = pane(t, { width: 80, entries: [waiting()], chosen: "aspen" });
+  assert.match(plain(p, 80).at(-1), /!1/);
+});
+
+test("a glyph-only tab covers a question but not an additional warning", () => {
+  const footer = (width, warned) => {
+    const entries = [waiting(warned ? { history_error: "unavailable" } : {}), entry(view("cedar"))];
+    return renderDetailFooter({
+      width,
+      entries,
+      selected: "aspen",
+      view: entries[0].input.view,
+      below: 0,
+      available: false,
+      confirming: false,
+      hiddenNotes: warned ? 2 : 1,
+      spinnerFrame: 0,
+      theme,
+      framed: false,
+    });
+  };
+  assert.match(footer(6, false).text, /^\? +Esc$/);
+  assert.match(footer(6, true).text, /^!2 Esc$/);
+  assert.match(footer(7, true).text, /^\?! +Esc$/);
+  assert.match(footer(80, true).text, /^\? aspen ! /);
+});
+
 // ---- The clipped strip and the footer's cue recompute, at the helper seam ----
 
 const warned = ["aspen", "cedar"].map((id) => entry(view(id, { history_error: "x" })));
@@ -178,7 +224,7 @@ test("attention overflow dims its separators and accents only the info key", () 
   assert.ok(fgCall(calls, "accent", "i"));
 });
 
-test("the detail menu hint dims its label without dimming its shortcut", () => {
+test("the detail menu hint mutes its label without muting its shortcut", () => {
   const { theme, calls } = recording();
   const { text } = renderDetailFooter({
     entries: [],
@@ -192,8 +238,8 @@ test("the detail menu hint dims its label without dimming its shortcut", () => {
     theme,
     framed: true,
   });
-  assert.match(text, /\. more$/);
-  assert.ok(fgCall(calls, "dim", "more"));
+  assert.match(text, /\. more · Esc close$/);
+  assert.ok(fgCall(calls, "muted", "more"));
   assert.ok(fgCall(calls, "accent", "."));
 });
 
@@ -251,7 +297,7 @@ test("a whole selected tab carries its marker, so the footer cue stays suppresse
 
 test("a clipped tab without its marker forces the footer's required cue", () => {
   const frame = renderDetailFooter({
-    width: 3,
+    width: 6,
     entries: warned.map((e) =>
       entry(
         view(e.agent_id, {
@@ -279,10 +325,10 @@ test("a clipped tab without its marker forces the footer's required cue", () => 
     framed: true,
   });
   // The strip has no room for a complete marker, so the cue is laid out again
-  // with the `!N` forced; the cue is the only thing that still fits.
-  assert.match(frame.text, /^!1$/, frame.text);
+  // with the `!N` forced; only Esc still fits beside it.
+  assert.match(frame.text, /^!1 .*Esc$/, frame.text);
   assert.doesNotMatch(frame.text, /⠋ !/, frame.text);
-  assert(visibleWidth(frame.text) <= 3, frame.text);
+  assert(visibleWidth(frame.text) <= 6, frame.text);
 });
 
 test("a clipped marker keeps the strip's colours: ? warning, ! warning/error, never the lifecycle colour", () => {
@@ -407,7 +453,7 @@ test("a partially clipped label keeps the marker's own colours", () => {
 test("the forced cue keeps its warning colour when the marker cannot fit", () => {
   const rec = recording();
   const frame = renderDetailFooter({
-    width: 3,
+    width: 6,
     entries: ["aspen", "cedar"].map((id) =>
       entry(
         view(id, {
@@ -435,11 +481,7 @@ test("the forced cue keeps its warning colour when the marker cannot fit", () =>
     framed: true,
   });
   assert.ok(fgCall(rec.calls, "warning", "!1"), JSON.stringify(rec.calls));
-  assert.ok(
-    !rec.calls.some(([, , text]) => text === "!"),
-    "no marker was painted beside the forced cue",
-  );
-  assert.match(frame.text, /^!1$/);
+  assert.match(frame.text, /^!1 .*Esc$/);
 });
 
 test("an unmarked selected tab never grew a marker to keep the cue suppressed", () => {

@@ -81,8 +81,7 @@ function formatPresets(layers: SettingsLayers, behavior: DelegationBehavior): st
   const shown = names
     .slice(0, MAX_LISTED_PRESETS)
     .map((name) => `${quoted(name)} (${presetScope(layers, name)})`);
-  if (names.length > MAX_LISTED_PRESETS)
-    shown.push(`... (${names.length - MAX_LISTED_PRESETS} more)`);
+  if (names.length > MAX_LISTED_PRESETS) shown.push(`+${names.length - MAX_LISTED_PRESETS} more`);
   return `presets: ${shown.join(", ")}`;
 }
 
@@ -92,7 +91,7 @@ function formatCapacity(layers: SettingsLayers, capacity: DelegationCapacity): s
     .slice(0, MAX_LISTED_PROVIDERS)
     .map((id) => `${quoted(id)}=${capacity.byProvider[id]}`);
   if (providers.length > MAX_LISTED_PROVIDERS) {
-    byProviderShown.push(`... (${providers.length - MAX_LISTED_PROVIDERS} more)`);
+    byProviderShown.push(`+${providers.length - MAX_LISTED_PROVIDERS} more`);
   }
   return [
     "capacity (user-only):",

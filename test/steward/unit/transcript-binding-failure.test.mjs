@@ -1,33 +1,12 @@
-/** Review06F1: binding-reader failures keep recorded cards visible, without
+/** Binding-reader failures keep recorded cards visible, without
  * consulting custom renderers. Tokens are stable identities until a real binding
  * change; these public-pane tests do not support allocating a token per read or
  * claim isolation from arbitrary extension code/Proxy traps. */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
+import { isolateHome } from "./isolated-home.mjs";
 
-// Isolate SDK module initialization as well as source imports. The focused
-// invocation also supplies an isolated shell environment before Node starts.
-const home = mkdtempSync(join(tmpdir(), "alehouse-binding-failure-"));
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ["XDG_CONFIG_HOME", join(home, "config")],
-  ["XDG_DATA_HOME", join(home, "data")],
-  ["XDG_STATE_HOME", join(home, "state")],
-  ["XDG_CACHE_HOME", join(home, "cache")],
-  ["XDG_RUNTIME_DIR", join(home, "runtime")],
-  ["TMPDIR", join(home, "tmp")],
-  ["TMP", join(home, "tmp")],
-  ["TEMP", join(home, "tmp")],
-]) {
-  mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+await isolateHome("alehouse-binding-failure-");
 
 const { createJiti } = await import("jiti");
 const { getMarkdownTheme, initTheme } = await import("@earendil-works/pi-coding-agent");

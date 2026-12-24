@@ -34,15 +34,16 @@ Agent's main row.
 Read a row as **who** (nickname and `role/dN`), **with what** (model and
 admitted effort, turns used/allowed, observed context, cost and Run time), then
 **what** (the current task and any attention notes). In the list and Agent
-panel, `$0.40/1.25` means **this Run / this Agent's total** in USD across Runs
-of that Agent in this session:
+panel, `$0.40 ($1.25 total)` is **this Run's cost, then its Agent's total** in
+USD across that Agent's Runs in this session. Amounts that read the same appear once, and a
+narrow row gives up the total first:
 
-- `≥$0.40/1.25`: both amounts are floors. `$0.40/≥1.25`: only the total is.
+- `≥$0.40 (≥$1.25 total)`: both amounts are floors. `$0.40 (≥$1.25 total)`: only
+  the total is.
 - Known amounts round to the nearest display unit; floors round down.
-- `<` and `>` apply only to their own side. `<$0.01/1.25` shows a known
-  positive Run cost that rounds to zero. `>$0.00/≥1.25` shows a positive Run
-  subtotal below one cent with more cost unknown. `?/$1.25` shows only the
-  known total.
+- `<$0.01` is a known positive cost that rounds to zero. `>$0.00` is a positive
+  subtotal below one cent with more cost unknown.
+- `$?` is an unknown amount beside a known one: `$? ($1.25 total)`.
 
 The role name comes from the [user role map](routing.md#agent-roles). Opening
 the pane can show pending updates and questions without consuming or answering
@@ -91,8 +92,10 @@ button or scroll thumb. While the mouse is held, the grabbed edge turns double
 - **Keyboard:** Press `F2`: the whole frame turns double and the title shows
   the resize keys. Use `h`/`l` (or `←`/`→`) for narrower/wider and `k`/`j` (or
   `↑`/`↓`) for shorter/taller. `z` previews maximize/restore. `Enter` keeps the
-  result; `Esc` or `F2` cancels without closing the panel.
+  result; `Esc` or `F2` cancels without closing the panel. Letters work in either case.
 - **Mouse:** Click `□` to maximize with a one-cell margin. Click `▣` to restore.
+  In resize mode, you can click the zoom, keep and undo hints in the title.
+  A double-click acts once, even if the frame moves between clicks.
 
 In **Agents**, adjusting only the width leaves an automatic height free to grow
 as transcript output arrives, and adjusting only the height leaves width
@@ -113,20 +116,23 @@ dismiss it).
 ## Agent detail and transcript
 
 In Steward's supervision view, `Alt+A` or
-clicking a roster row opens Agent Detail, with tabs in Agent creation order and
-task titles showing `#N` or a shortened Run ID.
+clicking a roster row opens Agent Detail. Its title names the Agent, then its
+task after `#N` or a shortened Run ID. Tabs on the bottom edge follow Agent
+creation order. `+N` stands for tabs without room, counting those with a
+question (`?1`) or a problem (`!1`); click it to reach them. `!` after a name
+means that Agent has something to look at; the rows above its figures say what.
 
-| Control                              | Action                                                                          |
-| ------------------------------------ | ------------------------------------------------------------------------------- |
-| `←` / `→`, `h` / `l`, `Tab` or a tab | Select an Agent.                                                                |
-| `↑` / `↓`, `k` / `j`, or wheel       | Scroll the current page without moving the parent conversation.                 |
-| `PgUp` / `PgDn` or `Shift+↑` / `↓`   | Scroll by a page.                                                               |
-| `Home`                               | Go to the start and stop following new output.                                  |
-| `End` or the `↓ N more` cue          | Go to the end; on Transcript, follow new output again.                          |
-| `I`                                  | Toggle Info without losing your place in the transcript.                        |
-| `T` or Pi's tool-expand key          | Expand/collapse settled successful tool cards. Running/error cards remain open. |
-| `.` / **. more**                     | Open the page and tool actions. Use `↑` / `↓` or `Tab`, then `Enter`.           |
-| `Esc`                                | Back out one layer: actions menu, armed Stop, draft, Info, then the pane.       |
+| Control                              | Action                                                                                          |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `←` / `→`, `h` / `l`, `Tab` or a tab | Select an Agent.                                                                                |
+| `↑` / `↓`, `k` / `j`, or wheel       | Scroll the current page without moving the parent conversation.                                 |
+| `PgUp` / `PgDn` or `Shift+↑` / `↓`   | Scroll by a page.                                                                               |
+| `Home`                               | Go to the start and stop following new output.                                                  |
+| `End` or the `↓ N more` cue          | Go to the end; on Transcript, follow new output again.                                          |
+| `I`                                  | Toggle Info without losing your place in the transcript.                                        |
+| `T` or Pi's tool-expand key          | Expand/collapse settled successful tool cards. Running/error cards remain open.                 |
+| `.` / **. more**                     | Open the page and tool actions. Use `↑` / `↓` or `Tab`, then `Enter`.                           |
+| `Esc`                                | Back out one layer: actions menu, armed Stop, draft, Info, then the panel. Its hint says which. |
 
 The transcript renders recorded tools, retries and compaction summaries. `From user`
 identifies direct live steering, `From parent` the envelope the parent sent, and
@@ -137,7 +143,7 @@ recorded, not that the parent read it. See [UI limits](limitations.md#ui-scope).
 
 Use **Info** for the admitted slot, model and effort, full diagnostics,
 current tool observations, usage and bounded **Retained result** previews
-(**Preview clipped** means the pane shows less than Hearth retained; **Owner
+(**Preview clipped** means the panel shows less than Hearth retained; **Owner
 retention truncated** means Hearth may not hold the full result). Inspection
 never consumes updates or completion notices.
 
@@ -149,24 +155,36 @@ only a complete, nonempty prompt can show a cache hit percentage.
 
 ### Stop a task
 
-1. On the intended Agent, press `S` or click **stop**. Read the inline
-   `best-effort · Ctrl+S · Esc cancel · confirm stop` prompt.
-2. Press `Ctrl+S` or make a separate single click on **confirm stop**. `Enter`,
+1. On the intended Agent, press `S` or click **stop**. The bottom edge asks
+   `Stop elm? · Ctrl+S stop · Esc cancel`, naming the Agent.
+2. Press `Ctrl+S` or make a separate single click on **Ctrl+S stop**. `Enter`,
    repeated `S`, and rapid double/triple clicks do not confirm. `Esc` cancels.
+   A panel too narrow for the whole prompt does not offer Stop.
 
 The confirmation lasts up to ten seconds and applies only to the Run you saw.
 Scrolling, switching Agents, resizing, an approval prompt or replacement work
-cancels it. Stop requests a cooperative stop of that Run without
+cancels it. Typing in a draft also cancels Stop. While the screen still says
+`Esc cancel`, `Esc` keeps the draft and `Enter` cannot send it, even just after `Ctrl+S`.
+Stop requests a cooperative stop of that Run without
 releasing the Agent or closing the Owner; see
 [stop limits](limitations.md#lifecycle-and-stop).
 
 ### Send a message to a running task
 
 Press `M` or click **message** while the task is running and not stopping. Type
-one line and press `Enter`; `Esc` discards the draft. Paste is normalized to
-one line (up to 16,236 UTF-16 units after normalization and trimming). An
-accepted message is admitted, **not confirmed delivered**: a child blocked in a
-tool cannot read it until the tool returns. This is not an answer to a pending
+one line and press `Enter`. **Switching Agents or closing the panel discards
+an unsent draft**, even during a paste. `Esc` discards the draft when its hint
+says **discard**.
+
+Paste is normalized to one line. The message limit is 16,223 UTF-16 code units
+after normalization and trimming. An emoji such as `🍺` uses two units. While
+a paste is arriving, **Enter send** and **Esc discard** are inactive. If a
+paste stalls, the hints return after half a second without input. `Alt+[` can
+cause the same pause. If Send reveals buffered text, check it and send again.
+After sending, `Esc` does not close the panel while the draft is still on screen.
+
+An accepted message is admitted, **not confirmed delivered**: a child blocked
+in a tool cannot read it until the tool returns. This is not an answer to a pending
 question; have the parent use [`agent_answer`](tool-contract.md#run-send-and-explicit-answer)
 for settled questions.
 
@@ -176,18 +194,26 @@ In fullscreen Pi, `Alt+S`, `/alehouse-delegation` without arguments, or a click
 on the footer's `alehouse-delegation` status opens **Delegation** in the
 bottom-right [dock](#context-panel), so the conversation stays in view. It takes
 the keyboard when it opens and when you click its title or one of its controls.
-`Alt+S` or `Esc` closes it. It changes how this session delegates from now on.
+Without the keyboard its edges are quiet, its `▸` is dim and no keys show.
+`Alt+S` or `Esc` closes it. If an approval leaves the panel on screen, edits
+pause. You can still close it with `✕` or, while it has the keyboard, `Esc` or
+`Alt+S`. Closing the panel does not answer the approval. If the host never
+reports the end of an approval, the panel stays unavailable for this session.
+
+The panel changes how this session delegates from now on.
 Each change applies at once to new Agents; running and idle Agents keep the
-slot, model and effort they were admitted with. Resuming this session or
-switching branches restores only the [selected preset name](contract-steward.md#session-preset).
-New sessions, forks and clones start from `alehouse.yaml`. A command of your
+slot, model and effort they were admitted with. Resuming restores only the
+branch's [selected preset name](contract-steward.md#session-preset) over the
+saved settings. Switching branches with `/tree` changes only that selection;
+your current On/Off, mode and slot edits stay in effect. New sessions, forks
+and clones start from `alehouse.yaml`. A command of your
 own, such as `/clear`, can start a new session that keeps the unsaved choices through
 Steward's [session handoff](contract-steward.md#session-handoff). Session
 choices do not write YAML; [saving startup defaults](#save-startup-defaults)
 is a separate action.
 
 ```text
-╭─ Delegation ───────────────────────────────────────────────────────────────── ✕ ─╮
+╭─ Delegation · this session ────────────────────────────────────────────────── ✕ ─╮
 │ ○ Off ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ ○ Manual ────────────── ● Lead ────────────── ○ Supervisor │
 │                                                                                  │
 │ ▎ Lead the work: own key decisions and the core hands-on work, and keep doing    │
@@ -195,29 +221,28 @@ is a separate action.
 │ ▎ longer to do than to explain, then check and integrate their results.          │
 │                                                                                  │
 ├──────────────────────────────────────────────────────────────────────────────────┤
-│ PRESETS           │ SLOTS · team                                settings default │
-│ ▸ team          ● │ d5  anthropic/d5                                        high │
-│   wide            │ d4  anthropic/d4  unavailable                           high │
-│                   │ d3  anthropic/d3                                        high │
-│                   │ d2  anthropic/d2                                        high │
-│                   │ d1  anthropic/d1                                        high │
-├──────────────────────────────────────────────────────────────────────────────────┤
-│ ←→ mode · ↑↓ preset · Enter use · E slots · O off · G/W save                     │
-╰─ Esc close · changes apply now, for this session ────────────────────────────────╯
+│ Presets          │ Slots · wide                                                  │
+│   team         ● │ d5  openai/d5                                            high │
+│ ▸ wide           │ d4  openai/d4  unavailable                               high │
+│                  │ d3  openai/d3                                            high │
+│                  │ d2  openai/d2                                            high │
+│                  │ d1  openai/d1                                            high │
+╰─ ←→ mode · ↑↓ preset · Enter use · edit · off · Esc close ───────────────────────╯
 ```
 
-| Key                     | Mouse                               | Action                                                                                                                                                                                                   |
-| ----------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `O`                     | Click `O off` / `O on`              | Turn delegation [Off](routing.md#off), or on again in the mode it had.                                                                                                                                   |
-| `←` / `→`               | Click a stop, or drag along the row | Move along the slider: Off, then each [mode](routing.md#delegation-mode) in settings order (Manual, Lead and Supervisor unless your settings define modes). A mode chosen while Off turns delegation on. |
-| `↑` / `↓`, then `Enter` | Click a preset                      | Use the preset as this session's default. The wheel moves the highlight without using it.                                                                                                                |
-| `E` or `Tab`            | Click a slot                        | Edit the highlighted preset's slots.                                                                                                                                                                     |
-| `↑` / `↓` or `1`–`5`    | Wheel over the slots                | In slots: choose a slot.                                                                                                                                                                                 |
-| `←` / `→`               | Click `‹` or `›`                    | In slots: change its effort, among `inherit` and the levels its model accepts.                                                                                                                           |
-| `M`                     | Click a slot's model                | Choose a model Pi has credentials for; type to filter, then `Enter` or click one.                                                                                                                        |
-| `R`                     | Click `R reset`                     | In slots: return the slot to its settings.                                                                                                                                                               |
-| `G` / `W`               | Click `G` / `W` in `G/W save`       | Review a save to user settings / trusted workspace settings.                                                                                                                                             |
-| `Esc` or `Alt+S`        | Click `✕`                           | Close the panel.                                                                                                                                                                                         |
+| Key                     | Mouse                                      | Action                                                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `O`                     | Click **off** / **on**                     | Turn delegation [Off](routing.md#off), or on again in the mode it had.                                                                                                                                   |
+| `←` / `→`               | Click a stop, or drag along the row        | Move along the slider: Off, then each [mode](routing.md#delegation-mode) in settings order (Manual, Lead and Supervisor unless your settings define modes). A mode chosen while Off turns delegation on. |
+| `↑` / `↓`, then `Enter` | Click a preset                             | Choose the default for roles without a role preset. The wheel only moves the highlight.                                                                                                                  |
+| `E` or `Tab`            | Click a slot                               | Edit the highlighted preset's slots. `Tab` returns to the presets.                                                                                                                                       |
+| `↑` / `↓` or `1`–`5`    | Wheel over the slots                       | In slots: choose a slot.                                                                                                                                                                                 |
+| `←` / `→`               | Click `‹` or `›`                           | In slots: change the effort. For a listed model, choose `inherit` or a supported level.                                                                                                                  |
+| `M`                     | Click a slot's model                       | Choose a model Pi has credentials for; type to filter, then `Enter` or click one.                                                                                                                        |
+| `R`                     | Click **reset**                            | In slots: return a changed slot to its settings.                                                                                                                                                         |
+| `G` / `W`               | Click `G` / `W` before **save as default** | Review a save to user settings / trusted workspace settings.                                                                                                                                             |
+| `Esc`                   | Click **back**                             | In the model list: return to the slot.                                                                                                                                                                   |
+| `Esc` or `Alt+S`        | Click `✕` or **close**                     | Close the panel.                                                                                                                                                                                         |
 
 The top row is a full-width slider: Off, then every mode, with the current stop
 filled (`●`). The dashed track from Off switches the `agent_*` tools; the steps
@@ -226,32 +251,44 @@ shown stop means: the mode's guideline as the parent model gets it with
 `agent_spawn`, or what Off does. Pressing on the slider previews the stop under
 the pointer (`◉`) and its text; dragging moves the preview to the nearest stop,
 and releasing chooses it. A key during the drag chooses nothing. `←` and `→`
-stop at the ends, so Off is never one step past the last mode. While any task is
+stop at the ends, so Off is never one step past the last mode. `H` `J` `K` `L`
+move like the arrows, and `Home` / `End` go to the first and last preset or slot. While any task is
 unfinished, Off is dimmed and its preview says why it would be refused. The text
 keeps the rows of the longest one, up to six, so the panel keeps its height as
 the stop changes; a longer one ends in `…`. When the stops do not fit on one
 row, the slider shows as `Mode ‹ Lead ›` or `Mode ‹ Off ›`, whose arrows step
-it. The hints in the last row act as their keys when clicked.
+it. What a key changed, or why it was refused, takes the callout's place until the
+next key.
 
-Below the divider, **PRESETS** and **SLOTS** sit side by side (stacking on
-narrow or very short terminals). The preset list marks the current default `●`
-and presets with slot changes `*`; the slots header tags `settings default`,
-`changed` and `editing`, and changed slot cells carry `*`. A slot whose model Pi
+The bottom edge shows the keys that do something now: **use** on a different
+preset if an offered role follows the default, **reset** on a changed slot, and
+**save as default** once a choice differs from the settings. Click a hint to use
+its key. A narrow panel drops labels and then hints, but the keys still work.
+
+Below the divider, **Presets** and **Slots** sit side by side (stacking on
+narrow or very short terminals). The list with the `▸` takes the keys. The preset
+list marks the current default `●` and presets with slot changes `*`; the slots
+header tags `settings default` and `changed`, and changed slot cells carry `*`. A list
+that does not fit says which part shows, such as `1–8 of 12`. A slot whose model Pi
 does not list with credentials is tagged `unavailable` (`!` when the panel is
 narrow): work routed to it is refused if Pi does not know the model, and fails
 at the provider without credentials. Pi's model scope (`enabledModels`,
 `--models`) does not limit slots. Roles with their own [role preset](routing.md#role-presets)
-keep it whatever default you choose. On a short terminal the panel keeps the
-highlighted row, the key hints and the last note, and shows as much of the rest
-as fits. A key or click changes only a row that was on screen; otherwise the
-note asks you to enlarge the panel. The `G` or `W` hint must fit before that
-key can open a save review. An interrupted press or drag changes nothing;
-start a new gesture after the panel returns. The model filter accepts typed or pasted
-text. A press anywhere else in the panel selects text as usual.
+keep it whatever default you choose. If every offered role has one, the panel
+still lets you edit slots, but neither it nor the command offers a default preset
+choice. On a short terminal the panel keeps the highlighted row and the last
+note, and shows as much of the rest as fits. A key or click changes only a row
+that was on screen; otherwise the note asks you to enlarge the terminal. An
+interrupted press or drag changes nothing; start a new gesture after the panel
+returns. The model filter accepts typed or pasted text. A press anywhere else
+in the panel selects text as usual.
 
-If a slot uses `inherit` after an edit or reset, the panel warns when the
-listed model cannot inherit the parent's current thinking level. Steward
-checks again when spawning an Agent.
+For an unavailable model the panel cannot filter the effort list, so seeing a
+level there does not mean the model accepts it. Choosing a model that cannot
+use the slot's fixed effort changes the effort to `inherit` and shows a warning.
+If a listed model cannot inherit the parent's current thinking level after an
+edit or reset, choose a supported fixed effort or another model. Steward checks
+again when spawning an Agent.
 
 **Off** hides the whole `agent_*` tool group from the parent model and admits
 no new work. It is refused while any task is running, queued, finishing or
@@ -281,20 +318,16 @@ identifies any proposed user values that the trusted workspace still overrides.
 On/Off is never part of a save.
 
 ```text
-╭────────────────────────────────────────────────╮
-│ Review delegation settings                     │
-│                                                │
-│ Save to ~/.pi/agent/alehouse.yaml:             │
+╭─ Save delegation settings ─────────────────────╮
+│ ~/.pi/agent/alehouse.yaml                      │
 │                                                │
 │ mode: lead → supervisor                        │
-│                                                │
-│ Tab: select Save   Enter / Esc: cancel         │
-╰────────────────────────────────────────────────╯
+╰─ Tab choose Save · Enter/Esc cancel ───────────╯
 ```
 
 1. Review the target and changes. `Esc` cancels; `Enter` also cancels by default.
-2. To save, press `Tab` to select **Save**, then `Enter` once the full review
-   shows Save selected. If the [review is interrupted](contract-steward.md#settings-changes),
+2. To save, press `Tab` to choose Save, then `Enter` once the full review
+   shows `Enter save`. `Tab` again goes back. If the [review is interrupted](contract-steward.md#settings-changes),
    including when the terminal reports losing focus, press `G` or `W` to
    start over. If Steward cannot observe focus reports, edit the file named
    in the warning directly.
@@ -334,14 +367,18 @@ Detail closes for it and returns with its draft for the same Run.
 When any permission integration emits [`pi-alehouse:shared:approval-ui:v1`](third-party-integrations.md#connecting-a-permission-plugin)
 on the foreground session, or a Pi dialog is pending, Agent Detail cancels any
 armed Stop and Steward cancels any save review. Until every such dialog is
-answered, neither the Delegation panel, Agent Detail nor Stats opens, and a
+settled, neither the Delegation panel, Agent Detail nor Stats opens, and a
 Subagents row click neither closes Agent Detail nor switches its Agent. Stats
-records approval wait duration.
+counts overlapping reported approvals once, from when it starts observing.
+If too many approvals overlap to track, those panels cannot reopen until a
+fresh session. `/stats` still gives a text summary.
 
 ## Session replacement confirmation
 
-While an Owner has running or queued work, Hearth asks before `/new`,
-`/resume`, `/fork`, `/clear` or a session binding replaces the session (**Stop delegated work?**). Confirming
+In plugin delegation, Hearth asks **Stop delegated work?** before Pi switches
+or forks a session with running, queued or finalizing work. This includes `/new`,
+`/resume`, `/fork` and an extension's `/clear` if it starts a new session
+through Pi. Alehouse does not install `/clear`. Confirming
 stops the work and waits up to 10 seconds for it to settle; work still running
 then keeps the session. The Owner closes when the session shuts down, so if
 another extension cancels the replacement, delegation stays usable. Declining
@@ -365,8 +402,8 @@ In fullscreen, run `/cost` or click the footer's cost figures to pin the
 per-model **Cost** table without taking keyboard focus. Repeating `/cost` keeps
 it pinned. Click the figures again or `✕` to close it. `/cost close` and
 `/alehouse cost close` work even when the panel is hidden.
-In regular mode `/cost` prints a text summary. Both `/context` and `/cost` work
-without a custom footer.
+In regular mode `/cost` prints a text summary, adding the cache-read token count
+when positive. Both `/context` and `/cost` work without a custom footer.
 
 During compaction, the footer and Context indicator show elapsed time and, when
 reliable, elapsed time as a percentage of estimated duration (which can exceed
@@ -377,7 +414,8 @@ Cost groups responses and child usage entries by answering provider/model.
 Unattributed tool usage on the parent goes in `tools`. Hearth's child tool
 remainder stays separate as `unknown/tools`, not an answering model. The
 fullscreen table shortens it to `tools` only when that label is unambiguous.
-`↑` shows input tokens with cache share and `↓` output tokens.
+`↑` shows input tokens, cached ones included, **Cache** the share of them read
+from the cache, and `↓` output tokens.
 `≥` marks a **partial observed cost**, rounded down. Complete costs round to
 the nearest thousandth of a dollar; `<$0.001` distinguishes a small positive
 amount that would round to zero from `$0.000`. `>$0.000` means a positive
@@ -392,10 +430,16 @@ Extension statuses (`ctx.ui.setStatus`) appear in the footer according to the
 
 Click the footer's context area to pin **Context** without moving focus from
 the editor, or run `/context` for keyboard inspection (`Tab` / `Shift+Tab` or
-`←` / `→` for categories, `↑` / `↓` and paging to navigate, `Enter` for source
-details, `N` for the estimate note, `Esc` or `✕` to close). Context shows
-estimated main-session occupancy, keeping its pre-compaction snapshot while
-compaction runs. If occupancy is unknown after compaction, the footer omits
+`←` / `→` for categories, `↑` / `↓`, paging and `Home` / `End` to navigate,
+`Enter` for source details, `N` for notes). `Esc` returns from details or notes
+before it closes the panel. Click the current tab to return to the same list
+position without taking focus from the editor. Another tab starts at the top
+of its list. `✕` closes the panel directly. `h` `j` `k` `l` work as the arrows do,
+and the hints on the bottom edge can be clicked. Context
+shows estimated main-session occupancy, keeping its pre-compaction snapshot while
+compaction runs. The notes say how the estimates relate to Pi's own total; the
+hint reads `! notes`, also without focus, when some sources could not be
+estimated. If occupancy is unknown after compaction, the footer omits
 the bar. Raw estimates in the text summary are not measured occupancy.
 
 In fullscreen, Joinery docks (such as Context, Cost and Steward's
@@ -406,26 +450,38 @@ session observations.
 
 ## Health and Stats
 
-Run `/stats` (or click the health dot when placed in the footer) for
-**Overview**, **Models** and **Tools** (`Tab` / `Shift+Tab` or `1` / `2` / `3`
-to switch, arrows/paging to scroll, `Esc` or `✕` to close; text summary in
-regular mode, or from `/stats` while another dialog owns the UI, when a click on
-the health dot does nothing). Stats covers the current session window, starting main-only
+Run `/stats` or click the footer's health indicator for **Overview**, **Models**
+and **Tools**. Switch with `Tab` / `Shift+Tab` or `1` / `2` / `3`, scroll with the
+[usual moving keys](#context-panel) and press `N` for notes. `Esc` leaves notes
+before closing the panel; `✕` closes it directly. In regular mode or while another
+dialog owns the UI, `/stats` gives a text summary. The indicator does nothing
+while a dialog is open.
+
+Stats covers the current session window, starting main-only
 until a compatible producer [attaches a source](../packages/lantern/README.md#attach-a-source).
 The title then reads **Stats · main session + sources** (short:
 **Stats · main + sources**), separating main activity from **Attached sources**
 (**Open connections** and **Active runs**). Disconnecting reduces the open
 count while keeping observed timings in the session window.
 
-**Reported cost** (`Rpt. $` on narrow screens) sums the prices reported for
-that model, rounded to the nearest thousandth of a dollar. `<$0.001` means a
-positive subtotal that would round to zero, not a limit on the cost of
-unpriced requests.
-`$0.000` means a reported zero and `—` means no price was reported. A `*`
-can flag missing data other than cost.
+The notes page explains the figures of the current view. Its hint reads
+`! notes` when some observations are missing. `?` was not reported, `0` is an
+observed zero and `—` does not apply. `≈` marks a mean or rate based on only
+some requests or calls. A model or tool marked `!` misses some of its data.
+Before a recent error, `!` marks a warning that is still active.
+
+In **Models**, `tok/s` divides reported output tokens by the corresponding total
+SDK turn time, including preflight. Only requests with a positive duration and
+reported output (including zero) contribute.
+
+**Reported cost** sums the prices reported for that model, rounded to the
+nearest thousandth of a dollar. `<$0.001` means a positive subtotal that would
+round to zero, not a limit on the cost of unpriced requests.
+`$0.000` means a reported zero.
 Stats observations are not added to the session total in `/cost`.
 
 `/stats footer` prints a read-only report of saved `ui.footer` and
 `ui.borderLabels` settings along with the user `alehouse.yaml` path to edit.
-Model and tool durations can overlap and exclude approval wait time; see
+Model and tool durations can overlap. Tool execution time excludes Pi's
+permission gate; the age of a running tool includes that wait. See
 [UI limits](limitations.md#ui-scope).

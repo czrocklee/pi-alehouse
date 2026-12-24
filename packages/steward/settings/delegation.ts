@@ -5,16 +5,9 @@ import type { SettingsLayers } from "../../../src/settings/layers.ts";
 // The reader's closed vocabulary. The editor schema must agree (see the
 // settings schema parity test).
 export const DELEGATION_SLOTS = ["d1", "d2", "d3", "d4", "d5"] as const;
-export const DELEGATION_EFFORTS = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "inherit",
-] as const;
+/** Fixed levels in the order used for inheritance and the slot picker. */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const DELEGATION_EFFORTS = [...THINKING_LEVELS, "inherit"] as const;
 export const DELEGATION_FIELDS = [
   "enabled",
   "mode",
@@ -34,8 +27,9 @@ const CAPACITY_LIMITS = ["concurrencyPerProvider", "maxResidentAgents", "maxQueu
 export const DELEGATION_CAPACITY_FIELDS = [...CAPACITY_LIMITS, "byProvider"] as const;
 
 export type DelegationSlot = (typeof DELEGATION_SLOTS)[number];
-type DelegationEffort = (typeof DELEGATION_EFFORTS)[number];
-type DelegationPresetSlot = { model: string; effort?: DelegationEffort };
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+export type Effort = (typeof DELEGATION_EFFORTS)[number];
+type DelegationPresetSlot = { model: string; effort?: Effort };
 type DelegationPreset = {
   version: string;
   slots: Record<DelegationSlot, DelegationPresetSlot>;
@@ -81,18 +75,13 @@ function choice<T extends string>(value: unknown, options: readonly T[], scope: 
   return match;
 }
 
-/** Mode names follow role names. Off is the switch, not a mode: the footer
- * shows `off` for it, so neither `on` nor `off` names a mode. */
-export const MODE_NAME = /^[a-z][a-z0-9-]{0,23}$/;
+export const ROLE_NAME = /^[a-z][a-z0-9-]{0,23}$/;
+
+/** Mode names follow role names, but `on` and `off` name the switch. */
 const RESERVED_MODE_NAMES = new Set(["on", "off"]);
 
 export function isDelegationModeName(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    MODE_NAME.test(value) &&
-    !FORBIDDEN_KEYS.has(value) &&
-    !RESERVED_MODE_NAMES.has(value)
-  );
+  return isDelegationRoleName(value) && !RESERVED_MODE_NAMES.has(value);
 }
 
 function modeName(value: unknown, scope: Scope, at: string): string {
@@ -145,9 +134,7 @@ export function isDelegationPresetName(value: unknown): value is string {
 
 /** Role IDs are short lowercase keys shared by delegation.roles and rolePresets. */
 export function isDelegationRoleName(value: unknown): value is string {
-  return (
-    typeof value === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(value) && !FORBIDDEN_KEYS.has(value)
-  );
+  return typeof value === "string" && ROLE_NAME.test(value) && !FORBIDDEN_KEYS.has(value);
 }
 
 export function isDelegationSlot(value: unknown): value is DelegationSlot {
@@ -379,20 +366,29 @@ export function resolveCapacitySettings({ user, workspace }: SettingsLayers): De
   return capacity;
 }
 
-/**
- * Validate delegation behavior and capacity, then merge detached data.
- * Roles have their own startup projection. The configured preset name need not
- * resolve until a fresh session selects it.
- */
-export function resolveDelegationSettings(
+/** A user save compares against the user's own values, even when only the
+ * workspace selects a defined mode. Validate the winning mode, not both. */
+export function resolveDelegationLayers(
   { user, workspace }: SettingsLayers,
   packaged: PackagedModes,
-): DelegationSettings {
+) {
   const userFields = delegationFields(user?.delegation, "user");
   const u = readLayer(userFields, "user");
   const capacity = userCapacity(userFields);
   const w = readLayer(workspaceDelegationWithCapacityPolicy(workspace?.delegation), "workspace");
-  return { ...mergeBehavior(u, w, packaged), capacity };
+  return { user: u, effective: { ...mergeBehavior(u, w, packaged), capacity } };
+}
+
+/**
+ * Validate delegation behavior and capacity, then merge detached data.
+ * This projection alone does not check preset references. Startup and status
+ * also resolve roles, then validate the default and each role's preset.
+ */
+export function resolveDelegationSettings(
+  layers: SettingsLayers,
+  packaged: PackagedModes,
+): DelegationSettings {
+  return resolveDelegationLayers(layers, packaged).effective;
 }
 
 /** Resolve the effective default preset, if one is set. */
@@ -438,11 +434,7 @@ export function selectRolePresets(
 }
 
 /** A slot's effort as its preset defines it, not the parent's live thinking level. */
-export function slotEffort(
-  models: DelegationModels,
-  name: string,
-  slot: DelegationSlot,
-): DelegationEffort {
+export function slotEffort(models: DelegationModels, name: string, slot: DelegationSlot): Effort {
   const definition = own(models.presets, name);
   if (!definition) throw new Error("effective: delegation.models.presets: preset is not defined");
   return definition.slots[slot].effort ?? "inherit";

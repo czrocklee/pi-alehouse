@@ -7,6 +7,7 @@ export function centeredPanelTitleWidth(width: number): number;
 export interface ResizeMouse {
   type: string;
   button?: string;
+  clickCount?: number;
   x?: number;
   y?: number;
   screenX?: number;
@@ -60,6 +61,8 @@ export interface CenteredResize {
 }
 export interface CenteredPanelLayout {
   host?: object;
+  /** Share this panel's backdrop so resize clicks cannot repeat onto it. */
+  backdrop?: ReturnType<typeof import("./centered-dismiss.mjs").createBackdropDismiss>;
   theme: ChromeTheme;
   /** Repaint a grabbed/released edge without changing body geometry. */
   requestRender(): void;
@@ -73,16 +76,22 @@ export interface CenteredPanelLayout {
   /** Retire stale body input targets/selection; request another render (do not call resize.reset here). */
   changed(): void;
 }
+type ResizeAction = "zoom" | "keep" | "undo";
+export interface ResizeHints {
+  label(width: number, x: number, y: number, actions: Record<ResizeAction, () => void>): string;
+  press(x: number, y: number): boolean;
+  click(x: number, y: number, clickCount?: number): (() => void) | undefined;
+}
 export interface ResizeToolkit {
-  matchesKey(
+  resizeKey(
     data: string,
-    key:
-      "f2" | "left" | "right" | "up" | "down" | "h" | "j" | "k" | "l" | "z" | "return" | "escape",
-  ): boolean;
+    modal: boolean,
+  ): ResizeAction | "f2" | "left" | "right" | "up" | "down" | undefined;
   visibleWidth(text: string): number;
   stripTerminalSequences(text: string): string;
   sliceByColumn(text: string, start: number, length: number): string;
   truncateToWidth(text: string, width: number, ellipsis: string, pad: boolean): string;
+  hints: ResizeHints;
 }
 export function createCenteredResize(
   layout: CenteredPanelLayout,

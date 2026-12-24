@@ -1,3 +1,4 @@
+import { formatClock } from "../joinery/format.ts";
 import {
   COMPACTION_FRAME_MS,
   compactionFrame,
@@ -19,8 +20,8 @@ export interface CompactionProgressSnapshot {
 
 /**
  * Output tokens of the summary a compaction is about to update. The stored entry
- * carries the reported usage; a summary found nowhere on the branch is sized
- * from its text.
+ * may carry reported usage. Without a positive output count, estimate the
+ * size from the text, even if the entry was found.
  */
 export function previousSummaryTokens(
   previousSummary: string | undefined,
@@ -99,13 +100,10 @@ const validSample = (outputTokens: number, elapsedMs: number): boolean =>
   positive((outputTokens / elapsedMs) * 1000);
 
 /**
- * End-to-end output rates for one requested model identity, from two sources
- * kept apart. The same model runs slower end to end on ordinary turns than on
- * a summary: turns carry the whole conversation as context, and per-request
- * waiting dominates their short outputs. So native compactions are preferred
- * once one exists, and successful foreground Stats timings only cover a cold
- * start. Separate bounds keep frequent turns from evicting compaction samples.
- * Neither source observes pure decoding speed. No sessions or text are retained.
+ * Prefer native compactions: ordinary turns can spend more time waiting per
+ * output token, so their end-to-end rates are only a cold-start fallback.
+ * Separate bounds keep frequent turns from evicting compaction samples.
+ * Neither source measures decoding speed. No sessions or text are retained.
  */
 export class CompactionHistory {
   constructor(private readonly data: CompactionHistoryData = { compaction: [], response: [] }) {}
@@ -159,13 +157,6 @@ export function summaryOutputTokens(
   if (!entry) return undefined;
   const reported = entry.usage?.output;
   return typeof reported === "number" && positive(reported) ? reported : undefined;
-}
-
-function formatDuration(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m${seconds % 60}s`;
-  return `${Math.floor(seconds / 3600)}h${Math.floor(seconds / 60) % 60}m`;
 }
 
 /** Pure UI observation only: no timers, IO, events, or compaction control. */
@@ -246,7 +237,7 @@ export class CompactionProgress {
       }
     }
     const frame = compactionFrame(elapsedMs);
-    const duration = formatDuration(elapsedMs);
+    const duration = formatClock(elapsedMs);
     return {
       text: `${frame} ${percent === undefined ? "" : `≈${percent}% `}${duration}`,
       frame,

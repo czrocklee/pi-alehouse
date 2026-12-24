@@ -139,6 +139,7 @@ export function createPanelCloseControl(options) {
         return undefined;
       }
     },
+    cancel,
     reset,
     dispose() {
       disposed = true;

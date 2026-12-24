@@ -11,32 +11,12 @@ import { PanelCoordinator } from "../../../dist/packages/steward/ui/panel-coordi
 import { spec } from "../../support/controller-fixture.mjs";
 import promptQueue from "../../support/prompt-queue-fixture.mjs";
 import { parentSession, showApproval, closeApproval } from "../../support/approval-ui.mjs";
+import { plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { actionView } from "../detail-action-view.mjs";
 
 initTheme(undefined, false);
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-const view = (agent_id) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id,
-  run_id: `run-${agent_id}`,
-  name: agent_id,
-  description: `Task for ${agent_id}`,
-  spec: spec,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 0,
-  turns: 1,
-  max_turns: 8,
-  cleanup_errors: [],
-  discarded_inputs: [],
-});
+const view = (agent_id) => actionView(agent_id, `Task for ${agent_id}`);
 
 function fixture(t, options = {}) {
   const { mode = "regular", failure, brokenNotify = false, brokenWake = false, stop } = options;
@@ -346,7 +326,7 @@ for (const [failure, reason] of [
   ["DELEGATION_OFF", "delegation is off"],
   ["RUN_INPUT_CLOSED", "not accepting input"],
   ["INPUT_LIMIT", "input limit"],
-  ["INVALID_MESSAGE", "empty or longer than 16223 characters"],
+  ["INVALID_MESSAGE", "empty or longer than 16223 UTF-16 code units"],
 ])
   for (const brokenNotify of [false, true])
     test(`message rejection keeps the draft and explains ${failure} (broken notify=${brokenNotify})`, async (t) => {
@@ -402,7 +382,7 @@ for (const keybindings of [undefined, null])
     // message mode ends -- is also what makes arming possible.
     assert.match(h.footer(), /\bstop\b/);
     h.pane().handleInput("s");
-    assert.match(h.footer(), /confirm stop/);
+    assert.match(h.footer(), /Ctrl\+S stop/);
     h.pane().handleInput("\x1b");
     assert.deepEqual(h.stopped, []);
     assert.equal(h.pane().isOpen(), true);

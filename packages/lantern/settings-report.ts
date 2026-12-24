@@ -29,7 +29,7 @@ function footerSideRows(side: "left" | "right", parts: readonly string[]): strin
   return [
     `  ${side} (${parts.length}):`,
     ...visible.map((part) => `    - ${part.startsWith("status:") ? quoted(part) : part}`),
-    ...(visible.length < parts.length ? [`    ... (${parts.length - visible.length} more)`] : []),
+    ...(visible.length < parts.length ? [`    +${parts.length - visible.length} more`] : []),
   ];
 }
 

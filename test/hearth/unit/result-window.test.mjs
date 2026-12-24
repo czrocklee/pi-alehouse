@@ -43,6 +43,7 @@ test("shared result windows match the UTF-16 page rule at every valid offset and
       let offset = 0;
       while (offset < text.length) {
         const page = sliceResultWindow(text, offset, limit);
+        assert(page.end > offset, "each nonempty page must advance");
         parts.push(page.text);
         offset = page.end;
       }
@@ -71,23 +72,24 @@ test("getResult and model read use the same compact cursor and page boundaries",
   ports[0].finish(text);
   await ended(c, run);
   let cursor;
-  const parts = [];
-  for (;;) {
+  // A one-unit request yields one code point, including a complete surrogate pair.
+  for (const expected of text) {
     const page = c.getResult(run.run_id, { limit: 1, cursor });
     const row = await read(publisher, run.agent_id, cursor ? { cursor } : {});
-    assert.equal(row.result, page.text);
+    assert.equal(page.text, expected);
+    assert.equal(row.result, expected);
     assert.equal(page.retained_chars, text.length);
     assert.equal(page.total_chars, text.length);
     assert.equal(page.complete, page.next_cursor === undefined);
     assert.equal(page.truncated, page.next_cursor !== undefined);
     assert.equal(row.next_cursor, page.next_cursor);
-    parts.push(page.text);
     cursor = page.next_cursor;
-    if (!cursor) break;
-    assert.match(cursor, /^r1_/);
-    assert.equal(cursor.length, 37);
+    if (cursor !== undefined) {
+      assert.match(cursor, /^r1_/);
+      assert.equal(cursor.length, 37);
+    }
   }
-  assert.equal(parts.join(""), text);
+  assert.equal(cursor, undefined);
 
   const first = c.getResult(run.run_id, { limit: 1 });
   const identity = {
@@ -231,8 +233,7 @@ for (const { name, cap, next = [], finalText, tail, finalLoss } of [
 
     const deltas = [["ab\ud83d", "ab", undefined], ...next];
     let total = 0;
-    const liveLoss = [];
-    for (const [delta, expected] of deltas) {
+    for (const [delta, expected, lost] of deltas) {
       port.callbacks.outputDelta({ type: "append", revision, text: delta });
       total += delta.length;
       const page = c.getResult(run.run_id);
@@ -240,7 +241,7 @@ for (const { name, cap, next = [], finalText, tail, finalLoss } of [
       assert.equal(page.text, expected);
       assert.equal(page.total_chars, total, "holdback must not change observed units");
       assert.equal(row.result, expected);
-      liveLoss.push(row.lost_chars);
+      assert.equal(row.lost_chars, lost, "a withheld high is not lost unless past the cap");
     }
 
     // Reconcile same-revision final facts without FakePort.finish's extra output callback.
@@ -266,11 +267,4 @@ for (const { name, cap, next = [], finalText, tail, finalLoss } of [
     assert.equal(row.result, tail);
     assert.equal(row.next_cursor, undefined);
     assert.equal(row.lost_chars, finalLoss);
-
-    // Run the EOF checks even on the red baseline.
-    assert.deepEqual(
-      liveLoss,
-      deltas.map(([, , lost]) => lost),
-      "a temporarily withheld high is not lost; a high past the cap is",
-    );
   });

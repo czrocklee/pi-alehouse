@@ -12,6 +12,6 @@ export interface GenerationPreview {
   preview: string;
   thinking?: string;
   channel?: "thinking" | "text";
-  /** Draft tool arguments, not execution. An empty name means not yet known. */
+  /** Draft tool name only, not evidence of execution. Empty means unknown. */
   preparing_tool?: string;
 }

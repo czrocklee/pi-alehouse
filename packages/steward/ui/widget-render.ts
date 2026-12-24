@@ -1,14 +1,13 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { terminal, type RunView } from "../../hearth/core/index.ts";
+import type { RunView } from "../../hearth/core/index.ts";
 import { shortcutHint } from "../../joinery/controls.ts";
 import { renderActivity, GLYPHS, withoutBreaks, type Theme } from "./format.ts";
 import { clipPlainText, singleLineText } from "./text.ts";
-import { activityPresentation, runPresentation } from "./run-presentation.ts";
+import { active, activityPresentation, runPresentation, turnClock } from "./run-presentation.ts";
 import {
   renderHeader,
   widgetColumns,
   prepareWidgetRow,
-  turnClock,
   type WidgetColumns,
   type WidgetRow,
 } from "./widget-row.ts";
@@ -19,7 +18,6 @@ const BRANCH = "├─",
   TRUNK = "│  ";
 const WIDGET_TITLE = "Subagents";
 
-const active = (run: WidgetRun): boolean => !terminal(run.status);
 const ROW_ELLIPSIS = "…";
 const attention = (run: WidgetRun): boolean =>
   run.has_run_warnings || run.pending_updates > 0 || run.limit_reached;
@@ -196,8 +194,8 @@ export function renderWidget(params: {
     )
     .map((run): RowGroup => ({ run, state: stateOf(run), count: 1, activity: live(run) }));
   const hasActive = runs.some(active);
-  // A full roster is itself the news: the next delegation will be refused, and
-  // the heading carrying "(full)" is the only place that is visible.
+  // Keep the full-capacity heading even with no active rows. A new Agent
+  // needs a free slot; reusing a resident Agent does not.
   const saturated = owner.resident_limit > 0 && owner.resident >= owner.resident_limit;
   if (
     !hasActive &&
@@ -285,16 +283,6 @@ export function renderWidget(params: {
   const headingWidth =
     canDisclose && visibleWidth(headingText) <= width ? visibleWidth(heading) : 0;
 
-  const ordinaryQueued = eligible.filter((group) => group.state === "queued");
-  const groups = expanded
-    ? eligible
-    : eligible.flatMap((group): RowGroup[] =>
-        group.state !== "queued"
-          ? [group]
-          : group === ordinaryQueued[0]
-            ? [{ state: "queued", count: ordinaryQueued.length, activity: false }]
-            : [],
-      );
   // Allocate identities, previews and complete pages BEFORE preparing metrics.
   // A surviving header gets the turn clock only when its activity will be absent.
   let shown: AllocatedGroup[] = [];
@@ -305,7 +293,7 @@ export function renderWidget(params: {
     const budget = bodyBudget - (needsPages ? 1 : 0);
     pages = [[]];
     let used = 0;
-    for (const group of groups) {
+    for (const group of eligible) {
       const activity = group.activity && budget >= 2;
       const cost = activity ? 2 : 1;
       if (used + cost > budget) {
@@ -318,25 +306,28 @@ export function renderWidget(params: {
     page = Math.max(0, Math.min(pages.length - 1, Math.floor(params.page ?? 0) || 0));
     shown = pages[page]!;
   } else if (!expanded) {
+    // Keep a single inert count at the first ordinary queued Run's position.
+    const groups: RowGroup[] = [];
+    let queued: RowGroup | undefined;
+    for (const group of eligible) {
+      if (group.state !== "queued") groups.push(group);
+      else if (queued) queued.count++;
+      else {
+        queued = { state: "queued", count: 1, activity: false };
+        groups.push(queued);
+      }
+    }
     ({ shown, hidden } = fitGroups(groups, bodyBudget));
   }
-  const headerClocks = new Set(
-    (expanded ? pages.flat() : shown)
-      .filter(({ group, activity }) => group.activity && !activity)
-      .map(({ group }) => group.run),
-  );
-  // Aggregated queue/overflow rows carry no individually painted metadata.
-  // Expanded inspection deliberately shares geometry across its complete roster;
-  // an expanded roster too small to inspect paints no Agent rows at all.
-  const layoutRuns = (
-    expanded ? (inspectable ? eligible : []) : shown.map(({ group }) => group)
-  ).flatMap(({ run }) => (run ? [run] : []));
-  const prepared = new Map<WidgetRun, WidgetRow>(
-    layoutRuns.map((run) => [run, prepareWidgetRow(run, headerClocks.has(run))]),
-  );
-  const rowWidth = Math.max(0, width - visibleWidth(BRANCH) - 1);
   // Compact columns follow painted Agent headers; expanded columns span pages.
-  const columns = prepared.size ? (widgetColumns([...prepared.values()], rowWidth) ?? null) : null;
+  // Only a live row that lost its activity line needs the clock in its header.
+  const prepared = new Map<WidgetRun, WidgetRow>();
+  for (const { group, activity } of expanded ? pages.flat() : shown) {
+    if (group.run)
+      prepared.set(group.run, prepareWidgetRow(group.run, group.activity && !activity));
+  }
+  const rowWidth = Math.max(0, width - visibleWidth(BRANCH) - 1);
+  const columns = widgetColumns([...prepared.values()], rowWidth) ?? null;
   const paint = ({ group, activity }: AllocatedGroup): Row[] => {
     const run = group.run;
     if (!run) {
@@ -376,9 +367,9 @@ export function renderWidget(params: {
       line: clip(`${theme.fg("dim", BRANCH)} ${theme.fg("error", GLYPHS.failure)} ${warning}`),
       kind: "branch",
     });
+  rows.push(...shown.flatMap(paint));
   let pagination: WidgetFrame["pagination"];
   if (expanded && inspectable) {
-    rows.push(...shown.flatMap(paint));
     if (needsPages) {
       // Pagination is click-only: no mnemonic emphasis may imply P/N keys.
       const prev = shortcutHint(theme, "Prev", undefined, {
@@ -403,10 +394,7 @@ export function renderWidget(params: {
   } else if (expanded) {
     if (runs.length > 0 && bodyBudget > 0)
       rows.push({ line: clip(shortcutHint(theme, "to inspect", "Alt+A", { color: "dim" })) });
-  } else {
-    rows.push(...shown.flatMap(paint));
-    if (hidden.length) rows.push(renderOverflow(hidden, width, clip, theme));
-  }
+  } else if (hidden.length) rows.push(renderOverflow(hidden, width, clip, theme));
   const closed = closeLast(rows);
   return {
     lines: closed.map((row) => row.line),
@@ -457,17 +445,19 @@ function renderOverflow(
   clip: (line: string) => string,
   theme: Theme,
 ): Row {
-  const count = (state: RowState) =>
-    groups.filter((group) => group.state === state).reduce((sum, group) => sum + group.count, 0);
+  const counts = new Map<RowState, number>();
   let total = 0,
     earlier = 0;
-  for (const group of groups) {
-    total += group.count;
-    if (hasEarlierQuestion(group.run)) earlier++;
+  for (const { state, count, run } of groups) {
+    counts.set(state, (counts.get(state) ?? 0) + count);
+    total += count;
+    if (hasEarlierQuestion(run)) earlier++;
   }
-  const states = ROW_STATES.map((entry) => ({ ...entry, count: count(entry.state) }));
-  const hidden = states.filter((entry) => entry.count > 0);
-  const other = states
+  const hidden = ROW_STATES.filter(({ state }) => counts.has(state)).map((entry) => ({
+    ...entry,
+    count: counts.get(entry.state)!,
+  }));
+  const other = hidden
     .filter((entry) => !("signal" in entry))
     .reduce((sum, entry) => sum + entry.count, 0);
   const signals = hidden.flatMap((entry) =>

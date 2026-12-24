@@ -222,100 +222,79 @@ test("shortcutHint styling adds no visible columns", () => {
   }
 });
 
-test("context footer highlights `note` in place and hides hints without focus", () => {
+test("context footer highlights `notes` in place and hides hints without focus", () => {
   const theme = recordingTheme();
   const { view, lines } = mountContext({ theme });
   const footer = lines().at(-1);
-  assert.ok(footer?.includes("↑↓ · Enter · Tab · note · Esc"), footer);
-  assert.ok(!footer?.includes("N note"), "the key is not repeated before its word");
-  assert.ok(bolded(theme, "n"), "the mnemonic is highlighted inside `note`");
+  assert.match(footer, /↑↓ choose · Enter open · Tab view · notes · Esc close/);
+  assert.ok(bolded(theme, "n"), "the mnemonic is highlighted inside `notes`");
   assert.ok(colored(theme, "accent", "n"));
   assert.deepEqual(keycaps(footer), []);
-  // A detail page names only the key that works there.
+  // A detail page names only the keys that work there.
   view.handleInput("\r");
-  assert.ok(lines().at(-1)?.includes("Esc back"));
+  assert.match(lines().at(-1), /^╰─ (?:↑↓ scroll · )?notes · Esc back ─/u);
   view.dispose();
 
   const passive = recordingTheme();
   const unfocused = mountContext({ theme: passive, focused: false });
-  assert.doesNotMatch(unfocused.lines().at(-1), /↑↓|Enter|Tab|Esc|N note/);
+  assert.doesNotMatch(unfocused.lines().at(-1), /↑↓|Enter|Tab|Esc|notes/);
   const hintBold = passive.calls.filter(
-    ([kind, , body]) => kind === "bold" && ["N", "Esc", "Enter", "Tab", "↑↓"].includes(body),
+    ([kind, body]) => kind === "bold" && ["n", "N", "Esc", "Enter", "Tab", "↑↓"].includes(body),
   );
   assert.deepEqual(hintBold, [], "a passive pin advertises no shortcut keys");
   unfocused.view.dispose();
 });
 
-test("context footer keeps dim hint bodies without changing qualifier tones", (t) => {
+test("context footer paints keys in accent and bold, their words in muted", (t) => {
   const { view } = mountContext({ theme: ansiTheme });
   t.after(() => view.dispose());
   const footer = view.render(80).at(-1);
-  assertAnsiStyle(footer, "≈ raw estimates", [36]);
+  assertAnsiStyle(footer, "Enter", [1, 36]);
+  assertAnsiStyle(footer, "open", [90]);
   assertAnsiStyle(footer, "n", [1, 36]);
-  assertAnsiStyle(footer, "ote", [2, 37]);
+  assertAnsiStyle(footer, "otes", [90]);
+  assertAnsiStyle(footer, "·", [2, 37]);
   view.handleInput("n");
   const noteFooter = view.render(80).at(-1);
-  assertAnsiStyle(noteFooter, "≈ raw estimates", [2, 37]);
   assertAnsiStyle(noteFooter, "Esc", [1, 36]);
-  assertAnsiStyle(noteFooter, "back", [2, 37]);
+  assertAnsiStyle(noteFooter, "back", [90]);
 });
 
-test("stats tab labels keep their numeric keys inline", () => {
-  const theme = recordingTheme();
-  const { lines } = mountStats({ theme });
-  const tabs = lines()[1];
-  assert.ok(tabs?.includes("1 Overview"));
-  assert.ok(tabs?.includes("2 Models"));
-  assert.ok(tabs?.includes("3 Tools"));
-  assert.deepEqual(keycaps(tabs), []);
-  for (const digit of ["1", "2", "3"]) assert.ok(bolded(theme, digit), `${digit} is a key`);
-  assert.ok(colored(theme, "accent", "1"), "the selected digit keeps its accent");
-  assert.ok(colored(theme, "muted", " Models"), "an unselected label stays muted");
-});
-
-test("stats keeps selected markers and label bold, with only its digit underlined", (t) => {
+test("stats marks its selected tab with an underline and names no key beside one", (t) => {
   const { view } = mountStats({ theme: ansiTheme });
   t.after(() => view.dispose());
   const tabs = view.render(80)[1];
-  assertAnsiStyle(tabs, "›", [1, 36, 44]);
-  assertAnsiStyle(tabs, "1", [1, 4, 36, 44]);
-  assertAnsiStyle(tabs, " Overview‹", [1, 36, 44]);
-  assertAnsiStyle(tabs, "2", [1, 36]);
-  assertAnsiStyle(tabs, " Models", [90]);
+  assert.match(plain(tabs), /^│ Overview {2}Models {2}Tools /u);
+  assertAnsiStyle(tabs, "Overview", [1, 4, 36]);
+  assertAnsiStyle(tabs, "Models", [90]);
 });
 
-test("stats footer keeps dim labels with bold accent keys in both chrome modes", (t) => {
+test("stats footer paints keys in accent and bold, their words in muted, in both chrome modes", (t) => {
   const original = panelAppearance().borderLabels;
   t.after(() => applyPanelAppearance({ borderLabels: original }));
   for (const enabled of [true, false]) {
     applyPanelAppearance({ borderLabels: enabled });
-    const { view } = mountStats({ theme: ansiTheme, rows: 16 });
+    const { view } = mountStats({ theme: ansiTheme, rows: 10 });
     const footer = view.render(80).at(enabled ? -1 : -2);
     view.dispose();
-    for (const key of ["1-3/Tab", "↑↓ PgUp/PgDn", "Esc"]) assertAnsiStyle(footer, key, [1, 36]);
-    for (const label of ["view", "scroll", "close"]) assertAnsiStyle(footer, label, [2, 37]);
+    if (!enabled) continue; // Too low for both bands and a body: a bare edge.
+    for (const key of ["↑↓", "Tab", "n", "Esc"]) assertAnsiStyle(footer, key, [1, 36]);
+    for (const label of ["scroll", "view", "otes", "close"]) assertAnsiStyle(footer, label, [90]);
   }
 });
 
-test("stats footer keeps its explicit ladder wording at every width", () => {
-  // A main-only overview can fit at full height. Exercise scrolling by size,
-  // not by assuming a second column for attached sources is present.
-  const wide = mountStats({ rows: 16 });
-  const wideRows = wide.lines();
-  assert.ok(
-    wideRows.at(-1)?.includes("1-3/Tab view · ↑↓ PgUp/PgDn scroll · Esc close"),
-    wideRows.at(-1),
-  );
-  wide.view.dispose();
-
-  // Narrower terminals drop whole hint groups, never part of one.
-  const narrow = mountStats({ rows: 16 });
-  const narrowRows = narrow.lines(60);
-  const footer = narrowRows.at(-1);
-  assert.ok(footer?.includes("Tab · ↑↓ · Esc") || footer?.includes("Esc"), footer);
-  assert.ok(!footer?.includes("PgUp"), "the long group is replaced, not clipped");
-  assert.deepEqual(keycaps(footer), []);
-  narrow.view.dispose();
+test("stats footer drops whole hints as it narrows, the least important first", () => {
+  // Low enough that the overview scrolls at any width.
+  const { view, lines } = mountStats({ rows: 10 });
+  for (const [width, hints] of [
+    [80, "↑↓ scroll · Tab view · notes · Esc close"],
+    [44, "↑↓ · Tab view · notes · Esc close"],
+    [38, "Tab view · notes · Esc close"],
+    [28, "Tab · N · Esc close"],
+    [24, "Tab · Esc close"],
+  ])
+    assert.match(lines(width).at(-1), new RegExp(`^╰─ ${hints} ─+╯$`, "u"), `${width} columns`);
+  view.dispose();
 });
 
 test("styled hints keep panel rows at their exact painted width", () => {

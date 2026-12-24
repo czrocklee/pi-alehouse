@@ -62,12 +62,13 @@ export function panelHost(t, options = {}) {
   const {
     lag = 0,
     peer = false,
-    earlyApproval,
+    earlyApprovals = [],
     manualPaint = false,
     save,
     firstTranscriptRow,
     slotModel,
     copySelection,
+    models = () => [],
   } = options;
   const writes = [];
   const terminal = {
@@ -202,12 +203,12 @@ export function panelHost(t, options = {}) {
     sessionManager: parentSession,
   };
   // As an earlier extension's session_start handler would, before Steward binds.
-  if (earlyApproval) showApproval(bus, earlyApproval);
+  for (const id of earlyApprovals) showApproval(bus, id);
   panels.attachHost(ctx, bus);
   panels.attachDelegation(
     {
       routing: options.routing ?? routing(slotModel),
-      models: () => [],
+      models,
       parentThinking: () => "off",
       unfinished: () => 0,
     },

@@ -1,19 +1,18 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { contextPercent, formatMs, GLYPHS, type Theme } from "./format.ts";
+import { formatOccupancy, type OccupancyLevel } from "../../joinery/format.ts";
+import { contextPercent, formatTurns, GLYPHS, type Theme } from "./format.ts";
 import { clipPlainText, singleLineText } from "./text.ts";
 import {
   agentIdentity,
-  CONTEXT_ERROR_PERCENT,
-  CONTEXT_WARNING_PERCENT,
-  contextTint,
-  formatModelEffort,
-  needsInputWording,
+  runElapsed,
+  runModel,
   runPresentation,
+  turnClock,
   turnsElevated,
   turnsTint,
 } from "./run-presentation.ts";
 import type { WidgetRun } from "./subagents-widget.ts";
-import { widgetCostPair } from "./widget-cost.ts";
+import { widgetCosts } from "./widget-cost.ts";
 
 export interface HeaderState {
   text: string;
@@ -24,39 +23,19 @@ export interface HeaderState {
 /** Lifecycle state and reached-limit observations are independent: a soft-limit
  * wrap-up can still be running, ask a question, fail or be stopped. */
 export function headerState(run: WidgetRun): HeaderState | undefined {
-  const presentation = runPresentation(run.status);
-  switch (run.status) {
-    case "running":
-      return run.finishing
-        ? { text: "finishing", compact: runPresentation("running", 0, true).compact, color: "dim" }
-        : undefined;
-    case "completed":
-      return undefined;
-    case "needs_input": {
-      const { label, compact } = needsInputWording(run.question);
-      return { text: label, compact, color: presentation.color };
-    }
-    case "queued":
-    case "stopping":
-    case "stopped":
-      return {
-        text: presentation.label,
-        compact: presentation.compact,
-        color: presentation.color,
-      };
-    case "failed":
-      return {
-        text: presentation.label,
-        color: presentation.color,
-        detail: run.error ?? run.reason,
-      };
-  }
+  if (run.status === "completed" || (run.status === "running" && !run.finishing)) return;
+  const { label, compact, color } = runPresentation(run.status, 0, run.finishing, !!run.question);
+  return run.status === "failed"
+    ? { text: label, color, detail: run.error ?? run.reason }
+    : { text: label, compact, color };
 }
 const plainTheme: Theme = { fg: (_color, text) => text, bold: (text) => text };
 type Metric = "turns" | "turnClock" | "context" | "cost" | "elapsed";
 interface Cell {
   text: string;
   color: string;
+  /** What is left of `text` once its less important half has yielded. */
+  short?: string;
   /** Keep a metric label at the left edge and right-align its value. */
   prefix?: string;
   /** A non-applicable turn clock is blank, not an unknown observation. */
@@ -68,7 +47,7 @@ export interface WidgetColumns {
   model: number;
   task: number;
   taskStyle: 0 | 1 | 2;
-  metrics: { key: Metric; width: number }[];
+  metrics: { key: Metric; width: number; short?: boolean }[];
 }
 /** Detached, paint-local pure values. Width allocation and drawing reuse the
  * same observations instead of recomputing every metric in both passes. */
@@ -80,7 +59,7 @@ export interface WidgetRow {
   model: string;
   description: string;
   state?: HeaderState;
-  context?: number;
+  occupancy: OccupancyLevel | undefined;
   cells: Record<Metric, Cell>;
 }
 
@@ -115,35 +94,9 @@ function attentionText(
   return signals.join(theme.fg("dim", compact === 0 ? " · " : " "));
 }
 
-/** Current-turn elapsed time, painted once per Agent: in its activity subline,
- * or in its header when that subline is omitted. Exited or finishing execution
- * has no current turn. */
-export function turnClock(run: WidgetRun): { text: string; color: string } | undefined {
-  if (
-    run.status !== "running" ||
-    run.execution_exited ||
-    run.finishing ||
-    run.turn_elapsed_ms === undefined
-  )
-    return undefined;
-  return {
-    text: formatMs(run.turn_elapsed_ms),
-    color: run.turn_elapsed_ms >= 60_000 ? "warning" : "dim",
-  };
-}
-
 export function prepareWidgetRow(run: WidgetRun, headerClock = false): WidgetRow {
   const { name, tag } = agentIdentity(run.name, run.role, run.difficulty);
-  const context = contextPercent(run.runtime?.context);
-  // Whole percentages, but rounding never crosses a tint threshold the
-  // observation has not reached: 69.9% reads "ctx 69%" untinted, not "ctx 70%".
-  const shownContext =
-    context === undefined
-      ? undefined
-      : [CONTEXT_ERROR_PERCENT, CONTEXT_WARNING_PERCENT].reduce(
-          (shown, limit) => (context < limit && shown >= limit ? limit - 1 : shown),
-          Math.round(context),
-        );
+  const context = formatOccupancy(contextPercent(run.runtime?.context));
   const state = headerState(run);
   const clock = headerClock ? turnClock(run) : undefined;
   return {
@@ -151,29 +104,27 @@ export function prepareWidgetRow(run: WidgetRun, headerClock = false): WidgetRow
     headerClock: clock !== undefined,
     name,
     tag,
-    model: formatModelEffort(run.model, run.effort),
+    model: runModel(run.model, run.effort),
     description: singleLineText(run.description),
     state,
-    context,
+    occupancy: context.level,
     cells: {
       turns: {
-        text: `${GLYPHS.turns}${run.turns}/${run.max_turns}`,
+        text: formatTurns(run.turns, run.max_turns),
         prefix: GLYPHS.turns,
         color: turnsTint(run.turns, run.max_turns),
       },
       turnClock: { text: clock?.text ?? "", color: clock?.color ?? "dim", blank: true },
       context: {
-        text: run.runtime?.context
-          ? `ctx ${shownContext === undefined ? "?" : `${shownContext}%`}`
-          : "",
+        text: run.runtime?.context ? `ctx ${context.text}` : "",
         prefix: "ctx ",
-        color: contextTint(context),
+        color: context.level ?? "dim",
       },
       cost: {
-        text: widgetCostPair(run.cost, run.cost_partial, run.agent_cost),
+        ...widgetCosts(run.cost, run.cost_partial, run.agent_cost),
         color: "dim",
       },
-      elapsed: { text: formatMs(run.elapsed_ms), color: "dim" },
+      elapsed: { text: runElapsed(run), color: "dim" },
     },
   };
 }
@@ -280,6 +231,9 @@ function taskText(
     (plan.title ? theme.fg(tint, plan.title) : "") + (plan.title && suffix ? " " : "") + suffix
   );
 }
+const cellText = (cell: Cell, short = false): string =>
+  short ? (cell.short ?? cell.text) : cell.text;
+
 // truncateToWidth's padding covers left-aligned cells; right-aligned values
 // still need leading spaces, measured in terminal cells rather than UTF16.
 const pad = (text: string, width: number, right = false): string =>
@@ -298,20 +252,17 @@ export function widgetColumns(
   const name = Math.min(24, Math.max(...rows.map((row) => visibleWidth(row.name))));
   const tag = Math.max(...rows.map((row) => visibleWidth(row.tag)));
   let model = Math.max(...rows.map((row) => visibleWidth(row.model)));
-  let metrics = METRICS.map((key) => ({
-    key,
-    width: Math.max(0, ...rows.map((row) => visibleWidth(row.cells[key].text))),
-  })).filter((column) => column.width > 0);
+  const column = (key: Metric, short = false): WidgetColumns["metrics"] => {
+    const width = Math.max(0, ...rows.map((row) => visibleWidth(cellText(row.cells[key], short))));
+    return width ? [{ key, width, ...(short ? { short } : {}) }] : [];
+  };
+  let metrics = METRICS.flatMap((key) => column(key));
   // Fixed columns hug their contents. The 24-cell preferred width belongs to the
   // title itself, not a title+facts total. Each row gets its own bounded cause.
   const naturalTask = Math.max(...rows.map((row) => taskWidth(row)));
   const minimumTask = (style: 0 | 1 | 2): number =>
     Math.max(...rows.map((row) => taskWidth(row, style, 0, 0, SHORT_LIMIT_SUFFIX)));
-  const wantedTask = Math.max(
-    ...rows.map((row) =>
-      taskWidth(row, 0, 60, Math.min(24, visibleWidth(row.description)), LIMIT_SUFFIX),
-    ),
-  );
+  const wantedTask = Math.max(...rows.map((row) => taskWidth(row, 0, 60, 24)));
   const contentRoom = () =>
     width -
     2 -
@@ -321,6 +272,8 @@ export function widgetColumns(
     metrics.reduce((sum, column) => sum + column.width + 2, 0) -
     (naturalTask ? 2 : 0);
   if (contentRoom() < wantedTask) model = 0;
+  if (contentRoom() < wantedTask)
+    metrics = metrics.flatMap((shown) => (shown.key === "cost" ? column("cost", true) : [shown]));
   for (const key of ["context", "elapsed", "cost", "turns"] as const)
     if (contentRoom() < wantedTask) metrics = metrics.filter((column) => column.key !== key);
   const taskStyle = ([0, 1, 2] as const).find((style) => contentRoom() >= minimumTask(style));
@@ -352,10 +305,11 @@ export function renderHeader(
     return (
       head +
       columns.metrics
-        .map(({ key, width }) => {
+        .map(({ key, width, short }) => {
           const cell = row.cells[key];
-          const text = cell.text || (cell.blank ? "" : "—");
-          const prefix = cell.text ? (cell.prefix ?? "") : "";
+          const value = cellText(cell, short);
+          const text = value || (cell.blank ? "" : "—");
+          const prefix = value ? (cell.prefix ?? "") : "";
           return (
             "  " +
             theme.fg(
@@ -446,14 +400,20 @@ export function renderHeader(
   const minimumTitle = width >= 48 ? Math.min(12, visibleWidth(description)) : titleReserve;
   const taskMinimum = suffixRoom + minimumTitle + (suffixRoom && minimumTitle ? 1 : 0);
   const elevated = (key: Metric): boolean =>
-    (key === "context" && contextTint(row.context) !== "dim") ||
+    (key === "context" && row.occupancy !== undefined) ||
     (key === "turns" && turnsElevated(run.turns, run.max_turns));
+  const fits = (): boolean => width - visibleWidth(head + renderMetrics()) - gapRoom >= taskMinimum;
+  // The Agent's total yields first, then whole figures.
+  if (!fits())
+    cells = cells
+      .map((cell) => ({ ...cell, text: cellText(cell, true) }))
+      .filter((cell) => cell.text);
   const optionalOrder: Metric[] = ["context", "turns", "elapsed", "cost"];
   for (const key of [
     ...optionalOrder.filter((key) => !elevated(key)),
     ...optionalOrder.filter(elevated),
   ]) {
-    if (width - visibleWidth(head + renderMetrics()) - gapRoom >= taskMinimum) break;
+    if (fits()) break;
     cells = cells.filter((cell) => cell.key !== key);
   }
   const metrics = renderMetrics();

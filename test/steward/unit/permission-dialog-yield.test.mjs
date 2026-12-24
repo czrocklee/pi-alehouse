@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ApprovalWatch,
-  MAX_OPEN_APPROVALS,
   mountable,
   PaneRequest,
   PaneYield,
   paneYieldHandlers,
 } from "../../../dist/packages/steward/ui/permission-dialog-yield.js";
-import { APPROVAL_UI_EVENT } from "../../../src/shared/ui-prompt-observer.mjs";
+import { APPROVAL_UI_EVENT, approvalLedger } from "../../../src/shared/ui-prompt-observer.mjs";
 import promptQueue from "../../support/prompt-queue-fixture.mjs";
 
 /** A bus with the shape the SDK's EventBus has, and synchronous emit like it. */
@@ -165,13 +164,34 @@ test("a malformed span is ignored, never thrown back into the dialog", () => {
   assert.deepEqual(calls, { prompt: 1, idle: 1 });
 });
 
+test("a bound watch keeps its dialog when the 65th pending session evicts the oldest", () => {
+  const b = bus(),
+    ledger = approvalLedger(b),
+    { watch } = watcher();
+  show(b, "early");
+  for (let i = 0; i < 64; i++) {
+    show(b, `done-${i}`, `past-${i}`);
+    settle(b, `done-${i}`, `past-${i}`);
+  }
+  for (let i = 1; i < 64; i++) show(b, `ask-${i}`, `other-${i}`);
+  watch.bind(b, () => SESSION, ledger.snapshot(SESSION));
+  assert.equal(watch.pending, 1, "settled sessions do not consume the 64 slots");
+
+  show(b, "ask-64", "other-64");
+  assert.deepEqual(ledger.snapshot(SESSION).ids, []);
+  for (let i = 1; i <= 64; i++) assert.deepEqual(ledger.snapshot(`other-${i}`).ids, [`ask-${i}`]);
+  assert.equal(watch.pending, 1);
+  settle(b, "early");
+  assert.equal(watch.pending, 0);
+});
+
 test("beyond the open-dialog limit the pane stays aside until the watch is unbound", () => {
   const b = bus(),
     { watch, calls } = watcher();
   const off = watch.bind(b, () => SESSION);
-  for (let i = 0; i <= MAX_OPEN_APPROVALS; i++) show(b, `r${i}`);
-  assert.equal(watch.pending, MAX_OPEN_APPROVALS + 1);
-  for (let i = 0; i <= MAX_OPEN_APPROVALS; i++) settle(b, `r${i}`);
+  for (let i = 0; i < 129; i++) show(b, `r${i}`);
+  assert.equal(watch.pending, 129);
+  for (let i = 0; i < 129; i++) settle(b, `r${i}`);
   assert.equal(watch.pending, 1, "an untracked dialog may still be on screen");
   assert.equal(calls.idle, 0);
   off();

@@ -29,9 +29,8 @@ const at = (line, token, end = false) => {
 };
 // Identify the cost itself before elapsed/task, not an unrelated later dash.
 const costEnd = (line) => {
-  const match = /(—|(?:\$\d+\.\d{2}\/≥?|\?\/\$)\d+\.\d{2}) +(?:12\.4s|62m03s) {2}Review task$/.exec(
-    line,
-  );
+  const match =
+    /(—|\$(?:\d+\.\d{2}|\?) \(≥?\$\d+\.\d{2} total\)) +(?:12s|1h02m) {2}Review task$/.exec(line);
   assert(match, `missing cost/elapsed/task suffix: ${line}`);
   return visibleWidth(line.slice(0, match.index)) + visibleWidth(match[1]);
 };
@@ -129,12 +128,15 @@ test("metric labels align left and numbers right while extra width pads internal
       1,
       "unlabeled cost right-aligns and a missing cost keeps its dash",
     );
-    assert(at(busy, "$0.27/1.25") > at(calm, "$12.30/≥15.00"), "shorter pair pads on the left");
-    assert.match(unknown, /\?\/\$3\.00/);
+    assert(
+      at(busy, "$0.27 (") > at(calm, "$12.30 (≥$15.00 total)"),
+      "shorter pair pads on the left",
+    );
+    assert.match(unknown, /\$\? \(\$3\.00 total\)/);
     assert.equal(
       new Set(
         [busy, calm, mystery, unknown].map((line) =>
-          at(line, line.includes("62m03s") ? "62m03s" : "12.4s", true),
+          at(line, line.includes("1h02m") ? "1h02m" : "12s", true),
         ),
       ).size,
       1,
@@ -147,7 +149,7 @@ test("metric labels align left and numbers right while extra width pads internal
     );
     assert.equal(taskStarts.size, 1, "all four task labels share one start column");
     for (const line of [busy, calm, mystery, unknown])
-      assert.match(line, /(?:12\.4s|62m03s) {2}Review task$/, line);
+      assert.match(line, /(?:12s|1h02m) {2}Review task$/, line);
     assert(result.lines.every((line) => visibleWidth(line) <= 160));
   }
 });

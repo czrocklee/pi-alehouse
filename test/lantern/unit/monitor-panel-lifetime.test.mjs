@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { costBill } from "../../support/cost-bill.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { createMonitorPanels } = await jiti.import("../../../packages/lantern/monitor-panels.ts");
@@ -59,9 +60,10 @@ function fixture({ rows = 20, inputError, hideError } = {}) {
     },
     tui,
     theme: { fg: (_color, text) => text, bold: (text) => text },
-    usage: () => [
-      { key: "fixture/model", input: 12, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.001 },
-    ],
+    usage: () =>
+      costBill([
+        { key: "fixture/model", input: 12, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.001 },
+      ]),
     contextSnapshot: () => ({
       usage: { tokens: 30, contextWindow: 100, percent: 30 },
       categories: [],
@@ -198,7 +200,7 @@ for (const [labels, minFreeRows] of [
     assert.deepEqual(h.notices, [], "a footer click remains silent");
     panels.inspectCost();
     assert.equal(h.overlays.length, 1, "the command does not duplicate a pin");
-    assert.match(h.notices[0], /Cost by model.*fixture\/model.*pinned but needs more free rows/s);
+    assert.match(h.notices[0], /^Cost\n.*fixture\/model.*pinned but needs more free rows/s);
 
     h.tui.terminal.rows++;
     assert.equal(entry.options.visible(), true, "the same pin reveals with more room");

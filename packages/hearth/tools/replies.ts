@@ -1,51 +1,37 @@
 import { terminal, type RunView } from "../core/contracts.ts";
+import { discardNativePromise } from "../core/discard-async-result.ts";
+import { boundedOutput } from "../core/result-text.ts";
 import type { TaskEntry } from "../core/communication-envelope.ts";
 import {
   COMMUNICATION_LIMITS,
-  isSettledRecord,
-  modelOutcomeReason,
   modelQueueWait,
   modelUnavailableReason,
   taskMetadata,
-  type QueueWait,
+  taskOutcomeReason,
 } from "../core/model-tools.ts";
 
-// Model-facing projections. The model addresses Agents by name and calls each
-// assignment a task; Run and Agent IDs, routing and diagnostics stay host-only.
+// The model addresses Agents by name and tasks by ordinal. Translate internal
+// IDs in error details; expose only selected diagnostics and router fields.
 
 export interface AgentToolSpec {
   role: string;
 }
 
 /** A model-facing scalar from a router contribution, never an object or long text. */
-const routeScalar = (value: unknown): string | number | boolean | undefined =>
-  typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
-    ? value
-    : typeof value === "string" && value.length <= 128
-      ? value
-      : undefined;
+export const isRouteValue = (value: unknown): value is string | number | boolean =>
+  typeof value === "boolean" ||
+  (typeof value === "number" && Number.isFinite(value)) ||
+  (typeof value === "string" && value.length <= 128);
 
 /** Router-owned agent_list fields. Hearth's own row keys always win. */
 export type RouteRow = (
   spec: Readonly<Record<string, unknown>>,
 ) => Readonly<Record<string, unknown>>;
 
-const utf16Prefix = (text: string, limit: number): string => {
-  let end = Math.min(text.length, Math.max(0, limit));
-  if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]!) && /[\uDC00-\uDFFF]/.test(text[end] ?? ""))
-    end--;
-  return text.slice(0, end);
-};
+const utf16Prefix = (text: string, limit: number): string => boundedOutput(text, limit).text;
+
 /** Agent name of a Run; blocked_by and error details carry Run IDs. */
 type NameOf = (run_id: string) => string;
-
-const statusOf = (view: RunView) => (view.finalization_pending ? "finishing" : view.status);
-/** Host RunView.queued_for in the model's wording. Only a queued projection may
- * carry it, and only the two enum values: a provider id or count is never copied. */
-const queueWait = (view: RunView): QueueWait | undefined => {
-  if (statusOf(view) !== "queued") return undefined;
-  return modelQueueWait(view.queued_for);
-};
 
 /** Independent stop/roster projection. Communication observations serialize
  * in core before presentation commit. */
@@ -55,14 +41,13 @@ export function taskReply(view: RunView, nameOf: NameOf) {
     (terminal(view.status) && !view.resumable) ||
     !!(view.unavailable_reason && view.unavailable_reason !== "agent_busy");
   const unavailable_reason = modelUnavailableReason(view.unavailable_reason);
-  const queued_for = queueWait(view);
-  const outcome_reason = isSettledRecord(view)
-    ? modelOutcomeReason(view.outcome?.reason)
-    : undefined;
+  const status = view.finalization_pending ? "finishing" : view.status;
+  const queued_for = status === "queued" ? modelQueueWait(view.queued_for) : undefined;
+  const outcome_reason = taskOutcomeReason(view);
   return {
     agent: view.name,
     task: view.task,
-    status: statusOf(view),
+    status,
     ...taskMetadata(view),
     ...(queued_for === undefined ? {} : { queued_for }),
     ...(view.has_question ? { has_question: true } : {}),
@@ -121,10 +106,11 @@ export function agentRow(view: RunView<AgentToolSpec>, nameOf: NameOf, routeRow?
   if (routeRow) {
     try {
       const contributed = routeRow(view.spec as unknown as Readonly<Record<string, unknown>>);
+      if (discardNativePromise(contributed)) return { role, ...task };
       for (const key of Object.keys(contributed ?? {})) {
         if (Object.hasOwn(rosterFields, key)) continue;
-        const scalar = routeScalar(contributed[key]);
-        if (scalar !== undefined) route[key] = scalar;
+        const value = contributed[key];
+        if (isRouteValue(value)) route[key] = value;
       }
     } catch {
       // A router projection failure hides its fields, not the roster row.
@@ -205,8 +191,8 @@ export function errorReply(
   const resolution = modelResolution(code, d);
   const route: Record<string, string | number | boolean> = {};
   for (const field of routeFields) {
-    const scalar = routeScalar(d[field]);
-    if (scalar !== undefined) route[field] = scalar;
+    const value = d[field];
+    if (isRouteValue(value)) route[field] = value;
   }
   const path = typeof d.path === "string" ? d.path : undefined;
   return {

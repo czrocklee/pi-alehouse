@@ -749,6 +749,27 @@ test("real SDK rejects child schema violations before update/question callbacks"
     isToolError(await invoke(tool, args));
     assert.deepEqual(effects, [], "invalid child arguments cannot enqueue or record anything");
   }
+  for (const [tool, key] of [
+    [update, "message"],
+    [ask, "question"],
+  ]) {
+    let hooks = 0;
+    const mutated = await invoke(
+      tool,
+      { [key]: "valid" },
+      {},
+      {
+        beforeToolCall({ args }) {
+          hooks++;
+          args[key] = "🚀".repeat(4096) + "x"; // 8193 UTF-16 units, only 4097 code points.
+        },
+      },
+    );
+    assert.equal(hooks, 1);
+    isToolError(mutated);
+    assert.match(mutated.result.content[0].text, /INVALID_PARAMETERS/);
+    assert.deepEqual(effects, []);
+  }
   const accepted = await invoke(update, { message: "synthetic fact" });
   assert.equal(accepted.isError, false);
   assert.deepEqual(accepted.result.content, [
@@ -763,8 +784,11 @@ test("real SDK rejects child schema violations before update/question callbacks"
   assert.deepEqual(coerced.result.content, [
     { type: "text", text: "Task #1, Update #2 queued. Continue working." },
   ]);
+  const question = "🚀".repeat(4096);
+  assert.equal((await invoke(ask, { question })).isError, false);
   assert.deepEqual(effects, [
     ["update", "synthetic fact"],
     ["update", "123"],
+    ["question", question],
   ]);
 });

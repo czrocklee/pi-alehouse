@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { addToLedger, live, metricsView, reviewerSpec, usageFor } from "./detail-reviewer.mjs";
 
 // Direct source tests: the pane integration is a separate lane; these exercise
 // the pure title, bottom-dock and footer-menu layout helpers, no build needed.
@@ -12,10 +14,8 @@ const { renderDetailFooter } = await jiti.import(
 const { renderDetailTitle, renderDetailSummary } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
-const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");
-const { widgetCost } = await jiti.import("../../../packages/steward/ui/widget-cost.ts");
+const { formatCost } = await jiti.import("../../../packages/joinery/format.ts");
 
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const ansi = {
   fg: (_color, text) => `\x1b[36m${text}\x1b[39m`,
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
@@ -29,52 +29,8 @@ const recorder = () => {
   };
 };
 
-const config = (overrides = {}) => ({
-  provider: "anthropic",
-  model: "claude-opus-5",
-  thinking: "medium",
-  role: "worker",
-  difficulty: 3,
-  cwd: "/workspace/project",
-  context_mode: "none",
-  ...overrides,
-});
-const usageFor = (
-  input,
-  output,
-  cache_read,
-  cache_write,
-  cost,
-  model = "anthropic/claude-opus-5",
-) => addToLedger(undefined, { input, output, cache_read, cache_write, cost }, model);
-const view = (overrides = {}) => ({
-  owner_id: "o",
-  generation: "g",
-  agent_id: "a-19b7",
-  run_id: "r-8f3a",
-  name: "reviewer",
-  task: 4,
-  description: "Review the lifecycle contract",
-  spec: config(),
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 93_000,
-  turn_elapsed_ms: 1_100,
-  turns: 3,
-  max_turns: 256,
-  runtime: { activity: "generating", context: { tokens: 59_000, context_window: 500_000 } },
-  usage: usageFor(20_000, 5_000, 60_000, 0, 1.234),
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...overrides,
-});
-const live = (overrides = {}) => ({ active_tools: [], tool_uses: 12, preview: "", ...overrides });
+const config = (overrides) => reviewerSpec({ role: "worker", ...overrides });
+const view = (overrides) => metricsView(config(), overrides);
 const input = (v = {}, l = {}) => ({ view: view(v), live: live(l) });
 const row = (v = {}, width = 120, options = {}) =>
   renderDetailSummary(input(v), theme, width, options)[0];
@@ -86,11 +42,10 @@ test("the dock is one glyph-led row: model, turns, context, usage, cost, elapsed
   assert.equal(rows.length, 1, "the dock is exactly one row");
   const text = rows[0];
   const order = [
-    /^⠋ · /,
-    /claude-opus-5\/medium/,
+    /^⠋ claude-opus-5\/medium · /,
     /↻3\/256/,
     /ctx ≈59k\/500k/,
-    /↑80k \(75\.0%\) ↓5\.0k/,
+    /↑80k \(75%\) ↓5\.0k/,
     /\$1\.23/,
     /1m33s/,
     /turn 1s$/,
@@ -106,9 +61,9 @@ test("the dock is one glyph-led row: model, turns, context, usage, cost, elapsed
   // its own `ctx` label, the elapsed time is bare, and the live turn clock is
   // last. No context percent, tool-call count, ≤ turns form or task repetition.
   assert.doesNotMatch(text, /running/, "a normal running status needs no label");
-  for (const absent of [/≈\S+ \d+%/, /▸/, /≤/, /total/, /\(1s\)/])
+  for (const absent of [/≈\S+ \d+%/, /▸/, /≤/, /total 1m/, /\(1s\)/])
     assert.doesNotMatch(text, absent, `${absent}: ${text}`);
-  assert.ok(text.includes(widgetCost(1.234)), "cost reuses the widget's exact cents");
+  assert.ok(text.includes(formatCost(1.234)), "cost uses the shared cents");
 });
 
 test("the current-turn clock is whole, floored seconds at the very end", () => {
@@ -163,15 +118,15 @@ test("the trailing clock reserves nothing after it", () => {
   // painted before the last segment, so no reservation is needed.
   const prefix = (ms) => {
     const text = row({ turn_elapsed_ms: ms }, 120);
-    return text.slice(0, text.indexOf(" · turn "));
+    return text.slice(0, text.indexOf(" turn "));
   };
   const base = prefix(900);
   for (const ms of [900, 9_000, 59_900, 60_000, 599_000, 600_000, 6_000_000])
     assert.equal(prefix(ms), base, `${ms}: preceding figures hold their columns`);
-  // Ten and a hundred minutes each add one clock cell, only at the end.
+  // Ten minutes add one clock cell at the end; hours keep to two units.
   for (const [ms, clock] of [
     [600_000, "turn 10m00s"],
-    [6_000_000, "turn 100m00s"],
+    [6_000_000, "turn 1h40m"],
   ]) {
     const text = row({ turn_elapsed_ms: ms });
     assert.ok(text.endsWith(clock), `${ms}: ${text}`);
@@ -182,7 +137,7 @@ test("the trailing clock reserves nothing after it", () => {
 test("the figures before the clock hold their columns while it ticks", () => {
   const prefix = (ms) => {
     const text = row({ turn_elapsed_ms: ms }, 120);
-    return text.slice(0, text.indexOf(" · turn "));
+    return text.slice(0, text.indexOf(" turn "));
   };
   const base = prefix(1_100);
   for (const ms of [1_100, 9_900, 10_000, 18_000, 59_900, 60_000, 599_000])
@@ -222,9 +177,9 @@ test("context keeps only its token figures, tinted by the true percent", () => {
 });
 
 test("usage is the Run's cumulative input with its cache hit, and its output", () => {
-  assert.match(row(), /↑80k \(75\.0%\) ↓5\.0k/);
-  // One-decimal hit rate on the shared compact token spellings.
-  assert.match(row({ usage: usageFor(61_200, 3_100, 19_900, 0, null) }), /↑81k \(24\.5%\) ↓3\.1k/);
+  assert.match(row(), /↑80k \(75%\) ↓5\.0k/);
+  // A whole-percent hit rate on the shared compact token spellings.
+  assert.match(row({ usage: usageFor(61_200, 3_100, 19_900, 0, null) }), /↑81k \(25%\) ↓3\.1k/);
   // Preserve the known part without claiming the rounded count is a floor.
   const partial = addToLedger(
     usageFor(20_000, 5_000, 60_000, 0, 1.5),
@@ -253,15 +208,15 @@ test("usage is the Run's cumulative input with its cache hit, and its output", (
     { input: 0, output: null, cache_read: 0, cache_write: 0, cost: null },
     "anthropic/claude-opus-5",
   );
-  assert.match(row({ usage: outputFloor }), /↑80k \(75\.0%\) ↓5\.0k\+\?/);
+  assert.match(row({ usage: outputFloor }), /↑80k \(75%\) ↓5\.0k\+\?/);
   // An overflowed sum is unknown, not a rate: no 0.0% against Infinity.
   const overflow = row({ usage: usageFor(1e308, 5_000, 1e308, 1e308, null) });
   assert.match(overflow, /↑\? ↓5\.0k/);
-  assert.doesNotMatch(overflow, /%\)|0\.0%/);
+  assert.doesNotMatch(overflow, /%\)|0%/);
 });
 
-test("cost reuses the widget's cents exactly, with floors for partial cost", () => {
-  assert.ok(row().includes(widgetCost(1.234)));
+test("cost uses the shared cents exactly, with floors for partial cost", () => {
+  assert.ok(row().includes(`${formatCost(1.234)} `));
   assert.match(row({ usage: usageFor(20_000, 5_000, 60_000, 0, 0.004) }), /<\$0\.01/);
   assert.match(row({ usage: usageFor(20_000, 5_000, 60_000, 0, 0) }), /\$0\.00/);
   const partial = addToLedger(
@@ -283,21 +238,21 @@ test("dock pairs Run and Agent cost, preserving floors and unknowns", () => {
     "anthropic/claude-opus-5",
   );
   for (const [u, total, expected] of [
-    [usage, { amount: 1.25, partial: false }, "$0.40/1.25"],
-    [partial, { amount: 1.25, partial: true }, "≥$0.40/1.25"],
-    [usage, { amount: 1.25, partial: true }, "$0.40/≥1.25"],
-    [undefined, { amount: 1.25, partial: false }, "?/$1.25"],
-    [usage, undefined, "$0.40/?"],
+    [usage, { amount: 1.25, partial: false }, "$0.40 ($1.25 total)"],
+    [partial, { amount: 1.25, partial: true }, "≥$0.40 (≥$1.25 total)"],
+    [usage, { amount: 1.25, partial: true }, "$0.40 (≥$1.25 total)"],
+    [undefined, { amount: 1.25, partial: false }, "$? ($1.25 total)"],
+    [usage, undefined, "$0.40 ($? total)"],
   ])
     assert.ok(row({ usage: u, agent_cost: total }).includes(expected), expected);
   assert.doesNotMatch(row({ usage: undefined, agent_cost: undefined }), /\$/);
 });
 
 test("the cumulative elapsed time is bare and precedes the live clock", () => {
-  assert.match(row(), /· 1m33s · turn 1s$/);
-  assert.doesNotMatch(row(), /total/);
+  assert.match(row(), /· 1m33s turn 1s$/);
+  assert.doesNotMatch(row(), /total 1m/);
   assert.doesNotMatch(row(), /\(1m33s\)/);
-  assert.match(row({ elapsed_ms: 4_000 }), /· 4\.0s · turn 1s$/);
+  assert.match(row({ elapsed_ms: 4_000 }), /· 4s turn 1s$/);
 });
 
 // ---- The adaptive ladder: what yields, and in which order ----
@@ -305,51 +260,52 @@ test("the cumulative elapsed time is bare and precedes the live clock", () => {
 const pricedRow = (width) => row({ agent_cost: { amount: 12.45, partial: false } }, width);
 
 test("the model shortens first; whole figures then yield least urgent first", () => {
+  const full =
+    "⠋ claude-opus-5/medium · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($12.45 total) · 1m33s turn 1s";
+  assert.equal(pricedRow(101), full);
   // One cell short of the full row: only the model shortens, nothing drops.
-  assert.equal(
-    pricedRow(101),
-    "⠋ · claude-opus-5/medi… · ↻3/256 · ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k · $1.23/12.45 · 1m33s · turn 1s",
-  );
-  assert.equal(
-    pricedRow(99),
-    "⠋ · claude-opus-5/me… · ↻3/256 · ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k · $1.23/12.45 · 1m33s · turn 1s",
-  );
+  assert.equal(pricedRow(100), full.replace("medium", "medi…"));
+  assert.equal(pricedRow(86), full.replace("claude-opus-5/medium", "clau…"));
   // The cumulative elapsed time is the least priority: it drops first.
   assert.equal(
-    pricedRow(86),
-    "⠋ · claude-opus… · ↻3/256 · ctx ≈59k/500k · ↑80k (75.0%) ↓5.0k · $1.23/12.45 · turn 1s",
+    pricedRow(85),
+    "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k (75%) ↓5.0k $1.23 ($12.45 total) · turn 1s",
   );
   // Then the cache percentage yields, while the token figures stay.
   assert.equal(
-    pricedRow(76),
-    "⠋ · claude-op… · ↻3/256 · ctx ≈59k/500k · ↑80k ↓5.0k · $1.23/12.45 · turn 1s",
+    pricedRow(79),
+    "⠋ claude-op… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 ($12.45 total) · turn 1s",
   );
-  // Then the whole usage group, then cost, then routine turns.
-  assert.equal(pricedRow(63), "⠋ · claude-op… · ↻3/256 · ctx ≈59k/500k · $1.23/12.45 · turn 1s");
-  assert.equal(pricedRow(49), "⠋ · claude-op… · ↻3/256 · ctx ≈59k/500k · turn 1s");
+  // Then the Agent's total, the whole usage pair, cost and routine turns.
+  assert.equal(
+    pricedRow(73),
+    "⠋ claude-opus-5/medi… · ↻3/256 ctx ≈59k/500k · ↑80k ↓5.0k $1.23 · turn 1s",
+  );
+  assert.equal(pricedRow(58), "⠋ claude-opus-5/… · ↻3/256 ctx ≈59k/500k · $1.23 · turn 1s");
+  assert.equal(pricedRow(47), "⠋ claude-opus… · ↻3/256 ctx ≈59k/500k · turn 1s");
   // Routine turns yield before the live clock; the model reclaims their cells.
-  assert.equal(pricedRow(44), "⠋ · clau… · ↻3/256 · ctx ≈59k/500k · turn 1s");
-  assert.equal(pricedRow(43), "⠋ · claude-opus-… · ctx ≈59k/500k · turn 1s");
+  assert.equal(pricedRow(40), "⠋ clau… · ↻3/256 ctx ≈59k/500k · turn 1s");
+  assert.equal(pricedRow(39), "⠋ claude-opu… · ctx ≈59k/500k · turn 1s");
   // Then the shortened model: the glyph, context and live clock are essential.
-  assert.equal(pricedRow(32), "⠋ · ctx ≈59k/500k · turn 1s");
+  assert.equal(pricedRow(32), "⠋ ctx ≈59k/500k · turn 1s");
   // The clock outlasts every routine figure, then yields before the context.
-  assert.equal(pricedRow(26), "⠋ · ctx ≈59k/500k");
-  assert.equal(pricedRow(17), "⠋ · ctx ≈59k/500k");
+  assert.equal(pricedRow(24), "⠋ ctx ≈59k/500k");
+  assert.equal(pricedRow(15), "⠋ ctx ≈59k/500k");
   // Once the context yields, the live clock returns beside the bare glyph.
-  assert.equal(pricedRow(16), "⠋ · turn 1s");
-  assert.equal(pricedRow(12), "⠋ · turn 1s");
-  assert.equal(pricedRow(10), "⠋");
+  assert.equal(pricedRow(14), "⠋ turn 1s");
+  assert.equal(pricedRow(9), "⠋ turn 1s");
+  assert.equal(pricedRow(8), "⠋");
   assert.equal(pricedRow(1), "⠋");
   assert.equal(pricedRow(0), "");
 });
 
 test("elevated turn pressure outlasts the shortened model", () => {
-  const elevated = row({ turns: 205, max_turns: 256 }, 45);
+  const elevated = row({ turns: 205, max_turns: 256 }, 39);
   assert.match(elevated, /↻205\/256/);
   assert.doesNotMatch(elevated, /claude-opus-5/);
   assert.match(elevated, /≈59k\/500k/);
   assert.match(elevated, /turn 1s$/);
-  const routine = row({}, 45);
+  const routine = row({}, 41);
   assert.match(routine, /↻3\/256/, "routine turns still fit at this width");
   assert.match(routine, /claud…/, "the remaining model reclaims room");
 });
@@ -382,8 +338,8 @@ test("ambiguous lifecycle states keep readable labels; normal work is glyph-only
   assert.match(row({ status: "stopped" }), /^■ stopped · /);
   assert.match(row({ finalization_pending: true }), /^⠋ finishing · /);
   // Normal running and completed work start with the glyph alone.
-  assert.match(row(), /^⠋ · /);
-  assert.match(row({ status: "completed", execution_exited: true }), /^✓ · /);
+  assert.match(row(), /^⠋ claude/);
+  assert.match(row({ status: "completed", execution_exited: true }), /^✓ claude/);
   assert.doesNotMatch(row({ status: "completed", execution_exited: true }), /completed/);
 });
 
@@ -398,19 +354,18 @@ test("a running Run whose execution already exited keeps its readable label and 
 });
 
 test("the context pair is retained whenever the glyph and clock can hold it", () => {
-  // The bare glyph plus the labelled context pair needs 17 cells; the live
-  // clock needs 11. Context outlasts the clock, then the clock returns.
+  // The bare glyph plus the labelled context pair needs 15 cells; the live
+  // clock needs 9. Context outlasts the clock, then the clock returns.
   for (let width = 0; width <= 40; width++) {
     const text = row({}, width);
-    if (width >= 17) assert.ok(text.includes("ctx ≈59k/500k"), `${width}: ${text}`);
+    if (width >= 15) assert.ok(text.includes("ctx ≈59k/500k"), `${width}: ${text}`);
     else assert.doesNotMatch(text, /≈59k/, `${width}: ${text}`);
   }
   // Once the context yields, the freed row takes back the live clock at
-  // 11..16 cells, never a needless bare glyph.
-  assert.equal(row({}, 16).trimEnd(), "⠋ · turn 1s");
-  assert.equal(row({}, 12).trimEnd(), "⠋ · turn 1s");
-  assert.equal(row({}, 11).trimEnd(), "⠋ · turn 1s");
-  assert.match(row({}, 10), /^⠋$/);
+  // 9..14 cells, never a needless bare glyph.
+  assert.equal(row({}, 14).trimEnd(), "⠋ turn 1s");
+  assert.equal(row({}, 9).trimEnd(), "⠋ turn 1s");
+  assert.match(row({}, 8), /^⠋$/);
 });
 
 test("every width fits, and numeric facts are never clipped mid-figure", () => {
@@ -421,9 +376,8 @@ test("every width fits, and numeric facts are never clipped mid-figure", () => {
     if (text.includes("↻")) assert.match(text, /↻\d+\/\d+/, `${width}: whole turns`);
     if (text.includes("↑"))
       assert.match(text, /↑\S+(?: \(\d+(?:\.\d)?%\))? ↓\S+/, `${width}: whole usage`);
-    // A surviving Agent amount without its Run side would have no currency sign.
-    const costs = text.split(" · ").filter((part) => /\$|^[\d./?…]+$/.test(part));
-    if (costs.length) assert.deepEqual(costs, ["$1.23/12.45"], `${width}: whole cost pair`);
+    if (/\$|total/.test(text))
+      assert.match(text, /\$1\.23 (?:\(\$12\.45 total\) )?·/, `${width}: whole costs`);
   }
 });
 
@@ -437,16 +391,16 @@ test("CJK and ANSI content is measured in cells, never code points", () => {
   }
   // A shortened wide model still yields whole glyphs to an ellipsis rather
   // than exceeding the cell budget.
-  const shortened = renderDetailSummary(cjk, theme, 86)[0];
+  const shortened = renderDetailSummary(cjk, theme, 85)[0];
   assert.ok(shortened.includes("測試模…"), `${shortened}: whole glyphs survive reclamation`);
-  assert.ok(visibleWidth(shortened) <= 86, shortened);
+  assert.ok(visibleWidth(shortened) <= 85, shortened);
 });
 
 // ---- The title row: identity, role/difficulty, task, Run cue ----
 
 test("the title carries identity, role/difficulty, task and the Run cue, never status", () => {
   const title = renderDetailTitle(input(), theme, 100);
-  assert.match(title, /^reviewer \(worker\/d3\) {2}Review the lifecycle contract · #4$/);
+  assert.match(title, /^reviewer \(worker\/d3\) · #4 Review the lifecycle contract$/);
   assert.ok(visibleWidth(title) <= 100, title);
   for (const [status, pending] of [
     ["queued", false],
@@ -502,9 +456,7 @@ test("the task text truncates first; the cue never scrolls away", () => {
   }
   // The identity clips while the task keeps its reserved context.
   const shared = renderDetailTitle(long, theme, 52);
-  assert.match(shared, /… · #4$/);
-  assert.match(shared, /审查/);
-  assert.match(shared, /worker\/d3/);
+  assert.match(shared, /^nick.*… \(worker\/d3\) · #4 审查.*…$/);
   // Then the tag yields before the task does, and the cue never yields.
   for (const width of [44, 30]) {
     const title = renderDetailTitle(long, theme, width);
@@ -549,15 +501,15 @@ test("a tagged identity keeps three cells, so a short name is never a lone ellip
       assert.notEqual(tagged[1], "…", `${name} ${width}: a lone ellipsis is not an identity`);
     }
   }
-  // The concrete regression: Ada at 28/29 cells keeps her whole name and drops
+  // The concrete regression: Ada at 27/28 cells keeps the whole name and drops
   // the tag instead of degrading to a lone ellipsis beside it.
-  for (const width of [28, 29]) {
+  for (const width of [27, 28]) {
     const title = stripTerminalSequences(renderDetailTitle(input({ name: "Ada" }), theme, width));
-    assert.match(title, /^Ada {2}/, `${width}: ${title}`);
+    assert.match(title, /^Ada · #4 Review/, `${width}: ${title}`);
     assert.doesNotMatch(title, /worker\/d3/, `${width}: the tag yields before the name does`);
   }
   assert.match(
-    stripTerminalSequences(renderDetailTitle(input({ name: "Ada" }), theme, 30)),
+    stripTerminalSequences(renderDetailTitle(input({ name: "Ada" }), theme, 29)),
     /^Ada \(worker\/d3\)/,
     "one cell wider and the tag returns beside the whole name",
   );
@@ -615,33 +567,34 @@ const footer = (overrides = {}) => {
 const slice = (frame, range, offset = 0) =>
   sliceByColumn(frame.text, range.from - offset, range.to - range.from);
 
-test("the actions menu is an optional control before Message, Stop rightmost", () => {
+test("the actions menu is an optional control before Message, Stop and Esc", () => {
   assert.equal(footer().menu, undefined, "the control is opt-in");
   assert.equal(footer({ menu: false }).menu, undefined);
   assert.ok(!footer().text.includes(". more"));
   const frame = footer({ menu: true });
   assert.ok(frame.menu, "menu: true paints the control");
   assert.equal(slice(frame, frame.menu), ". more");
-  assert.match(frame.text, /\. more message stop$/);
+  assert.match(frame.text, /\. more · message · stop · Esc close$/);
   assert.ok(
     frame.text.indexOf(". more") < frame.text.indexOf("message"),
     "the menu precedes Message",
   );
-  assert.ok(frame.text.indexOf("message") < frame.text.indexOf("stop"), "Stop stays rightmost");
+  assert.ok(frame.text.indexOf("message") < frame.text.indexOf("stop"), "then Stop");
   // Without Message the menu still precedes Stop.
   const noMessage = footer({ menu: true, messaging: false });
-  assert.match(noMessage.text, /\. more stop$/);
+  assert.match(noMessage.text, /\. more · stop · Esc close$/);
   assert.ok(noMessage.menu);
   // Framed ranges are pane columns, past the frame's `╰─ ` offset.
   const framed = footer({ menu: true, framed: true });
   assert.ok(framed.menu.from >= 3, JSON.stringify(framed.menu));
   assert.equal(slice(framed, framed.menu, 3), ". more");
-  assert.equal(framed.action.to, 3 + 120, "Stop stays flush at the right edge");
+  assert.equal(slice(framed, framed.action, 3), "stop");
+  assert.equal(framed.escape.to, 3 + 120, "Esc ends at the right edge");
   // A draft owns the keyboard: the menu stays clickable, M does not.
   const drafting = footer({ menu: true, composing: true });
   assert.ok(drafting.menu);
   assert.equal(drafting.messageAction, undefined);
-  assert.match(drafting.text, /\. more stop$/);
+  assert.match(drafting.text, /\. more · stop$/);
 });
 
 test("an armed confirmation hides the menu: only the final row changes", () => {
@@ -649,8 +602,8 @@ test("an armed confirmation hides the menu: only the final row changes", () => {
   assert.equal(armed.menu, undefined);
   assert.equal(armed.messageAction, undefined);
   assert.doesNotMatch(armed.text, /more|message/);
-  assert.match(armed.text, /best-effort · Ctrl\+S · Esc cancel · confirm stop$/);
-  assert.equal(slice(armed, armed.action), "confirm stop");
+  assert.match(armed.text, /Stop a\? · Ctrl\+S stop · Esc cancel$/);
+  assert.equal(slice(armed, armed.action), "Ctrl+S stop");
   // Arming folds the peers into +N by design; the menu and message are gone.
   assert.match(armed.text, /\+2/);
 });
@@ -660,7 +613,8 @@ test("the menu is reserved: it yields whole, never clipped, under width pressure
   for (let width = 20; width <= 120; width++) {
     const frame = footer({ menu: true, width });
     assert.ok(visibleWidth(frame.text) <= width, `${width}: ${frame.text}`);
-    if (frame.menu) assert.equal(slice(frame, frame.menu), ". more", `${width}`);
+    // Whole, or its key alone: a hint is never clipped.
+    if (frame.menu) assert.match(slice(frame, frame.menu), /^\.(?: more)?$/, `${width}`);
     if (frame.menu && !frame.messageAction) menuWithoutMessage = true;
     if (frame.action) assert.ok(frame.action.to <= width, `${width}: Stop stays inside`);
   }

@@ -151,7 +151,7 @@ test("a reopened question gets compact priority without relabeling the latest st
   assert.equal(latest.view.task, 2);
   assert.equal(latest.view.status, "stopped");
   assert.equal(latest.view.has_question, false);
-  assert.match(renderDetailTitle(latest, theme, 100), /#2$/);
+  assert.match(renderDetailTitle(latest, theme, 100), / · #2 Choose a plan$/);
   assert.match(renderDetailSummary(latest, theme, 100)[0], /^■ stopped\b/);
   assert.match(questionNotes(latest)[0]?.text ?? "", /task #1 still needs an answer: Use plan B\?/);
   assert.match(

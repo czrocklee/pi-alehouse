@@ -98,8 +98,7 @@ export class ChildActivity implements ChildActivityObservation {
       if (this.sessions !== manager) this.historySessionKey = Symbol();
       this.sessions = manager;
       this.history = undefined;
-      // A new session (or reload) invalidates the bound resolver; the retained
-      // SessionManager/entries access above stays exactly as it was.
+      // Even a reload of the same history can replace the renderer registry.
       this.retireToolRenderers();
       this.revision++;
     });
@@ -111,13 +110,11 @@ export class ChildActivity implements ChildActivityObservation {
       this.clearGeneration();
       this.running.clear();
     });
-    // Disposal ends live activity, not retained failed-Run transcript access.
-    // ChildActivityRegistry.retain owns the observation's eventual lifetime.
     pi.on("session_shutdown", () => {
       this.clearGeneration();
       this.running.clear();
-      // Backstop retirement: the factory's dispose/catch unbinds first, because
-      // an earlier handler can block this one from running at all.
+      // Pi can signal shutdown before Hearth confirms disposal and calls unbind.
+      // Retire callbacks now, but keep history for a lingering failed Run.
       this.retireToolRenderers();
     });
     pi.on("tool_execution_start", (event) => {

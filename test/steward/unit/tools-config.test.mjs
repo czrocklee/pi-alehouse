@@ -12,9 +12,9 @@ import {
   run,
 } from "../../support/owner-tools-fixture.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { digest } from "../../../dist/packages/hearth/runtime/context-snapshot.js";
 import { fixture, tick, until } from "../../support/controller-fixture.mjs";
 import {
   DEFAULT_OWNER_LIMITS,
@@ -190,7 +190,10 @@ for (const compacted of [false, true])
       (compacted ? "[compactionSummary]\nSUMMARY" : "[user]\nOLDER_CONTEXT") +
       "\n\n[user]\nREPLACED_USER\n\n[assistant]\nRETRY_SUCCEEDED";
     assert.equal(f.ports[0].calls[0].prompt, `${snapshot}\n\ntask`);
-    assert.equal(routed(f, "orca").context_digest, digest(snapshot));
+    assert.equal(
+      routed(f, "orca").context_digest,
+      createHash("sha256").update(snapshot).digest("hex"),
+    );
     assert(
       sessionManager.getEntries().some((entry) => entry.id === failed),
       "omission must not delete raw history",

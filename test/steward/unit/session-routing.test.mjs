@@ -49,16 +49,19 @@ const models = [
   { ref: "local/d5", levels: ["off", "low", "high"] },
   { ref: "cloud/d5", levels: ["off", "minimal", "max"] },
 ];
-const unpaintedPanel = (routing, overrides = {}) =>
-  new DelegationPanel({
-    routing,
-    models: () => models,
-    parentThinking: () => "medium",
-    unfinished: () => 0,
-    ...overrides,
-  });
-const panelFor = (routing, overrides) => {
-  const panel = unpaintedPanel(routing, overrides);
+const unpaintedPanel = (routing, overrides = {}, requestSave) =>
+  new DelegationPanel(
+    {
+      routing,
+      models: () => models,
+      parentThinking: () => "medium",
+      unfinished: () => 0,
+      ...overrides,
+    },
+    requestSave,
+  );
+const panelFor = (routing, overrides, requestSave) => {
+  const panel = unpaintedPanel(routing, overrides, requestSave);
   panel.render(80, 40);
   return panel;
 };
@@ -70,6 +73,21 @@ const flat = (row) =>
       ? row.map((span) => (typeof span === "string" ? span : span.text)).join("")
       : "─".repeat(8);
 const text = (panel) => panel.render(80, 40).map(flat).join("\n");
+/** The key hints as `key label`, before Joinery highlights a letter in place. */
+const hintsOf = (panel) => {
+  panel.render(80, 40);
+  return panel
+    .hints()
+    .map(({ key, label, also }) => `${key}${also ? `/${also.key}` : ""} ${label}`)
+    .join(" · ");
+};
+/** What a click on the painted hint for `key` does. */
+const hint = (panel, key) => {
+  const { length } = panel.render(80, 40);
+  const found = panel.hints().find((each) => each.key === key);
+  assert(found?.action, `${key} can be clicked`);
+  return () => found.action(length);
+};
 /** The color of the first span on a row that contains `needle`. */
 const colorOf = (panel, needle) => {
   for (const row of panel.render(80, 40)) {
@@ -160,7 +178,7 @@ test("a session starts Off when its settings do", () => {
     panel,
     /^● Off ╌+ ○ Manual ─+ ○ Lead ─+ ○ Supervisor\n\n▎ The parent model gets no agent_\* tools/,
   );
-  assert.match(panel, /E slots · O on$/);
+  assert.match(hintsOf(panelFor(routing)), /E edit · O on$/);
   routing.setEnabled(true);
   assert.deepEqual(routing.admission(), { enabled: true, revision: 1 });
   assert.equal(routing.status(), "lead/team");
@@ -389,31 +407,36 @@ const guidelineRows = (rows) =>
     .filter(Boolean)
     .map((row) => row.replace(/^▎ /, ""));
 
+/** The stripe's text: the last note, or the guideline. */
+const noteOf = (panel, width = 80) =>
+  guidelineRows(panel.render(width, 40).map(flat)).join(" ").trim();
+
 test("the panel shows sections for mode, presets and slots and changes them with keys", () => {
   const routing = fresh();
   const panel = panelFor(routing);
   const rows = panel.render(80, 40);
   const screen = rows.map(flat).join("\n");
   assert.match(screen, /^○ Off ╌+ ○ Manual ─+ ● Lead ─+ ○ Supervisor\n\n▎ Lead the work: /);
-  assert.match(screen, /\nPRESETS +│ SLOTS · team +settings default\n/);
+  assert.match(screen, /\nPresets +│ Slots · team +settings default\n/);
   assert.match(
     screen,
     /\n▸ team +● │ d5 {2}local\/d5 +high\n {2}wide +│ d4 {2}local\/d4 {2}unavailable +high\n/,
   );
-  assert.match(screen, /\n←→ mode · ↑↓ preset · Enter use · E slots · O off$/);
+  assert.equal(hintsOf(panel), "←→ mode · ↑↓ preset · E edit · O off", "team is already in use");
   assert.deepEqual(
     rows.filter((row) => !Array.isArray(row) && typeof row === "object").length,
-    2,
-    "dividers between the mode, split presets/slots, and hint sections",
+    1,
+    "one divider, between the mode and the split presets and slots",
   );
   assert.equal(colorOf(panel, "unavailable"), "warning");
-  assert.equal(colorOf(panel, "team"), "accent", "the current preset");
+  const [, , team] = rows.find((row) => flat(row).startsWith("▸ team"));
+  assert.deepEqual(team, { text: "team", color: "accent", bold: true }, "selected");
   assert.equal(colorOf(panel, "settings default"), "muted");
   assert.equal(colorOf(panel, "● Lead"), "accent");
   assert.equal(colorOf(panel, "Lead the work"), "muted");
-  assert.equal(colorOf(panel, "←→"), "accent");
 
   panel.handleInput("\x1b[B"); // down
+  assert.equal(hintsOf(panel), "←→ mode · ↑↓ preset · Enter use · E edit · O off");
   panel.handleInput("\r"); // enter
   assert.equal(routing.preset, "wide");
   assert.match(text(panel), /New Agents in roles without a role preset use wide/);
@@ -566,7 +589,7 @@ test("edits need a paint, and old effort arrows cannot edit a different preset",
   click(panel, arrow);
   assert.equal(routing.slot("wide", "d5").effort, "inherit");
   assert.equal(routing.slot("team", "d5").effort, "high");
-  assert.match(text(panel), /Enlarge the panel/);
+  assert.match(text(panel), /Enlarge the terminal to change this\./);
 });
 
 test("keys and clicks use only the rows Joinery fitted, including on release", () => {
@@ -594,13 +617,11 @@ test("keys and clicks use only the rows Joinery fitted, including on release", (
 test("a held hint cannot reverse a newer delegation choice", () => {
   const routing = fresh();
   const panel = panelFor(routing);
-  const off = cell(panel, "O off");
-  assert.equal(pointer(panel, "press", off), true);
+  const off = hint(panel, "O");
   routing.setEnabled(false);
-  pointer(panel, "release", off);
-  pointer(panel, "click", off);
+  off();
   assert.equal(routing.enabled, false, "the stale Off control cannot turn delegation on");
-  click(panel, cell(panel, "O on"));
+  hint(panel, "O")();
   assert.equal(routing.enabled, true);
 });
 
@@ -611,49 +632,45 @@ test("an old Reset hint cannot reset a newly highlighted slot before or across r
   const efforts = () => [routing.slot("team", "d5").effort, routing.slot("team", "d1").effort];
   const panel = panelFor(routing);
   panel.handleInput("e");
-  const reset = cell(panel, "R reset");
-  const prefix = panel.pointerRevision(reset.row);
-  const revision = panel.pointerRevision(reset.row + 1);
+  const reset = hint(panel, "R");
   panel.handleInput("1");
-  click(panel, reset);
+  reset();
   assert.deepEqual(efforts(), ["low", "high"]);
 
   panel.handleInput("5");
   const slot = cell(panel, "local/d5");
-  assert.equal(pointer(panel, "press", reset), true);
   for (let step = 0; step < 4; step++) pointer(panel, "wheel", { ...slot, wheelDelta: 1 });
-  const freshReset = cell(panel, "R reset");
-  assert.equal(panel.pointerRevision(reset.row), prefix);
-  assert.notEqual(panel.pointerRevision(reset.row + 1), revision);
-  pointer(panel, "release", reset);
-  pointer(panel, "click", reset);
+  const freshReset = hint(panel, "R");
+  reset();
   assert.deepEqual(efforts(), ["low", "high"]);
-  click(panel, freshReset);
+  freshReset();
   assert.deepEqual(efforts(), ["low", "low"]);
 });
 
 test("preset and model use hints follow the painted selection, not unpainted key movement", () => {
   const routing = fresh();
   const panel = panelFor(routing);
-  const use = cell(panel, "Enter use");
-  const edit = cell(panel, "E slots");
+  const edit = hint(panel, "E");
   panel.handleInput("\x1b[B");
-  click(panel, use);
+  const use = hint(panel, "Enter");
+  panel.handleInput("\x1b[A");
+  use();
   assert.equal(routing.preset, "team");
-  click(panel, edit);
+  panel.handleInput("\x1b[B");
+  edit();
   panel.handleInput("\r"); // Keyboard use still acts on the visible row just selected.
   assert.equal(routing.preset, "wide");
   panel.handleInput("e");
-  const pick = cell(panel, "M model");
+  const pick = hint(panel, "M");
   panel.handleInput("1");
-  click(panel, pick);
+  pick();
   assert.match(text(panel), /▸ d1\s+cloud\/d1/);
   panel.handleInput("m");
-  const choose = cell(panel, "Enter use");
+  const choose = hint(panel, "Enter");
   panel.handleInput("\x1b[B");
-  click(panel, choose);
+  choose();
   assert.equal(routing.slot("wide", "d1").model, "cloud/d1");
-  click(panel, cell(panel, "Enter use"));
+  hint(panel, "Enter")();
   assert.equal(routing.slot("wide", "d1").model, "local/d5");
 });
 
@@ -667,7 +684,7 @@ test("a model picker painted for one slot cannot change another", () => {
   panel.handleInput("1");
   click(panel, model);
   assert.equal(routing.edited("team"), false);
-  assert.match(text(panel), /Enlarge the panel/);
+  assert.match(text(panel), /Enlarge the terminal to change this\./);
 });
 
 test("a narrow stepper keeps both arrows and the mode before the Mode prefix", () => {
@@ -699,18 +716,6 @@ test("a visible slot ID can take focus without exposing edits to a hidden model"
   assert.equal(pointer(panel, "press", cell(panel, "‹ high", 16)), false);
   click(panel, cell(panel, "d3  local/d3"));
   assert.match(text(panel), /▸ d3 {2}local\/d3/);
-});
-
-test("only complete key hints before a clipped row's ellipsis can act", () => {
-  const routing = fresh();
-  const panel = panelFor(routing);
-  panel.handleInput("\x1b[B");
-  const enter = cell(panel, "Enter", 11);
-  assert.equal(pointer(panel, "press", enter), false, "the last letter would be clipped");
-  assert.equal(pointer(panel, "press", { row: enter.row, column: 10 }), false);
-  assert.equal(routing.preset, "team");
-  click(panel, cell(panel, "Enter", 12));
-  assert.equal(routing.preset, "wide");
 });
 
 test("model ellipses do not fall through to whole-row clicks", () => {
@@ -770,7 +775,7 @@ test("clicks toggle delegation, use a preset, edit slots and pick a model", () =
   const panel = panelFor(routing);
   click(panel, cell(panel, "○ Off"));
   assert.equal(routing.enabled, false);
-  click(panel, cell(panel, "O on"));
+  hint(panel, "O")();
   assert.deepEqual([routing.enabled, routing.mode], [true, "lead"], "on again in its mode");
 
   click(panel, cell(panel, "  wide"));
@@ -786,18 +791,92 @@ test("clicks toggle delegation, use a preset, edit slots and pick a model", () =
   assert.equal(routing.slot("wide", "d3").effort, "off");
   // The model opens the chooser for its slot; a model row uses it.
   click(panel, cell(panel, "cloud/d1"));
-  assert.match(text(panel), /MODEL · wide d1 {3}filter: ▏/);
+  assert.match(text(panel), /Model · wide d1 {3}filter: ▏/);
   click(panel, cell(panel, "local/d5"));
   assert.equal(routing.slot("wide", "d1").model, "local/d5");
   // A hint acts as its key.
-  click(panel, cell(panel, "Tab presets"));
+  hint(panel, "Tab")();
   assert.match(text(panel), /▸ wide\* +● │/);
-  assert.match(text(panel), /SLOTS · wide +changed/);
+  assert.match(text(panel), /Slots · wide +changed/);
 
   // Blank rows, guideline rows and dividers are not claimed: they select text.
   const rows = panel.render(80, 40).map(flat);
-  for (const row of [rows.indexOf(DIVIDER), rows.findIndex((each) => /^▎ Lead/.test(each))])
+  const guideline = rows.findIndex((each) => /^▎ Lead/.test(each));
+  for (const row of [rows.indexOf(""), rows.indexOf(DIVIDER), guideline]) {
+    assert(row >= 0, "the tested row was painted");
     assert.equal(pointer(panel, "press", { row, column: 10 }), false);
+  }
+});
+
+test("lists take the shared moving keys, except while the filter takes text", () => {
+  const routing = fresh();
+  const panel = panelFor(routing);
+  const press = (...keys) => keys.forEach((key) => panel.handleInput(key));
+  const selected = () =>
+    text(panel)
+      .split("\n")
+      .map((row) => /▸ (\S+)/.exec(row)?.[1])
+      .find(Boolean);
+  press("j");
+  assert.equal(selected(), "wide");
+  press("j", "k");
+  assert.equal(selected(), "team");
+  press("\x1b[F"); // End
+  assert.equal(selected(), "wide");
+  press("\x1b[H"); // Home
+  assert.equal(selected(), "team");
+  press("l");
+  assert.equal(routing.mode, "supervisor");
+  press("H");
+  assert.equal(routing.mode, "lead");
+
+  press("e", "J");
+  assert.equal(selected(), "d4");
+  press("\x1b[F");
+  assert.equal(selected(), "d1");
+  press("h");
+  assert.notEqual(routing.slot("team", "d1").effort, "low");
+  press("m");
+  assert.equal(selected(), "local/d1");
+  press("\x1b[6~"); // Page Down
+  assert.equal(selected(), "cloud/d5");
+  press("\x1b[5~"); // Page Up
+  assert.equal(selected(), "local/d1");
+  press("l", "j");
+  assert.match(text(panel), /filter: lj▏ +0 of 3\n/);
+});
+
+test("only the list with the keyboard has a cursor and an accent heading", () => {
+  const panel = panelFor(fresh());
+  const looks = (keyboard) => {
+    const rows = panel.render(80, 40, keyboard);
+    const heading = rows.find((row) => /^Presets/.test(flat(row)));
+    const color = (name) => heading.find((span) => span.text === name).color;
+    const marks = rows.flat().filter((span) => span.text === "▸");
+    return [color("Presets"), color("Slots"), marks.map((span) => span.color)];
+  };
+  assert.deepEqual(looks(true), ["accent", undefined, ["accent"]]);
+  assert.deepEqual(looks(false), [undefined, undefined, ["dim"]]);
+  panel.handleInput("e");
+  assert.deepEqual(looks(true), [undefined, "accent", ["accent"]]);
+  assert.deepEqual(looks(false), [undefined, undefined, ["dim"]]);
+});
+
+test("a long model list says which part shows", () => {
+  const many = Array.from({ length: 40 }, (_, index) => ({ ref: `cloud/m${index}`, levels: [] }));
+  const panel = panelFor(fresh(), { models: () => many });
+  panel.handleInput("e");
+  panel.handleInput("m");
+  assert.match(text(panel), /filter: ▏ +1–5 of 40\n/);
+  for (const rows of [4, 6, 8]) {
+    const painted = panel.render(80, rows).map(flat).join("\n");
+    const [, first, last] = /(\d+)–(\d+) of 40/.exec(painted);
+    assert.equal(painted.match(/cloud\/m/g).length, last - first + 1, painted);
+  }
+  for (const key of "m1") panel.handleInput(key);
+  assert.match(text(panel), /filter: m1▏ +1–5 of 11\n/);
+  panel.handleInput("2");
+  assert.match(text(panel), /filter: m12▏ +1 of 40\n/);
 });
 
 test("the wheel moves the list under the pointer", () => {
@@ -814,14 +893,14 @@ test("the wheel moves the list under the pointer", () => {
       ...at,
     });
   assert.equal(wheel(cell(panel, "▸ team"), 1), true);
-  assert.match(text(panel), /SLOTS · wide/, "the highlight moved without choosing");
+  assert.match(text(panel), /Slots · wide/, "the highlight moved without choosing");
   assert.equal(routing.preset, "team");
   assert.equal(wheel(cell(panel, "d5  cloud/d5"), 1), true);
   assert.match(text(panel), /▸ d4 {2}cloud\/d4/);
   assert.equal(wheel(cell(panel, "Off"), 1), false, "nothing to scroll");
 });
 
-test("the panel edits a slot's effort within its model and picks a scoped model", () => {
+test("the picker resets a fixed effort unsupported by the new model to inherit", () => {
   const routing = fresh();
   const panel = panelFor(routing);
   panel.handleInput("e");
@@ -834,7 +913,7 @@ test("the panel edits a slot's effort within its model and picks a scoped model"
   panel.handleInput("1");
   panel.handleInput("m");
   for (const key of "cloud") panel.handleInput(key);
-  assert.match(text(panel), /MODEL · team d1 {3}filter: cloud/);
+  assert.match(text(panel), /Model · team d1 {3}filter: cloud/);
   panel.handleInput("\r");
   assert.equal(routing.slot("team", "d1").model, "cloud/d5");
   assert.equal(routing.slot("team", "d1").effort, "inherit", "low is not a cloud/d5 level");
@@ -866,7 +945,7 @@ test("a model that cannot inherit warns for both retained and reset effort, with
     assert.equal(routing.slot("team", "d5").model, "local/plain");
     assert.equal(routing.slot("team", "d5").effort, "inherit");
     assert.equal(colorOf(panel, "new Agents cannot start"), "warning");
-    const warning = text(panel).replaceAll("\n", " ");
+    const warning = noteOf(panel);
     assert.match(warning, /cannot inherit parent thinking \(high\)\. Set effort to off/);
     if (effort === "high") assert.match(warning, /Changed high to inherit/);
     panel.handleInput("\x1b[C");
@@ -888,10 +967,10 @@ test("reset confirms the change even when the restored model cannot inherit", ()
   routing.setEffort("wide", "d5", "off");
   const panel = panelFor(routing, { models: () => [{ ref: "cloud/d5", levels: ["off"] }] });
   panel.handleInput("e");
-  click(panel, cell(panel, "R reset"));
+  hint(panel, "R")();
   assert.equal(routing.slot("wide", "d5").effort, "inherit");
   assert.equal(colorOf(panel, "Reset to settings"), "warning");
-  assert.match(text(panel).replaceAll("\n", " "), /wide d5: new Agents cannot start/);
+  assert.match(noteOf(panel), /wide d5: new Agents cannot start/);
 });
 
 test("inherit warns for unsupported parent off, not for enabled rounding or capping", () => {
@@ -909,7 +988,7 @@ test("inherit warns for unsupported parent off, not for enabled rounding or capp
     assert.equal(routing.slot("team", "d5").effort, "inherit");
     if (parent === "off") {
       assert.equal(colorOf(panel, "new Agents cannot start"), "warning");
-      assert.match(text(panel).replaceAll("\n", " "), /Choose a fixed effort/);
+      assert.match(noteOf(panel), /Choose a fixed effort/);
     } else assert.equal(colorOf(panel, "uses local/reasoning"), "success");
   }
 });
@@ -923,13 +1002,100 @@ test("the picker uses one catalogue for rows and counts, but checks again on cli
   panel.handleInput("cloud");
   reads = 0;
   const rows = panel.render(80, 40).map(flat);
-  assert.match(rows.join("\n"), /filter: cloud▏ +1\/3$/m);
+  assert.match(rows.join("\n"), /filter: cloud▏ +1 of 3$/m);
   assert.equal(reads, 1);
   const row = rows.findIndex((line) => line.includes("cloud/d5"));
   assert.ok(row >= 0);
   click(panel, { row, column: rows[row].indexOf("cloud/d5") });
   assert.equal(routing.slot("team", "d5").model, "local/d5");
   assert.match(text(panel), /The selected model is no longer available in Pi/);
+});
+
+test("every key on the bottom edge can be clicked, and does something", () => {
+  const RIGHT = "\x1b[C";
+  const DOWN = "\x1b[B";
+  const saves = [];
+  const start = (keys) => {
+    const routing = fresh();
+    const panel = panelFor(routing, undefined, (scope) => saves.push(scope));
+    for (const key of keys) {
+      panel.handleInput(key);
+      panel.render(80, 40);
+    }
+    const outcome = () => [text(panel), hintsOf(panel), routing.enabled, saves.splice(0)];
+    return { panel, outcome };
+  };
+  const buttons = (panel) =>
+    panel.hints().flatMap((each) => (each.also ? [each, each.also] : [each]));
+  const sent = (key) => ({ Enter: "\r", Tab: "\t" })[key] ?? key.toLowerCase();
+  const seen = new Set();
+  for (const keys of [
+    [],
+    [DOWN],
+    [RIGHT],
+    ["o"],
+    ["e"],
+    ["e", RIGHT],
+    ["e", "m"],
+    ["e", "m", DOWN],
+  ]) {
+    const { panel, outcome } = start(keys);
+    const idle = outcome();
+    for (const { key, action } of buttons(panel)) {
+      if (!action) {
+        assert.match(key, /^[↑↓←→]+$/u, "only a hint for moving is no button");
+        continue;
+      }
+      seen.add(key);
+      const [pressed, clicked] = [start(keys), start(keys)];
+      pressed.panel.handleInput(sent(key));
+      const byKey = pressed.outcome();
+      const { length } = clicked.panel.render(80, 40);
+      buttons(clicked.panel)
+        .find((each) => each.key === key)
+        .action(length);
+      assert.deepEqual(clicked.outcome(), byKey, `${key} after ${JSON.stringify(keys)}`);
+      assert.notDeepEqual(byKey, idle, `${key} after ${JSON.stringify(keys)}`);
+    }
+  }
+  assert.deepEqual([...seen].sort(), ["E", "Enter", "G", "M", "O", "R", "Tab", "W"]);
+});
+
+test("the model picker offers only the keys that have a model to act on", () => {
+  const panel = panelFor(fresh());
+  panel.handleInput("e");
+  panel.handleInput("m");
+  assert.equal(hintsOf(panel), "↑↓ choose · Enter use");
+  for (const letter of "cloud/d5") panel.handleInput(letter);
+  assert.match(text(panel), /▸ cloud\/d5/);
+  assert.equal(hintsOf(panel), "Enter use", "one match leaves nothing to choose");
+  panel.handleInput("z");
+  assert.match(text(panel), /No matching model/);
+  assert.equal(hintsOf(panel), "");
+});
+
+test("the picker's rows and keys come from one reading of the model list", () => {
+  for (const [painted, later, hints] of [
+    [[], models, ""],
+    [models, [], "↑↓ choose · Enter use"],
+    [[models[0]], models, "Enter use"],
+  ]) {
+    let list = models;
+    const panel = panelFor(fresh(), { models: () => list });
+    panel.handleInput("e");
+    panel.handleInput("m");
+    list = painted;
+    const rows = panel.render(80, 40).map(flat).join("\n");
+    list = later;
+    assert.equal(/No matching model/.test(rows), hints === "");
+    assert.equal(
+      panel
+        .hints()
+        .map(({ key, label }) => `${key} ${label}`)
+        .join(" · "),
+      hints,
+    );
+  }
 });
 
 test("Enter uses the last painted model identity after the live catalogue moves", () => {
@@ -945,7 +1111,7 @@ test("Enter uses the last painted model identity after the live catalogue moves"
   assert.equal(routing.slot("team", "d5").model, "cloud/d5");
 });
 
-test("Enter requires a visible model that is still in scope", () => {
+test("Enter requires a visible model that Pi still lists", () => {
   const routing = fresh();
   routing.setEnabled(false);
   let catalogue = [models[2]];
@@ -973,23 +1139,24 @@ test("the slider turns delegation off only when no work is unfinished, and O tog
   assert.equal(colorOf(panel, "Off"), "dim", "unfinished work dims Off");
   panel.handleInput("o");
   assert.equal(busy.enabled, true);
-  const warning = text(panel).split("\n").slice(-4, -1); // Three lines before the key hints.
   assert(
-    warning.every((line) => line.length <= 80),
+    text(panel)
+      .split("\n")
+      .every((line) => line.length <= 80),
     "the note wraps within the panel",
   );
   assert.equal(
-    warning.join(" "),
-    "Can't turn off: 2 unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).",
+    noteOf(panel),
+    "Cannot turn off: 2 unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).",
   );
-  assert.equal(colorOf(panel, "Can't turn off"), "warning");
+  assert.equal(colorOf(panel, "Cannot turn off"), "warning");
   panel.handleInput("\x1b[D"); // left to Manual
   panel.handleInput("\x1b[D"); // and to Off, refused
   assert.deepEqual([busy.enabled, busy.mode], [true, "manual"]);
   // Pressing Off previews why it is refused; its release keeps the mode.
   const stop = cell(panel, "○ Off");
   pointer(panel, "press", stop);
-  assert.match(guidelineRows(text(panel).split("\n"))[0], /^Can't turn off: 2 unfinished/);
+  assert.match(guidelineRows(text(panel).split("\n"))[0], /^Cannot turn off: 2 unfinished/);
   assert.equal(colorOf(panel, "agent_answer"), "warning");
   pointer(panel, "release", stop);
   assert.deepEqual([busy.enabled, busy.mode], [true, "manual"]);
@@ -1000,31 +1167,29 @@ test("the slider turns delegation off only when no work is unfinished, and O tog
   off.handleInput("o");
   assert.equal(idle.enabled, false);
   assert.match(text(off), /^● Off ╌+ ○ Manual ─+ ○ Lead/);
-  assert.match(
-    text(off),
-    /Off: the agent_\* tools are hidden until you choose a mode or press O\.\n.*O on$/,
-  );
+  assert.match(noteOf(off), /^The parent model gets no agent_\* tools/, "the slider says enough");
+  assert.match(hintsOf(off), /O on$/);
   off.handleInput("O");
   assert.deepEqual([idle.enabled, idle.mode], [true, "lead"], "O restores the mode it had");
-  assert.match(text(off), /On: new Agents can start in this session\./);
   off.handleInput("o");
   off.handleInput("\x1b[C"); // right from Off turns on in the first mode
   assert.deepEqual([idle.enabled, idle.mode], [true, "manual"]);
   assert.equal(idle.preset, "team");
 });
 
-test("a short Off refusal marks omitted advice and keeps the key hints", () => {
+test("a short Off refusal marks the advice it leaves out", () => {
   const routing = fresh();
   const panel = panelFor(routing, { unfinished: () => 2 });
   panel.render(30, 5);
   panel.handleInput("o", 5);
   const rows = panel.render(30, 5).map(flat);
   assert.equal(routing.enabled, true);
-  assert(rows.some((row) => row.includes("Can't turn off: 2 unfinished")));
-  assert.match(rows.at(-2), /…$/);
-  assert.match(rows.at(-1), /Enter E O$/);
-  const full = panel.render(30, 40).map(flat).join(" ");
-  assert.match(full, /Agent Detail \(Alt\+A\).*agent_answer.*agent_kill/);
+  assert(rows.some((row) => row.includes("Cannot turn off: 2")));
+  assert.match(
+    rows.findLast((row) => row.startsWith("▎")),
+    /…$/,
+  );
+  assert.match(noteOf(panel, 30), /Agent Detail \(Alt\+A\).*agent_answer.*agent_kill/);
 });
 
 test("the panel fits a short body by scrolling the preset list", () => {
@@ -1032,26 +1197,80 @@ test("the panel fits a short body by scrolling the preset list", () => {
   for (let i = 1; i <= 5; i++) saved.models.presets[`extra-${i}`] = saved.models.presets.wide;
   const routing = new SessionRouting(saved, ["worker"]);
   const panel = panelFor(routing);
-  const paint = () => panel.render(60, 13).map(flat);
+  const paint = () => panel.render(60, 11).map(flat);
   const initial = paint();
-  assert.equal(initial.length, 13);
+  assert.equal(initial.length, 11);
+  assert(initial.some((row) => /^Presets 1–6 of 7 │/.test(row)));
   assert(initial.some((row) => /^▸ team +● │/.test(row)));
   assert(!initial.some((row) => row.includes("extra-5")), "the last preset starts offscreen");
 
   for (let i = 0; i < 6; i++) panel.handleInput("\x1b[B", initial.length);
   const scrolled = paint();
-  assert.equal(scrolled.length, 13);
+  assert.equal(scrolled.length, 11);
+  assert(scrolled.some((row) => /^Presets 2–7 of 7 │/.test(row)));
   assert(scrolled.some((row) => /^▸ extra-5 +│/.test(row)));
   assert(
-    scrolled.some((row) => row.includes("↑↓ preset")),
-    "the hints stay",
-  );
-  assert(
-    scrolled.some((row) => row.includes("SLOTS · extra-5")),
+    scrolled.some((row) => row.includes("Slots · extra-5")),
     "the slots follow the highlighted preset",
   );
   panel.handleInput("\r", scrolled.length);
   assert.equal(routing.preset, "extra-5");
+});
+
+test("preset ranges and pages follow the rows left by a note, in both layouts", () => {
+  const saved = settings();
+  for (let i = 1; i <= 7; i++) saved.models.presets[`extra-${i}`] = saved.models.presets.wide;
+  const panel = panelFor(new SessionRouting(saved, ["worker"]), { unfinished: () => 1 });
+  const split = () => panel.render(58, 10).map(flat).join("\n");
+  const stacked = () => panel.render(56, 12).map(flat).join("\n");
+  assert.match(split(), /Presets 1–5 of 9/);
+  panel.handleInput("o");
+  const refused = split();
+  assert.match(refused, /Cannot turn off/);
+  assert.match(refused, /Presets 1–4 of 9/);
+  assert.match(refused, /extra-2/);
+  assert.doesNotMatch(refused, /extra-3/);
+  panel.handleInput("\x1b[6~");
+  assert.match(split(), /▸ extra-3/);
+  assert.match(stacked(), /Presets +4–5 of 9/);
+  panel.handleInput("\x1b[5~");
+  assert.match(stacked(), /▸ extra-1/);
+  panel.handleInput("\x1b[F"); // End
+  panel.handleInput("o");
+  const end = split();
+  assert.match(end, /Presets 6–9 of 9/);
+  assert.match(end, /▸ extra-7/);
+  assert.doesNotMatch(end, /extra-3/);
+});
+
+test("a slot page counts only the IDs in Joinery's fitted prefix", () => {
+  const panel = panelFor(fresh());
+  panel.handleInput("e");
+  const rows = panel.render(16, 6).map(flat);
+  const fitted = rows.findIndex((row) => row.includes("d3"));
+  assert.equal(rows.slice(0, fitted).filter((row) => /d[1-5]/.test(row)).length, 2);
+  panel.handleInput("\x1b[6~", fitted);
+  assert.match(text(panel), /▸ d3/);
+});
+
+test("preview keeps the footprint of a warning longer than every guideline", () => {
+  const routing = fresh(`  modes:
+    lead: { guideline: Lead. }
+    review: { guideline: Review. }`);
+  const panel = panelFor(routing, {
+    models: () => [{ ref: "provider/reasoning-model", levels: ["low"] }],
+    parentThinking: () => "off",
+  });
+  panel.handleInput("e");
+  panel.handleInput("m");
+  assert.match(text(panel), /▸ provider\/reasoning-model/);
+  panel.handleInput("\r");
+  const stop = cell(panel, "○ Review");
+  assert.match(text(panel), /cannot inherit/);
+  const before = panel.pointerRevision(40);
+  pointer(panel, "press", stop);
+  assert.match(text(panel), /◉ Review\n\n▎ Review\./);
+  assert.equal(panel.pointerRevision(40), before);
 });
 
 test("a narrow panel shortens the model and its tag, never the effort it changes", () => {
@@ -1086,12 +1305,12 @@ test("a narrow panel shortens the model and its tag, never the effort it changes
   assert.equal(routing.slot("team", "d1").effort, "medium");
   panel.handleInput("r", rows.length);
   assert.equal(routing.slot("team", "d1").model, long);
-  assert(painted(80).some((row) => row.includes("Enlarge the panel to change this")));
+  assert(painted(80).some((row) => row.includes("Enlarge the terminal to change this")));
   panel.handleInput("\x1b[C", painted(36).length);
   assert.equal(routing.slot("team", "d1").effort, "high");
 });
 
-test("a short panel keeps the selected slot, the hints and the note, and edits only painted rows", () => {
+test("a short panel keeps the selected slot and the note, and edits only painted rows", () => {
   const routing = fresh();
   const panel = panelFor(routing, { unfinished: () => 2 });
   const paint = (rows) => panel.render(60, rows).map(flat);
@@ -1103,10 +1322,6 @@ test("a short panel keeps the selected slot, the hints and the note, and edits o
     rows.some((row) => /▸ d1 {2}local\/d1/.test(row)),
     "the selected slot shows",
   );
-  assert(
-    rows.some((row) => row.includes("↑↓ slot")),
-    "the hints show",
-  );
 
   // d5 was not on the last paint: a blind effort change is refused and says why.
   panel.handleInput("5");
@@ -1114,7 +1329,7 @@ test("a short panel keeps the selected slot, the hints and the note, and edits o
   assert.equal(routing.slot("team", "d5").effort, "high");
   rows = paint(4);
   assert(
-    rows.some((row) => row.includes("Enlarge the panel to change this")),
+    rows.some((row) => row.includes("Enlarge the terminal to change this")),
     rows.join("\n"),
   );
   assert(
@@ -1133,10 +1348,9 @@ test("a short panel keeps the selected slot, the hints and the note, and edits o
   assert.equal(routing.enabled, true);
   rows = paint(5);
   assert(
-    rows.some((row) => row.includes("Can't turn off: 2 unfinished")),
+    rows.some((row) => row.includes("Cannot turn off: 2 unfinished")),
     rows.join("\n"),
   );
-  assert(rows.some((row) => row.includes("↑↓ preset")));
 });
 
 test("the model filter takes pasted and multi-unit text, never controls", () => {

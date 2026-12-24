@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -81,12 +82,21 @@ test("rejects duplicate, missing and noncanonical checksum paths", (t) => {
   }
 });
 
-test("rejects modified tarballs", (t) => {
-  const { input, snapshot } = fixture(t);
-  writeFileSync(join(input, archives[0]), "modified archive");
-  assert.throws(() => snapshotPreviews(input, snapshot), /Checksum mismatch/);
-  assert(!existsSync(snapshot));
-});
+for (const name of archives)
+  test(`a checksum mismatch in ${name} leaves no partial snapshot`, (t) => {
+    const { input, snapshot } = fixture(t);
+    writeFileSync(join(input, name), "modified archive");
+    assert.throws(() => snapshotPreviews(input, snapshot), /Checksum mismatch/);
+    assert(!existsSync(snapshot));
+  });
+
+for (const name of ["SHA256SUMS", archives[0]])
+  test(`a hard link to ${name} is refused even when all bytes match`, (t) => {
+    const { root, input, snapshot } = fixture(t);
+    linkSync(join(input, name), join(root, "other"));
+    assert.throws(() => snapshotPreviews(input, snapshot), /regular file/);
+    assert(!existsSync(snapshot));
+  });
 
 test("rejects symlink aliases for both the directory and a tarball", (t) => {
   const { root, input, snapshot } = fixture(t);
@@ -123,7 +133,7 @@ test("Steward inventory requires both entries and their exact closures", () => {
     /^lib\/packages\/steward\/(supervision\.|ui\/|presentation\/|runtime\/(activity-observer|activity-types|line-preview|source-stats|user-stop)\.)/.test(
       member,
     ) ||
-    /^lib\/src\/shared\/(overlay-protocol|stats-protocol|token-format|ui-prompt-observer|usage-figures)\./.test(
+    /^lib\/src\/shared\/(overlay-protocol|stats-protocol|ui-prompt-observer|usage-figures)\./.test(
       member,
     );
   const pluginOnly = [...plugin.difference(host)];

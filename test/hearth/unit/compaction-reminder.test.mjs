@@ -3,7 +3,6 @@ import test from "node:test";
 import { create, run, settle, toolsFor } from "../../support/owner-tools-fixture.mjs";
 import { fixture, until } from "../../support/controller-fixture.mjs";
 import {
-  compactionReminderMessage,
   compactionReminderText,
   registerCompactionReminder,
   remindAfterCompaction,
@@ -37,7 +36,7 @@ test("compaction appends one fixed, non-triggering reminder and consumes nothing
   assert.equal(sent.length, 1);
   const { message, options } = sent[0];
   assert.deepEqual(message, {
-    customType: compactionReminderMessage,
+    customType: "pi-alehouse:hearth:compaction-reminder:v1",
     display: false,
     content: compactionReminderText,
   });
@@ -111,12 +110,11 @@ test("a failed check or queue is swallowed, not an Owner fault", async (t) => {
     { call } = toolsFor(f);
   await call("agent_spawn", create());
   await until(() => f.ports[0]?.streaming);
-  const throwing = {
-    sendMessage() {
-      throw new Error("queue closed");
-    },
-  };
-  assert.equal(remind(f, throwing), false);
+  const sendMessage = t.mock.fn(() => {
+    throw new Error("queue closed");
+  });
+  assert.equal(remind(f, { sendMessage }), false);
+  assert.equal(sendMessage.mock.callCount(), 1);
   assert.equal(
     remindAfterCompaction(
       {
@@ -124,10 +122,11 @@ test("a failed check or queue is swallowed, not an Owner fault", async (t) => {
           throw new Error("owner closed");
         },
       },
-      recorder().pi,
+      { sendMessage },
     ),
     false,
   );
+  assert.equal(sendMessage.mock.callCount(), 1, "a failed check must not queue a reminder");
   assert.equal((await call("agent_list", {})).agents[0].status, "running");
   f.ports[0].finish();
   await settle(f, "orca");

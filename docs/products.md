@@ -16,7 +16,7 @@ responsibilities, allowed dependencies and prohibitions.
 - **`@pi-alehouse/hearth`**: a non-autoloading, typed ESM library: the Pi subagent runtime at its root (`@pi-alehouse/hearth`) and the SDK-free Owner core at `@pi-alehouse/hearth/core`. Pi and TypeBox are optional peers that only the root needs.
 - **`@pi-alehouse/steward`**: saved roles, per-role preset routing and work guidance for Hearth, as a Pi plugin and an explicit host entry (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`) depending on Hearth, Joinery and `yaml@2.9.1`. The plugin shows the Agents supervision view; the host entry has no UI.
 - **`@pi-alehouse/lantern`**: a standalone Pi monitoring plugin using Joinery and `yaml@2.9.1`. It does not depend on Hearth or Steward; compatible source observations are optional.
-- **`@pi-alehouse/joinery`**: a non-autoloading, typed ESM library for Pi terminal layout, decoration and interaction (`@pi-alehouse/joinery`, `@pi-alehouse/joinery/controls`).
+- **`@pi-alehouse/joinery`**: a non-autoloading, typed ESM library for Pi terminal layout, decoration and interaction (`@pi-alehouse/joinery`, `@pi-alehouse/joinery/controls`, `@pi-alehouse/joinery/format`).
 
 Canonical product source directories are `packages/hearth`, `packages/steward`,
 `packages/lantern` and `packages/joinery`. Hearth owns the
@@ -135,11 +135,13 @@ history; it is SDK-free and has no model-tool API. The host explicitly opens an
 Owner and supplies its adapters. Give read-only integrations `owner.reader` for
 Run views, pending updates (`pendingUpdates`) and result pages.
 
-The package root, `@pi-alehouse/hearth`, is the Pi runtime: it opens plain or
-host-bound Pi children for an Owner (`openPluginSession`, `openHearthSession`),
-builds the parent tools and the communication tools, and binds them to a Pi session as one
-group (`bindAgentTools`). It takes roles and an optional router from its
-caller; without a router new Agents use the parent's model. It needs Pi 1.10.0
+The package root, `@pi-alehouse/hearth`, opens an Owner with plain or
+host-bound Pi children (`openPluginSession`, `openHearthSession`). Opening
+returns the parent tool definitions. `bindAgentTools` registers those tools as
+a group on the parent and installs the lifecycle and usage hooks. The
+communication tools run in each child, not in the parent. Hearth takes roles
+and an optional router from its caller; without a router new Agents use the
+parent's model. The root needs Pi 1.10.0
 and `typebox` from the host, declared as optional peers. Hearth has no npm
 dependencies. Importing either entry starts nothing, registers nothing with Pi
 and provides no permission policy or OS sandbox. See [`packages/hearth/README.md`](../packages/hearth/README.md) for
@@ -159,9 +161,12 @@ YAML snapshot per Owner and asks Hearth to open a plugin Owner, whose real
 parent tools Hearth registers in Pi's `resources_discover` after
 `session_start`, giving explicitly installed Owners the first opportunity to
 open. Each role routes through its [role preset](routing.md#role-presets), else
-the default. No roles or invalid selected YAML leave status available without
-an Owner or parent tools; while delegation is Off the Owner opens with its
-parent tools hidden. With an open Owner in the TUI,
+the default. If the selected YAML is invalid, no roles are configured or no
+role passes the startup check against the parent's active tools, inspection
+stays available without an Owner or parent tools. Otherwise, even with
+delegation Off, the plugin can open an Owner and keep its parent tools hidden.
+Passing the startup check does not guarantee a child will start: Hearth
+verifies the tools again in the child. With an open Owner in the TUI,
 the plugin shows the [Subagents widget and Agent Detail](interface.md#subagents-widget)
 for it, and the [Delegation panel](interface.md#delegation-panel) changes
 this session's routing for new Agents without writing YAML. To change defaults
@@ -177,12 +182,14 @@ The tarball's separate `@pi-alehouse/steward/host` subpath exports
 [`openStewardSession`](contract-steward.md#explicit-host-integration) and
 `createStewardRouter`; Hearth's
 [`createPiChildOpener`](contract-steward.md#optional-sdk-child-opener) and child
-types come from `@pi-alehouse/hearth`. Trusted host code calls
-`openStewardSession` with the live parent context and either `{ sdk }` or
-`{ openChild }`. Steward reads one YAML snapshot and opens Hearth only with
-roles and `delegation.enabled: true`; the open reserves that parent
-from plugin delegation. The default Owner guard is in-memory; it
-requires no file lock and does not coordinate separate Pi processes. The host
+types come from `@pi-alehouse/hearth`. **Do not use `openStewardSession` to
+probe availability.** Calling it reserves the parent for the host in this
+runtime, even if opening fails or returns `off`, `no_roles` or `no_routes`.
+Trusted host code passes the live parent context and either `{ sdk }` or
+`{ openChild }`. Steward reads one YAML snapshot and opens an Owner only with
+`delegation.enabled: true` and at least one role the host can supply. The
+default Owner guard is in-memory; it requires no file lock and does not
+coordinate separate Pi processes. The host
 binds required guards in each child, registers and activates the returned
 parent tools and owns teardown. The explicit host entry does not write YAML.
 
@@ -223,8 +230,8 @@ Import `@pi-alehouse/joinery` from an ESM consumer with access to its
 host-provided Pi TUI 1.10.0 peer. Joinery has no dependency on Hearth, Steward or
 Lantern, registers no Pi extension and requires no personal
 settings or install-time behavior. Its `@pi-alehouse/joinery/controls`
-entry supplies frame chrome, resize, selection and dock controls to
-custom views. See [`packages/joinery/README.md`](../packages/joinery/README.md)
+entry supplies frame chrome, key hints, tabs, resize, selection and dock controls
+to custom views, and `@pi-alehouse/joinery/format` prints figures the same way. See [`packages/joinery/README.md`](../packages/joinery/README.md)
 for usage. The complete Pi plugin example (`examples/joinery-panel.ts`) is
 available in the source checkout.
 
@@ -233,23 +240,19 @@ available in the source checkout.
 Install verified local tarballs into a directory you control, then add the
 installed plugin directories to Pi's `packages` list. No source
 checkout is needed on the target machine. The tarballs are not available as
-published npm packages. Inspect the tarball contents and verify hashes against
-trusted `SHA256SUMS` before installing; for the full set, use
-`(cd "$previews" && sha256sum -c SHA256SUMS)` after setting `previews` below.
+published npm packages. Inspect the tarballs and obtain `SHA256SUMS` from a
+trusted source. A matching checksum identifies the bytes, not the publisher.
 
 For an offline install of all four tarballs into a new consumer, supply
 `yaml@2.9.1` for Steward and Lantern from a prepopulated npm cache or a
-verified local tarball. Use Bash and replace the example paths. Choose a new
-consumer directory; do not proceed if `mkdir` fails:
+verified local tarball. Use Bash, replace the example paths and choose a new
+consumer directory. Stop if any step fails. The install checks for `OK` on
+all four archives before creating the consumer:
 
 ```bash
 previews=/absolute/path/to/verified-previews
 consumer=/absolute/path/to/new-consumer
 cache=/absolute/path/to/prepopulated/npm-cache
-trial=$(mktemp -d)
-mkdir "$consumer" "$trial/npm-home" &&
-  touch "$trial/user.npmrc" "$trial/global.npmrc" &&
-  printf '%s\n' '{"private":true,"type":"module"}' > "$consumer/package.json"
 yaml_input=yaml@2.9.1
 ```
 
@@ -266,15 +269,23 @@ Install the local artifacts together so npm can satisfy Steward's exact Hearth
 and Joinery and Lantern's exact Joinery requirements from the local tarballs:
 
 ```bash
-env -i PATH="$PATH" HOME="$trial/npm-home" COREPACK_ENABLE_NETWORK=0 \
-  npm install --prefix "$consumer" --offline --ignore-scripts --legacy-peer-deps \
-  --omit=dev --no-audit --no-fund --no-update-notifier --workspaces=false \
-  --userconfig "$trial/user.npmrc" --globalconfig "$trial/global.npmrc" --cache "$cache" \
-  "$previews/pi-alehouse-hearth-0.1.0-preview.0.tgz" \
-  "$previews/pi-alehouse-steward-0.1.0-preview.0.tgz" \
-  "$previews/pi-alehouse-lantern-0.1.0-preview.0.tgz" \
-  "$previews/pi-alehouse-joinery-0.1.0-preview.0.tgz" \
-  "$yaml_input"
+(
+  set -e
+  (cd "$previews" && sha256sum -c SHA256SUMS)
+  trial=$(mktemp -d)
+  mkdir "$consumer" "$trial/npm-home"
+  touch "$trial/user.npmrc" "$trial/global.npmrc"
+  printf '%s\n' '{"private":true,"type":"module"}' > "$consumer/package.json"
+  env -i PATH="$PATH" HOME="$trial/npm-home" COREPACK_ENABLE_NETWORK=0 \
+    npm install --prefix "$consumer" --offline --ignore-scripts --legacy-peer-deps \
+    --omit=dev --no-audit --no-fund --no-update-notifier --workspaces=false \
+    --userconfig "$trial/user.npmrc" --globalconfig "$trial/global.npmrc" --cache "$cache" \
+    "$previews/pi-alehouse-hearth-0.1.0-preview.0.tgz" \
+    "$previews/pi-alehouse-steward-0.1.0-preview.0.tgz" \
+    "$previews/pi-alehouse-lantern-0.1.0-preview.0.tgz" \
+    "$previews/pi-alehouse-joinery-0.1.0-preview.0.tgz" \
+    "$yaml_input"
+)
 ```
 
 If npm reports `ENOTCACHED`, the offline install did **not** complete. Do not
@@ -305,7 +316,10 @@ parent tools. The plugin does not
 invoke `@pi-alehouse/steward/host` on your behalf. Start `pi` without
 `--no-extensions` to load the configured plugins. Run `/alehouse` to list
 available subcommands, or use the [direct commands](commands.md) if another
-extension owns that name.
+extension owns that name. With both plugins and no name conflicts, look for
+`context`, `cost`, `delegation` and `stats`. `/alehouse delegation settings --json`
+can report `no_roles` on a successful installation; [configure roles and routes](routing.md)
+before trying to delegate.
 
 For an authorized one-off local trial, use a separate scratch cwd, HOME, XDG
 state and `PI_CODING_AGENT_DIR`, and load one installed plugin directly without

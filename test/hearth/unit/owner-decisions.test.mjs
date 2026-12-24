@@ -111,10 +111,10 @@ test("queue selection skips saturated providers and pending dependencies without
       { provider: "b", active: 0, queued: 4, limit: 1 },
     ],
   );
-  const active = new Map([["a", 1]]);
-  assert.equal(nextQueuedIndex(queue, lookup, active, limit, false), 4);
-  assert.equal(nextQueuedIndex(queue, lookup, active, limit, true), 2);
-  assert.deepEqual([...active], [["a", 1]]);
+  const before = structuredClone(providers);
+  assert.equal(nextQueuedIndex(queue, lookup, providers, false), 4);
+  assert.equal(nextQueuedIndex(queue, lookup, providers, true), 2);
+  assert.deepEqual(providers, before);
   assert.deepEqual(queueWait(runs.full, true, providers, lookup), { queued_for: "capacity" });
   assert.deepEqual(queueWait(runs.waiting, true, providers, lookup), {
     queued_for: "dependencies",

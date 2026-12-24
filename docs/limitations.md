@@ -67,9 +67,10 @@ provider acceptance, human terminal acceptance or a hosted service.
 
 ## Lifecycle and stop
 
-In Pi, Steward seals its tool executors and attempts to drain on
+In plugin delegation, Hearth seals the parent tool executors and attempts to drain on
 `session_shutdown`, which cannot veto exit or `/reload` and does not guarantee
-cleanup. Release Agents before leaving and avoid `/reload` with live work. In
+cleanup. Release Agents before leaving. Do not use `/reload` with an open
+Owner, even while delegation is Off or after releasing all Agents. In
 host integrations using `@pi-alehouse/steward/host`, await confirmed closure
 (`{ closed: true }`) before tearing down the parent or its guards.
 
@@ -82,7 +83,7 @@ host integrations using `@pi-alehouse/steward/host`, await confirmed closure
 
 **Stop is cooperative.** The Run gate seals new work and requests SDK
 stop. The SDK can still accept queued input after its input hook or continue
-prompting after a compaction abort. Steward re-aborts and quarantines known
+prompting after a compaction abort. Hearth re-aborts and quarantines known
 crossings, without making SDK or provider admission atomic. Steering can also
 race natural completion; do not assume a stopped input was delivered or can
 safely be replayed.
@@ -187,10 +188,10 @@ Scroll the images out of view, then press `G` or `W` to review again.
 Panels step aside only for a dialog in the editor's place, which Joinery
 recognizes by the keyboard leaving a component with `getText` and `setText`:
 a custom editor without them makes panels step aside as if it were a dialog.
-Pi paints a dialog with the next frame after it takes the keyboard; until then,
-a click on Agent Detail or Stats can still act on the view the screen shows
-(keys are dropped). A host that keeps no record of painted frames gets no
-dropped keys.
+Pi gives an inline dialog the keyboard before painting it. During that gap,
+clicks on the old panel do nothing. Joinery drops keys meant for the still
+unseen dialog only if the host records a painted frame with a panel covering it.
+See [dialog priority](interface.md#approval-dialog-yield).
 
 After rapid consecutive manual `/compact` calls, Pi 1.10.0 can omit an end
 notification; Lantern's compaction display clears on the next observed

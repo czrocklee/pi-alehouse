@@ -66,7 +66,8 @@ import { TranscriptToolCard } from "./transcript-tool-card.ts";
 
 /** Where a child's messages come from. Structural, so the pane never holds a session. */
 export interface TranscriptSource {
-  /** Settled history, oldest first. */
+  /** Settled history, oldest first. Replace changed messages rather than
+   * mutating them. For a rewrite of the same length, replace the array too. */
   messages(): readonly unknown[];
   /** The assistant message being streamed right now, or undefined. */
   inFlight(): unknown;
@@ -105,9 +106,8 @@ interface ToolEntry {
   readonly component: TranscriptToolCard;
   readonly block: Block;
   expanded: boolean;
-  /** A result (or the assistant's own failure) has been applied to the card. */
-  settled: boolean;
-  error: boolean;
+  /** Only a recorded success can follow the pane's collapse setting. */
+  collapsible: boolean;
 }
 
 /** Settled block geometry for the anchor index: the retained blocks with
@@ -115,8 +115,8 @@ interface ToolEntry {
  * built; held frames keep their own snapshot. */
 interface BlockLayout {
   readonly blocks: readonly Block[];
-  readonly starts: readonly number[];
-  readonly ends: readonly number[];
+  /** Block i occupies [offsets[i], offsets[i + 1]); empty blocks share an offset. */
+  readonly offsets: readonly number[];
   readonly byBlock: ReadonlyMap<Block, number>;
   readonly total: number;
 }
@@ -328,10 +328,7 @@ export class TranscriptContent implements TranscriptRows {
   private readonly pending = new Map<string, ToolEntry>();
   private width: number | undefined;
   private rows: readonly string[] | undefined;
-  /** Anchor index for the current settled rows, keyed by that array's
-   * identity: every width/content/expansion/render invalidation replaces the
-   * rows array, so an identity match proves the geometry is unchanged and
-   * the index can be reused; reset() drops it with the blocks it names. */
+  /** Invalidate settled geometry by replacing the rows array, never in place. */
   private layout: { rows: readonly string[]; layout: BlockLayout } | undefined;
   private inFlight: AssistantMessageComponent | undefined;
 
@@ -349,11 +346,7 @@ export class TranscriptContent implements TranscriptRows {
       };
     const settled = this.settled(width),
       tail = this.tail(width);
-    // The anchor index is rebuilt only when the settled rows array is — an
-    // identity match means no width/content/expansion/render change happened
-    // since it was built — so an unchanged history costs no reindex, streaming
-    // or not. The closures below capture this frame's own immutable snapshot,
-    // so a later rebuild never re-scopes an older frame.
+    // Capture this frame's geometry so a later rebuild cannot change its anchors.
     const layout =
         this.layout?.rows === settled ? this.layout.layout : this.buildBlockLayout(settled),
       inFlight = this.inFlight;
@@ -373,15 +366,15 @@ export class TranscriptContent implements TranscriptRows {
           // block's end equals its start, so it can never be the first end
           // above the row: the search skips such blocks by construction.
           let low = 0,
-            high = layout.ends.length;
+            high = layout.blocks.length;
           while (low < high) {
             const mid = (low + high) >> 1;
-            if (layout.ends[mid]! <= row) low = mid + 1;
+            if (layout.offsets[mid + 1]! <= row) low = mid + 1;
             else high = mid;
           }
           return {
             kind: "block",
-            offset: row - layout.starts[low]!,
+            offset: row - layout.offsets[low]!,
             target: layout.blocks[low]!,
           } satisfies ReadAnchor;
         }
@@ -411,8 +404,9 @@ export class TranscriptContent implements TranscriptRows {
         // anchor into the old generation matches nothing this frame kept.
         const index = layout.byBlock.get(target as Block);
         if (index === undefined) return undefined;
-        const height = layout.ends[index]! - layout.starts[index]!;
-        return height > 0 ? layout.starts[index]! + Math.min(offset, height - 1) : undefined;
+        const start = layout.offsets[index]!,
+          end = layout.offsets[index + 1]!;
+        return end > start ? Math.min(start + offset, end - 1) : undefined;
       },
     };
   }
@@ -420,19 +414,16 @@ export class TranscriptContent implements TranscriptRows {
   /** Index the current blocks once per settled rows array. Presentation-only
    * geometry; no source, authority or lifecycle state is touched. */
   private buildBlockLayout(rows: readonly string[]): BlockLayout {
-    const blocks = [...this.blocks],
-      starts: number[] = [],
-      ends: number[] = [],
-      byBlock = new Map<Block, number>();
-    let start = 0;
-    for (const [index, block] of this.blocks.entries()) {
-      const height = block.rows?.length ?? 0;
-      starts.push(start);
-      ends.push(start + height);
+    const blocks = [...this.blocks];
+    const offsets = [0];
+    const byBlock = new Map<Block, number>();
+    let total = 0;
+    for (const [index, block] of blocks.entries()) {
       byBlock.set(block, index);
-      start += height;
+      total += block.rows?.length ?? 0;
+      offsets.push(total);
     }
-    const layout: BlockLayout = { blocks, starts, ends, byBlock, total: start };
+    const layout: BlockLayout = { blocks, offsets, byBlock, total };
     this.layout = { rows, layout };
     return layout;
   }
@@ -521,11 +512,7 @@ export class TranscriptContent implements TranscriptRows {
     return this.inFlight.render(width).map((line) => paneRow(line, width));
   }
 
-  /**
-   * Append blocks for everything that settled since the last check. When the
-   * consumed prefix no longer mirrors the source — history rewritten by a
-   * compaction or a branch — start over rather than appending onto stale blocks.
-   */
+  /** Revoke saved renderer callbacks before dropping the settled blocks. */
   private reset(): void {
     for (const entry of this.tools) entry.component.retire();
     this.blocks = [];
@@ -687,8 +674,7 @@ export class TranscriptContent implements TranscriptRows {
         component: tool,
         block,
         expanded: true,
-        settled: failure !== undefined,
-        error: failure !== undefined,
+        collapsible: false,
       };
       this.tools.push(entry);
       block.container.addChild(tool);
@@ -702,7 +688,7 @@ export class TranscriptContent implements TranscriptRows {
   /** The pane's expansion rule: active/incomplete and failed cards stay
    * expanded; a settled successful card follows the pane's mode. */
   private applyExpansion(entry: ToolEntry): void {
-    const want = !entry.settled || entry.error || this.toolsExpanded;
+    const want = !entry.collapsible || this.toolsExpanded;
     if (entry.expanded === want) return;
     entry.expanded = want;
     entry.component.setExpanded(want);
@@ -716,8 +702,7 @@ export class TranscriptContent implements TranscriptRows {
     if (!pending) return;
     const projected = detachedToolResult(message);
     pending.component.updateResult(projected);
-    pending.settled = true;
-    pending.error = projected.isError === true;
+    pending.collapsible = projected.isError !== true;
     this.applyExpansion(pending);
     pending.block.rows = undefined;
     this.rows = undefined;

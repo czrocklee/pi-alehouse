@@ -52,10 +52,11 @@ node scripts/bench-cost-panel.mjs /path/to/other/checkout
 ```
 
 The synthetic compositor measures stable and changing usage in wide and tight
-viewports. It does not exercise the footer. Before timing, it verifies complete
-styled rows against uncached frames. Preferred width uses the full viewport;
-only the painted table loses the rows reserved by the dock. Each workload's `frameSha256` covers those full frames in variant
-order; compare hashes between revisions before comparing medians, and describe
+viewports. It does not exercise the footer. Before timing, it compares complete
+styled rows with a fresh painter using the same layout code. This can catch
+stale rows, not a wrong figure both painters produce. Preferred width uses the
+full viewport; only the painted table loses the rows reserved by the dock.
+Each workload's `frameSha256` covers those full frames in variant order; compare hashes between revisions before comparing medians, and describe
 any intentional render change separately. Verification and hashing are not
 timed.
 

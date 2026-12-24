@@ -34,3 +34,26 @@ export {
 export { watchTerminalFocusLoss } from "./internal/panel-close-hover.mjs";
 export { dialogHasKeyboard, joinDock, mountOverlay } from "./dialog-guard.ts";
 export { shortcutHint } from "./internal/shortcut-hint.mjs";
+export {
+  createClickTargets,
+  type ClickTarget,
+  type ClickTargets,
+} from "./internal/click-targets.ts";
+export {
+  fitKeyHints,
+  fitPanelEdge,
+  fitTabs,
+  joinGroups,
+  listCursor,
+  movingKey,
+  scrollThumb,
+  type KeyHint,
+  type MovingKey,
+  type PanelEdge,
+  type PanelPart,
+  type PanelPosition,
+  type PanelScroll,
+  type PanelTab,
+  type PartArea,
+  type PartTheme,
+} from "./internal/panel-parts.ts";

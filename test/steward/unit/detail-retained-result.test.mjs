@@ -34,14 +34,14 @@ test("Agent Info never reuses a cached result across Owner or generation changes
   });
   t.after(() => pane.dispose());
   const paint = () => pane.render(130).join("\n");
-  assert.match(paint(), /No transcript available/);
+  assert.match(paint(), /The transcript is unavailable\./);
   pane.handleInput("i");
   assert.match(paint(), /Result from initial-owner/);
   view = { ...view, owner_id: "replacement-owner" };
   assert.match(paint(), /Result from replacement-owner/);
   assert.doesNotMatch(paint(), /Result from initial-owner/);
   view = { ...view, generation: "replacement-generation" };
-  assert.match(paint(), /Retained result unavailable/);
+  assert.match(paint(), /The retained result is unavailable\./);
   assert.doesNotMatch(paint(), /Result from replacement-owner/);
   paint();
   const identity = { agent_id: "same-agent", run_id: "same-run" };
@@ -84,7 +84,7 @@ test("selecting another Agent during a retained read cancels the old Info frame 
   assert.deepEqual({ rows: outer.length, hit }, { rows: 0, hit: undefined });
   const fresh = pane.render(130);
   assert.match(fresh[0], /fox/);
-  assert.match(fresh.join("\n"), /No transcript available/);
+  assert.match(fresh.join("\n"), /The transcript is unavailable\./);
 });
 
 for (const selected of ["otter", "fox"]) {

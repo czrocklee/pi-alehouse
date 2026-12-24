@@ -17,11 +17,10 @@ import {
   userSteerLead,
   requestUserSteer,
 } from "../../../dist/packages/hearth/runtime/user-steer.js";
-import { spec } from "../../support/controller-fixture.mjs";
+import { plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { actionView } from "../detail-action-view.mjs";
 
 initTheme(undefined, false);
-const theme = { fg: (_color, text) => text, bold: (text) => text };
-const live = { active_tools: [], tool_uses: 0, preview: "" };
 const ENTER = "\r";
 const ESC = "\x1b";
 const PASTE_START = "\x1b[200~";
@@ -31,29 +30,7 @@ const paste = (text) => PASTE_START + text + PASTE_END;
 const assertSafeDraft = (text) => {
   assert.doesNotMatch(text, /\p{Cc}|\p{Bidi_Control}/u);
 };
-const view = (agent_id = "a", extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id,
-  run_id: `run-${agent_id}`,
-  name: agent_id,
-  description: "Message fixture",
-  spec: spec,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 0,
-  turns: 1,
-  max_turns: 8,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...extra,
-});
+const view = (agent_id = "a", extra) => actionView(agent_id, "Message fixture", extra);
 function paneFixture(
   t,
   {
@@ -64,9 +41,12 @@ function paneFixture(
     accept = true,
     draft,
     steer = true,
+    onStop = () => assert.fail("unexpected Stop during message editing"),
     terminal = { columns: 120, rows: 40 },
   } = {},
 ) {
+  const live = { active_tools: [], tool_uses: 0, preview: "" };
+  const entry = (view) => ({ agent_id: view.agent_id, input: { view, live } });
   const sent = [],
     drafts = [];
   let closes = 0,
@@ -76,17 +56,17 @@ function paneFixture(
     theme,
     frame,
     initial: views[0].agent_id,
-    snapshot: () => views.map((v) => ({ agent_id: v.agent_id, input: { view: v, live } })),
+    snapshot: () => views.map(entry),
     freshSnapshot: () => {
       duringFreshRead?.();
-      return freshViews.map((v) => ({ agent_id: v.agent_id, input: { view: v, live } }));
+      return freshViews.map(entry);
     },
     visible: () => visible,
     transcript: () => undefined,
     done: () => {
       closes++;
     },
-    onStop: () => {},
+    onStop,
     ...(steer
       ? {
           onSteer: (run_id, message) => {
@@ -139,8 +119,8 @@ for (const frame of [false, true])
     // The two-row tray borrows two viewport rows and sits under the dock, so
     // the header and the dock itself keep their content and order.
     assert.equal(composing[0], before[0], "the header does not move");
-    assert.deepEqual(composing.at(-4), before.at(-2), "the summary dock follows the tray");
-    assert.deepEqual(composing.at(-5), before.at(-3), "the separator follows the tray");
+    assert.deepEqual(composing.at(-4), before.at(-2), "the summary stays above the tray");
+    assert.deepEqual(composing.at(-5), before.at(-3), "the separator stays above the summary");
     assert(composing.every((line) => visibleWidth(line) <= 120));
     assert.match(stripTerminalSequences(composing.at(-3)), /Steer a/);
     assert.match(stripTerminalSequences(composing.at(-3)), /Enter send · Esc discard/);
@@ -174,6 +154,21 @@ test("Esc discards the draft first and only then closes the pane", (t) => {
   assert.match(f.footer(), /message/);
   f.pane.handleInput(ENTER);
   assert.deepEqual(f.sent, []);
+  f.pane.handleInput(ESC);
+  assert.equal(f.closes, 1);
+});
+
+test("Esc just after sending a painted draft does not close the pane", (t) => {
+  const f = paneFixture(t);
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("draft");
+  assert.match(f.composeHeading(), /Esc discard/);
+  f.pane.handleInput(ENTER);
+  f.pane.handleInput(ESC);
+  assert.deepEqual(f.sent, [["run-a", "draft"]]);
+  assert.equal(f.closes, 0);
+  assert.match(f.footer(), /Esc close/);
   f.pane.handleInput(ESC);
   assert.equal(f.closes, 1);
 });
@@ -219,10 +214,10 @@ for (const [name, key, bindings] of [
       x = visibleWidth(footer.slice(0, footer.lastIndexOf("stop")));
     const lines = f.pane.render(120);
     f.pane.handleMouse({ type: "click", button: "left", x, y: lines.length - 1 });
-    assert.match(f.footer(), /confirm stop/);
+    assert.match(f.footer(), /Ctrl\+S stop/);
     f.pane.handleInput(key);
     assert.deepEqual(f.sent, []);
-    assert.doesNotMatch(f.footer(), /confirm stop/);
+    assert.doesNotMatch(f.footer(), /Ctrl\+S stop/);
     assert.match(f.draftRow(), /keep draft/);
     f.pane.handleInput(key);
     assert.deepEqual(f.sent, [["run-a", "keep draft"]]);
@@ -250,21 +245,23 @@ test("an empty message and a refused message stay in message mode", (t) => {
 });
 
 test("message mode is offered only for a running Run with a host command", (t) => {
-  for (const extra of [
-    { status: "queued" },
-    { status: "completed", execution_exited: true },
-    { stop_reason: "stop_requested", status: "stopping" },
-    { execution_exited: true },
+  for (const options of [
+    { views: [view("a", { status: "queued" })] },
+    { views: [view("a", { status: "completed", execution_exited: true })] },
+    { views: [view("a", { status: "stopping", stop_reason: "stop_requested" })] },
+    { views: [view("a", { stop_reason: "stop_requested" })] },
+    { views: [view("a", { execution_exited: true })] },
+    { steer: false },
   ]) {
-    const f = paneFixture(t, { views: [view("a", extra)] });
-    assert.doesNotMatch(f.footer(), /M m/);
+    const f = paneFixture(t, options);
+    assert.doesNotMatch(f.footer(), /\b(?:message|M)\b/);
     f.pane.handleInput("m");
-    assert.doesNotMatch(f.footer(), /›/);
+    assert.doesNotMatch(f.draftRow(), /›/);
+    f.type("xyz");
+    f.pane.handleInput(ENTER);
+    assert.deepEqual(f.drafts, []);
+    assert.deepEqual(f.sent, []);
   }
-  const f = paneFixture(t, { steer: false });
-  assert.doesNotMatch(f.footer(), /M m/);
-  f.pane.handleInput("m");
-  assert.doesNotMatch(f.footer(), /›/);
 });
 
 test("M never binds a replacement that has not been painted", (t) => {
@@ -283,13 +280,13 @@ test("M never binds a replacement that has not been painted", (t) => {
     f.pane.handleInput(ENTER);
     assert.deepEqual(f.sent, []);
     assert.deepEqual(f.drafts, []);
-    assert.doesNotMatch(f.footer(), /›/);
+    assert.doesNotMatch(f.draftRow(), /›/);
   }
   const f = paneFixture(t);
   f.pane.render(120);
   f.views[0] = view("a", { run_id: "replacement" });
   f.pane.handleInput("m");
-  assert.doesNotMatch(f.footer(), /›/, "a newer snapshot does not constitute a paint");
+  assert.doesNotMatch(f.draftRow(), /›/, "a newer snapshot does not constitute a paint");
   f.pane.handleInput("m");
   f.type("now visible");
   f.pane.handleInput(ENTER);
@@ -323,6 +320,7 @@ test("M requires a visible paint with current renderable geometry", (t) => {
   ]) {
     const f = paneFixture(t);
     f.pane.handleInput("m");
+    f.type("x");
     assert.deepEqual(f.drafts, [], "M before any paint has no target");
     f.pane.render(120);
     retire(f);
@@ -423,8 +421,8 @@ test("selecting another Agent discards the draft", (t) => {
   f.type("x");
   f.pane.activate("b");
   assert.equal(f.drafts.at(-1), undefined);
-  // The compact composer's `› ` prompt would lead the edge; tab arrows never do.
-  assert.doesNotMatch(f.footer(), /^(?:╰─ )?› /);
+  assert.doesNotMatch(f.draftRow(), /›/);
+  assert.match(f.footer(), /message/);
 });
 
 test("a host-held draft is restored only for the same Run", (t) => {
@@ -436,9 +434,8 @@ test("a host-held draft is restored only for the same Run", (t) => {
   const other = paneFixture(t, {
     draft: { target: { ...target, run_id: "run-old" }, text: "stale" },
   });
-  assert.doesNotMatch(other.footer(), /stale/);
-  assert.doesNotMatch(other.draftRow(), /stale/);
-  assert.equal(other.drafts.at(-1), undefined);
+  assert.doesNotMatch(other.draftRow(), /›|stale/);
+  assert.deepEqual(other.drafts, [undefined], "clear the stale draft held by the host");
 });
 
 test("restored Unicode drafts put the caret at the end independently of keybindings", (t) => {
@@ -454,8 +451,8 @@ test("restored Unicode drafts put the caret at the end independently of keybindi
   f.pane.handleInput(ENTER);
   assert.deepEqual(f.sent, [["run-a", text + "追記"]]);
   const other = paneFixture(t, { draft: { target: { ...target, agent_id: "b" }, text } });
-  assert.equal(other.drafts.at(-1), undefined);
-  assert.doesNotMatch(other.footer(), /原稿/);
+  assert.deepEqual(other.drafts, [undefined]);
+  assert.doesNotMatch(other.draftRow(), /›|原稿/);
 });
 
 test("pasted terminal controls are sanitized before preview, draft storage and submit", (t) => {
@@ -472,11 +469,12 @@ test("pasted terminal controls are sanitized before preview, draft storage and s
   assert.match(draft, /^beforered/);
   assert.match(draft, /after$/);
   assert.doesNotMatch(draft, /c2VjcmV0/);
-  const footer = f.pane.render(120).at(-1);
+  const row = f.pane.render(120).at(-2);
+  assert.ok(stripTerminalSequences(row).includes(`› ${draft}`));
   // SDK cursor markers contain their own trusted BEL terminators.
   // eslint-disable-next-line no-control-regex -- hostile terminal-control regression
-  assert.doesNotMatch(footer, /\x1b\]52|\x1b\[31m|[\x00\x7f-\x9f]/);
-  assertSafeDraft(stripTerminalSequences(footer));
+  assert.doesNotMatch(row, /\x1b\]52|\x1b\[31m|[\x00\x7f-\x9f]/);
+  assertSafeDraft(stripTerminalSequences(row));
   f.pane.handleInput(ENTER);
   assert.deepEqual(f.sent, [["run-a", draft]]);
 });
@@ -496,10 +494,11 @@ test("unsupported and unfinished pasted protocols cannot escape the input row", 
     const text = f.drafts.at(-1).text;
     assertSafeDraft(text);
     assert.match(text, /^safe/);
-    const footer = f.pane.render(120).at(-1);
+    const row = f.pane.render(120).at(-2);
+    assert.ok(stripTerminalSequences(row).includes(`› ${text}`));
     // eslint-disable-next-line no-control-regex -- allow only SDK cursor protocol introducers
-    assert.doesNotMatch(footer, /\x1b(?!_pi:)/);
-    assertSafeDraft(stripTerminalSequences(footer));
+    assert.doesNotMatch(row, /\x1b(?!_pi:)/);
+    assertSafeDraft(stripTerminalSequences(row));
     f.pane.handleInput(ENTER);
     assert.deepEqual(f.sent, [["run-a", text]]);
   }
@@ -518,7 +517,7 @@ test("split bracketed paste keeps controls and pane keys private until sanitized
     f.pane.handleInput(raw[i]);
     assert.deepEqual(f.sent, []);
     assert.deepEqual(f.drafts, []);
-    assert.doesNotMatch(f.footer(), /hidden|\[31m/);
+    assert.equal(f.draftRow().trimEnd(), "› message this Agent", "no partial preview during paste");
   }
   for (const chunk of ["\x1b", "[20", "1", "~"]) f.pane.handleInput(chunk);
   // Newlines become spaces rather than concatenation: the line break costs
@@ -530,6 +529,184 @@ test("split bracketed paste keeps controls and pane keys private until sanitized
   assert.deepEqual(f.sent, [["run-a", expected]]);
   assert.equal(f.closes, 0);
 });
+
+for (const frame of [false, true])
+  test(`no click cuts a paste short or turns the rest of it into keys (frame=${frame})`, (t) => {
+    const stops = [];
+    const f = paneFixture(t, {
+      frame,
+      views: [view("a"), view("birch")],
+      onStop: (run) => stops.push(run),
+    });
+    const lines = () => f.pane.render(120).map(stripTerminalSequences);
+    const at = (label) => {
+      const painted = lines();
+      const y = painted.findLastIndex((line) => line.includes(label));
+      assert(y >= 0, `${label}:\n${painted.join("\n")}`);
+      return { x: visibleWidth(painted[y].slice(0, painted[y].indexOf(label))), y };
+    };
+    const click = (point) =>
+      f.pane.handleMouse({ type: "click", button: "left", clickCount: 1, ...point });
+    /** What would stop, answer and close, were it typed. */
+    const rest = ["s", "\x13", "m", ENTER, ESC, "."];
+    for (const label of ["Enter send", "Esc discard", "birch"]) {
+      lines();
+      f.pane.handleInput("m");
+      f.type("old");
+      const point = at(label);
+      // The terminal may split even the opening marker. A stale hit from the
+      // previous paint must be inert, then the new paint must hide the hints.
+      f.pane.handleInput(PASTE_START.slice(0, 4));
+      if (label !== "birch") {
+        click(point);
+        assert.deepEqual(f.sent, []);
+        assert.equal(f.drafts.at(-1)?.text, "old");
+        assert.doesNotMatch(lines().join("\n"), /Enter send|Esc discard/);
+      }
+      f.pane.handleInput(PASTE_START.slice(4) + " plus");
+      click(point);
+      if (label !== "birch") {
+        assert.doesNotMatch(lines().join("\n"), /Enter send|Esc discard/, "no key acts now");
+        click(point);
+      }
+      lines(); // Every chunk meets a painted panel, whose keys would work.
+      for (const chunk of rest) {
+        f.pane.handleInput(chunk);
+        lines();
+      }
+      f.pane.handleInput(" more" + PASTE_END);
+      assert.deepEqual([stops, f.sent, f.closes], [[], [], 0], label);
+      if (label === "birch") {
+        assert.match(lines()[0], /birch/);
+        assert.doesNotMatch(lines().join("\n"), /Steer/, "the draft ended with its Agent");
+        f.pane.handleInput("m");
+        assert.match(lines().join("\n"), /Steer birch/, "keys work again after the paste");
+        f.pane.handleInput(ESC);
+      } else {
+        assert.match(
+          f.drafts.at(-1).text,
+          /^old pluss.*m.*\. more$/u,
+          "all of it reached the draft",
+        );
+        f.pane.handleInput(ESC);
+        assert.equal(f.drafts.at(-1), undefined);
+      }
+    }
+  });
+
+test("a click before the first paste repaint cannot turn a pasted newline into Send", (t) => {
+  const f = paneFixture(t);
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("old");
+  const x = f.composeHeading().indexOf("Enter send");
+  assert(x >= 0);
+  const y = f.pane.render(120).length - 3;
+  f.pane.handleInput(PASTE_START + " one");
+  for (const type of ["press", "release", "click"])
+    f.pane.handleMouse({ type, button: "left", x, y });
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.drafts.at(-1)?.text, "old");
+  f.pane.handleInput("two" + PASTE_END);
+  assert.equal(f.drafts.at(-1)?.text, "old one two");
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, [["run-a", "old one two"]]);
+});
+
+test("a paste starting in the fresh Run read invalidates a pending send", (t) => {
+  let start = false;
+  const f = paneFixture(t, {
+    duringFreshRead() {
+      if (!start) return;
+      start = false;
+      f.pane.handleInput(PASTE_START.slice(0, 4));
+    },
+  });
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("old");
+  f.footer();
+  start = true;
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, []);
+  f.pane.handleInput(PASTE_START.slice(4) + " plus" + PASTE_END);
+  assert.equal(f.drafts.at(-1)?.text, "old plus");
+});
+
+test("a settled Run still gets a repaint to restore a draft's discard hint", (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = paneFixture(t);
+  f.pane.options.revision = () => 1;
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("draft");
+  f.pane.handleInput("\x1b[");
+  f.views[0] = view("a", { status: "completed", execution_exited: true });
+  assert.doesNotMatch(f.composeHeading(), /Esc discard/);
+  const render = t.mock.method(f.pane.options.tui, "requestRender");
+  now += 600;
+  t.mock.timers.tick(120);
+  assert.equal(render.mock.callCount(), 1);
+  assert.match(f.composeHeading(), /input unavailable · Esc discard/);
+  t.mock.timers.tick(120);
+  assert.equal(render.mock.callCount(), 1, "no more frames once the hint is back");
+});
+
+test("a click after a lost paste end first shows what was pasted, then sends it", (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const f = paneFixture(t);
+  f.pane.render(120);
+  f.pane.handleInput("m");
+  f.type("old");
+  const click = () => {
+    const x = f.composeHeading().indexOf("Enter send");
+    assert(x >= 0, f.composeHeading());
+    const y = f.pane.render(120).length - 3;
+    f.pane.handleMouse({ type: "click", button: "left", x, y, clickCount: 1 });
+  };
+  for (const text of ["", " plus more"]) {
+    f.pane.handleInput(PASTE_START + text);
+    now += 600;
+    click();
+    f.pane.handleInput(ENTER);
+    assert.deepEqual(f.sent, [], "the interrupted paste must be painted first");
+    assert(f.draftRow().includes(`› old${text}`));
+  }
+  click();
+  assert.deepEqual(f.sent, [["run-a", "old plus more"]]);
+});
+
+for (const frame of [false, true])
+  test(`a panel too small for a draft still lets a click discard it (frame=${frame})`, (t) => {
+    const f = paneFixture(t, { frame });
+    f.pane.render(120);
+    f.pane.handleInput("m");
+    f.type("old");
+    let small = 0;
+    for (let rows = 12; rows >= 3; rows--) {
+      f.terminal.rows = rows;
+      const lines = f.pane.render(120).map(stripTerminalSequences);
+      const y = lines.findIndex((line) => line.includes("panel too small"));
+      if (y < 0) continue;
+      small++;
+      const x = lines[y].indexOf("Esc discard");
+      f.pane.handleMouse({ type: "click", button: "left", x: x - 4, y, clickCount: 1 });
+      assert.notEqual(f.drafts.at(-1), undefined, "only the key and its word");
+      f.pane.handleMouse({ type: "click", button: "left", x, y, clickCount: 1 });
+      assert.equal(f.drafts.at(-1), undefined, `${rows} rows`);
+      assert.equal(f.closes, 0);
+      assert.deepEqual(f.sent, []);
+      f.terminal.rows = 40;
+      f.pane.render(120);
+      f.pane.handleInput("m");
+      f.type("old");
+    }
+    assert(small > 0, "some height is too small");
+  });
 
 test("a paste whose terminator never arrives releases the keyboard after it settles", (t) => {
   let now = 1_000;
@@ -553,9 +730,132 @@ test("a paste whose terminator never arrives releases the keyboard after it sett
   f.pane.handleInput("m");
   f.pane.handleInput(PASTE_START + "y".repeat(4 * 16_384 + 1));
   assert.equal(f.drafts.at(-1).text.length, 4 * 16_384 + 1);
+  now += 501;
   f.pane.handleInput(ESC);
   assert.equal(f.drafts.at(-1), undefined);
   assert.equal(f.closes, 0);
+});
+
+test("flushing a large split paste does not turn its next Enter or Esc into a command", (t) => {
+  t.mock.method(performance, "now", () => 100);
+  const f = paneFixture(t);
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("draft");
+  // Spaces alone leave a sendable draft after trimming, even across the buffer limit.
+  f.pane.handleInput(PASTE_START + " ".repeat(65_537));
+  f.composeHeading();
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, []);
+  assert.doesNotMatch(f.composeHeading(), /Enter send|Esc discard/);
+  f.pane.handleInput(ESC);
+  f.pane.handleInput(" tail" + PASTE_END);
+  assert.equal(f.closes, 0);
+  assert.match(f.composeHeading(), /message too long · Esc discard/);
+  assert.match(f.drafts.at(-1).text, /^draft .*tail$/u);
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, [], "the tail now makes the draft too long");
+});
+
+test("a paste terminator split across the buffer limit is consumed exactly once", (t) => {
+  t.mock.method(performance, "now", () => 100);
+  const f = paneFixture(t);
+  f.footer();
+  f.pane.handleInput("m");
+  f.pane.handleInput(PASTE_START + "draft" + " ".repeat(65_531) + PASTE_END.slice(0, 3));
+  f.pane.handleInput(PASTE_END.slice(3));
+  assert.match(f.composeHeading(), /Enter send/);
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, [["run-a", "draft"]]);
+});
+
+for (const rows of [12, 40])
+  test(`a lone Alt+[ releases the draft hints after the paste window (${rows} rows)`, (t) => {
+    let now = 1_000;
+    t.mock.method(performance, "now", () => now);
+    const f = paneFixture(t, { terminal: { columns: 120, rows } });
+    const lines = () => f.pane.render(120).map(stripTerminalSequences);
+    lines();
+    f.pane.handleInput("m");
+    f.type("draft");
+    const painted = lines();
+    const y = painted.findIndex((line) => line.includes("Enter send"));
+    assert(y >= 0);
+    const x = visibleWidth(painted[y].slice(0, painted[y].indexOf("Enter send")));
+    const click = () => f.pane.handleMouse({ type: "click", button: "left", x, y });
+    f.pane.handleInput("\x1b[");
+    now += 500;
+    click();
+    assert.deepEqual(f.sent, [], "a possible split marker still protects the draft");
+    assert.doesNotMatch(lines()[y], /Enter send|Esc discard/);
+    now++;
+    assert.match(lines()[y], /Enter send · Esc discard/);
+    click();
+    assert.deepEqual(f.sent, [["run-a", "draft"]]);
+  });
+
+for (const [keyboard, delay] of [
+  [true, 450],
+  [true, 501],
+  [false, 501],
+])
+  test(`held keys must be painted before Send (keyboard=${keyboard}, delay=${delay})`, (t) => {
+    let now = 1_000;
+    t.mock.method(performance, "now", () => now);
+    const f = paneFixture(t);
+    f.footer();
+    f.pane.handleInput("m");
+    f.type("draft");
+    f.pane.handleInput("\x1b[");
+    f.pane.handleInput("2");
+    now += delay;
+    const x = f.composeHeading().indexOf("Enter send");
+    const y = f.pane.render(120).length - 3;
+    const click = (clickCount) =>
+      f.pane.handleMouse({ type: "click", button: "left", x, y, clickCount });
+    if (keyboard) f.pane.handleInput(ENTER);
+    else click(1);
+    f.pane.handleInput(ENTER);
+    assert.deepEqual(f.sent, []);
+    assert.match(f.draftRow(), /draft2/);
+    if (!keyboard) click(2);
+    assert.deepEqual(f.sent, [], "a double click cannot accept the newly painted text");
+    f.pane.handleInput(ENTER);
+    assert.deepEqual(f.sent, [["run-a", "draft2"]]);
+  });
+
+test("settling a possible paste never sends unseen keys or breaks a late marker", (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const f = paneFixture(t);
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("draft");
+  const send = () => {
+    const x = f.composeHeading().indexOf("Enter send");
+    assert(x >= 0);
+    f.pane.handleMouse({ type: "click", button: "left", x, y: f.pane.render(120).length - 3 });
+  };
+  f.pane.handleInput("\x1b[");
+  now += 450;
+  f.pane.handleInput("2");
+  now += 100;
+  assert.doesNotMatch(f.composeHeading(), /Enter send/);
+  now += 500;
+  send();
+  assert.deepEqual(f.sent, []);
+  assert.match(f.draftRow(), /draft2/);
+  f.type("0x"); // The zero could still have been part of the marker, but the x rules it out.
+  assert.match(f.draftRow(), /draft20x/);
+  f.pane.handleInput("\x1b[");
+  now += 600;
+  assert.match(f.composeHeading(), /Enter send/);
+  f.pane.handleInput("200~ plus");
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, []);
+  f.pane.handleInput("more" + PASTE_END);
+  send();
+  assert.deepEqual(f.sent, [["run-a", "draft20x plus more"]]);
 });
 
 test("held marker prefixes that never become a paste are replayed as their own keys", (t) => {
@@ -573,22 +873,23 @@ test("held marker prefixes that never become a paste are replayed as their own k
   assert.deepEqual(f.sent, [["run-a", "ax2z"]]);
 });
 
-test("a draft beyond the user message limit says so and Enter keeps it", (t) => {
+test("the draft limit counts normalized, trimmed UTF-16 units and keeps excess text", (t) => {
   const f = paneFixture(t);
   f.pane.render(120);
   f.pane.handleInput("m");
-  f.pane.handleInput(paste("z".repeat(USER_STEER_MAX_UNITS)));
+  const body = "z".repeat(USER_STEER_MAX_UNITS - "𠮷    ".length);
+  const atLimit = `𠮷    ${body}`;
+  f.pane.handleInput(paste(`  𠮷\t${body}`));
   assert.doesNotMatch(f.composeHeading(), /too long/);
   f.type("!");
   assert.match(f.composeHeading(), /message too long · Esc discard/);
   f.pane.handleInput(ENTER);
   assert.deepEqual(f.sent, [], "a draft core would reject is never sent");
-  assert.equal(f.drafts.at(-1).text.length, USER_STEER_MAX_UNITS + 1);
+  assert.equal(f.drafts.at(-1).text, `  ${atLimit}!`);
   f.pane.handleInput("\x7f");
   assert.doesNotMatch(f.composeHeading(), /too long/);
   f.pane.handleInput(ENTER);
-  assert.equal(f.sent.length, 1);
-  assert.equal(f.sent[0][1].length, USER_STEER_MAX_UNITS);
+  assert.deepEqual(f.sent, [["run-a", atLimit]]);
 });
 
 test("safe paste preserves middle-caret editing and undo cannot revive terminal controls", (t) => {
@@ -641,7 +942,7 @@ test("narrow empty-message refusal remains visible without resizing the pane", (
     f.pane.handleInput(ENTER);
     const after = f.pane.render(30);
     assert.equal(after.length, before.length);
-    assert.match(stripTerminalSequences(after.at(-3)), /empty · Esc/);
+    assert.match(stripTerminalSequences(after.at(-3)), /! empty · Esc/);
     assert.match(stripTerminalSequences(after.at(-2)), /›/);
     assert(after.every((line) => visibleWidth(line) <= 30));
     assert.equal(f.drafts.at(-1).text, " ");
@@ -660,11 +961,127 @@ test("narrow empty-message refusal remains visible without resizing the pane", (
     f.pane.handleInput(ENTER);
     const after = f.pane.render(30);
     assert.equal(after.length, before.length);
-    assert.match(stripTerminalSequences(after.at(-1)), /›.*empty · Esc/);
+    assert.match(stripTerminalSequences(after.at(-1)), /›.*! empty · Esc/);
     assert(after.every((line) => visibleWidth(line) <= 30));
     assert.equal(f.drafts.at(-1).text, " ");
     assert.deepEqual(f.sent, []);
   }
+});
+
+for (const frame of [false, true])
+  for (const rows of [40, frame ? 10 : 12])
+    test(`the draft's own hints are clicked like their keys (frame=${frame}, rows=${rows})`, (t) => {
+      const f = paneFixture(t, { frame, terminal: { columns: 120, rows } });
+      const lines = () => f.pane.render(120).map(stripTerminalSequences);
+      const click = (label, clickCount = 1) => {
+        const painted = lines();
+        const y = painted.findLastIndex((line) => line.includes(label));
+        assert(y >= 0, `expected painted ${label}: ${painted.join("\n")}`);
+        const x = visibleWidth(painted[y].slice(0, painted[y].indexOf(label)));
+        for (const [type, at] of [
+          ["click", x - 1],
+          ["press", x],
+        ])
+          f.pane.handleMouse({ type, button: "left", x: at, y, clickCount });
+        assert(lines()[y].includes(label), "beside the hint, or before the release, does nothing");
+        for (const type of ["release", "click"])
+          f.pane.handleMouse({ type, button: "left", x, y, clickCount });
+      };
+      lines();
+      f.pane.handleInput("m");
+      f.type("hello");
+      click("Enter send");
+      assert.deepEqual(f.sent, [["run-a", "hello"]]);
+      lines();
+      f.pane.handleInput("m");
+      f.type("no");
+      click("Esc discard", 2);
+      assert(
+        lines().some((line) => line.includes("› no")),
+        "a double click skips no layer",
+      );
+      click("Esc discard");
+      assert(!lines().some((line) => line.includes("› no")));
+      assert.equal(f.drafts.at(-1), undefined);
+      assert.equal(f.closes, 0, "the pane stays open");
+      assert.equal(f.sent.length, 1);
+    });
+
+for (const result of ["accepted", "failed", "no draft"])
+  test(`Esc before repaint after Ctrl+S stays on the Stop prompt (${result})`, (t) => {
+    const stopped = [];
+    const f = paneFixture(t, {
+      onStop(run) {
+        stopped.push(run);
+        if (result === "failed") throw new Error("Stop failed");
+      },
+    });
+    f.footer();
+    if (result !== "no draft") {
+      f.pane.handleInput("m");
+      f.type("draft");
+    }
+    const x = f.footer().lastIndexOf("stop");
+    f.pane.handleMouse({ type: "click", button: "left", x, y: f.pane.render(120).length - 1 });
+    assert.match(f.footer(), /Esc cancel/);
+    const confirm = () => f.pane.handleInput("\x13");
+    if (result === "failed") assert.throws(confirm, /Stop failed/);
+    else confirm();
+    confirm();
+    f.pane.handleInput(ESC);
+    f.pane.handleInput(ENTER);
+    assert.deepEqual(stopped, ["run-a"]);
+    assert.deepEqual(f.sent, []);
+    assert.equal(f.closes, 0);
+    if (result !== "no draft") assert.match(f.draftRow(), /› draft/);
+    else assert.match(f.footer(), /Esc close/);
+  });
+
+test("an input batch cannot send through a painted Stop prompt", (t) => {
+  const f = paneFixture(t);
+  f.footer();
+  f.pane.handleInput("m");
+  f.type("draft");
+  const arm = () => {
+    const x = f.footer().lastIndexOf("stop");
+    const y = f.pane.render(120).length - 1;
+    f.pane.handleMouse({ type: "click", button: "left", x, y });
+    assert.match(f.footer(), /Ctrl\+S stop/);
+  };
+  arm();
+  f.pane.handleInput(ESC);
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, [], "the prompt was still on screen");
+  assert.match(f.draftRow(), /draft/);
+
+  for (const edit of ["x", paste("y")]) {
+    arm();
+    f.pane.handleInput(edit);
+    f.pane.handleInput(ESC); // The screen still says Esc cancel, not Esc discard.
+    f.pane.handleInput(ENTER);
+    assert.deepEqual(f.sent, []);
+    assert.match(f.draftRow(), /draftx/);
+  }
+  assert.equal(f.drafts.at(-1)?.text, "draftxy");
+  assert.match(f.composeHeading(), /Esc discard/);
+  f.pane.handleInput(ESC);
+  assert.equal(f.drafts.at(-1), undefined, "discard is available after the next paint");
+  assert.equal(f.closes, 0);
+});
+
+test("an armed Stop hides the draft's keys, which would only cancel it", (t) => {
+  const f = paneFixture(t);
+  f.pane.render(120);
+  f.pane.handleInput("m");
+  f.type("later");
+  const footer = f.footer();
+  const at = { x: footer.lastIndexOf("stop"), y: f.pane.render(120).length - 1 };
+  f.pane.handleMouse({ type: "click", button: "left", ...at });
+  assert.match(f.footer(), /Stop a\? · Ctrl\+S stop · Esc cancel$/);
+  assert.doesNotMatch(f.composeHeading(), /send|discard/);
+  f.pane.handleInput(ENTER);
+  assert.deepEqual(f.sent, []);
+  assert.match(f.composeHeading(), /Enter send · Esc discard/, "and gives them back");
 });
 
 test("narrow panes drop the hint before the input", (t) => {
@@ -686,7 +1103,7 @@ test("narrow panes drop the hint before the input", (t) => {
   g.type("abc");
   const hinted = g.pane.render(30);
   assert(hinted.every((line) => visibleWidth(line) <= 30));
-  assert.match(stripTerminalSequences(hinted.at(-1)), /› abc +Enter · Esc/);
+  assert.match(stripTerminalSequences(hinted.at(-1)), /› abc +Esc discard/);
   const h = paneFixture(t, { terminal: { columns: 120, rows: 12 } });
   h.pane.render(20);
   h.pane.handleInput("m");
@@ -697,7 +1114,7 @@ test("narrow panes drop the hint before the input", (t) => {
   assert.doesNotMatch(stripTerminalSequences(bare.at(-1)), /Enter|Esc/);
 });
 
-test("the host adapter marks the message as the user's and never publishes to the parent", () => {
+test("the host adapter trims the text and marks the steer as the user's", () => {
   const calls = [];
   const result = requestUserSteer(
     {

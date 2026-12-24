@@ -1,5 +1,10 @@
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { formatTokenCount } from "../../src/shared/token-format.mjs";
+import {
+  formatOccupancy,
+  formatPercent,
+  formatTokens as count,
+  type OccupancyLevel,
+} from "../joinery/format.ts";
 import type { ContextCategory, ContextItem, ContextSnapshot } from "./context-stats.ts";
 import { sanitizeSingleLine as safe } from "./stats-model-projection.ts";
 
@@ -10,7 +15,7 @@ export const CATEGORIES: readonly ContextCategory[] = [
   "tools",
   "other",
 ];
-export const LABELS: Readonly<Record<ContextCategory, string>> = {
+const LABELS: Readonly<Record<ContextCategory, string>> = {
   system: "System",
   summary: "Summary",
   messages: "Messages",
@@ -19,38 +24,58 @@ export const LABELS: Readonly<Record<ContextCategory, string>> = {
 };
 
 export type ContextMetrics = { primary: number; secondary: number; kind: number };
+export type ContextCoverage = { missing: ReadonlySet<ContextCategory>; partial: boolean };
+
 const number = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-const count = (value: number | null): string => formatTokenCount(value, { precision: "compact" });
-const percent = (value: unknown): string => {
-  const n = number(value);
-  return n === undefined ? "?" : `${n.toFixed(1)}%`;
-};
 const pad = (text: string, width: number, right = false): string => {
   const spaces = " ".repeat(Math.max(0, width - visibleWidth(text)));
   return right ? spaces + text : text + spaces;
 };
 
+export const hasContextData = (row: Pick<ContextItem, "rawTokens" | "count">): boolean =>
+  row.rawTokens > 0 || row.count > 0;
+
+// Proportional allocation gives unknown weights a placeholder zero. Other's
+// SDK total is independent of estimates, so “not-applicable” is not missing.
+const missingEstimate = ({ rawState }: ContextItem): boolean =>
+  rawState !== "estimate" && rawState !== "not-applicable";
+const sourceTokens = (item: ContextItem): number | null =>
+  missingEstimate(item) ? null : item.tokens;
+
+/** A non-throwing estimator can return an invalid weight without making the
+ * collector mark attribution partial. Check all sources, not just this tab. */
+export function contextCoverage(snapshot: ContextSnapshot): ContextCoverage {
+  const missing = new Set<ContextCategory>();
+  for (const item of snapshot.items) if (missingEstimate(item)) missing.add(item.category);
+  const partial = snapshot.attribution === "partial" || missing.size > 0;
+  return { missing, partial };
+}
+
+function contextNote(snapshot: ContextSnapshot, coverage: ContextCoverage): string {
+  const note = safe(snapshot.note);
+  return coverage.missing.size ? `Some source estimates are unknown, not zero. ${note}` : note;
+}
+
 export function contextSummary(snapshot: ContextSnapshot, reason: string): string {
-  return [
-    "Context · main session",
-    `${count(snapshot.usage.tokens)}/${count(snapshot.usage.contextWindow || null)}`,
-    ...snapshot.categories
-      .filter((row) => row.rawTokens > 0 || row.count > 0)
-      .map((row) => {
-        if (snapshot.allocation === "proportional") return `${row.label}: ≈${count(row.tokens)}`;
-        if (row.id === "other")
-          return `${row.label}: ${count(row.tokens)} SDK tokens (unattributed)`;
-        // Unknown source weights contribute a placeholder zero to the raw subtotal.
-        const incomplete = snapshot.items.some(
-          (item) => item.category === row.id && item.rawState === "unknown",
-        );
-        if (incomplete && !row.rawTokens) return `${row.label}: raw estimate unknown`;
-        return `${row.label}: ≈${count(row.rawTokens)} raw tokens${incomplete ? " (partial)" : ""}`;
-      }),
-    snapshot.note,
-    reason,
-  ].join("\n");
+  const coverage = contextCoverage(snapshot);
+  const proportional = snapshot.allocation === "proportional";
+  const lines = ["Context", contextUsage(snapshot)];
+  for (const row of snapshot.categories) {
+    if (!hasContextData(row)) continue;
+    if (row.id === "other" && !proportional) {
+      lines.push(`${row.label}: ${count(row.tokens)} SDK tokens (unattributed)`);
+      continue;
+    }
+    const missing = coverage.missing.has(row.id);
+    // Filling gaps can shrink a normalized share. Only raw subtotals take “+?”.
+    const figure = proportional
+      ? count(missing && row.tokens === 0 ? null : row.tokens)
+      : count(row.rawTokens, { partial: missing });
+    const estimate = figure === "?" ? figure : `≈${figure}`;
+    lines.push(`${row.label}: ${estimate}${proportional ? "" : " raw tokens"}`);
+  }
+  return [...lines, contextNote(snapshot, coverage), reason].join("\n");
 }
 
 export function orderedContextItems(
@@ -60,12 +85,11 @@ export function orderedContextItems(
 ): ContextItem[] {
   const rows: ContextItem[] = snapshot.items.filter(
     (item) =>
-      (selected ? item.category === selected : item.category !== "other") &&
-      (item.rawTokens > 0 || item.count > 0),
+      (selected ? item.category === selected : item.category !== "other") && hasContextData(item),
   );
   if (!selected) {
     const other = snapshot.categories.find((category) => category.id === "other");
-    if (other && (other.rawTokens > 0 || other.count > 0))
+    if (other && hasContextData(other))
       rows.push({
         ...other,
         id: "category:other",
@@ -75,17 +99,16 @@ export function orderedContextItems(
         rawState: "not-applicable",
       });
   }
-  const weight = (row: ContextItem): number =>
-    snapshot.allocation === "proportional"
-      ? (number(row.tokens) ?? -1)
-      : row.rawState === "estimate"
-        ? (number(row.rawTokens) ?? -1)
-        : -1;
+  const proportional = snapshot.allocation === "proportional";
+  const weight = (row: ContextItem): number => {
+    if (row.rawState !== "estimate") return -1;
+    return number(proportional ? row.tokens : row.rawTokens) ?? -1;
+  };
   const rank = new Map(order.map((id, index) => [id, index]));
   rows.sort((a, b) => {
-    const ar = rank.get(a.id),
-      br = rank.get(b.id);
-    if (ar !== undefined || br !== undefined) return (ar ?? Infinity) - (br ?? Infinity);
+    const ar = rank.get(a.id) ?? Infinity;
+    const br = rank.get(b.id) ?? Infinity;
+    if (ar !== br) return ar - br;
     // Other is an independent SDK ledger, never a raw-vs-SDK competitor.
     if (a.category === "other" || b.category === "other")
       return a.category === b.category ? 0 : a.category === "other" ? -1 : 1;
@@ -94,10 +117,23 @@ export function orderedContextItems(
   return rows;
 }
 
-export function contextUsage(snapshot: ContextSnapshot): string {
+/** Tokens in use of the context window. */
+export function contextAmount(snapshot: ContextSnapshot): string {
   const window = number(snapshot.usage.contextWindow);
   // The collector uses zero as an unknown-window sentinel, not zero capacity.
-  return `${count(snapshot.usage.tokens)}/${window ? count(window) : "?"} · ${percent(window ? snapshot.usage.percent : undefined)}`;
+  return `${count(snapshot.usage.tokens)}/${window ? count(window) : "?"}`;
+}
+
+/** `tint` colors a share that needs a look; without one the text stays plain. */
+export function contextUsage(
+  snapshot: ContextSnapshot,
+  tint: (level: OccupancyLevel, text: string) => string = (_level, text) => text,
+): string {
+  const window = number(snapshot.usage.contextWindow);
+  const amount = contextAmount(snapshot);
+  if (!window || number(snapshot.usage.percent) === undefined) return amount;
+  const { text, level } = formatOccupancy(snapshot.usage.percent);
+  return `${amount} ${level ? tint(level, text) : text}`;
 }
 
 /** Always full-window occupancy. Selection only affects paint, never allocation. */
@@ -113,10 +149,10 @@ export function contextBar(
   const window = number(snapshot.usage.contextWindow);
   if (total === undefined || !window)
     return pad(style(truncateToWidth("Usage unknown", cells, "")), cells) + " " + figures;
-  const used = Math.min(cells, Math.round(cells * Math.min(1, total / window)));
+  const used = Math.round(cells * Math.min(1, total / window));
   const weights = CATEGORIES.map((id) => {
     const category = snapshot.categories.find((entry) => entry.id === id);
-    return category ? (number(category.tokens) ?? 0) : 0;
+    return number(category?.tokens) ?? 0;
   });
   const sum = weights.reduce((a, b) => a + b, 0);
   // Cumulative rounding is deterministic and sums to exactly the occupied
@@ -135,13 +171,14 @@ export function contextBar(
 
 function share(tokens: unknown, total: number | undefined): string {
   const value = number(tokens);
-  return total && value !== undefined ? percent((value / total) * 100) : "?";
+  return formatPercent(total && value !== undefined ? (value / total) * 100 : undefined);
 }
 
-/** A numeric placeholder is not evidence that a source estimate is available. */
-function rawFigure(row: ContextItem): string {
-  if (row.rawState === "not-applicable") return "—";
-  return row.rawState === "estimate" ? count(row.rawTokens) : "?";
+function rawFigure(row: ContextItem, detail = false): string {
+  if (row.rawState === "not-applicable") return detail ? "— · not applicable" : "—";
+  if (row.rawState !== "estimate") return detail ? "? · unknown" : "?";
+  const raw = count(row.rawTokens);
+  return detail ? `${raw} tokens · not provider token accounting` : raw;
 }
 
 /** Choose one basis for the headers, measured widths and visible cells. */
@@ -150,54 +187,66 @@ export function contextColumns(snapshot: ContextSnapshot) {
   const proportional = allocation === "proportional";
   const total = proportional ? number(snapshot.usage.tokens) : undefined;
   return {
-    primaryHeader: proportional ? "≈tok" : "≈raw",
-    secondaryHeader: proportional ? "%used" : allocation === "unattributed" ? "SDK tok" : "",
+    primaryHeader: proportional ? "≈Tokens" : "≈Raw",
+    secondaryHeader: proportional ? "Share" : allocation === "unattributed" ? "SDK tokens" : "",
     values(row: ContextItem) {
-      if (!proportional) return { primary: rawFigure(row), secondary: count(row.tokens) };
-      const tokens = row.tokens;
-      return { primary: count(tokens), secondary: share(tokens, total) };
+      const tokens = sourceTokens(row);
+      return proportional
+        ? { primary: count(tokens), secondary: share(tokens, total) }
+        : { primary: rawFigure(row), secondary: count(tokens) };
     },
   };
 }
 
-/** Measure a snapshot's rows once. Fitting a narrower table only changes which
- * columns fit; labels are read only when the view asks for a visible cell. */
-export function contextTable(
-  basis: ReturnType<typeof contextColumns>,
-  rows: readonly ContextItem[],
-  width: number,
-  previous?: ContextMetrics,
-) {
-  const metrics = previous ?? {
+type Columns = ReturnType<typeof contextColumns>;
+
+/** Measure figures and kinds once per list; only visible cells need their labels. */
+function measureColumns(basis: Columns, rows: readonly ContextItem[]): ContextMetrics {
+  const metrics = {
     primary: visibleWidth(basis.primaryHeader),
     secondary: visibleWidth(basis.secondaryHeader),
     kind: 4,
   };
-  if (!previous) {
-    for (const row of rows) {
-      const value = basis.values(row);
-      metrics.primary = Math.max(metrics.primary, visibleWidth(value.primary));
-      metrics.secondary = Math.max(metrics.secondary, visibleWidth(value.secondary));
-      metrics.kind = Math.min(14, Math.max(metrics.kind, visibleWidth(safe(row.kind))));
-    }
+  for (const row of rows) {
+    const value = basis.values(row);
+    metrics.primary = Math.max(metrics.primary, visibleWidth(value.primary));
+    metrics.secondary = Math.max(metrics.secondary, visibleWidth(value.secondary));
+    metrics.kind = Math.min(14, Math.max(metrics.kind, visibleWidth(safe(row.kind))));
   }
-  const { primary: primaryWidth, secondary: secondaryWidth, kind: kindWidth } = metrics;
-  let kind = true,
-    secondary = !!basis.secondaryHeader;
-  const fixed = (): number =>
-    2 + primaryWidth + (kind ? 2 + kindWidth : 0) + (secondary ? 2 + secondaryWidth : 0);
-  if (width - fixed() < 12) kind = false;
-  if (width - fixed() < 12) secondary = false;
-  const sourceWidth = Math.max(0, width - fixed());
-  const line = (source: string, k: string, primary: string, other: string): string =>
-    pad(truncateToWidth(source, sourceWidth, "…"), sourceWidth) +
-    (kind ? "  " + pad(truncateToWidth(k, kindWidth, "…"), kindWidth) : "") +
-    "  " +
-    pad(primary, primaryWidth, true) +
-    (secondary ? "  " + pad(other, secondaryWidth, true) : "");
+  return metrics;
+}
+
+export function contextTable(
+  basis: Columns,
+  rows: readonly ContextItem[],
+  width: number,
+  metrics = measureColumns(basis, rows),
+) {
+  // Keep the primary figure whole. Give the source 12 cells before adding
+  // the share/SDK column, then the kind.
+  const base = Math.max(0, width - 2 - metrics.primary);
+  const withSecondary = basis.secondaryHeader ? base - 2 - metrics.secondary : base;
+  const withKind = withSecondary - 2 - metrics.kind;
+  const showSecondary = !!basis.secondaryHeader && withSecondary >= 12;
+  const showKind = withKind >= 12;
+  const sourceWidth = showKind ? withKind : showSecondary ? withSecondary : base;
+  const line = (source: string, kind: string, primary: string, secondary: string) => {
+    const name = truncateToWidth(source, sourceWidth, "…");
+    return {
+      name,
+      rest:
+        " ".repeat(Math.max(0, sourceWidth - visibleWidth(name))) +
+        (showKind ? "  " + pad(truncateToWidth(kind, metrics.kind, "…"), metrics.kind) : "") +
+        "  " +
+        pad(primary, metrics.primary, true) +
+        (showSecondary ? "  " + pad(secondary, metrics.secondary, true) : ""),
+    };
+  };
+  const header = line("Source", "Kind", basis.primaryHeader, basis.secondaryHeader);
   return {
-    header: line("Source", "Kind", basis.primaryHeader, basis.secondaryHeader),
+    header: header.name + header.rest,
     metrics,
+    /** The name apart from the figures, so a view can mark the selected one. */
     cell(row: ContextItem) {
       const value = basis.values(row);
       return line(safe(row.label), safe(row.kind), value.primary, value.secondary);
@@ -205,60 +254,42 @@ export function contextTable(
   };
 }
 
-export function contextEstimates(snapshot: ContextSnapshot, compact = false): string {
-  const label =
-    snapshot.allocation === "proportional"
-      ? compact
-        ? "≈scaled"
-        : "≈ proportional estimates"
-      : snapshot.allocation === "unattributed"
-        ? compact
-          ? "≈unattr"
-          : "≈ unattributed estimates"
-        : compact
-          ? "≈raw"
-          : "≈ raw estimates";
-  return label + (snapshot.attribution === "partial" ? (compact ? " partial" : " · partial") : "");
+function notes(snapshot: ContextSnapshot, coverage: ContextCoverage): string[] {
+  const raw = count(snapshot.rawTokens, { partial: coverage.missing.size > 0 });
+  const scaled = snapshot.allocation === "proportional" ? "scaled to match" : "not scaled";
+  const attribution = coverage.partial ? "partial" : "complete";
+  return [
+    `Allocation: ${snapshot.allocation} · attribution: ${attribution} · replay: ${snapshot.replay}`,
+    `Raw estimates ${raw} · SDK total ${count(snapshot.usage.tokens)} · ${scaled}`,
+    contextNote(snapshot, coverage),
+  ];
 }
 
-function rawComparison(snapshot: ContextSnapshot): string {
-  return `Available raw subtotal ${count(snapshot.rawTokens)} | SDK total ${count(snapshot.usage.tokens)} (not normalized)`;
-}
-
-function metadata(item: ContextItem, snapshot: ContextSnapshot): string[] {
-  const raw = rawFigure(item);
-  const sdk = count(item.tokens);
-  const rawQualifier =
-    item.rawState === "not-applicable"
-      ? "not applicable"
-      : item.rawState === "estimate"
-        ? "not provider token accounting"
-        : "unknown";
+function metadata(
+  item: ContextItem,
+  allocation: ContextSnapshot["allocation"],
+  partial: boolean,
+): string[] {
+  const sdk = count(sourceTokens(item));
+  const estimate = `≈ ${allocation} estimates${partial ? ", partial" : ""}`;
   return [
     `Source ${safe(item.label)}`,
     `${LABELS[item.category]} · ${safe(item.kind)} · count ${count(item.count)}`,
-    `SDK allocation ${sdk} tokens · ${contextEstimates(snapshot)}`,
-    `Raw estimate ${raw}${item.rawState === "estimate" ? " tokens" : ""} · ${rawQualifier}`,
+    `SDK allocation ${sdk} tokens · ${estimate}`,
+    `Raw estimate ${rawFigure(item, true)}`,
     ...(item.detail ?? []).map((line) => safe(line)),
   ];
 }
 
-/** Omit `item` to show the estimation note instead of a source's metadata. */
+/** Omit `item` to show the notes on the estimates instead of a source's metadata. */
 export function contextDetailLines(
   snapshot: ContextSnapshot,
   width: number,
   item?: ContextItem,
+  coverage = contextCoverage(snapshot),
 ): string[] {
   const content = item
-    ? metadata(item, snapshot)
-    : [
-        `Allocation: ${snapshot.allocation} · attribution: ${snapshot.attribution} · replay: ${snapshot.replay}`,
-        ...(snapshot.allocation !== "proportional" ? [rawComparison(snapshot)] : []),
-        safe(snapshot.note),
-      ];
+    ? metadata(item, snapshot.allocation, coverage.partial)
+    : notes(snapshot, coverage);
   return content.flatMap((line) => wrapTextWithAnsi(line, width));
-}
-
-export function contextScale(snapshot: ContextSnapshot): string {
-  return `raw ${count(snapshot.rawTokens)} → SDK ${count(snapshot.usage.tokens)}`;
 }

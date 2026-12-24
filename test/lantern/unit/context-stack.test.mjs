@@ -12,6 +12,7 @@ import { Container, TuiAltScreen } from "@earendil-works/pi-tui";
 import { panelAppearance, applyPanelAppearance } from "../../../packages/joinery/controls.ts";
 import { openDockedPanel } from "../../../packages/joinery/index.ts";
 import { withTestFooter } from "../../support/footer-recipe.mjs";
+import { costBill } from "../../support/cost-bill.mjs";
 
 isolateFixtureAgentDir();
 // Lantern's Context and Cost panels over real SDK layout and input; no provider or session IO.
@@ -90,9 +91,10 @@ function fixture(t, rows = 60, { readContext = () => snapshot } = {}) {
     isCurrent: () => true,
     contextSnapshot: readContext,
     compaction: () => undefined,
-    usage: () => [
-      { key: "controlled/model", input: 10, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1 },
-    ],
+    usage: () =>
+      costBill([
+        { key: "controlled/model", input: 10, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1 },
+      ]),
   });
   const context = () => {
     monitors.inspectContext(true);
@@ -133,7 +135,7 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   const editor = h.tui.getFocusedComponent();
   const lower = h.context();
   const initial = h.paint();
-  assert.match(initial, /Context unavailable/);
+  assert.match(initial, /Context is unavailable\./);
   assert.equal(lower.bounds.height, 3);
 
   const factory = openDockedPanel(h.tui, theme, {
@@ -149,7 +151,7 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   metadata = true;
   const growth = h.paintOnce();
   assert.match(growth, /Factory body/);
-  assert.match(growth, /Esc close/);
+  assert.match(growth, /╰─+╯/u, "whole, and quiet without the keyboard");
   assert.doesNotMatch(growth, /Context|Source +Kind/, "no partial Context frame is painted");
   assert.equal(lower.bounds?.height, 0);
   assert.equal(upper.bounds?.height, 3);

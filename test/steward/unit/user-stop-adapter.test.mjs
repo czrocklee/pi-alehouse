@@ -12,7 +12,7 @@ const accepted = () => ({
   snapshot: { ...snapshot },
 });
 
-test("a user stop records core origin and queues a non-triggering parent-model notice", () => {
+test("a user stop targets the exact Run and queues a non-triggering parent-model notice", () => {
   const calls = [],
     messages = [];
   const result = requestUserStop(
@@ -27,10 +27,11 @@ test("a user stop records core origin and queues a non-triggering parent-model n
     },
     snapshot.run_id,
   );
-  assert.deepEqual(calls, [snapshot.run_id], "the session's user Stop records the origin");
+  assert.deepEqual(calls, [snapshot.run_id]);
   assert.deepEqual(result, { result: "stop_requested", already_stopping: false });
   assert.equal(messages.length, 1);
   const { message, options } = messages[0];
+  assert.equal(userStopMessage, "pi-alehouse:steward:user-stop:v1");
   assert.equal(message.customType, userStopMessage);
   assert.equal(message.display, true);
   assert.deepEqual(options, { triggerTurn: false });
@@ -50,20 +51,19 @@ for (const [result, already_stopping] of [
   ["already_terminal", false],
   ["already_exited", false],
 ])
-  test(`a no-op user stop does not announce a new stop (${result}, stopping=${already_stopping})`, () => {
+  test(`a no-op user stop does not announce a new stop (${result}, stopping=${already_stopping})`, (t) => {
+    const sendMessage = t.mock.fn();
     const reply = requestUserStop(
       () => ({ result, already_stopping, snapshot }),
-      {
-        sendMessage() {
-          assert.fail("a no-op must not be misreported as a new user stop");
-        },
-      },
+      { sendMessage },
       snapshot.run_id,
     );
     assert.deepEqual(reply, { result, already_stopping });
+    assert.equal(sendMessage.mock.callCount(), 0);
   });
 
-test("a command rejection is not announced or retried", () => {
+test("a command rejection is not announced or retried", (t) => {
+  const sendMessage = t.mock.fn();
   let requests = 0;
   assert.throws(
     () =>
@@ -72,16 +72,13 @@ test("a command rejection is not announced or retried", () => {
           requests++;
           throw new Error("STOP_REJECTED");
         },
-        {
-          sendMessage() {
-            assert.fail("rejected stop is not an accepted user action");
-          },
-        },
+        { sendMessage },
         snapshot.run_id,
       ),
     /STOP_REJECTED/,
   );
   assert.equal(requests, 1);
+  assert.equal(sendMessage.mock.callCount(), 0);
 });
 
 test("a parent-message failure cannot turn an accepted stop into a rejected command", () => {

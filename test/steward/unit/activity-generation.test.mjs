@@ -406,7 +406,7 @@ for (const [extra, expected] of [
   [{ status: "stopping" }, "stopping…"],
   [{ runtime: { activity: "compacting" } }, "compacting context…"],
   [{ runtime: { activity: "retrying" } }, "retrying provider request…"],
-  [{ drain: { elapsed_ms: 1000, waiting_for: "sdk_idle" } }, "draining 1.0s · awaiting SDK idle"],
+  [{ drain: { elapsed_ms: 1000, waiting_for: "sdk_idle" } }, "draining 1s, awaiting SDK idle"],
 ]) {
   test(`${expected} hides only generation, while actual tools remain visible`, () => {
     const paintActivity = (current) =>

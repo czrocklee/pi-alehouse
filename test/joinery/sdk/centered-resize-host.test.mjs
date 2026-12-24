@@ -25,7 +25,9 @@ const FOCUS_OUT = "\x1b[O";
 const FOCUS_IN = "\x1b[I";
 
 // Exercise Pi's actual compositor and terminal-input routing without starting a TTY.
-function fixture(t, { inset = false } = {}) {
+function fixture(t, { inset = false, now = () => 1_000 } = {}) {
+  // Repeats depend on the interval between clicks, not on how long Pi takes to paint.
+  t.mock.method(Date, "now", now);
   const previous = panelAppearance().borderLabels;
   applyPanelAppearance({ borderLabels: !inset });
   t.after(() => applyPanelAppearance({ borderLabels: previous }));
@@ -50,6 +52,7 @@ function fixture(t, { inset = false } = {}) {
   const tracker = createBackdropDismiss();
   let bodyChanges = 0;
   const resize = createCenteredPanel({
+    backdrop: tracker,
     terminal: () => terminal,
     minWidth: 20,
     minHeight: 5,
@@ -380,6 +383,152 @@ function title(f, { col, row, width }, inset = false) {
     sliceByColumn(f.tui.getScreenLines()[row + Number(inset)], col, width),
   );
 }
+
+function restoreOverBackdrop(f, label) {
+  const before = f.paint();
+  f.input(F2);
+  f.input("Z");
+  if (label === "▣") f.input(ENTER);
+  const full = f.paint();
+  const at = title(f, full).indexOf(label);
+  assert(at >= 0, `missing ${label}`);
+  const point = [full.col + at, full.row];
+  f.click(point);
+  assert.deepEqual(f.paint(), before);
+  assert(point[1] < before.row, "the same screen cell now belongs to the backdrop");
+  return point;
+}
+
+for (const label of ["Esc undo", "zoom", "▣"])
+  test(`a repeated ${label} click cannot dismiss through the new backdrop`, (t) => {
+    let now = 1000;
+    const f = fixture(t, { now: () => now });
+    const point = restoreOverBackdrop(f, label);
+    now += 50;
+    f.click(point);
+    assert.equal(f.dismissals(), 0, "the double click ends on the resize control");
+    now += 500;
+    f.click(point);
+    assert.equal(f.dismissals(), 0, "a triple click stays there too");
+    now += 501;
+    f.click(point);
+    assert.equal(f.dismissals(), 1, "a later click still dismisses");
+  });
+
+test("double-clicking maximize does not deliver the repeat to the new body", (t) => {
+  const f = fixture(t);
+  const before = f.paint();
+  const maximize = f.glyph(before.col + before.width - 6, before.row, "□");
+  f.click(maximize);
+  assert.deepEqual(f.paint(), maximizedBounds(f.tui));
+  f.click(maximize);
+  assert.equal(f.bodyClicks(), 0);
+  f.click([maximize[0] + 1, maximize[1]]);
+  assert.equal(f.bodyClicks(), 1);
+});
+
+for (const interrupted of ["repeat", "resize hint"])
+  test(`an interrupted ${interrupted} does not swallow the next selection release`, (t) => {
+    const f = fixture(t);
+    const before = f.paint();
+    const maximize = f.glyph(before.col + before.width - 6, before.row, "□");
+    f.click(maximize);
+    const full = f.paint();
+    if (interrupted === "repeat") {
+      f.press(maximize);
+      f.release([maximize[0] + 1, maximize[1]]); // Pi sends no click after movement.
+    } else {
+      f.input(F2);
+      f.paint();
+      f.press([full.col + title(f, full).indexOf("Enter keep"), full.row]);
+      f.input(FOCUS_OUT);
+      f.input(FOCUS_IN);
+      f.input(ESC);
+      f.paint();
+    }
+    // Shift bypasses the backdrop. Pi owns this selection across the left edge.
+    f.input("\x1b[<4;1;5M");
+    assert.equal(f.tui.selectionPressActive, true);
+    f.drag([5, 4]);
+    f.release([5, 4]);
+    assert.equal(f.tui.selectionPressActive, false);
+    assert(f.tui.hasActiveSelection());
+  });
+
+test("a repeated modal press over the same zoom hint cannot re-arm it", (t) => {
+  const f = fixture(t);
+  f.tui.terminal.columns = 44;
+  f.tui.terminal.rows = 12;
+  f.paint();
+  f.input(F2);
+  for (let i = 0; i < 3; i++) f.input(RIGHT);
+  const full = f.paint();
+  assert.deepEqual(full, maximizedBounds(f.tui), "manual size already spans the terminal");
+  const zoom = f.glyph(full.col + title(f, full).indexOf("Z"), full.row, "Z");
+  f.click(zoom);
+  f.paint();
+  f.glyph(...zoom, "Z");
+  f.click(zoom);
+  assert(f.resize.modal);
+  f.tui.terminal.columns += 8;
+  assert.deepEqual(f.paint(), maximizedBounds(f.tui), "only the first click toggled zoom");
+});
+
+test("a repeated keep press cannot grab the restored border", (t) => {
+  const f = fixture(t);
+  f.paint();
+  f.input(F2);
+  f.input("Z");
+  const full = f.paint();
+  const keep = [full.col + title(f, full).indexOf("Enter keep"), full.row];
+  f.click(keep);
+  f.paint();
+  f.glyph(...keep, "─");
+  f.press(keep);
+  assert.equal(f.resize.edges, undefined);
+  f.release(keep);
+});
+
+test("a resize click protects only its own cell, not other overlays", (t) => {
+  const f = fixture(t);
+  const [x, y] = restoreOverBackdrop(f, "Esc undo");
+  let presses = 0;
+  const other = f.tui.showOverlay(
+    {
+      render: () => ["Other"],
+      invalidate() {},
+      handleMouse(event) {
+        if (event.type === "press") presses++;
+        return { handled: true };
+      },
+    },
+    { col: x, row: y, width: 5, nonCapturing: true },
+  );
+  f.paint();
+  assert(f.handle.isFocused());
+  f.click([x, y]);
+  assert.equal(presses, 1, "another overlay is not part of the old gesture");
+  other.hide();
+  f.paint();
+  f.click([x + 1, y]);
+  assert.equal(f.dismissals(), 1, "the neighboring backdrop cell still works");
+});
+
+for (const focus of ["overlay", "terminal"])
+  test(`refocusing the ${focus} starts a fresh backdrop gesture even in the resize cell`, (t) => {
+    const f = fixture(t);
+    const point = restoreOverBackdrop(f, "Esc undo");
+    if (focus === "overlay") {
+      f.tui.setFocus(f.root);
+      f.handle.focus();
+    } else {
+      f.input(FOCUS_OUT);
+      f.input(FOCUS_IN);
+    }
+    f.paint();
+    f.click(point);
+    assert.equal(f.dismissals(), 1);
+  });
 
 test("centered title maximize/restore works through fullscreen Pi", (t) => {
   const f = fixture(t);

@@ -89,6 +89,7 @@ for (const path of [
   "src/commands/entry.ts",
   "src/settings/layers.ts",
   "packages/joinery/controls.ts",
+  "packages/joinery/format.ts",
   "packages/joinery/internal/centered-panel.ts",
 ])
   test(`typed lint checks floating promises in ${path}`, async () => {

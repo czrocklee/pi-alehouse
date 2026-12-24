@@ -1,45 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const fixtureFlag = "ALEHOUSE_STEWARD_TOOL_BINDING_FIXTURE";
-if (process.env[fixtureFlag] === "1") {
-  await registerCases();
-} else {
-  test("Steward tool binding with the offline pinned SDK", (t) => {
-    const root = mkdtempSync(join(tmpdir(), "alehouse-tool-binding-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const dir = (name) => {
-      const path = join(root, name);
-      mkdirSync(path);
-      return path;
-    };
-    const result = spawnSync(process.execPath, ["--test", import.meta.filename], {
-      cwd: dir("workspace"),
-      env: {
-        [fixtureFlag]: "1",
-        HOME: dir("home"),
-        PATH: dir("empty-path"),
-        XDG_CONFIG_HOME: dir("config"),
-        XDG_CACHE_HOME: dir("cache"),
-        XDG_DATA_HOME: dir("data"),
-        XDG_STATE_HOME: dir("state"),
-        XDG_RUNTIME_DIR: dir("runtime"),
-        TMPDIR: dir("tmp"),
-        PI_CODING_AGENT_DIR: dir("agent"),
-        PI_CODING_AGENT_SESSION_DIR: dir("sessions"),
-        PI_OFFLINE: "1",
-      },
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  });
-}
+import { offlineSdkSuite } from "../../support/offline-sdk.mjs";
+
+await offlineSdkSuite(import.meta.filename, "Steward tool binding", registerCases);
 
 async function registerCases() {
   const sdk = await import("@earendil-works/pi-coding-agent");
@@ -583,35 +549,41 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
     assert(!f.active().some((name) => names.includes(name)));
   });
 
-  test("a failed explicit host keeps plugin delegation off for that parent", async (t) => {
+  async function checkHostReservation(t, yaml, checkOpen) {
     const { openStewardSession } = await source.import("../../../packages/steward/host.ts");
-    const { openPluginSession } = await source.import(
-      "../../../packages/hearth/runtime/session.ts",
-    );
+    const { openPluginSession } = await source.import("../../../packages/hearth/index.ts");
     const settings = join(agentDir, "alehouse.yaml");
-    writeFileSync(settings, configuredYaml, { flag: "wx" });
+    writeFileSync(settings, yaml, { flag: "wx" });
     t.after(() => rmSync(settings));
     let pi;
     const roles = { fixture: { description: "Fixture role", instructions: "Inspect.", tools: [] } };
     const openPlugin = t.mock.fn((ctx) => openPluginSession(pi, ctx, { roles }));
-    let hostFailure;
     const f = await fixture(t, openPlugin, {
       bind(api) {
         pi = api;
       },
       after: [
-        (api) =>
-          api.on("session_start", async (_event, ctx) => {
-            // No child binding: the host's own open fails after reserving the parent.
-            hostFailure = await openStewardSession(ctx, {}).catch((error) => error);
-          }),
+        (api) => api.on("session_start", (_event, ctx) => checkOpen(openStewardSession, ctx)),
       ],
     });
     await f.start();
-    assert.equal(hostFailure?.code, "INVALID_CHILD_HOST");
     await assert.rejects(openPlugin.mock.calls[0].result, { code: "HOST_RESERVED" });
     assert(!f.registered().some((name) => names.includes(name) || name === "agent_spawn"));
     assert.match(f.notices[0][0], /reserved this session but did not open/);
+  }
+
+  test("a failed explicit host keeps plugin delegation off for that parent", async (t) => {
+    await checkHostReservation(t, configuredYaml, (open, ctx) =>
+      assert.rejects(open(ctx, {}), { code: "INVALID_CHILD_HOST" }),
+    );
+  });
+
+  test("saved Off reserves the parent before Steward would call Hearth's open", async (t) => {
+    const off = configuredYaml.replace("enabled: true", "enabled: false");
+    await checkHostReservation(t, off, async (open, ctx) => {
+      const openChild = async () => assert.fail("Unexpected child open");
+      assert.deepEqual(await open(ctx, { openChild }), { state: "off" });
+    });
   });
 
   async function reload(t, policy, warning) {
@@ -824,7 +796,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: fixture/child, eff
     assert.equal(pending.length, 0);
   });
 
-  test("session shutdown delivers settled child usage before closing the Owner", async (t) => {
+  test("session shutdown delivers child usage already settled when shutdown begins", async (t) => {
     const ledger = {
       total: { input: 10, output: 5, cache_read: 0, cache_write: 0, cost: 0.25 },
       byModel: {

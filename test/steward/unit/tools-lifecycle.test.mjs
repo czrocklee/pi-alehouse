@@ -18,6 +18,14 @@ import { ParentHistoryError } from "../../../dist/packages/hearth/core/ports.js"
 import { taskReply } from "../../../dist/packages/hearth/tools/replies.js";
 import { deferred, fixture, task, tick, until } from "../../support/controller-fixture.mjs";
 
+async function streamingOrca(t, callId) {
+  const f = await fixture(t);
+  const { call, ctx, state, tool } = toolsFor(f);
+  await call("agent_spawn", create(), callId);
+  await until(() => f.ports[0]?.streaming);
+  return { f, call, ctx, state, tool };
+}
+
 function interceptPublisher(t, controller, publish) {
   const bind = controller.bindModelCommunication.bind(controller);
   return t.mock.method(controller, "bindModelCommunication", () => {
@@ -63,10 +71,7 @@ test("the same host call ID replays accepted work; a fresh call cannot duplicate
 });
 
 test("a scout's completion does not answer a worker's question", async (t) => {
-  const f = await fixture(t);
-  const { call } = toolsFor(f);
-  await call("agent_spawn", create(), "worker");
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t, "worker");
   const worker = f.ports[0];
   worker.callbacks.update("Still waiting for version information.");
   worker.callbacks.question("Which version?");
@@ -143,10 +148,7 @@ test("changing a recorded run, send or answer to an unknown Agent is a conflict"
 });
 
 test("distinct UTF-16 tool-call IDs do not collapse into one recorded send", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t);
   for (const id of ["\ud800", "\ud801", "\ufffd", "\ud800"]) {
     const { action } = await call("agent_send", send("orca"), id);
     assert.equal(action.delivery, "steered");
@@ -216,10 +218,7 @@ test("inherited spawn captures before queueing but replay and conflict do not de
 });
 
 test("a throwing spawn projection cannot hide a read-guard violation behind replay or admission", async (t) => {
-  const f = await fixture(t),
-    { call, ctx } = toolsFor(f);
-  await call("agent_spawn", create(), "used-id");
-  await until(() => f.ports[0]?.streaming);
+  const { f, call, ctx } = await streamingOrca(t, "used-id");
   const original = runOf(f, "orca");
   Object.defineProperty(ctx.sessionManager, "buildSessionProjection", {
     get() {
@@ -513,10 +512,7 @@ for (const effect of ["stop", "publishModelResult", "spawn"])
   });
 
 test("agent_stop binds before stopping and a failed reply cannot retarget it across reassembly", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t);
   const [port] = f.ports;
   port.autoStop = true;
   const args = { agent: "orca" },
@@ -560,10 +556,7 @@ test("agent_stop binds before stopping and a failed reply cannot retarget it acr
 });
 
 test("agent_stop saturation rejects unseen IDs and keeps the oldest binding across reassembly", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t);
   const [port] = f.ports;
   port.autoStop = true;
   const args = { agent: "orca" };
@@ -662,10 +655,7 @@ test("an aborted wait is not a stop; kill ends a busy Agent and frees its capaci
 });
 
 test("a message to a busy Agent is bounded by the steering limit; a new task takes a whole prompt", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create(), "bounds");
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t, "bounds");
   assert.equal(
     (await call("agent_send", send("orca", { message: "x".repeat(16384) }))).action.delivery,
     "steered",
@@ -756,10 +746,7 @@ for (const off of [false, true])
   });
 
 test("context invalidation before publication rejects only the observer and preserves updates", async (t) => {
-  const f = await fixture(t),
-    { state, call } = toolsFor(f);
-  await call("agent_spawn", create(), "accepted");
-  await until(() => f.ports[0]?.streaming);
+  const { f, state, call } = await streamingOrca(t, "accepted");
   const waiting = call("agent_wait", { agents: ["orca"] });
   const rejected = assert.rejects(waiting, code("STALE_OWNER_CONTEXT"));
   state.active = false;
@@ -804,10 +791,7 @@ test("uncertain release remains an explicit negative receipt through the tool ad
 });
 
 test("agent_list projects unlatched owner lease loss to delegation_unavailable", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create(), "lease-loss-list");
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t, "lease-loss-list");
   f.ports[0].finish("done");
   await settle(f, "orca");
   f.owner.close();
@@ -1314,11 +1298,8 @@ test("agent_list hides per-Agent telemetry while original Run views retain obser
 });
 
 test("model reads omit context_tokens across reuse, history and kill while core context stays real", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
+  const { f, call } = await streamingOrca(t);
   const row = (reply) => reply.tasks.find((entry) => entry.agent === "orca");
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
   f.ports[0].callbacks.runtime({
     activity: "tool",
     context: { tokens: 50_000, context_window: 1_000_000 },
@@ -1761,10 +1742,7 @@ test("a spawn waiting for a release routes with the parent model and thinking of
 });
 
 test("agent_run needs an idle Agent: busy points to send, asking points to answer", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create(), "spawn");
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t, "spawn");
   await assert.rejects(call("agent_run", run("orca"), "busy"), (error) => {
     const result = JSON.parse(error.message).error;
     assert.equal(result.code, "AGENT_BUSY");
@@ -1817,10 +1795,7 @@ test("an agent_run retry binds after once, even when the dependency has since mo
 
 for (const name of ["agent_run", "agent_send"])
   test(`a context replaced while ${name} waits out an ending task starts nothing`, async (t) => {
-    const f = await fixture(t),
-      { state, call } = toolsFor(f);
-    await call("agent_spawn", create(), "spawn");
-    await until(() => f.ports[0]?.streaming);
+    const { f, state, call } = await streamingOrca(t, "spawn");
     await call("agent_stop", { agent: "orca" });
     const args =
       name === "agent_run" ? run("orca", { prompt: "next" }) : send("orca", { message: "next" });
@@ -1890,10 +1865,7 @@ test("failed model outcomes remain finishing until finalization", async (t) => {
 });
 
 test("failed model errors retain diagnostics without extra publication state", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create(), "recoverable-error");
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t, "recoverable-error");
   f.ports[0].callbacks.update("retain this artifact pointer");
   const raw = "fixture/controlled RAW_PROVIDER_DETAIL quota disabled";
   f.ports[0].finish("artifact path and handoff", "error", raw, "error");
@@ -1976,10 +1948,7 @@ test("repeated roster and wait observations of failed tasks stay unpacked and or
 
 for (const quarantine of [false, true])
   test(`unavailable retained history keeps lifecycle facts (quarantine=${quarantine})`, async (t) => {
-    const f = await fixture(t),
-      { call } = toolsFor(f);
-    await call("agent_spawn", create(), "unavailable-hint");
-    await until(() => f.ports[0]?.streaming);
+    const { f, call } = await streamingOrca(t, "unavailable-hint");
     if (quarantine)
       f.ports[0].clearInputs = () => {
         throw new Error("controlled input cleanup failure");
@@ -2028,10 +1997,7 @@ test("raw quota and availability words do not change outcome classification", as
 });
 
 test("a fitting nonempty independent roster needs one complete size check", async (t) => {
-  const f = await fixture(t),
-    { call, tool, ctx } = toolsFor(f);
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
+  const { tool, ctx } = await streamingOrca(t);
   const stringify = JSON.stringify;
   let inner = 0,
     outer = 0,
@@ -2053,10 +2019,7 @@ test("a fitting nonempty independent roster needs one complete size check", asyn
 });
 
 test("independent roster pressure drops optional fields in order, preserving every row and queue control", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t);
   f.ports[0].callbacks.update("independent serialization is not an ACK");
   const original = viewOf(f, "orca");
   // Synthetic read-only projection seam, not mutation of retained Runs or a
@@ -2111,10 +2074,7 @@ test("independent roster pressure drops optional fields in order, preserving eve
 });
 
 test("independent final guard rejects unrepresentable required facts instead of deleting controls", async (t) => {
-  const f = await fixture(t),
-    { call } = toolsFor(f);
-  await call("agent_spawn", create());
-  await until(() => f.ports[0]?.streaming);
+  const { f, call } = await streamingOrca(t);
   f.ports[0].callbacks.update("must stay pending");
   const original = viewOf(f, "orca");
   // Deliberately impossible projection: exercise the final guard, not admission.

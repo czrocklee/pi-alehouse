@@ -1,6 +1,6 @@
 # Pi Alehouse documentation
 
-**[Install the prebuilt previews](products.md#pack-and-install-locally)** in Pi: use `/stats`, `/context` and `/cost` for session monitoring (**Lantern**), or `/alehouse-delegation` and configured plugin YAML delegation (**Steward**). Trusted Pi host code can also embed Steward through [`@pi-alehouse/steward/host`](contract-steward.md#explicit-host-integration) or use Hearth's Pi runtime or SDK-free Owner core directly through [`@pi-alehouse/hearth`](contract-hearth.md). `/alehouse` [lists the available commands](commands.md) from the plugins you loaded; use the direct commands if another plugin owns that name.
+**[Install the prebuilt previews](products.md#pack-and-install-locally)** in Pi: use `/stats`, `/context` and `/cost` for session monitoring (**Lantern**), or inspect saved roles and routes with `/alehouse-delegation settings` (**Steward**). Trusted Pi host code can also embed Steward through [`@pi-alehouse/steward/host`](contract-steward.md#explicit-host-integration) or use Hearth's Pi runtime or SDK-free Owner core directly through [`@pi-alehouse/hearth`](contract-hearth.md). `/alehouse` [lists the available commands](commands.md) from the plugins you loaded; use the direct commands if another plugin owns that name.
 
 ## Use Alehouse
 
@@ -16,7 +16,7 @@
 
 ## Delegate a task
 
-Start with the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
+In Steward, first [define a role and route](routing.md) and start a new Pi session. `/alehouse-delegation settings` reports the saved settings, not which roles this session can use. If delegation is Off, run `/alehouse-delegation on`. See the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
 
 ## Develop and verify
 
@@ -24,7 +24,7 @@ Start with the **[product contracts](contracts.md)** to decide which plugin or l
 
 - [Hearth contract](contract-hearth.md) · [Steward contract](contract-steward.md) · [Lantern contract](contract-lantern.md) · [Joinery contract](contract-joinery.md)
 
-The [glossary](glossary.md) fixes one word per concept for code, docs and messages.
+The [glossary](glossary.md) fixes one word per concept for code, docs and messages. [Panel style](panel-style.md) fixes how panels look, speak and respond.
 
 Edit `alehouse.yaml` directly, or use Steward's [fullscreen save review](interface.md#save-startup-defaults) to save mode, default preset and changed slots as startup defaults. Steward reads fresh YAML on demand for [`/alehouse-delegation settings`](commands.md#alehouse-delegation), one startup snapshot per Owner for [plugin delegation](contract-steward.md#plugin-installation-target), and one snapshot per open for [`@pi-alehouse/steward/host`](contract-steward.md#explicit-host-integration). Lantern reads YAML on interactive session start for the [user footer recipe](joinery-footer.md) and panel label placement, and on demand for `/stats footer`. YAML also controls user-only [Owner capacity](routing.md#owner-capacity), [Agent roles](routing.md#agent-roles) and [role presets](routing.md#role-presets). Approval policy and site permission assembly live outside `alehouse.yaml` and outside this repository.
 

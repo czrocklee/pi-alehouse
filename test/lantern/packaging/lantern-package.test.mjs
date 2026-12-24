@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -11,11 +10,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import {
+  offlineNpm,
+  packageEnvironment,
+  packageScratch,
+  run,
+} from "../../support/package-fixture.mjs";
 import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
@@ -32,13 +36,6 @@ const reordered = { left: ["cost"], right: ["context", "model"] };
 const settingsFile = "alehouse.yaml";
 const yamlVersion = readJson(join(repo, "package.json")).dependencies.yaml;
 const invalidFooter = Symbol("invalid footer");
-
-function run(command, args, cwd, env) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 30_000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, `${command} ${args.join(" ")}\n${result.stdout}${result.stderr}`);
-  return result.stdout;
-}
 
 async function observeInPi(
   packageDir,
@@ -363,23 +360,19 @@ async function observeInPi(
         assert.doesNotMatch(screen, /Built-in fixture footer|omitted-branch/u);
         assert(!row.includes(cwd), "the recipe omits the workspace location");
         if (configuredFooter === recipe) {
-          assert.match(row, /^fixture-model · \d+\/1\.0k.*\s{2,}↑.*↓6.*\$0\.125 · ●$/u);
-          click("●");
+          assert.match(row, /^fixture-model · \d+\/1\.0k.*\s{2,}↑.*↓6.*\$0\.125 · ○$/u);
+          click("○");
           assert.match(paint(), /\bStats\b/u, "the right health control opens Stats");
           await showStats();
           assert.equal(tui.hasOverlay(), false);
         } else {
           assert.match(row, /^↑.*↓6.*\$0\.125\s{2,}\d+\/1\.0k.* · fixture-model$/u);
-          assert.doesNotMatch(row, /●/u, "the alternate recipe omits health");
+          assert.doesNotMatch(row, /[●○]/u, "the alternate recipe omits health");
         }
         click("/1.0k");
         assert.match(paint(), /\bContext\b/u, "the painted context control opens Context");
         click("↑");
-        assert.match(
-          paint(),
-          /\bcost by model\b/iu,
-          "the painted cost control opens the Cost panel",
-        );
+        assert.match(paint(), /[─│] {1,2}Cost /u, "the painted cost control opens the Cost panel");
         click("/1.0k");
         click("↑");
         assert.equal(tui.hasOverlay(), false, "both painted controls toggle closed");
@@ -401,10 +394,10 @@ async function observeInPi(
         ["alehouse", "cost", "cost close"],
       ]) {
         await command(name, open);
-        assert.match(paint(), /\bcost by model\b/iu);
-        assert.match(paint(), /\bfixture-model\b[^\n]*\b0\.125\b/u);
+        assert.match(paint(), /[─│] {1,2}Cost /u);
+        assert.match(paint(), /\bfixture-model\b[^\n]*\$0\.125\b/u);
         await command(name, close);
-        assert.doesNotMatch(paint(), /\bcost by model\b/iu);
+        assert.doesNotMatch(paint(), /[─│] {1,2}Cost /u);
         assert.match(paint(), /\bContext\b/iu, "closing Cost leaves Context open");
       }
       await command("cost");
@@ -450,8 +443,8 @@ async function observeInPi(
     await command("cost");
     assert.equal(notices.length, 2);
     assert(notices.every(({ level }) => level === "info"));
-    assert.match(notices[0].message, /^Context · main session/u);
-    assert.match(notices[1].message, /^Cost by model/u);
+    assert.match(notices[0].message, /^Context\n/u);
+    assert.match(notices[1].message, /^Cost\n/u);
     assert.match(notices[1].message, /fixture-provider\/fixture-model:[^\n]*\$0\.125/u);
     notices.length = 0;
 
@@ -471,7 +464,7 @@ async function observeInPi(
       durationMs: 37,
     });
     await runner.emit({ type: "agent_settled", aborted: false });
-    assert.deepEqual(health, ["dim:●", "accent:●", "dim:●"]);
+    assert.deepEqual(health, ["dim:○", "accent:●", "dim:○"]);
 
     // Act as a generic producer over Pi's event bus using the literal v1
     // protocol. The installed preview has neither Hearth nor Steward.
@@ -484,7 +477,7 @@ async function observeInPi(
     await showStats();
     assert.equal(notices.length, 1);
     assert.equal(notices[0].level, "info");
-    assert.match(notices[0].message, /^Stats · main session, since opening/u);
+    assert.match(notices[0].message, /^Stats · main session\n/u);
     assert.doesNotMatch(notices[0].message, /\bsources?\b/iu);
     assert.match(notices[0].message, /Tools[^\n]*\b37\s*ms\b/u);
 
@@ -506,7 +499,7 @@ async function observeInPi(
     await showStats();
     assert.equal(notices.length, 3);
     for (const { message } of notices.slice(1)) {
-      assert.match(message, /^Stats · main session \+ sources, since opening/u);
+      assert.match(message, /^Stats · main session \+ sources\n/u);
       assert.match(message, /Tools[^\n]*\b37\s*ms\b[^\n]*\b83\s*ms\b/u);
       assert.match(
         message,
@@ -515,7 +508,7 @@ async function observeInPi(
     }
 
     await runner.emit({ type: "session_shutdown", reason: "quit" });
-    assert.deepEqual(health, ["dim:●", "accent:●", "dim:●", "accent:●", "dim:●", undefined]);
+    assert.deepEqual(health, ["dim:○", "accent:●", "dim:○", "accent:●", "dim:○", undefined]);
     assert.equal(runner.hasHandlers("tool_execution_end"), false);
     assert.equal(attach(), undefined);
     await runner.emit({ type: "agent_start" });
@@ -556,27 +549,16 @@ if (process.argv[2] === fixtureMode) {
   }
 } else {
   test("the Lantern and Joinery tarballs provide inspection and an optional footer in offline Pi", (t) => {
-    const temporary = mkdtempSync(join(tmpdir(), "alehouse-lantern-package-"));
-    t.after(() => rmSync(temporary, { recursive: true, force: true }));
-    const scratch = realpathSync(temporary);
+    const scratch = packageScratch(t, "lantern");
     const stage = join(scratch, "lantern");
     const joineryStage = join(scratch, "joinery");
     const modules = join(scratch, "node_modules");
-    const home = join(scratch, "home");
     const env = {
-      PATH: process.env.PATH,
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      XDG_STATE_HOME: join(home, ".local", "state"),
-      PI_CODING_AGENT_DIR: join(home, "agent"),
-      PI_OFFLINE: "1",
-      TMPDIR: scratch,
+      ...packageEnvironment(scratch),
       COREPACK_ENABLE_NETWORK: "0",
       npm_config_offline: "true",
     };
-    mkdirSync(home);
+    mkdirSync(env.HOME);
     mkdirSync(env.PI_CODING_AGENT_DIR);
     mkdirSync(join(scratch, ".pi"));
     const workspace = join(scratch, ".pi", settingsFile);
@@ -591,35 +573,10 @@ if (process.argv[2] === fixtureMode) {
     run(process.execPath, ["scripts/stage-package.mjs", "lantern", stage], repo, env);
     run(process.execPath, ["scripts/stage-package.mjs", "joinery", joineryStage], repo, env);
 
-    const userConfig = join(scratch, "user.npmrc");
-    const globalConfig = join(scratch, "global.npmrc");
-    writeFileSync(userConfig, "");
-    writeFileSync(globalConfig, "");
     // Keep npm's project prefix out of any enclosing checkout, even if its
     // TMPDIR is inside one. Pack the stage as a local path, not a registry spec.
     writeFileSync(join(scratch, "package.json"), '{"private":true}\n');
-    const npm = process.env.npm_execpath;
-    const localNpm = (command, ...args) =>
-      run(
-        npm ? process.execPath : "npm",
-        [
-          ...(npm ? [npm] : []),
-          command,
-          "--ignore-scripts",
-          "--offline",
-          "--no-update-notifier",
-          "--workspaces=false",
-          "--userconfig",
-          userConfig,
-          "--globalconfig",
-          globalConfig,
-          "--cache",
-          join(scratch, "npm-cache"),
-          ...args,
-        ],
-        scratch,
-        env,
-      );
+    const localNpm = offlineNpm(scratch, env);
     const yamlSource = join(repo, "node_modules/yaml");
     assert.equal(readJson(join(yamlSource, "package.json")).version, yamlVersion);
     const packed = JSON.parse(
@@ -701,7 +658,6 @@ if (process.argv[2] === fixtureMode) {
           "overlay-protocol",
           "settings-files",
           "stats-protocol",
-          "token-format",
           "ui-prompt-observer",
           "usage-attribution",
           "usage-figures",
@@ -715,6 +671,7 @@ if (process.argv[2] === fixtureMode) {
     const external = new Set([
       ...hostPeers,
       `${joineryName}/controls`,
+      `${joineryName}/format`,
       "node:util",
       "node:fs",
       "node:path",

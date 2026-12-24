@@ -1,40 +1,42 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import {
-  formatPrice,
-  formatPrompt,
-  formatUsageTokens as formatTokens,
-  hasUsageValue,
-} from "../../src/shared/usage-figures.mjs";
+import { promptUsage } from "../../src/shared/usage-figures.mjs";
 import { panelAppearance, panelChrome } from "../joinery/controls.ts";
+import { formatCost, formatPercent, formatTokens } from "../joinery/format.ts";
 import {
   cacheHitRate,
-  sumUsage,
   TOOL_USAGE_KEY,
   SUMMARY_USAGE_KEY,
   type ModelUsage,
+  type SessionUsage,
   type UsageSum,
 } from "./session-usage.ts";
 import { COMPACTION_MODEL_PREFIX } from "../../src/shared/usage-attribution.mjs";
 import { sanitizeSingleLine } from "./stats-model-projection.ts";
 
-type ThemeColorName = Parameters<Theme["fg"]>[0];
-
-export const formatHitRate = (rate: number | null): string =>
-  rate == null ? "?" : `${rate.toFixed(1)}%`;
-
-export const hitRateColor = (rate: number | null): ThemeColorName =>
-  rate == null ? "dim" : rate > 90 ? "success" : rate > 70 ? "warning" : "error";
-
-export { formatPrompt, formatTokens };
-export const formatOutput = (t: UsageSum) => formatTokens(t.output, t.outputPartial);
-const formatCacheRead = (t: UsageSum) => formatTokens(t.cacheRead, t.cacheReadPartial);
-
-export function formatUsageCost({ cost, costPartial }: UsageSum, currency = true): string {
-  if (!hasUsageValue(cost, costPartial)) return currency ? "cost ?" : "?";
-  return formatPrice(cost, costPartial === true, 3, currency);
+export function formatPrompt(totals: UsageSum): string {
+  const prompt = promptUsage(totals);
+  return formatTokens(prompt.tokens, prompt);
 }
+export const formatOutput = (t: UsageSum): string =>
+  formatTokens(t.output, { partial: t.outputPartial });
+/** How much of the prompt was read from the cache. */
+export const formatCache = (t: UsageSum): string => formatPercent(cacheHitRate(t));
+export const formatUsageCost = (t: UsageSum): string =>
+  formatCost(t.cost, { partial: t.costPartial, digits: 3 });
+
+/** The same figures in one line: `↑422k (97%) ↓8.0k $1.234`. Omit the
+ * share for an empty or incomplete prompt; neither implies a 0% hit rate. */
+export const usageLine = (t: UsageSum): readonly [input: string, output: string, cost: string] => {
+  const cache = formatCache(t);
+  const cost = formatUsageCost(t);
+  return [
+    `${formatPrompt(t)}${cache === "?" ? "" : ` (${cache})`}`,
+    formatOutput(t),
+    cost === "?" ? "$?" : cost,
+  ];
+};
 
 /** Project a safe display label without altering the accounting key. Shorten
  * to the model ID only when the compact table can use an unambiguous label. */
@@ -54,10 +56,8 @@ function rowLabel(key: string, qualified = false): string {
 
 type CostColumn = {
   label: string;
-  /** Order in which a column is given up when the overlay will not fit; the
-   * cost column is 0 and is never dropped, because it is the point. */
+  /** Lower positive values go first. Keep cost (0) only if it fits whole. */
   drop: number;
-  color: ThemeColorName | ((totals: UsageSum) => ThemeColorName);
   value: (totals: UsageSum) => string;
 };
 
@@ -66,28 +66,23 @@ type CostRow =
   | { key: string; usage: UsageSum; kind: "total" };
 type CostTable = { body: CostRow[]; hidden: number; qualifiedWidth: number };
 
-const COST_TITLE = "cost by model";
+const COST_TITLE = "Cost";
+const COST_NAMES = "Model";
+const COST_TOTAL = "Total";
+const COST_EMPTY = "No usage yet.";
 const COST_MIN_KEY = 6;
 const COST_GAP = 2;
 /** Non-model rows: headings, total/separator, overflow and bottom edge, plus the top band. */
 export const costChromeRows = (): number => 5 + panelChrome.layout({ framed: true }).top.rows;
 const COST_COLUMNS: readonly CostColumn[] = [
-  { label: "↑", drop: 4, color: "text", value: formatPrompt },
-  { label: "R", drop: 2, color: "accent", value: formatCacheRead },
-  // Outlives the raw cache-read count it summarizes: the rate is what says
-  // whether a model is being re-prompted at full price.
-  {
-    label: "CH",
-    drop: 3,
-    color: (t) => hitRateColor(cacheHitRate(t)),
-    value: (t) => formatHitRate(cacheHitRate(t)),
-  },
-  { label: "↓", drop: 5, color: "text", value: formatOutput },
-  { label: "$", drop: 0, color: "warning", value: (t) => formatUsageCost(t, false) },
+  { label: "↑", drop: 2, value: formatPrompt },
+  { label: "Cache", drop: 1, value: formatCache },
+  { label: "↓", drop: 3, value: formatOutput },
+  { label: "Cost", drop: 0, value: formatUsageCost },
 ];
-
-const columnColor = (column: CostColumn, totals: UsageSum): ThemeColorName =>
-  typeof column.color === "function" ? column.color(totals) : column.color;
+/** The narrowest name column that keeps every figure. */
+const leastKey = (table: CostTable): number =>
+  Math.max(COST_MIN_KEY, visibleWidth(COST_NAMES), table.qualifiedWidth);
 
 const padEnd = (text: string, size: number): string =>
   text + " ".repeat(Math.max(0, size - visibleWidth(text)));
@@ -95,126 +90,175 @@ const padEnd = (text: string, size: number): string =>
 const padStart = (text: string, size: number): string =>
   " ".repeat(Math.max(0, size - visibleWidth(text))) + text;
 
-export function costTable(rows: ModelUsage[], maxRows: number): CostTable {
+/** A legacy tool split can have no provider to distinguish it from Total.
+ * Reserve the other full labels, even below the fold, before assigning aliases. */
+function qualifiedLabels(rows: readonly ModelUsage[]) {
+  let taken: Set<string> | undefined;
+  let number = 0;
+  return (key: string) => {
+    const label = rowLabel(key, true);
+    if (rows.length < 2 || label !== COST_TOTAL) return label;
+    taken ??= new Set(rows.map((row) => rowLabel(row.key, true)));
+    let alias: string;
+    do {
+      number++;
+      alias = `Model${number === 1 ? "" : ` ${number}`} · ${label}`;
+    } while (taken.has(alias));
+    return alias;
+  };
+}
+
+export function costTable({ rows, total }: SessionUsage, maxRows: number): CostTable {
   const limit = Math.max(1, maxRows);
+  const hasTotal = rows.length > 1;
   const body: CostRow[] = [];
-  const seen = new Set<string>(rows.length > 1 ? ["total"] : []);
-  const ambiguous = new Set<string>();
-  // A model must keep its provider even when its namesake is below the fold.
+  const first = new Map<string, ModelUsage>();
+  const qualified = new Map<ModelUsage, string>();
+  const fullLabel = qualifiedLabels(rows);
+  const qualify = (usage: ModelUsage) => {
+    if (!qualified.has(usage)) qualified.set(usage, fullLabel(usage.key));
+  };
   for (const usage of rows) {
     const key = rowLabel(usage.key);
-    if (seen.has(key)) ambiguous.add(key);
-    if (body.length >= limit) continue; // Only visible names need to be retained.
-    seen.add(key);
+    const other = first.get(key);
+    if (other) {
+      qualify(other);
+      qualify(usage);
+    } else {
+      first.set(key, usage);
+      if (hasTotal && key === COST_TOTAL) qualify(usage);
+    }
+    if (body.length >= limit) continue;
     body.push({
       key,
       usage,
       kind: usage.key === TOOL_USAGE_KEY || usage.key === SUMMARY_USAGE_KEY ? "bucket" : "model",
     });
   }
+  // A qualified name like openai/gpt can itself be a router's short ID.
+  // Map iteration visits newly qualified rows too, once each, even below the fold.
+  for (const name of qualified.values()) {
+    const other = first.get(name);
+    if (other) qualify(other);
+  }
   const hidden = rows.length - body.length;
   let qualifiedWidth = 0;
   for (const row of body) {
-    if (row.kind !== "model" || !ambiguous.has(row.key)) continue;
-    row.key = rowLabel(row.usage.key, true);
+    if (row.kind !== "model") continue;
+    const name = qualified.get(row.usage);
+    if (!name) continue;
+    row.key = name;
     qualifiedWidth = Math.max(qualifiedWidth, visibleWidth(row.key));
   }
   // The total covers every row, including the ones the viewport had no room for.
-  if (rows.length > 1) body.push({ key: "total", usage: sumUsage(rows), kind: "total" });
+  if (hasTotal) body.push({ key: COST_TOTAL, usage: total, kind: "total" });
   return { body, hidden, qualifiedWidth };
 }
 
 const SUMMARY_ROWS = 8;
 
 /** Plain local accounting for hosts without a fullscreen panel. */
-export function costSummary(rows: ModelUsage[], reason?: string): string {
-  const lines = ["Cost by model"];
+export function costSummary({ rows, total }: SessionUsage, reason?: string): string {
+  const lines = [COST_TITLE];
+  const hasTotal = rows.length > 1;
   const figures = (totals: UsageSum): string => {
-    const rate = cacheHitRate(totals);
-    const hit = formatHitRate(Number.isFinite(rate) ? rate : null);
-    const cost = formatUsageCost(totals);
-    return `prompt ${formatPrompt(totals)} · output ${formatOutput(totals)} · cache read ${formatCacheRead(totals)} · cache hit ${hit} · ${cost}`;
+    const [input, output, cost] = usageLine(totals);
+    // Without a panel this is the only place for the count behind the share.
+    const read =
+      totals.cacheRead > 0 && formatTokens(totals.cacheRead, { partial: totals.cacheReadPartial });
+    return `↑${input} ↓${output} ${cost}${read ? ` · cache read ${read}` : ""}`;
   };
+  const fullLabel = qualifiedLabels(rows);
   for (const row of rows.slice(0, SUMMARY_ROWS)) {
-    lines.push(`${rowLabel(row.key, true)}: ${figures(row)}`);
+    lines.push(`${fullLabel(row.key)}: ${figures(row)}`);
   }
-  if (rows.length > SUMMARY_ROWS) lines.push(`+${rows.length - SUMMARY_ROWS} more rows`);
-  if (rows.length > 1) lines.push(`Total (all rows): ${figures(sumUsage(rows))}`);
-  if (!rows.length) lines.push("Nothing recorded yet.");
+  if (rows.length > SUMMARY_ROWS) lines.push(`+${rows.length - SUMMARY_ROWS} more`);
+  if (hasTotal) lines.push(`${COST_TOTAL}: ${figures(total)}`);
+  if (!rows.length) lines.push(COST_EMPTY);
   if (reason) lines.push(reason);
   return lines.join("\n");
 }
 
-const columnWidth = (column: CostColumn, body: CostRow[]): number =>
-  body.reduce(
-    (max, row) => Math.max(max, visibleWidth(column.value(row.usage))),
-    visibleWidth(column.label),
-  );
+/** Measure each column once, even when a narrow panel drops several. */
+function measureColumns(body: CostRow[]) {
+  return COST_COLUMNS.map((column) => ({
+    ...column,
+    size: body.reduce(
+      (max, row) => Math.max(max, visibleWidth(column.value(row.usage))),
+      visibleWidth(column.label),
+    ),
+  }));
+}
 
-const columnsWidth = (columns: readonly CostColumn[], body: CostRow[]): number =>
-  columns.reduce((sum, column) => sum + COST_GAP + columnWidth(column, body), 0);
+const columnsWidth = (columns: ReturnType<typeof measureColumns>): number =>
+  columns.reduce((sum, column) => sum + COST_GAP + column.size, 0);
 
 /** The width the table wants. The caller still clamps it to the terminal. */
 export function costWidth(table: CostTable): number {
   const key = table.body.reduce(
     (max, row) => Math.max(max, visibleWidth(row.key)),
-    visibleWidth("model"),
+    leastKey(table),
   );
-  return Math.max(key + columnsWidth(COST_COLUMNS, table.body), visibleWidth(COST_TITLE) + 2) + 4;
+  const empty = table.body.length ? 0 : visibleWidth(COST_EMPTY);
+  return (
+    Math.max(key + columnsWidth(measureColumns(table.body)), visibleWidth(COST_TITLE) + 2, empty) +
+    4
+  );
 }
 
-/** Header rows for the current chrome mode; the owner repaints these alone. */
+/** Header rows for the current chrome mode; the owner repaints these alone.
+ * Cost never takes the keyboard, so its frame is always quiet. */
 export function costTitle(theme: Theme, width: number, closeHovered = false): string[] {
   const { borderLabels } = panelAppearance();
-  const closable = !!panelChrome.closeHit(width, borderLabels);
+  const options = { closable: true, closeHovered, borderLabels, focused: false };
   // Keep the border title readable. Inset titles use the shared band renderer
   // rather than this narrow-edge fallback.
   if (
     borderLabels &&
-    panelChrome.labelWidth(width, "top", closable) < visibleWidth(COST_TITLE) + 1
+    panelChrome.labelWidth(width, "top", true, borderLabels) < visibleWidth(COST_TITLE) + 1
   ) {
-    return [panelChrome.rule(theme, width, "top", { closable, closeHovered })];
+    return [panelChrome.rule(theme, width, "top", options)];
   }
-  return panelChrome.titleRows(theme, width, COST_TITLE, {
-    closable,
-    closeHovered,
-    borderLabels,
-  });
+  return panelChrome.titleRows(theme, width, COST_TITLE, options);
 }
 
 function costLines(table: CostTable, theme: Theme, width: number): string[] {
   const inner = Math.max(1, width - 4);
   // A narrow terminal gives up the least interesting columns before it starts
   // eating model names, which are what the Cost panel is for.
-  const minKey = Math.max(COST_MIN_KEY, table.qualifiedWidth);
-  let columns = [...COST_COLUMNS];
-  while (minKey + columnsWidth(columns, table.body) > inner) {
-    const victim = columns.filter((column) => column.drop > 0).sort((a, b) => a.drop - b.drop)[0];
-    if (!victim) break;
+  const minKey = leastKey(table);
+  let columns = measureColumns(table.body);
+  const optional = columns.filter((column) => column.drop > 0).sort((a, b) => a.drop - b.drop);
+  for (const victim of optional) {
+    if (minKey + columnsWidth(columns) <= inner) break;
     columns = columns.filter((column) => column !== victim);
   }
-  const sized = columns.map((column) => ({ column, size: columnWidth(column, table.body) }));
-  const numeric = sized.reduce((sum, { size }) => sum + COST_GAP + size, 0);
+  // Beside a clipped name the cost stays whole, or goes.
+  if (1 + columnsWidth(columns) > inner) columns = [];
+  const numeric = columnsWidth(columns);
   // With no column left to give up, the names take whatever remains: a name is
   // recoverable from a prefix, a frame missing its closing edge just looks broken.
   const keyWidth = Math.max(1, inner - numeric);
-  const rule = (kind: "top" | "bottom" | "divider"): string => panelChrome.rule(theme, width, kind);
+  const rule = (kind: "bottom" | "divider"): string =>
+    panelChrome.rule(theme, width, kind, { focused: false });
   // `used` is the plain width of the cells, which is known before they are
   // colored; measuring the escaped string instead would pad by the wrong amount.
   const row = (cells: string[], used: number): string =>
     `${panelChrome.side(theme)} ${cells.join("")}${" ".repeat(Math.max(0, inner - used))} ${panelChrome.side(theme)}`;
 
+  const note = (text: string): string => row([theme.fg("muted", text)], visibleWidth(text));
+
   const lines: string[] = [...costTitle(theme, width, false)];
   if (table.body.length === 0) {
-    lines.push(row([theme.fg("dim", padEnd("nothing recorded yet", inner))], inner));
+    lines.push(note(stripVTControlCharacters(truncateToWidth(COST_EMPTY, inner, "…"))));
   } else {
     const used = keyWidth + numeric;
     lines.push(
       row(
         [
-          theme.fg("dim", padEnd(truncateToWidth("model", keyWidth, "…"), keyWidth)),
-          ...sized.map(({ column, size }) =>
-            theme.fg("dim", " ".repeat(COST_GAP) + padStart(column.label, size)),
+          theme.fg("muted", padEnd(truncateToWidth(COST_NAMES, keyWidth, "…"), keyWidth)),
+          ...columns.map(({ label, size }) =>
+            theme.fg("muted", " ".repeat(COST_GAP) + padStart(label, size)),
           ),
         ],
         used,
@@ -228,18 +272,10 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
       lines.push(
         row(
           [
-            emphasize(
-              theme.fg(
-                entry.kind === "model" ? "accent" : entry.kind === "total" ? "text" : "muted",
-                key,
-              ),
-            ),
-            ...sized.map(({ column, size }) =>
+            emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),
+            ...columns.map(({ value, size }) =>
               emphasize(
-                theme.fg(
-                  columnColor(column, entry.usage),
-                  " ".repeat(COST_GAP) + padStart(column.value(entry.usage), size),
-                ),
+                theme.fg("text", " ".repeat(COST_GAP) + padStart(value(entry.usage), size)),
               ),
             ),
           ],
@@ -247,9 +283,9 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
         ),
       );
     }
-    if (table.hidden > 0) {
-      lines.push(row([theme.fg("dim", padEnd(`+${table.hidden} more`, used))], used));
-    }
+    const count = `+${table.hidden}`;
+    if (table.hidden > 0)
+      lines.push(note([`${count} more`, count].find((text) => text.length <= inner) ?? ""));
   }
   lines.push(rule("bottom"));
   return lines;

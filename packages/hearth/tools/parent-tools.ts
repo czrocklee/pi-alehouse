@@ -11,7 +11,8 @@ import {
 } from "../core/model-tools.ts";
 import type { OwnerController } from "../core/owner-controller.ts";
 import { OrchestrationError } from "../core/ports.ts";
-import { digest, textSnapshot } from "../runtime/context-snapshot.ts";
+import { sha256 } from "../core/result-text.ts";
+import { textSnapshot } from "../runtime/context-snapshot.ts";
 import { agentRow, taskReply, type AgentToolSpec } from "./replies.ts";
 import { bindParentToolContext, type ParentToolBinding } from "./parent-tool-context.ts";
 import {
@@ -33,11 +34,12 @@ import {
   createSpawnSchema,
   spawnFieldNames,
   waitSchema,
+  type RoleChoices,
   type SpawnFields,
 } from "./parent-schemas.ts";
 
 // Preserve distinct UTF-16 host IDs (including lone surrogates) before hashing.
-const callIdDigest = (id: string): string => digest(JSON.stringify(id));
+const callIdDigest = (id: string): string => sha256(JSON.stringify(id));
 const RELEASED_SHOWN = 32;
 // Keep original targets for the Owner lifetime, including after tool reassembly.
 // Never evict: an old ID whose target was forgotten could stop a newer task.
@@ -65,7 +67,7 @@ export interface OwnerToolsOptions<Spec extends AgentToolSpec = AgentToolSpec> {
   context: ExtensionContext;
   /** An embedding can also retire its session or observe a change of workspace trust. */
   assertCurrent?: (context: ExtensionContext) => void;
-  roles: Readonly<Record<string, { description: string; tools: readonly string[] }>>;
+  roles: RoleChoices;
   /** Router-contributed agent_spawn fields (for example a difficulty rating). */
   spawnFields?: SpawnFields;
   /** Synchronous host preparation for new admission, never accepted replay.
@@ -82,16 +84,9 @@ type Publish = (
   signal?: AbortSignal,
 ) => Promise<CommunicationToolResult>;
 
-interface AgentLookup {
-  readonly nameOf: (run_id: string) => string;
-  readonly find: (name: string, key?: string) => { agent_id: string; run_id: string };
-  readonly notFound: (name: string, key?: string) => OrchestrationError;
-  readonly afterRuns: (self: string, agents: string[] | undefined) => string[] | undefined;
-}
+type AgentLookup = ReturnType<typeof agentLookup>;
 
-function agentLookup(
-  controller: Pick<OwnerController, "view" | "listAgents" | "findAgent">,
-): AgentLookup {
+function agentLookup(controller: Pick<OwnerController, "view" | "listAgents" | "findAgent">) {
   const nameOf = (run_id: string) => controller.view(run_id).name;
   const knownNames = () =>
     controller
@@ -146,7 +141,7 @@ function agentLookup(
       }
       return run_id;
     });
-  return { nameOf, find, notFound, afterRuns };
+  return { nameOf, find, notFound, afterRuns } as const;
 }
 
 function registerAdmissionTools<Spec extends AgentToolSpec>(
@@ -154,10 +149,18 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
   publish: Publish,
   controller: OwnerController<Spec>,
   options: OwnerToolsOptions<Spec>,
-  roles: OwnerToolsOptions["roles"],
+  roles: RoleChoices,
   lookup: AgentLookup,
 ): ToolDefinition<TSchema, undefined, unknown>[] {
   const { afterRuns, notFound } = lookup;
+  const publishAction = (
+    action: Extract<ModelPublicationRequest, { kind: "action" }>["action"],
+    run_id: string,
+    wait: boolean | undefined,
+    ctx: ExtensionContext,
+    signal?: AbortSignal,
+  ) =>
+    publish({ kind: "action", run_id, action, wait_ms: wait ? MODEL_WAIT_MAX_MS : 0 }, ctx, signal);
   const address = <T>(name: string, issue: (agentId: string) => Promise<T>): Promise<T> => {
     const target = controller.findAgent(name);
     if (target) return issue(target.agent_id);
@@ -201,7 +204,6 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
           }
         });
         const { wait, ...submission } = args;
-        const wait_ms = wait ? MODEL_WAIT_MAX_MS : 0;
         const view = await controller.submitPrepared(
           `tool:agent_spawn:${callIdDigest(id)}`,
           submission,
@@ -267,11 +269,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
             }),
           { signal },
         );
-        return publish(
-          { kind: "action", run_id: view.run_id, action: { type: "agent_spawn" }, wait_ms },
-          ctx,
-          signal,
-        );
+        return publishAction({ type: "agent_spawn" }, view.run_id, wait, ctx, signal);
       },
     );
   return [
@@ -283,7 +281,6 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       async (args, ctx, id, signal) => {
         const target = controller.findAgent(args.agent);
         const { wait, ...submission } = args;
-        const wait_ms = wait ? MODEL_WAIT_MAX_MS : 0;
         const view = await controller.submitPrepared(
           `tool:agent_run:${callIdDigest(id)}`,
           submission,
@@ -315,11 +312,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
             }),
           { signal, settle: target && { agent_id: target.agent_id } },
         );
-        return publish(
-          { kind: "action", run_id: view.run_id, action: { type: "agent_run" }, wait_ms },
-          ctx,
-          signal,
-        );
+        return publishAction({ type: "agent_run" }, view.run_id, wait, ctx, signal);
       },
     ),
     bound.define(
@@ -337,16 +330,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
         );
         if (delivery === "updates_pending")
           return publish({ kind: "unsent", run_id: view.run_id }, ctx, signal);
-        return publish(
-          {
-            kind: "action",
-            run_id: view.run_id,
-            action: { type: "agent_send", delivery },
-            wait_ms: wait ? MODEL_WAIT_MAX_MS : 0,
-          },
-          ctx,
-          signal,
-        );
+        return publishAction({ type: "agent_send", delivery }, view.run_id, wait, ctx, signal);
       },
     ),
     bound.define(
@@ -361,16 +345,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
               controller.validateObservationEntry(() => bound.assertPrepared(ctx, signal)),
           }),
         );
-        return publish(
-          {
-            kind: "action",
-            run_id: view.run_id,
-            action: { type: "agent_answer" },
-            wait_ms: wait ? MODEL_WAIT_MAX_MS : 0,
-          },
-          ctx,
-          signal,
-        );
+        return publishAction({ type: "agent_answer" }, view.run_id, wait, ctx, signal);
       },
     ),
   ];

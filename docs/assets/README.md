@@ -2,7 +2,7 @@
 
 Each image in `docs/assets/` labels its provenance; none is a model recommendation or comparative benchmark.
 
-- `stats-panel.svg` is a **reviewed real working-session capture** of Lantern's Stats panel (`packages/lantern/stats-view.ts`), using the author's personal setup and observed activity; it illustrates that session, not built-in defaults.
+- `stats-panel.svg` is a **reviewed real working-session capture** of an earlier Lantern Stats panel, using the author's personal setup and observed activity, not built-in defaults. The `*` and `—` legend belongs to that capture. See [Health and Stats](../interface.md#health-and-stats) for the current marks.
 
 Only the framed panels were exported. No background conversation, terminal footer, raw capture, credential file or personal configuration is included in the repository.
 

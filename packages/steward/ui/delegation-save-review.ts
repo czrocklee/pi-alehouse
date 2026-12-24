@@ -21,8 +21,10 @@ const UNSEEN =
 const IMAGES = "Inline images are on screen. Scroll them out of view, then press G or W again.";
 const RESIZED = "The terminal resized. Press G or W to review again.";
 const INTERRUPTED = "The review was interrupted. Press G or W to review again.";
-const CANCEL_HINT = "Tab: select Save   Enter / Esc: cancel";
-const SAVE_HINT = "Tab: cancel  Enter: save  Esc: cancel";
+const TITLE = "Save delegation settings";
+/** The keys on the bottom edge while Cancel, the default, or Save is chosen. */
+const CANCEL_HINT = "Tab choose Save · Enter/Esc cancel";
+const SAVE_HINT = "Tab back · Enter save · Esc cancel";
 
 export function canReviewDelegationSave(tui: TUI): tui is Screen {
   const host: Partial<Screen> = tui;
@@ -37,12 +39,13 @@ export function canReviewDelegationSave(tui: TUI): tui is Screen {
  * value must never inject cursor movement, styling, or bidirectional controls. */
 function reviewRows(review: Review, width: number, maxRows: number): string[] | undefined {
   const inner = width - 4;
+  const edge = inner - 2;
   if (
-    inner < Math.max(visibleWidth(CANCEL_HINT), visibleWidth(SAVE_HINT)) ||
-    maxRows < review.lines.length + 4
+    [TITLE, CANCEL_HINT, SAVE_HINT].some((text) => visibleWidth(text) > edge) ||
+    maxRows < review.lines.length + 2
   )
     return;
-  const rows = ["Review delegation settings", "", `Save to ${review.path}:`, ""];
+  const rows = [review.path, ""];
   for (const { label, from, to } of review.lines) rows.push(`${label}: ${from} → ${to}`);
   if (review.overridden.length)
     rows.push("", `Workspace settings still decide: ${review.overridden.join(", ")}.`);
@@ -81,17 +84,16 @@ export function openDelegationSaveReview(
   const screenHost = tui;
   const { columns, rows: height } = tui.terminal;
   const width = Math.min(columns - 2, 110);
-  const body = reviewRows(review, width, height - 5);
+  const body = reviewRows(review, width, height - 3);
   if (!body) {
     onCancel(UNSEEN);
     return;
   }
-  const frame = (instruction: string) => [
-    `╭${"─".repeat(width - 2)}╮`,
-    ...[...body, "", instruction].map(
-      (line) => `│ ${line}${" ".repeat(width - 4 - visibleWidth(line))} │`,
-    ),
-    `╰${"─".repeat(width - 2)}╯`,
+  const labeled = (text: string) => `─ ${text} ${"─".repeat(width - 5 - visibleWidth(text))}`;
+  const frame = (hint: string) => [
+    `╭${labeled(TITLE)}╮`,
+    ...body.map((line) => `│ ${line}${" ".repeat(width - 4 - visibleWidth(line))} │`),
+    `╰${labeled(hint)}╯`,
   ];
   const choices = {
     cancel: frame(CANCEL_HINT),

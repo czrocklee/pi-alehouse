@@ -7,7 +7,6 @@ export {
   MODEL_WAIT_MAX_MS,
   NEXT_WAIT_REMINDER,
   isModelAgentName,
-  modelOutcomeReason,
   modelQueueWait,
   modelUnavailableReason,
   type OutcomeReason,
@@ -17,7 +16,8 @@ export {
 } from "./communication-envelope.ts";
 export { packIndependentCommunication } from "./communication-packer.ts";
 export type { CommunicationToolResult } from "./communication-snapshot.ts";
-export { UPDATE_QUEUE_FULL_RESOLUTION, isSettledRecord } from "./communication-state.ts";
+export { UPDATE_QUEUE_FULL_RESOLUTION } from "./communication-state.ts";
+export { taskOutcomeReason } from "./owner-projection.ts";
 export type { ModelPublicationRequest, ModelPublisher } from "./owner-controller.ts";
 export { QUESTION_ID_PATTERN } from "./question-id.ts";
 export { taskMetadata, type TaskMetadata } from "./task-metadata.ts";

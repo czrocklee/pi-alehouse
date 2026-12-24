@@ -4,15 +4,9 @@ import { APPROVAL_INDICATOR, HEALTH_INDICATOR } from "../../src/shared/overlay-p
 import { layoutFooterTray, type FooterTrayItem } from "./footer-tray.ts";
 import type { CompactionProgressSnapshot } from "./compaction-progress.ts";
 import type { FooterPart, FooterRecipe } from "./settings.ts";
-import { cacheHitRate, type UsageSum } from "./session-usage.ts";
-import {
-  formatHitRate,
-  formatOutput,
-  formatPrompt,
-  formatUsageCost,
-  formatTokens,
-  hitRateColor,
-} from "./cost-view.ts";
+import type { UsageSum } from "./session-usage.ts";
+import { formatModel, formatOccupancy, formatTokens } from "../joinery/format.ts";
+import { formatPrompt, usageLine } from "./cost-view.ts";
 
 const SEP = " · ";
 const oneLine = (text: string): string => text.replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, " ");
@@ -50,14 +44,14 @@ function locationLabel({ cwd, home, branch, theme }: FooterPaintInput): string {
 }
 
 function modelLabel({ model, thinkingLevel, theme, route }: FooterPaintInput): string {
-  const selected = plainLabel(model?.id ?? "no-model");
-  const thinking = model?.reasoning ? ` (${plainLabel(thinkingLevel ?? "off")})` : "";
-  const selection = `${theme.fg("accent", selected)}${thinking ? theme.fg("muted", thinking) : ""}`;
+  const label = (id: string, effort: string | undefined): string =>
+    theme.fg("accent", formatModel(plainLabel(id), effort && plainLabel(effort)));
+  const selection = label(
+    model?.id ?? "no-model",
+    model?.reasoning ? (thinkingLevel ?? "off") : undefined,
+  );
   if (!route) return selection;
-  const level = route.thinkingLevel
-    ? theme.fg("muted", ` (${plainLabel(route.thinkingLevel)})`)
-    : "";
-  return `${selection}${theme.fg("muted", " → ")}${theme.fg("accent", plainLabel(route.id))}${level}`;
+  return selection + theme.fg("muted", " → ") + label(route.id, route.thinkingLevel);
 }
 
 function contextControl(
@@ -91,28 +85,23 @@ function contextControl(
     ];
     return candidates.find(fits) ?? "";
   }
-  const percent = occupancy === null ? "?" : `${occupancy.toFixed(1)}%`;
-  const tone =
-    occupancy === null ? "dim" : occupancy > 90 ? "error" : occupancy > 70 ? "warning" : "success";
+  const { text, level } = formatOccupancy(occupancy);
+  const tone = level ?? (occupancy === null ? "dim" : "text");
   return (
     [
-      ...readings.map((reading) => theme.fg(tone, `${reading} ${percent}`)),
+      ...readings.map((reading) => theme.fg(tone, `${reading} ${text}`)),
       theme.fg(tone, fraction),
     ].find(fits) ?? ""
   );
 }
 
 function costFigures(totals: UsageSum, theme: Theme): FooterTrayItem[] {
-  const rate = cacheHitRate(totals);
-  const value = (text: string) => theme.fg("text", text);
-  const input = `${theme.fg("accent", "↑")}${value(formatPrompt(totals))}`;
+  const [input, output, cost] = usageLine(totals);
+  const figure = (mark: string, text: string) => theme.fg("accent", mark) + theme.fg("text", text);
   return [
-    { text: `${input} (${theme.fg(hitRateColor(rate), formatHitRate(rate))})`, compact: input },
-    { text: `${theme.fg("accent", "↓")}${value(formatOutput(totals))}`, gap: " " },
-    {
-      text: theme.fg("warning", formatUsageCost(totals)),
-      gap: " ",
-    },
+    { text: figure("↑", input), compact: figure("↑", formatPrompt(totals)) },
+    { text: figure("↓", output), gap: " " },
+    { text: theme.fg("text", cost), gap: " " },
   ];
 }
 

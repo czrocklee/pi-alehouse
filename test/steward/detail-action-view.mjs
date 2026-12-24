@@ -1,0 +1,25 @@
+import { spec } from "../support/controller-fixture.mjs";
+
+export const actionView = (agent_id, description, overrides) => ({
+  owner_id: "owner",
+  generation: "generation",
+  agent_id,
+  run_id: `run-${agent_id}`,
+  name: agent_id,
+  description,
+  spec,
+  status: "running",
+  phase: "executing",
+  execution_exited: false,
+  finalization_pending: false,
+  resident: true,
+  resumable: false,
+  owner_blocked: false,
+  pending_updates: 0,
+  elapsed_ms: 0,
+  turns: 1,
+  max_turns: 8,
+  cleanup_errors: [],
+  discarded_inputs: [],
+  ...overrides,
+});

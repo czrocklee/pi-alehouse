@@ -1,6 +1,6 @@
-// Executable design fixture over the production readers, not a settings entry
-// point. Its caller supplies both the trust decision and a text source; it
-// cannot discover, open or write files.
+// Exercise production projections without filesystem admission or the editor
+// schema. Only Steward's packaged defaults come from disk; the caller supplies
+// both settings texts and the trust decision.
 import { join } from "node:path";
 import {
   resolveDelegationSettings,

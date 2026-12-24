@@ -25,15 +25,11 @@ export function assertOwnerInvariants(controller, where = "teardown") {
     const run = runs.get(runId);
     if (!run || run.record.request_id !== requestId) bad(`requests entry ${requestId}`);
   }
-  // I8: admission sequence covers exactly 1..sequence; runs are never evicted.
-  if (runs.size !== controller.sequence)
-    bad(`sequence ${controller.sequence} != runs ${runs.size}`);
-  const sequences = new Set();
+  // I8: retained Runs are in admission order, without gaps or duplicates.
+  let position = 0;
   for (const run of runs.values()) {
     const seq = run.record.enqueue_sequence;
-    if (!Number.isInteger(seq) || seq < 1 || seq > controller.sequence || sequences.has(seq))
-      bad(`enqueue_sequence ${seq}`);
-    sequences.add(seq);
+    if (seq !== ++position) bad(`enqueue_sequence ${seq} at position ${position}`);
   }
 
   // I2/I3/I11: agent pointers and inboxes.

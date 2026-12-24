@@ -3,6 +3,7 @@ import {
   createCenteredPanel,
   createPanelCloseControl,
   createPanelTextSelection,
+  movingKey,
   onPanelAppearanceChange,
   panelChrome,
   type CenteredResize,
@@ -25,6 +26,7 @@ import {
   MIN_VIEWPORT,
   detailBounds,
   detailChromeHits,
+  draftHits,
   layoutDetailDock,
   overlayDetailMenu,
   renderDetailFrame,
@@ -33,18 +35,20 @@ import {
   type DetailScroll,
 } from "./agent-detail-layout.ts";
 import { plainText, wrapPlainText as wrapText } from "./text.ts";
-import { renderDetailActionsMenu } from "./detail-actions-menu.ts";
+import { detailMenuFits, renderDetailActionsMenu } from "./detail-actions-menu.ts";
 import {
   renderComposeFooter,
   renderDetailFooter,
   renderDetailComposeHeading,
   type DetailFooterAction,
   type DetailFooterFrame,
+  type EscapeLayer,
 } from "./agent-detail-controls.ts";
 import {
   renderDetailTitle,
   renderDetailInfo,
   renderRetainedRunResult,
+  type DetailEntry,
   type DetailInput,
   type DetailLive,
   type RetainedRunResult,
@@ -67,7 +71,7 @@ interface StopConfirmation {
 }
 interface PaintEvidence {
   readonly dimensions: PaintDimensions;
-  input: boolean;
+  readonly canSubmit: boolean;
   chrome?: ChromeHit[];
   menu?: StopTarget;
   compose?: { target: StopTarget; action?: DetailFooterFrame["messageAction"] };
@@ -85,10 +89,11 @@ type DetailPointerHit = {
         target: StopTarget;
       };
 };
+type DetailAction = DetailPointerHit["action"];
 interface DetailPress {
   event: PaneMouseEvent;
   hit: DetailPointerHit;
-  released: boolean;
+  state: "held" | "released" | "cancelled";
 }
 interface TranscriptRead {
   target: StopTarget;
@@ -111,17 +116,24 @@ interface Compose {
   input: Input;
   empty: boolean;
   paste: string | undefined;
-  /** A paste that never terminates stops owning the keyboard at this time. */
+  /** A lost marker (opening or closing) must not hide the draft controls forever. */
   pasteDeadline: number;
-  /** Separate input chunks that together may begin a split paste marker. */
-  pastePrefix: string[];
+  /** A late marker can still complete after a click releases its held keys. */
+  pastePrefix: string;
+  heldKeys: string[];
 }
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
-/** Split paste chunks arrive back to back; a lost terminator must not keep
- * Esc and Enter captured as data. The buffer is bounded the same way. */
+/** Measure silence between chunks, not the duration of a slow paste. */
 const PASTE_SETTLE_MS = 500;
 const PASTE_BUFFER_UNITS = 4 * 16_384;
+/** The opening marker can itself arrive across several input events. */
+const pendingPaste = (compose: Compose): boolean =>
+  compose.heldKeys.length > 0 || compose.paste !== undefined;
+const pasting = (compose: Compose): boolean =>
+  pendingPaste(compose) && performance.now() <= compose.pasteDeadline;
+const submitKey = (data: string): boolean =>
+  matchesKey(data, "enter") || data === "\n" || getKeybindings().matches(data, "tui.input.submit");
 /** Trimmed drafts beyond the admitted steer size cannot be sent. */
 const overLimit = (compose: Compose): boolean =>
   compose.input.getValue().trim().length > USER_STEER_MAX_UNITS;
@@ -135,13 +147,20 @@ const sameRun = (target: StopTarget, view: StopTarget | undefined): boolean =>
   view.owner_id === target.owner_id &&
   view.generation === target.generation &&
   view.run_id === target.run_id;
+const sameAction = (a: DetailAction, b: DetailAction): boolean =>
+  a.kind === b.kind &&
+  (!("layer" in a) || ("layer" in b && a.layer === b.layer)) &&
+  (!("target" in a) || ("target" in b && sameRun(a.target, b.target))) &&
+  (!("agent_id" in a) || ("agent_id" in b && a.agent_id === b.agent_id));
+const sameCell = (a: PaneMouseEvent, b: PaneMouseEvent): boolean =>
+  a.x === b.x && a.y === b.y && a.screenX === b.screenX && a.screenY === b.screenY;
 /** Messages only reach live execution: a queued, stopping or settled Run has no
  * open input path, and this control never starts a continuation. */
 const steerable = (view: HearthRunView): boolean =>
   view.status === "running" && !view.execution_exited && !view.stop_reason;
 const sameStop = (target: StopTarget, view: HearthRunView | undefined, selected: string): boolean =>
   selected === target.agent_id && !!view && sameRun(target, view) && stoppable(view);
-/** Stop requests only apply to live execution, never settled or draining work. */
+/** Unlike a message, Stop can also cancel a queued Run before execution starts. */
 const stoppable = (view: HearthRunView): boolean =>
   (view.status === "queued" || view.status === "running") &&
   !view.execution_exited &&
@@ -157,16 +176,14 @@ export interface PaneTui {
 /** The pointer event as the pane reads it; a structural subset of pi-tui's. */
 export interface PaneMouseEvent extends ResizeMouse {
   wheelDelta?: number;
-  /** Consecutive clicks reported by the host's normalized mouse dispatcher. */
-  clickCount?: number;
 }
 export interface DetailPaneOptions {
   tui: PaneTui;
   theme: Theme;
-  /** Re-read every frame, so the pane cannot disagree with the widget or the tools. */
-  snapshot: () => { agent_id: string; input: DetailInput }[];
-  /** Actions bypass all presentation caches. */
-  freshSnapshot?: () => { agent_id: string; input: DetailInput }[];
+  /** Presentation snapshot for a frame. It may lag the Owner. */
+  snapshot: () => DetailEntry[];
+  /** Supply an uncached read for action-time checks if snapshot can be stale. */
+  freshSnapshot?: () => DetailEntry[];
   /** Cheap data invalidation hint, independent of animation and elapsed time. */
   revision?: () => unknown;
   visible?: () => boolean;
@@ -192,7 +209,7 @@ export interface DetailPaneOptions {
   expandToolsKey?: (data: string) => boolean;
   /** An unsent draft to restore; ignored unless its Run is still the one shown. */
   draft?: DetailDraft;
-  /** Draft text changed, or was discarded by the user (undefined). */
+  /** Text to retain across a dialog, or undefined to clear the host's saved draft. */
   onDraft?: (draft: DetailDraft | undefined) => void;
   /**
    * Draw a border. Set when the pane floats as a centred overlay, where nothing
@@ -239,8 +256,10 @@ export class DetailPane {
   private retainedResult: RetainedResultRead | undefined;
   private transcriptPosition: { offset: number; follow: boolean } | undefined;
   private toolsExpanded = false;
-  /** Null retires a press without treating its trailing click as click-only input. */
+  /** Null means the press missed every action; undefined permits click-only hosts. */
   private pointerPress: DetailPress | null | undefined;
+  private firstClick: DetailAction | undefined;
+  private clickedCell: PaneMouseEvent | undefined;
   private paint: PaintEvidence | undefined;
   private actionsMenu:
     { target: StopTarget; dimensions: PaintDimensions; selected: 0 | 1 } | undefined;
@@ -251,6 +270,10 @@ export class DetailPane {
   /** Message mode. Separate from Stop intent: it has no side effect until Enter
    * and survives repaints, scrolling and permission hiding. */
   private compose: Compose | undefined;
+  /** A paste whose draft ended before it did. The rest of it is not keys. */
+  private strayPaste: { seen: string; deadline: number } | undefined;
+  /** A prompt can expire, or a submission finish, before Pi paints what's below it. */
+  private shownPrompt: "menu" | "confirmation" | "draft" | undefined;
   private frame = 0;
   private animating = false;
   private renderedRevision: unknown;
@@ -279,6 +302,7 @@ export class DetailPane {
     });
     if (options.frame && options.centeredResize) {
       this.resize = createCenteredPanel({
+        backdrop: this.backdrop,
         terminal: () => options.tui.terminal,
         host: options.tui,
         theme: options.theme,
@@ -330,12 +354,10 @@ export class DetailPane {
   }
 
   /**
-   * The agent on screen, and where it sits in the list. When the selected one
-   * has exited, the first row is not merely painted: it is SELECTED, so the
-   * footer's position, the left/right neighbours and the host's notion of which
-   * agent is open all describe the same agent as the body does.
+   * If the selected Agent disappears from the roster, adopt the fallback so
+   * navigation and the host's selection follow what the body shows.
    */
-  private current(): { entries: { agent_id: string; input: DetailInput }[]; index: number } {
+  private current(): { entries: DetailEntry[]; index: number } {
     const entries = this.options.snapshot();
     const index = entries.findIndex((entry) => entry.agent_id === this.selected);
     if (index === -1 && entries[0]) this.adopt(entries[0].agent_id);
@@ -352,12 +374,11 @@ export class DetailPane {
     this.painted = 0;
     this.info = false;
     this.retainedResult = undefined;
-    this.actionsMenu = undefined;
+    this.replacePrompt();
     this.transcriptPosition = undefined;
     this.recentSteer = undefined;
     this.transcriptRead = undefined;
     this.pendingToolAnchor = undefined;
-    this.resetStopInteraction();
     this.endCompose();
     this.options.onSelect?.(agent_id);
   }
@@ -367,16 +388,16 @@ export class DetailPane {
     this.adopt(next.agent_id);
   }
 
+  /** Commands and clicks bypass the presentation cache, even in the same frame. */
+  private freshEntries(): DetailEntry[] {
+    return (this.options.freshSnapshot ?? this.options.snapshot)();
+  }
+
   /** A roster click selects an Agent; clicking the selected row again closes
    * the pane outright. */
   activate(agent_id: string): void {
     if (this.closed) return;
-    if (
-      !(this.options.freshSnapshot ?? this.options.snapshot)().some(
-        (entry) => entry.agent_id === agent_id,
-      )
-    )
-      return;
+    if (!this.freshEntries().some((entry) => entry.agent_id === agent_id)) return;
     if (agent_id === this.selected) {
       this.closed = true;
       this.resetCloseHover();
@@ -398,6 +419,7 @@ export class DetailPane {
   }
   set focused(value: boolean) {
     if (!value && this.backdrop.focused) {
+      this.closeHover.cancel();
       this.cancelPointerPress();
       this.resize?.reset();
     }
@@ -428,8 +450,7 @@ export class DetailPane {
     this.options.done();
   }
 
-  /** Retire command evidence/Stop intent, not tabs or an existing sticky draft.
-   * Selection geometry belongs to its paint, independently of Stop state. */
+  /** Retire intent without consuming a prompt that may still be on screen. */
   resetStopInteraction(): void {
     if (this.paint) {
       this.paint.stop = undefined;
@@ -438,10 +459,25 @@ export class DetailPane {
     this.confirmation = undefined;
   }
 
+  /** Retiring menu actions on scroll or resize leaves the painted prompt for Esc. */
+  private retireMenu(): void {
+    this.actionsMenu = undefined;
+    if (this.paint) {
+      this.paint.menu = undefined;
+      this.paint.chrome = undefined;
+    }
+  }
+
+  /** Opening another layer gives it Esc immediately, even before its first paint. */
+  private replacePrompt(): void {
+    this.shownPrompt = undefined;
+    this.retireMenu();
+    this.resetStopInteraction();
+  }
+
   private clearHiddenPaint(): void {
     this.paint = undefined;
-    this.actionsMenu = undefined;
-    this.resetStopInteraction();
+    this.replacePrompt();
   }
 
   /** Permission yield can hide the mounted pane without disposing it. */
@@ -453,7 +489,7 @@ export class DetailPane {
   private resetPointerPaint(render: boolean): void {
     this.cancelPointerPress();
     this.paint = this.paint?.stop
-      ? { dimensions: this.paint.dimensions, input: false, stop: this.paint.stop }
+      ? { dimensions: this.paint.dimensions, canSubmit: false, stop: this.paint.stop }
       : undefined;
     this.textSelection.reset();
     this.actionsMenu = undefined;
@@ -483,13 +519,8 @@ export class DetailPane {
     const stale = this.staleStopPaint(width);
     if (this.paint?.chrome && this.geometryChanged(this.paint.dimensions, width))
       this.paint.chrome = undefined;
-    if (this.actionsMenu && this.geometryChanged(this.actionsMenu.dimensions, width)) {
-      this.actionsMenu = undefined;
-      if (this.paint) {
-        this.paint.menu = undefined;
-        this.paint.chrome = undefined;
-      }
-    }
+    if (this.actionsMenu && this.geometryChanged(this.actionsMenu.dimensions, width))
+      this.retireMenu();
     if (!stale) return;
     this.resetStopInteraction();
     this.options.tui.requestRender();
@@ -506,9 +537,7 @@ export class DetailPane {
 
   /** Actions get fresh authority; rendering reuses its one captured snapshot. */
   private validStop(paint: PaintEvidence, stop: NonNullable<PaintEvidence["stop"]>): boolean {
-    const entry = (this.options.freshSnapshot ?? this.options.snapshot)().find(
-      (entry) => entry.agent_id === stop.target.agent_id,
-    );
+    const entry = this.freshEntries().find((entry) => entry.agent_id === stop.target.agent_id);
     // The fresh host read can itself hide, resize or repaint this pane.
     return (
       sameStop(stop.target, entry?.input.view, this.selected) &&
@@ -533,8 +562,7 @@ export class DetailPane {
       this.resetStopInteraction();
       return;
     }
-    this.actionsMenu = undefined;
-    this.resetStopInteraction();
+    this.replacePrompt();
     this.confirmation = {
       target: stop.target,
       dimensions: paint.dimensions,
@@ -558,14 +586,14 @@ export class DetailPane {
       return;
     const valid = this.validStop(paint, stop) && performance.now() < confirmation.expiresAt;
     if (this.confirmation !== confirmation) return;
-    // Consume intent before invoking a host callback, including a throwing one.
+    // Consume intent even if the host throws, but Esc still says cancel until repaint.
     this.resetStopInteraction();
     if (valid) this.options.onStop(confirmation.target.run_id);
     this.options.tui.requestRender();
   }
 
   private beginCompose(target: StopTarget, text = ""): void {
-    this.actionsMenu = undefined;
+    this.replacePrompt();
     this.recentSteer = undefined;
     const input = new Input({
       prompt: this.options.theme.fg("dim", "› "),
@@ -575,38 +603,68 @@ export class DetailPane {
     // The pane holds focus, so its input owns the hardware cursor (and the IME).
     input.focused = true;
     const safe = composeText(text);
-    // setValue clamps the existing cursor (initially zero). Public paste input
-    // instead restores a nonempty draft with its caret at the end, including IME.
+    // Restored drafts must be ready to append to, regardless of keybindings.
     if (safe) input.handleInput(PASTE_START + safe + PASTE_END);
     input.onSubmit = () => this.submitCompose();
-    input.onEscape = () => {
-      this.endCompose();
-      this.options.tui.requestRender();
-    };
+    input.onEscape = () => this.escape();
     this.compose = {
       target,
       input,
       empty: false,
       paste: undefined,
       pasteDeadline: 0,
-      pastePrefix: [],
+      pastePrefix: "",
+      heldKeys: [],
     };
     if (safe !== text) this.options.onDraft?.(safe ? { target, text: safe } : undefined);
   }
 
   /** The user discarded or spent the draft. Disposal alone keeps it with the host. */
   private endCompose(): void {
-    if (!this.compose) return;
+    const compose = this.compose;
+    if (!compose) return;
+    const { paste, pastePrefix } = compose;
+    if (paste !== undefined)
+      this.strayPaste = { seen: PASTE_START + paste, deadline: compose.pasteDeadline };
+    else if (pastePrefix)
+      this.strayPaste = { seen: pastePrefix, deadline: performance.now() + PASTE_SETTLE_MS };
     this.compose = undefined;
     this.options.onDraft?.(undefined);
   }
 
-  /** Fresh authority, as for Stop: the draft only ever reaches its original Run. */
-  private composeTarget(snapshot = this.options.snapshot): HearthRunView | undefined {
+  /** Drop what still arrives of a stray paste. Returns the input after its end. */
+  private afterStrayPaste(data: string): string {
+    const stray = this.strayPaste;
+    if (!stray) return data;
+    this.strayPaste = undefined;
+    const seen = stray.seen + data;
+    const started = seen.startsWith(PASTE_START);
+    const end = started ? seen.indexOf(PASTE_END) : -1;
+    if (end >= 0) return seen.slice(end + PASTE_END.length);
+    const now = performance.now();
+    if (now > stray.deadline || (!started && !PASTE_START.startsWith(seen))) return data;
+    this.strayPaste = {
+      deadline: now + PASTE_SETTLE_MS,
+      seen: started ? PASTE_START + seen.slice(PASTE_START.length).slice(-PASTE_END.length) : seen,
+    };
+    return "";
+  }
+
+  /** A click on `Enter send`: never a message that is still arriving. */
+  private clickSend(): void {
     const compose = this.compose;
-    if (!compose || this.selected !== compose.target.agent_id) return undefined;
-    const view = snapshot().find((entry) => entry.agent_id === compose.target.agent_id)?.input.view;
-    return sameRun(compose.target, view) && steerable(view!) ? view : undefined;
+    if (!compose || pasting(compose)) return;
+    if (pendingPaste(compose)) this.flushPaste(compose);
+    if (this.compose === compose) this.submitCompose();
+  }
+
+  /** Fresh authority, as for Stop: the draft only ever reaches its original Run. */
+  private canSteerDraft(): boolean {
+    const compose = this.compose;
+    if (!compose || this.selected !== compose.target.agent_id) return false;
+    const entry = this.freshEntries().find((entry) => entry.agent_id === compose.target.agent_id);
+    const view = entry?.input.view;
+    return !!view && sameRun(compose.target, view) && steerable(view);
   }
 
   private submitCompose(): void {
@@ -626,16 +684,16 @@ export class DetailPane {
     }
     const paint = this.paint;
     if (
-      !paint?.input ||
+      !paint?.canSubmit ||
       !this.bounds(this.painted).fits ||
-      !this.composeTarget(this.options.freshSnapshot ?? this.options.snapshot) ||
+      !this.canSteerDraft() ||
       this.options.visible?.() === false ||
       this.geometryChanged(paint.dimensions) ||
       this.paint !== paint ||
-      !paint.input ||
       this.closed ||
       this.confirmation ||
       this.compose !== compose ||
+      pendingPaste(compose) ||
       compose.input.getValue().trim() !== message
     ) {
       this.options.tui.requestRender();
@@ -665,9 +723,8 @@ export class DetailPane {
     )
       return;
     const { target } = compose;
-    const view = (this.options.freshSnapshot ?? this.options.snapshot)().find(
-      (entry) => entry.agent_id === target.agent_id,
-    )?.input.view;
+    const entry = this.freshEntries().find((entry) => entry.agent_id === target.agent_id);
+    const view = entry?.input.view;
     // A host read can synchronously repaint, hide, or replace this pane. Never
     // open a draft using evidence that the read itself retired or superseded.
     if (
@@ -678,11 +735,10 @@ export class DetailPane {
       paint.compose !== compose
     )
       return;
-    if (this.selected !== target.agent_id || !sameRun(target, view) || !steerable(view!)) {
+    if (this.selected !== target.agent_id || !view || !sameRun(target, view) || !steerable(view)) {
       this.resetStopInteraction();
       return;
     }
-    this.resetStopInteraction();
     this.beginCompose(target);
     this.options.tui.requestRender();
   }
@@ -702,12 +758,28 @@ export class DetailPane {
     this.options.tui.requestRender();
   }
 
+  /** A lost end leaves pasted text; a lost start leaves individual keys. */
+  private flushPaste(compose: Compose, requirePaint = true): void {
+    const before = compose.input.getValue();
+    const { paste, heldKeys } = compose;
+    compose.paste = undefined;
+    compose.heldKeys = [];
+    if (paste) this.editCompose(compose, paste, true);
+    for (const key of heldKeys) {
+      if (this.compose !== compose) return;
+      this.editCompose(compose, key);
+    }
+    // A Send that reveals buffered text cannot also accept it.
+    if (requirePaint && this.paint && (paste !== undefined || before !== compose.input.getValue()))
+      this.paint = { ...this.paint, canSubmit: false };
+  }
+
   /** Message mode owns the keyboard except for body scrolling. */
   private composeInput(data: string): boolean {
     const compose = this.compose;
     if (!compose) return false;
-    // Buffer raw paste privately until its terminator arrives. In particular an
-    // ESC, Enter or navigation key inside a paste is data, never a pane action.
+    // Esc, Enter and navigation keys in a paste are data, even if the paste
+    // is too large to hold for a single edit.
     if (compose.paste !== undefined) {
       const buffered = compose.paste + data;
       const end = buffered.indexOf(PASTE_END);
@@ -715,16 +787,21 @@ export class DetailPane {
         // A terminal or multiplexer that drops the terminator must not keep
         // the keyboard: a late chunk is ordinary input again, after what was
         // buffered is inserted as the paste it began as.
-        if (performance.now() > compose.pasteDeadline) {
-          const pasted = compose.paste;
-          compose.paste = undefined;
-          if (pasted) this.editCompose(compose, pasted, true);
+        const now = performance.now();
+        if (now > compose.pasteDeadline) {
+          this.flushPaste(compose);
           if (this.compose === compose) this.handleInput(data);
           return true;
         }
+        compose.pasteDeadline = now + PASTE_SETTLE_MS;
         if (buffered.length > PASTE_BUFFER_UNITS) {
-          compose.paste = undefined;
-          this.editCompose(compose, buffered, true);
+          // Flush text, not paste mode. Keep a possible split end marker out
+          // of the draft; even an empty suffix still owns the next chunk.
+          const esc = buffered.lastIndexOf("\x1b");
+          const split =
+            esc >= 0 && PASTE_END.startsWith(buffered.slice(esc)) ? esc : buffered.length;
+          compose.paste = buffered.slice(split);
+          this.editCompose(compose, buffered.slice(0, split), true);
           return true;
         }
         compose.paste = buffered;
@@ -735,25 +812,6 @@ export class DetailPane {
       const remaining = buffered.slice(end + PASTE_END.length);
       if (remaining) this.handleInput(remaining);
       return true;
-    }
-    const held = compose.pastePrefix;
-    compose.pastePrefix = [];
-    if (held.length) {
-      const joined = held.join("") + data;
-      if (!joined.startsWith(PASTE_START) && !PASTE_START.startsWith(joined)) {
-        // The held chunks were keys of their own (Alt+[ is ESC [), not a split
-        // marker: replay each one, then this input, in arrival order.
-        for (const chunk of held) {
-          this.editCompose(compose, chunk);
-          if (this.compose !== compose) return true;
-        }
-        return this.composeInput(data);
-      }
-      if (!joined.startsWith(PASTE_START)) {
-        compose.pastePrefix = [...held, data];
-        return true;
-      }
-      data = joined;
     }
     const start = data.indexOf(PASTE_START);
     if (start >= 0) {
@@ -769,13 +827,15 @@ export class DetailPane {
       if (!data.endsWith(PASTE_START.slice(0, length))) continue;
       const before = data.slice(0, -length);
       if (before) this.composeInput(before);
-      if (this.compose === compose) compose.pastePrefix = [data.slice(-length)];
+      if (this.compose === compose) {
+        compose.pastePrefix = data.slice(-length);
+        compose.heldKeys = [compose.pastePrefix];
+        compose.pasteDeadline = performance.now() + PASTE_SETTLE_MS;
+      }
       return true;
     }
     if (matchesKey(data, "escape")) {
-      // Discards the draft only; a second Esc closes the pane.
-      this.endCompose();
-      this.options.tui.requestRender();
+      this.escape();
       return true;
     }
     if (
@@ -794,6 +854,8 @@ export class DetailPane {
 
   handleInput(data: string): void {
     if (this.closed) return;
+    data = this.afterStrayPaste(data);
+    if (!data) return;
     this.cancelPointerPress();
     this.textSelection.reset();
     if (this.options.visible?.() === false) {
@@ -801,8 +863,31 @@ export class DetailPane {
       return;
     }
     const compose = this.compose;
-    const pasteInFlight =
-      !!compose && (compose.paste !== undefined || compose.pastePrefix.length > 0);
+    // Even after the hints return, recognize a late marker. A key that rules
+    // the marker out belongs to the pane: Esc may be answering a Stop click.
+    if (compose?.pastePrefix) {
+      const joined = compose.pastePrefix + data;
+      if (PASTE_START.startsWith(joined) && joined !== PASTE_START) {
+        this.resetStopInteraction();
+        compose.pastePrefix = joined;
+        compose.heldKeys.push(data);
+        compose.pasteDeadline = performance.now() + PASTE_SETTLE_MS;
+        return;
+      }
+      if (joined.startsWith(PASTE_START)) {
+        compose.pastePrefix = "";
+        compose.heldKeys = [];
+        data = joined;
+      } else {
+        // Like a click, Send or Esc may interrupt a delayed paste. Keep the
+        // marker for its tail, but never replay the same edits twice.
+        const action = submitKey(data) || matchesKey(data, "escape");
+        if (!action) compose.pastePrefix = "";
+        if (compose.heldKeys.length) this.flushPaste(compose, action || !pasting(compose));
+        if (this.compose !== compose) return;
+      }
+    }
+    const pasteInFlight = compose && pendingPaste(compose);
     // Resize mode owns new input, but a function-key sequence inside an
     // in-flight paste is still draft data, not a request to resize.
     if (!pasteInFlight && this.resize?.input(data)) return;
@@ -819,49 +904,30 @@ export class DetailPane {
       this.composeInput(data);
       return;
     }
+    if (matchesKey(data, "escape")) return this.escape();
     // Stop confirmation remains deliberate even with a draft open. Ordinary
     // typing cancels the armed intent, never interpreting S or Enter as Stop.
-    if (this.compose && this.confirmation) {
+    // A prompt that ended by itself is still what the user answers.
+    if (this.compose && (this.confirmation || this.shownPrompt === "confirmation")) {
       this.retireStopPaint();
       if (matchesKey(data, "ctrl+s")) {
         this.confirmStop();
         return;
       }
-      if (matchesKey(data, "escape")) {
-        this.resetStopInteraction();
-        this.options.tui.requestRender();
-        return;
-      }
+      // Editing disarms Stop, but Esc still says cancel until the next paint.
       this.resetStopInteraction();
       // Enter cancels Stop intent only. In a short viewport confirmation may
       // temporarily occupy the draft's footer, so never submit unseen text.
-      if (
-        matchesKey(data, "enter") ||
-        data === "\n" ||
-        getKeybindings().matches(data, "tui.input.submit")
-      ) {
+      if (submitKey(data)) {
         this.options.tui.requestRender();
         return;
       }
     }
     if (this.composeInput(data)) return;
-    // Escape dismisses the layer still visible to the user, even if its
-    // geometry or confirmation lifetime expired before the next repaint.
-    // Retiring its command evidence first would accidentally close the pane.
-    if (matchesKey(data, "escape")) {
-      if (this.actionsMenu) {
-        this.dismissMenu();
-        return;
-      }
-      if (this.confirmation) {
-        this.resetStopInteraction();
-        this.options.tui.requestRender();
-        return;
-      }
-    }
     this.retireStopPaint();
+    const move = movingKey(data);
     if (this.actionsMenu) {
-      if ((["up", "down", "tab"] as const).some((key) => matchesKey(data, key))) {
+      if (move === "up" || move === "down" || matchesKey(data, "tab")) {
         this.actionsMenu.selected = this.actionsMenu.selected === 0 ? 1 : 0;
         if (this.paint) this.paint.chrome = undefined;
         this.options.tui.requestRender();
@@ -905,22 +971,9 @@ export class DetailPane {
     }
     // Pi's focused-input dispatcher requests an immediate render on return.
     // The 120 ms timer animates live activity; it does not gate keyboard paints.
-    if (matchesKey(data, "escape")) {
-      // The Info page is a layer over the transcript: Esc returns to it first.
-      if (this.info) {
-        this.toggleInfo();
-        return;
-      }
-      this.closed = true;
-      this.resetStopInteraction();
-      this.resetCloseHover();
-      this.options.done();
-      return;
-    }
     const { entries, index } = this.current();
-    if (matchesKey(data, "left") || matchesKey(data, "h")) return this.select(entries, index - 1);
-    if (matchesKey(data, "right") || matchesKey(data, "l") || matchesKey(data, "tab"))
-      return this.select(entries, index + 1);
+    if (move === "left") return this.select(entries, index - 1);
+    if (move === "right" || matchesKey(data, "tab")) return this.select(entries, index + 1);
 
     // Nothing has been laid out yet, so there is no geometry to scroll against.
     // Acting on `painted === 0` would read maxScroll as 0 and mistake every key
@@ -929,40 +982,72 @@ export class DetailPane {
     const { viewportHeight, maxScroll } = this.bounds(this.painted);
     // Deliberate reading/navigation ends a pending stop decision;
     // background transcript growth does not. Home/End explicitly set follow.
-    if (matchesKey(data, "home")) {
+    if (move === "home") {
       this.scrollOffset = 0;
       this.followTail = false;
-    } else if (matchesKey(data, "end")) {
+    } else if (move === "end") {
       this.scrollOffset = maxScroll;
       this.followTail = true;
     } else {
       // A minimal title/status/footer paint has no body to scroll. Preserve
       // both a held position and tail-following until there are visible rows.
       if (viewportHeight === 0) return;
-      if (matchesKey(data, "up") || matchesKey(data, "k"))
-        this.scrollOffset = Math.max(0, this.scrollOffset - 1);
-      else if (matchesKey(data, "down") || matchesKey(data, "j"))
-        this.scrollOffset = Math.min(maxScroll, this.scrollOffset + 1);
-      else if (matchesKey(data, "pageUp") || matchesKey(data, "shift+up"))
+      if (move === "up") this.scrollOffset = Math.max(0, this.scrollOffset - 1);
+      else if (move === "down") this.scrollOffset = Math.min(maxScroll, this.scrollOffset + 1);
+      else if (move === "pageUp")
         this.scrollOffset = Math.max(0, this.scrollOffset - viewportHeight);
-      else if (matchesKey(data, "pageDown") || matchesKey(data, "shift+down"))
+      else if (move === "pageDown")
         this.scrollOffset = Math.min(maxScroll, this.scrollOffset + viewportHeight);
       else return;
       this.followTail = this.scrollOffset >= maxScroll;
     }
     // All body-scroll aliases share the same dismissal; unmodified Up/Down
     // were consumed above when the menu owns selection.
-    this.dismissMenu();
+    if (this.actionsMenu) this.retireMenu();
     this.resetStopInteraction();
     this.options.tui.requestRender();
+  }
+
+  /** What Esc leaves next. Its label, the key and a click all ask here. */
+  private escapeLayer(armed = !!this.confirmation): EscapeLayer {
+    if (this.actionsMenu) return "menu";
+    if (armed) return "confirmation";
+    if (this.compose) return "draft";
+    // The Info page is a layer over the transcript.
+    return this.info ? "info" : "pane";
+  }
+
+  /** Esc leaves the layer that the screen names, or one opened since. If that layer
+   * ended by itself, Esc is spent on it: what lies below was not what the user left. */
+  private escape(): void {
+    const layer = this.escapeLayer();
+    const prompt = this.shownPrompt;
+    this.shownPrompt = undefined;
+    if (prompt && prompt !== layer) {
+      this.options.tui.requestRender();
+      return;
+    }
+    if (layer === "menu") return this.dismissMenu();
+    if (layer === "confirmation" || layer === "draft") {
+      if (layer === "draft") this.endCompose();
+      this.resetStopInteraction();
+      this.options.tui.requestRender();
+      return;
+    }
+    this.retireStopPaint();
+    if (layer === "info") return this.toggleInfo();
+    this.closed = true;
+    this.resetStopInteraction();
+    this.resetCloseHover();
+    this.options.done();
   }
 
   /**
    * Wheel over the pane. The alternate-screen renderer offers every wheel event
    * to the overlay under the pointer before it reaches the conversation, and a
    * handled result stops it there, so the page behind never scrolls along.
-   * `wheelDelta` is already in logical lines and already carries the terminal's
-   * own step -- Alt multiplies it by five upstream -- so it is used as given.
+   * Pi's alternate-screen renderer already applies the wheel step and Alt
+   * multiplier to `wheelDelta`; use the resulting logical lines as given.
    */
   handleMouse(event: PaneMouseEvent): { handled: boolean; capture?: boolean } | undefined {
     const visible = this.options.visible?.() !== false;
@@ -1023,6 +1108,7 @@ export class DetailPane {
 
   render(width: number): string[] {
     this.retireStopPaint(width);
+    this.clickedCell = undefined;
     this.paint = undefined;
     this.paintedHeight = 0;
     this.inlineComposePainted = false;
@@ -1030,7 +1116,7 @@ export class DetailPane {
     this.bands = undefined;
     this.animating = false;
     const inner = this.options.frame ? width - 2 : width;
-    const chrome = this.options.frame ? inner - 4 : inner;
+    const chrome = this.options.frame ? panelChrome.labelWidth(width, "bottom") : inner;
     const budget = this.heightBudget();
     if (
       this.closed ||
@@ -1055,23 +1141,32 @@ export class DetailPane {
     const { entries, index } = this.current();
     const entry = entries[index];
     this.renderedRevision = this.options.revision?.();
+    const { columns, rows: terminalRows } = this.options.tui.terminal;
+    const dimensions = { columns, rows: terminalRows, width };
+    /** Every cell of the panel is on screen, so a pointer event names one of them. */
+    const reachable = Number.isFinite(columns) && width <= columns;
     if (!entry) {
       this.retainedResult = undefined;
       this.resetStopInteraction();
       this.painted = 0; // No visible body for keys/wheel to scroll against.
       const body = [
-        truncateToWidth(
-          this.options.theme.fg("dim", "No agents are available to inspect."),
-          contentWidth,
-        ),
+        truncateToWidth(this.options.theme.fg("muted", "No Agents to show."), contentWidth, "…"),
       ];
       if (this.resize?.height !== undefined)
         while (body.length + this.layout.rows < budget) body.push("");
       this.paintedHeight = this.layout.rows + body.length;
+      const footer = this.footer(chrome, []);
+      this.shownPrompt = undefined;
+      const hits = draftHits(
+        { escape: footer.escape },
+        this.paintedHeight - this.layout.footerFromBottom,
+        this.escapeLayer(),
+      );
+      if (reachable) this.paint = { dimensions, canSubmit: false, chrome: hits };
       return this.dress(
-        this.options.theme.fg("dim", "Agents"),
+        this.options.theme.fg("accent", this.options.theme.bold("Agents")),
         body,
-        this.footer(chrome, []),
+        footer,
         width,
       );
     }
@@ -1092,7 +1187,7 @@ export class DetailPane {
       (!sameRun(recent.target, view) || !steerable(view) || performance.now() >= recent.expiresAt)
     )
       this.recentSteer = undefined;
-    const { back, fixed, bands, trayRows, hiddenNotes, overflowNotes } = layoutDetailDock(
+    const { back, fixed, ruleAt, bands, trayRows, hiddenNotes, overflowNotes } = layoutDetailDock(
       entry.input,
       th,
       {
@@ -1150,10 +1245,7 @@ export class DetailPane {
     // re-engage following instead of scrolling.
     this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
     if (this.followTail) this.scrollOffset = maxScroll;
-    const inputAvailable =
-      fits &&
-      Number.isFinite(this.options.tui.terminal.columns) &&
-      width <= this.options.tui.terminal.columns;
+    const inputAvailable = fits && reachable;
     const canCompose =
       !this.compose &&
       !this.confirmation &&
@@ -1173,100 +1265,106 @@ export class DetailPane {
             }
           : undefined;
     }
+    // Settle the menu first: every hint below says what is true with or without it.
+    const menuState = this.actionsMenu;
+    const menu =
+      menuState && sameRun(menuState.target, view) && inputAvailable
+        ? renderDetailActionsMenu({
+            width: contentWidth,
+            height: viewportHeight,
+            info: this.info,
+            toolsExpanded: this.toolsExpanded,
+            hiddenNotes: overflowNotes,
+            selected: menuState.selected,
+            theme: th,
+          })
+        : undefined;
+    if (!menu) this.dismissMenu();
     const compose = this.compose;
     if (compose && this.resize) compose.input.focused = this.focused && !this.resize.modal;
+    const waitingForPaste = !!compose && pasting(compose);
     const inFooter = compose !== undefined && composeRows === 0 && !this.confirmation;
     this.inlineComposePainted = inFooter;
     const footer: DetailFooterFrame = inFooter
-      ? {
-          text: renderComposeFooter({
-            width: chrome,
-            input: (room) => compose.input.render(room)[0] ?? "",
-            sendable: sameRun(compose.target, view) && steerable(view),
-            empty: compose.empty,
-            tooLong: overLimit(compose),
-            hiddenNotes,
-            unavailable: inputAvailable ? undefined : "geometry",
-            theme: this.options.theme,
-          }),
-        }
+      ? renderComposeFooter({
+          width: chrome,
+          x: this.options.frame ? panelChrome.labelColumn() : 0,
+          input: (room) => compose.input.render(room)[0] ?? "",
+          sendable: sameRun(compose.target, view) && steerable(view),
+          empty: compose.empty,
+          tooLong: overLimit(compose),
+          hiddenNotes,
+          unavailable: inputAvailable ? undefined : "geometry",
+          quiet: this.resize?.modal || waitingForPaste,
+          theme: this.options.theme,
+        })
       : this.footer(chrome, entries, {
           view,
           below: Math.max(0, total - (start + viewportHeight)),
-          available:
-            fits &&
-            Number.isFinite(this.options.tui.terminal.columns) &&
-            width <= this.options.tui.terminal.columns &&
-            !!this.options.onStop &&
-            stoppable(view),
+          available: inputAvailable && !!this.options.onStop && stoppable(view),
           messaging: canCompose,
+          menu:
+            inputAvailable &&
+            !this.compose &&
+            !this.confirmation &&
+            detailMenuFits(contentWidth, viewportHeight),
           hiddenNotes,
         });
+    // Even a settled Run needs a repaint when a lost marker releases the hints.
+    this.animating ||= waitingForPaste;
     this.paintedHeight = bands.fixedHeight + viewportHeight + composeRows + this.layout.rows;
     this.paintedFooterTabs = footer.tabs;
-    const dimensions = {
-      columns: this.options.tui.terminal.columns,
-      rows: this.options.tui.terminal.rows,
-      width,
-    };
     const runTarget: StopTarget = { owner_id, generation, agent_id, run_id };
     if (!footer.action) this.resetStopInteraction();
     // Geometry is published once per paint; formatting never admits input.
     const paint: PaintEvidence = {
       dimensions,
-      input: inputAvailable,
+      // Even after Esc, Enter cannot send through a still-painted Stop prompt.
+      canSubmit: inputAvailable && !this.confirmation,
       ...(canCompose ? { compose: { target: runTarget, action: footer.messageAction } } : {}),
       ...(footer.action ? { stop: { target, action: footer.action } } : {}),
     };
-    if (fits && Number.isFinite(dimensions.columns) && width <= dimensions.columns) {
+    const layer = this.escapeLayer();
+    this.shownPrompt = layer === "pane" || layer === "info" ? undefined : layer;
+    if (reachable) {
       const edge = this.paintedHeight - this.layout.footerFromBottom;
-      const hits = detailChromeHits(footer, edge, contentX, this.layout.bodyY, back.length > 0);
+      // Too small to act on an Agent, the panel can still be left.
+      const hits = fits
+        ? detailChromeHits(footer, edge, contentX, this.layout.bodyY, back.length > 0, layer)
+        : draftHits({ escape: footer.escape }, edge, layer);
       if (hits.length) paint.chrome = hits;
-      if (footer.menu && !this.compose && !this.confirmation) paint.menu = runTarget;
+      if (fits && footer.menu && !this.compose && !this.confirmation) paint.menu = runTarget;
     }
     this.paint = paint;
     let window = this.window(rows, contentWidth, start, viewportHeight);
-    const menuState = this.actionsMenu;
-    if (menuState && (!sameRun(menuState.target, view) || !inputAvailable)) this.dismissMenu();
-    if (this.actionsMenu) {
-      const menu = renderDetailActionsMenu({
-        width: contentWidth,
-        height: viewportHeight,
-        info: this.info,
-        toolsExpanded: this.toolsExpanded,
-        hiddenNotes: overflowNotes,
-        selected: this.actionsMenu.selected,
-        theme: th,
-      });
-      if (menu && paint.chrome) {
-        const overlay = overlayDetailMenu(
-          window,
-          menu,
-          paint.chrome,
-          contentWidth,
-          contentX,
-          this.layout.bodyY + back.length,
-        );
-        window = overlay.rows;
-        paint.chrome = overlay.chrome;
-      } else {
-        this.dismissMenu();
-      }
+    if (menu) {
+      const overlay = overlayDetailMenu(
+        window,
+        menu,
+        paint.chrome ?? [],
+        contentWidth,
+        contentX,
+        this.layout.bodyY + back.length,
+      );
+      window = overlay.rows;
+      paint.chrome = overlay.chrome;
     }
     const body = [...back, ...window, ...fixed];
     if (compose && composeRows) {
-      body.push(
-        renderDetailComposeHeading({
-          width: contentWidth,
-          name: sameRun(compose.target, view) ? view.name || "Agent" : "original task",
-          task: sameRun(compose.target, view) ? view.task : undefined,
-          sendable: sameRun(compose.target, view) && steerable(view),
-          empty: compose.empty,
-          tooLong: overLimit(compose),
-          theme: th,
-        }),
-        compose.input.render(contentWidth)[0] ?? "",
-      );
+      const heading = renderDetailComposeHeading({
+        width: contentWidth,
+        x: contentX,
+        name: sameRun(compose.target, view) ? view.name || "Agent" : "original task",
+        task: sameRun(compose.target, view) ? view.task : undefined,
+        sendable: sameRun(compose.target, view) && steerable(view),
+        empty: compose.empty,
+        tooLong: overLimit(compose),
+        quiet: this.resize?.modal || !!this.confirmation || waitingForPaste,
+        theme: th,
+      });
+      const hits = draftHits(heading, this.layout.bodyY + body.length, "draft");
+      if (inputAvailable && hits.length) paint.chrome = [...(paint.chrome ?? []), ...hits];
+      body.push(heading.text, compose.input.render(contentWidth)[0] ?? "");
     }
     return this.dress(
       renderDetailTitle(entry.input, this.options.theme, titleWidth),
@@ -1278,6 +1376,7 @@ export class DetailPane {
         height: viewportHeight,
         offset: start,
         total,
+        divider: ruleAt === undefined ? undefined : back.length + window.length + ruleAt,
         key: JSON.stringify([
           owner_id,
           generation,
@@ -1378,7 +1477,7 @@ export class DetailPane {
   }
 
   private cancelPointerPress(): void {
-    if (this.pointerPress) this.pointerPress = null;
+    if (this.pointerPress) this.pointerPress.state = "cancelled";
   }
 
   private pointerHit(event: PaneMouseEvent, native: boolean): DetailPointerHit | undefined {
@@ -1412,35 +1511,44 @@ export class DetailPane {
       "mousePressTarget" in this.options.tui &&
       (event.screenX !== undefined || event.screenY !== undefined);
     const hit = this.pointerHit(event, native);
+    // A spent control is still on screen until repaint. Leaving its next press
+    // to Pi's text selection would start a separate click count mid-gesture.
+    if (
+      !hit &&
+      event.type === "press" &&
+      event.button === "left" &&
+      this.clickedCell &&
+      sameCell(this.clickedCell, event)
+    )
+      return { handled: true };
     const matchesPress = () => {
-      if (!press || !hit || this.geometryChanged(press.hit.dimensions, hit.dimensions.width))
-        return false;
-      const first = press.event,
-        before = press.hit.action,
+      if (!press || press.state === "cancelled" || !hit) return false;
+      if (this.geometryChanged(press.hit.dimensions, hit.dimensions.width)) return false;
+      const before = press.hit.action,
         now = hit.action;
       return (
-        first.x === event.x &&
-        first.y === event.y &&
-        first.screenX === event.screenX &&
-        first.screenY === event.screenY &&
-        before.kind === now.kind &&
+        sameCell(press.event, event) &&
         before.from === now.from &&
         before.to === now.to &&
-        (!("target" in before) || ("target" in now && sameRun(before.target, now.target))) &&
-        (!("agent_id" in before) || ("agent_id" in now && before.agent_id === now.agent_id))
+        sameAction(before, now)
       );
     };
     if (event.type === "release") {
       if (press && (event.button === "left" || event.button === "none") && matchesPress())
-        press.released = true;
+        press.state = "released";
       else this.cancelPointerPress();
       return;
     }
     if (event.type === "click") {
       this.pointerPress = undefined;
+      // Pi counts even a cancelled press. A retry can still select that Agent,
+      // never a different one that moved into the same cell.
+      if ((event.clickCount ?? 1) === 1)
+        this.firstClick = !native && press === undefined ? hit?.action : press?.hit.action;
       // A selection press can yield a native click on a newly painted control
       // without a release here. Only click-only hosts may skip the press.
-      if (press === null || (press && !matchesPress()) || (native && !press?.released)) return;
+      if (press === null || (press && !matchesPress()) || (native && press?.state !== "released"))
+        return;
     }
     const action = event.button === "left" ? hit?.action : undefined;
     if (
@@ -1448,21 +1556,33 @@ export class DetailPane {
       (!action || !["menu", "info", "transcript", "tools"].includes(action.kind))
     ) {
       // This gesture dismisses the menu only, not a newly revealed control.
+      this.firstClick = undefined;
+      this.clickedCell = event;
       this.menuDismissPress = event.type === "press";
-      this.dismissMenu();
+      this.escape();
       return { handled: true };
     }
     if (!hit || !action) return;
     if (event.type === "press") {
       // Claim the press so Pi tracks component clicks instead of starting
       // text selection. A release or an ordinary repaint never activates it.
-      this.pointerPress = { event: { ...event }, hit, released: false };
-    } else if ("target" in action) {
-      if ((event.clickCount ?? 1) === 1) {
-        if (action.kind === "message") this.requestCompose(action.target);
-        else if (action.kind === "confirm") this.confirmStop();
-        else this.requestStop();
-      }
+      this.pointerPress = { event: { ...event }, hit, state: "held" };
+      return { handled: true };
+    }
+    if (
+      (event.clickCount ?? 1) !== 1 &&
+      ("target" in action ||
+        action.kind === "escape" ||
+        action.kind === "send" ||
+        !this.firstClick ||
+        !sameAction(this.firstClick, action))
+    )
+      return { handled: true };
+    this.clickedCell = event;
+    if ("target" in action) {
+      if (action.kind === "message") this.requestCompose(action.target);
+      else if (action.kind === "confirm") this.confirmStop();
+      else this.requestStop();
     } else this.activateChrome(action);
     return { handled: true };
   }
@@ -1470,12 +1590,19 @@ export class DetailPane {
   /** A chrome click: the same transitions as the keys that the chrome names. */
   private activateChrome(hit: ChromeHit): void {
     if (hit.kind === "menu") return this.toggleMenu();
+    if (hit.kind === "send") return this.clickSend();
+    if (hit.kind === "escape") {
+      // What it promised to leave may have ended before the next paint. The
+      // click must not go on to the layer below, nor cut off a paste.
+      const busy = hit.layer === "draft" && this.compose && pasting(this.compose);
+      if (hit.layer === this.escapeLayer() && !busy) return this.escape();
+      this.options.tui.requestRender();
+      return;
+    }
     if (hit.kind === "agent") {
       if (
         hit.agent_id !== this.selected &&
-        (this.options.freshSnapshot ?? this.options.snapshot)().some(
-          (entry) => entry.agent_id === hit.agent_id,
-        )
+        this.freshEntries().some((entry) => entry.agent_id === hit.agent_id)
       )
         this.adopt(hit.agent_id);
       this.options.tui.requestRender();
@@ -1495,21 +1622,16 @@ export class DetailPane {
   }
 
   private toggleTools(): void {
-    this.actionsMenu = undefined;
+    this.replacePrompt();
     const following = this.info ? (this.transcriptPosition?.follow ?? true) : this.followTail;
     this.pendingToolAnchor = following ? undefined : this.transcriptRead;
     this.toolsExpanded = !this.toolsExpanded;
-    this.resetStopInteraction();
-    if (this.paint) {
-      this.paint.menu = undefined;
-      this.paint.chrome = undefined;
-    }
     this.painted = 0;
     this.options.tui.requestRender();
   }
 
   private toggleInfo(): void {
-    this.actionsMenu = undefined;
+    this.replacePrompt();
     if (!this.info) {
       this.transcriptPosition = { offset: this.scrollOffset, follow: this.followTail };
       this.scrollOffset = 0;
@@ -1522,30 +1644,23 @@ export class DetailPane {
     this.info = !this.info;
     this.retainedResult = undefined;
     this.painted = 0;
-    if (this.paint) {
-      this.paint.menu = undefined;
-      this.paint.chrome = undefined;
-    }
-    this.resetStopInteraction();
     this.options.tui.requestRender();
   }
 
   private dismissMenu(): void {
     if (!this.actionsMenu) return;
     this.textSelection.reset();
-    this.actionsMenu = undefined;
-    if (this.paint) this.paint.chrome = undefined;
+    this.retireMenu();
+    this.resetStopInteraction();
     this.options.tui.requestRender();
   }
 
   private toggleMenu(): void {
-    if (this.actionsMenu) return this.dismissMenu();
+    if (this.actionsMenu) return this.escape();
     const paint = this.paint,
       target = paint?.menu;
     if (!paint || !target || this.compose || this.confirmation) return;
-    const view = (this.options.freshSnapshot ?? this.options.snapshot)().find(
-      (entry) => entry.agent_id === this.selected,
-    )?.input.view;
+    const view = this.freshEntries().find((entry) => entry.agent_id === this.selected)?.input.view;
     if (
       this.paint !== paint ||
       paint.menu !== target ||
@@ -1553,10 +1668,9 @@ export class DetailPane {
       !sameRun(target, view)
     )
       return;
-    this.resetStopInteraction();
+    this.replacePrompt();
     this.textSelection.reset();
     this.actionsMenu = { target, dimensions: paint.dimensions, selected: 0 };
-    paint.chrome = undefined;
     this.options.tui.requestRender();
   }
 
@@ -1568,10 +1682,12 @@ export class DetailPane {
     height: number,
   ): string[] {
     const out = (
-      rows?.slice(start, height) ?? [this.options.theme.fg("dim", "No transcript available.")]
+      rows?.slice(start, height) ?? [
+        this.options.theme.fg("muted", "The transcript is unavailable."),
+      ]
     )
       .slice(0, height)
-      .map((row) => truncateToWidth(row, width));
+      .map((row) => truncateToWidth(row, width, "…"));
     while (out.length < height) out.push("");
     return out;
   }
@@ -1583,7 +1699,7 @@ export class DetailPane {
     body: string[],
     footer: Pick<DetailFooterFrame, "text" | "flush">,
     width: number,
-    scroll?: DetailScroll & { key: string },
+    scroll?: DetailScroll & { key: string; divider: number | undefined },
   ): string[] {
     this.textSelection.paint(
       this.options.frame && !this.actionsMenu && !this.resize?.modal
@@ -1605,7 +1721,7 @@ export class DetailPane {
       body.length + this.layout.rows,
     );
     if (!this.options.frame)
-      return [title, ...body, footer.text].map((line) => truncateToWidth(line, width));
+      return [title, ...body, footer.text].map((line) => truncateToWidth(line, width, "…"));
     const lines = renderDetailFrame(this.options.theme, {
       width,
       title,
@@ -1615,6 +1731,7 @@ export class DetailPane {
       hovered: this.closeHover.hovered,
       edges: this.resize?.edges,
       scroll,
+      divider: scroll?.divider,
     });
     return this.resize?.paint(lines, width, visibleWidth(title)) ?? lines;
   }
@@ -1639,20 +1756,16 @@ export class DetailPane {
   /** Pure chrome layout. Only render publishes its optional painted action. */
   private footer(
     width: number,
-    entries: readonly { agent_id: string; input: DetailInput }[],
+    entries: readonly DetailEntry[],
     state?: {
       view: HearthRunView;
       below: number;
       available: boolean;
       messaging: boolean;
+      menu: boolean;
       hiddenNotes: number;
     },
   ): DetailFooterFrame {
-    // An anchor read may have changed the geometry since the window was measured.
-    const menuBounds =
-      state && !this.compose && !this.confirmation && width >= (this.options.frame ? 14 : 16)
-        ? this.bounds(this.painted)
-        : undefined;
     return renderDetailFooter({
       width,
       entries,
@@ -1662,11 +1775,8 @@ export class DetailPane {
       live: !this.info && this.animating,
       confirming: !!this.confirmation,
       composing: !!this.compose,
-      menu:
-        menuBounds?.fits &&
-        menuBounds.viewportHeight >= 2 &&
-        Number.isFinite(this.options.tui.terminal.columns) &&
-        width <= this.options.tui.terminal.columns - (this.options.frame ? 6 : 0),
+      layer: this.escapeLayer(false),
+      resizing: this.resize?.modal,
       spinnerFrame: this.frame,
       theme: this.options.theme,
       framed: !!this.options.frame,

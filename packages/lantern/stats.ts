@@ -1,11 +1,9 @@
-/** Performance observations for the main session and its attached sources. Presentation only: never a health
- * probe, permission decision, lifecycle authority or provider request of its own. */
+/** Present observations from the main session and attached sources without probing either. */
 import { types } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
-  Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import {
@@ -24,26 +22,11 @@ import {
   type SuccessfulRequestSample,
 } from "./session-stats.ts";
 import { StatsView, statsSummary, statsTitle, type StatsDashboardSnapshot } from "./stats-view.ts";
+import { healthLabel } from "./stats-rows.ts";
 import { SourceStats } from "./source-stats.ts";
 import { compactionModelKey, sharedCompactionHistory } from "./compaction-progress.ts";
 
 const WIDGET_KEY = "stats-host";
-
-/** One dot whose color is the activity/attention state, not an invented green
- * health score or latency threshold. The Stats view spells the state out. */
-export function healthStatus(theme: Pick<Theme, "fg">, health: SessionHealth): string {
-  switch (health) {
-    case "busy":
-      return theme.fg("accent", "●");
-    case "waiting":
-      return theme.fg("warning", "●");
-    case "error":
-      return theme.fg("error", "●");
-    // Nothing running: idle, or nothing observed yet.
-    default:
-      return theme.fg("dim", "●");
-  }
-}
 
 function combinedHealth(main: SessionHealth, sources?: SessionHealth): SessionHealth {
   // Only the foreground session observes approval UI, including dialogs it serves for others.
@@ -110,16 +93,18 @@ export function registerStats(
     return {
       ...session,
       health: combinedHealth(session.health, attached?.health),
-      partial: session.partial || attached?.partial === true,
       ...(attached ? { sources: attached } : {}),
     };
   };
   const paint = (): void => {
     if (!ctx?.hasUI || !stats) return;
     try {
-      // Footer paints never materialize the details tables, even on refresh or
-      // theme invalidation. Only the separate view/summary needs full snapshots.
-      const status = healthStatus(ctx.ui.theme, combinedHealth(stats.health, sources?.health));
+      // Footer refreshes need no snapshot or detail tables.
+      const status = healthLabel(
+        ctx.ui.theme,
+        combinedHealth(stats.health, sources?.health),
+        false,
+      );
       if (status !== lastStatus) {
         statusTouched = true;
         ctx.ui.setStatus(HEALTH_INDICATOR, status);
@@ -162,18 +147,8 @@ export function registerStats(
     cleanup();
   };
   const summary = (context: ExtensionContext, observed: SessionStats, note: string): void => {
-    const s = snapshot(observed, sources);
-    context.ui.notify(
-      [
-        `${statsTitle(s)}, since opening`,
-        "",
-        ...statsSummary(s),
-        "",
-        note,
-        "Compaction, cache warming and historical timing are not observed.",
-      ].join("\n"),
-      "info",
-    );
+    const data = snapshot(observed, sources);
+    context.ui.notify([statsTitle(data), "", ...statsSummary(data), "", note].join("\n"), "info");
   };
   /** `requested`: the user ran /stats, so a refusal says why. A footer click
    * while a dialog owns the UI stays quiet and leaves an open view stepped
@@ -183,23 +158,23 @@ export function registerStats(
     // Native inline dialogs take focus before the SDK prompt notification.
     const dialogFocused = tui && dialogHasKeyboard(tui);
     if (open && !dialogFocused) return close();
-    if (dialogFocused || promptWatch.held || stats.health === "waiting") {
+    if (stats.approvalTrackingLost) {
       if (requested)
         summary(
           ctx,
           stats,
-          "LLM/tool sums overlap and are not wall time. The Stats view is unavailable while another dialog owns the UI.",
+          "Too many simultaneous approvals to track. Full panel unavailable until a new session.",
         );
       return;
     }
-    if (ctx.mode !== "tui" || !tui || tui.mode !== "fullscreen") {
+    if (dialogFocused || promptWatch.held || stats.health === "waiting") {
+      if (requested) summary(ctx, stats, "Answer the open dialog to see the full panel.");
+      return;
+    }
+    if (ctx.mode !== "tui" || tui?.mode !== "fullscreen") {
       // Regular-mode overlays get baked into terminal scrollback. A non-modal
       // summary is safer than occupying the shared approval prompt queue.
-      summary(
-        ctx,
-        stats,
-        "LLM/tool sums overlap and are not wall time. Models and tools are in the fullscreen Stats view.",
-      );
+      summary(ctx, stats, "Use fullscreen Pi to see the full panel.");
       return;
     }
     const context = ctx;
@@ -217,9 +192,6 @@ export function registerStats(
       },
     });
     try {
-      // A separate, centered details surface, not a member of the small
-      // bottom-right panel column. Pi reads its geometry on every layout.
-      // Joinery steps it aside while a dialog has the keyboard.
       const handle = mountOverlay(host, view, view.overlayOptions());
       open = { view, handle };
       open.unwatchBackdrop = view.attachBackdrop(handle);
@@ -254,7 +226,7 @@ export function registerStats(
       // Clearing an idle source warning is a display change, not a delivery receipt.
       onSuccessfulSettlement: () => sources?.clearSettledFailures(),
     });
-    for (const requestId of openApprovals.open(sessionId)) observed.approvalStart(requestId);
+    observed.restoreApprovals(openApprovals.snapshot(sessionId));
     // Retain each disposer as it arrives, including if a later subscription throws.
     off.push(
       pi.events.on(STATS_SOURCE_ATTACH, (raw) => {

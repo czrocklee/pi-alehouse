@@ -64,7 +64,10 @@ const specs = new Map([
   [
     "lantern",
     {
-      siblingEntries: { "packages/joinery/controls.ts": "@pi-alehouse/joinery/controls" },
+      siblingEntries: {
+        "packages/joinery/controls.ts": "@pi-alehouse/joinery/controls",
+        "packages/joinery/format.ts": "@pi-alehouse/joinery/format",
+      },
       requiredSiblingEntry: "@pi-alehouse/joinery/controls",
       extraOutputs: [
         "lib/src/commands/entry.js",
@@ -76,7 +79,6 @@ const specs = new Map([
         "overlay-protocol",
         "settings-files",
         "stats-protocol",
-        "token-format",
         "ui-prompt-observer",
         "usage-attribution",
         "usage-figures",

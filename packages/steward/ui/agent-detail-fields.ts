@@ -1,11 +1,8 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { reported, type UsageComponent } from "../../hearth/core/index.ts";
-import {
-  cacheHitRate,
-  formatPrompt,
-  formatUsageTokens,
-} from "../../../src/shared/usage-figures.mjs";
-import { shortcutHint } from "../../joinery/controls.ts";
+import { reported, terminal, type UsageComponent } from "../../hearth/core/index.ts";
+import { cacheHitRate, promptUsage, usageWarnings } from "../../../src/shared/usage-figures.mjs";
+import { joinGroups, shortcutHint } from "../../joinery/controls.ts";
+import { formatClock, formatOccupancy, formatPercent, formatTokens } from "../../joinery/format.ts";
 import { validDifficulty } from "../difficulty.ts";
 import type { HearthRunView } from "../../hearth/index.ts";
 import type { DetailRunView } from "./subagents-widget.ts";
@@ -13,11 +10,8 @@ import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts
 import { singleLineToolArgumentDisplay } from "../presentation/tool-argument-text.ts";
 import {
   contextPercent,
-  formatContextPercent,
-  formatContextTokens,
-  formatCost,
   formatDrain,
-  formatMs,
+  formatElapsed,
   formatTurns,
   generationLine,
   GLYPHS,
@@ -28,14 +22,16 @@ import { clipPlainText, previewText, singleLineText, wrapPlainText as wrapText }
 import {
   activityPresentation,
   agentIdentity,
-  contextTint,
-  formatModelEffort,
-  needsInputWording,
+  hasLiveTurn,
+  runElapsed,
+  runModel,
   runPresentation,
+  turnClock,
   turnsElevated,
   turnsTint,
+  type ActivityState,
 } from "./run-presentation.ts";
-import { widgetCostPair } from "./widget-cost.ts";
+import { widgetCosts } from "./widget-cost.ts";
 
 /** Label column, so every field's value starts at the same place. */
 const LABEL = 10;
@@ -48,7 +44,7 @@ const MODEL_FLOOR = 5;
 const key = (label: string): string =>
   label.length >= LABEL ? `${label.slice(0, LABEL - 1)} ` : label.padEnd(LABEL);
 
-/** Live child state the pane shows beside the Run projection. */
+/** Live child state the panel shows beside the Run projection. */
 export interface DetailLive extends GenerationPreview {
   active_tools: readonly ActiveTool[];
   tool_uses: number;
@@ -57,13 +53,26 @@ export interface DetailInput {
   view: DetailRunView;
   live: DetailLive;
 }
+export interface DetailEntry {
+  agent_id: string;
+  input: DetailInput;
+}
 
-const reopenedQuestionText = ({ task, text }: NonNullable<DetailRunView["reopenedQuestion"]>) =>
-  `task #${task} still needs an answer: ${text}`;
+const detailActivity = (view: DetailRunView): ActivityState => ({
+  status: view.status,
+  finishing: view.finalization_pending,
+  execution_exited: view.execution_exited,
+  turn_elapsed_ms: view.turn_elapsed_ms,
+  drain: view.drain,
+  runtime: view.runtime,
+});
+
+const detailCosts = ({ usage, agent_cost }: DetailRunView) =>
+  widgetCosts(reported(usage, "cost"), usage?.partial.includes("cost"), agent_cost);
 
 /** A heuristic estimate, marked as approximate wherever it is shown. */
-const approxContextTokens = (tokens: number | null, unknown: string): string =>
-  tokens === null ? unknown : `≈${formatContextTokens(tokens)}`;
+const approxContextTokens = (tokens: number | null): string =>
+  tokens === null ? "?" : `≈${formatTokens(tokens)}`;
 const shortId = (value: string): string =>
   value.length <= 14 ? value : `${value.slice(0, 6)}…${value.slice(-4)}`;
 /** Busy describes reuse availability, not a session fault. Keep the core fact
@@ -71,12 +80,9 @@ const shortId = (value: string): string =>
 const sessionProblem = (view: HearthRunView): string | undefined =>
   view.unavailable_reason === "agent_busy" ? undefined : view.unavailable_reason;
 
-/** The pane's own title row: identity and task at the left. The lifecycle
- * status lives in the bottom metrics row and the frame's close control is the
- * pane's own, so this row is content only. The task/Run cue never scrolls
- * away: task text truncates first, then the identity shortens. The tag yields
- * before the name falls below three terminal cells including the ellipsis;
- * a shorter name can keep the tag while it still fits whole. */
+/** The panel's title: who, which Run and what it does. The Run cue never yields:
+ * the task goes first, then the tag, then the name shortens. A task or a name
+ * is not worth a cell or two, so each has a floor. */
 export function renderDetailTitle(input: DetailInput, theme: Theme, width: number): string {
   const { view } = input;
   const spec = view.spec;
@@ -92,26 +98,21 @@ export function renderDetailTitle(input: DetailInput, theme: Theme, width: numbe
   const cueWidth = 3 + visibleWidth(marker);
   const tagText = tag ? theme.fg("dim", ` (${tag})`) : "";
   const tagWidth = tag ? visibleWidth(` (${tag})`) : 0;
-  // A task-bearing title reserves readable task context and name cells. If
-  // both cannot fit, keep identity plus Run cue rather than a bare-ellipsis name.
   const taskFloor = Math.min(8, visibleWidth(task));
   const identity = (nameRoom: number): string =>
-    theme.bold(clipPlainText(name, Math.max(1, Math.min(32, nameRoom))));
-  // With or without a tag, reserve three terminal cells including the
-  // ellipsis; a name that is itself shorter keeps all of it.
+    theme.fg("accent", theme.bold(clipPlainText(name, Math.max(1, Math.min(32, nameRoom)))));
+  // Three cells including the ellipsis; a shorter name keeps all of it.
   const nameFloor = Math.min(3, visibleWidth(name));
   const withTask = (nameRoom: number, nameTag: string): string | undefined => {
     if (nameRoom < nameFloor) return undefined;
-    const head = identity(nameRoom) + nameTag;
-    const taskRoom = room - visibleWidth(head) - 2 - cueWidth;
+    const head = identity(nameRoom) + nameTag + cue;
+    const taskRoom = room - visibleWidth(head) - 1;
     if (taskRoom < taskFloor) return undefined;
-    return head + "  " + theme.fg("muted", clipPlainText(task, taskRoom)) + cue;
+    return head + " " + theme.fg("muted", clipPlainText(task, taskRoom));
   };
-  // A narrower row drops the tag before the identity falls below that floor,
-  // then the task yields, and finally the cue alone remains, clipped.
   return (
-    withTask(room - tagWidth - cueWidth - 2 - taskFloor, tagText) ??
-    withTask(room - cueWidth - 2 - taskFloor, "") ??
+    withTask(room - tagWidth - cueWidth - 1 - taskFloor, tagText) ??
+    withTask(room - cueWidth - 1 - taskFloor, "") ??
     (room - cueWidth >= 1 ? identity(room - cueWidth) + cue : undefined) ??
     truncateToWidth(cue, room, "…")
   );
@@ -139,6 +140,7 @@ export function renderDetailFields(
           `  ${theme.fg("dim", i === 0 ? key(label) : " ".repeat(LABEL))}` +
             (color === "text" ? line : theme.fg(color, line)),
           width,
+          "…",
         ),
       );
     }
@@ -190,44 +192,39 @@ export function renderDetailFields(
   }
   if (!view.execution_exited && view.drain) field("drain", formatDrain(view.drain), "warning");
   else if (!view.execution_exited && view.runtime) field("activity", view.runtime.activity);
-  if (view.model_stop_reason) field("model stop", view.model_stop_reason);
+  if (view.model_stop_reason) field("model end", view.model_stop_reason);
   const context = view.runtime?.context;
   if (context)
     field(
       "context",
-      `${approxContextTokens(context.tokens, "unknown")}/` +
-        `${formatContextTokens(context.context_window)} tokens · ${formatContextPercent(context)}`,
+      `${approxContextTokens(context.tokens)}/${formatTokens(context.context_window)} tokens` +
+        (context.tokens === null ? "" : ` · ${formatOccupancy(contextPercent(context)).text}`),
     );
 
   blank();
   const clock =
-    view.turn_elapsed_ms !== undefined ? ` · this turn ${formatMs(view.turn_elapsed_ms)}` : "";
-  field(
-    "turns",
-    `${formatTurns(view.turns, view.max_turns)}${clock} · total ${formatMs(view.elapsed_ms)}`,
-  );
+    view.turn_elapsed_ms !== undefined ? ` · this turn ${formatClock(view.turn_elapsed_ms)}` : "";
+  field("turns", `${formatTurns(view.turns, view.max_turns)}${clock} · total ${runElapsed(view)}`);
   field(
     "execution",
-    view.execution_elapsed_ms === undefined ? "not started" : formatMs(view.execution_elapsed_ms),
+    view.execution_elapsed_ms === undefined
+      ? "not started"
+      : formatElapsed(view.execution_elapsed_ms, view.execution_exited || terminal(view.status)),
   );
   const u = view.usage;
   const count = (name: UsageComponent): string =>
-    formatUsageTokens(u?.total[name], u?.partial.includes(name), "detailed");
+    formatTokens(u?.total[name], { partial: u?.partial.includes(name) });
   field(
     "tokens",
     u
-      ? `in ${count("input")} · out ${count("output")} · ` +
-          `cache r ${count("cache_read")} · w ${count("cache_write")}`
+      ? `input ${count("input")} · output ${count("output")} · ` +
+          `cache read ${count("cache_read")} · cache write ${count("cache_write")}`
       : "not reported",
   );
   // Observed usage reaches the host as session usage entries at the binding's
   // drain points. Rendering neither drains that accounting nor acknowledges
   // communication.
-  field(
-    "cost",
-    widgetCostPair(reported(u, "cost"), u?.partial.includes("cost"), view.agent_cost, formatCost) ||
-      "not reported",
-  );
+  field("cost", detailCosts(view).text || "not reported");
   field(
     "calls",
     `${live.tool_uses} use${live.tool_uses === 1 ? "" : "s"}` +
@@ -250,7 +247,7 @@ export function renderDetailFields(
       );
     }
   }
-  if (activityPresentation({ ...view, finishing: view.finalization_pending }).showGeneration) {
+  if (activityPresentation(detailActivity(view)).showGeneration) {
     // The native transcript already holds the full streaming message. Keep each
     // supplemental preview to one row, clipping plain text before theme styling.
     const thinking = generationLine(live.thinking ?? ""),
@@ -284,16 +281,19 @@ export function renderDetailFields(
   return out;
 }
 
-/** The live-turn clock in whole, floored seconds: `18s`, `1m02s`. One spelling
- * per magnitude keeps every tick the same shape. */
-const turnClockText = (ms: number): string => {
-  const seconds = Math.floor(Math.max(0, ms) / 1000);
-  return seconds < 60
-    ? `${seconds}s`
-    : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
+/** Figures that answer one question join with a space, the groups with a dot. */
+const METRIC_GROUPS = {
+  status: 1,
+  model: 2,
+  turns: 3,
+  context: 3,
+  usage: 4,
+  cost: 4,
+  elapsed: 5,
+  clock: 5,
 };
 interface DockSegment {
-  key: "status" | "model" | "turns" | "context" | "usage" | "cost" | "elapsed" | "clock";
+  key: keyof typeof METRIC_GROUPS;
   /** Plain visible text, kept for re-clipping: only the model shortens. */
   plain: string;
   /** Painted text. */
@@ -302,8 +302,8 @@ interface DockSegment {
   width: number;
 }
 
-/** Compact live metrics for the pane's bottom dock: exactly one metrics row.
- * Normal running/completed work leads with its lifecycle glyph alone; an
+/** Compact live metrics for the panel's bottom dock: exactly one metrics row,
+ * grouped by the question each figure answers. Normal running/completed work leads with its lifecycle glyph alone; an
  * ambiguous state keeps a readable label. The live current-turn clock closes
  * the row after the bare cumulative elapsed time, while the Run is actually
  * running (not finishing, not exited). The task lives in the title, so it is
@@ -320,103 +320,75 @@ export function renderDetailSummary(
   const { view } = input;
   const s = view.spec;
   const room = Math.max(0, Math.floor(width));
-  const state = runPresentation(view.status, options.spinnerFrame ?? 0, view.finalization_pending);
-  // The current-turn clock is live only while the Run is actually running:
-  // finishing or exited execution has no current turn to time.
-  const clockMs =
-    view.status === "running" && !view.finalization_pending && !view.execution_exited
-      ? view.turn_elapsed_ms
-      : undefined;
-  // The Subagents widget spells a pending question in words; the dock shares
-  // that wording instead of the raw status key. Every other status keeps the
-  // shared runPresentation labels.
-  const { label, compact } =
-    view.status === "needs_input" ? needsInputWording(!!view.outcome?.question) : state;
-  // Normal running/completed work is unambiguous from its glyph alone; every
-  // ambiguous lifecycle state keeps a readable label.
-  const normal =
-    view.status === "completed" ||
-    (view.status === "running" && !view.finalization_pending && !view.execution_exited);
-  const status = (text: string): DockSegment => ({
-    key: "status",
-    plain: text,
-    text: theme.fg(state.color, text),
-    width: visibleWidth(text),
-  });
-  const labelledStatus = (text: string): DockSegment => status(`${state.glyph} ${text}`);
-  const glyphStatus = (): DockSegment => status(state.glyph);
-  const segments: DockSegment[] = [];
-  const push = (key: DockSegment["key"], plain: string, color: string): void => {
-    segments.push({ key, plain, text: theme.fg(color, plain), width: visibleWidth(plain) });
-  };
-  segments.push(normal ? glyphStatus() : labelledStatus(label));
-  const model = formatModelEffort(s.model, s.thinking);
-  if (model) push("model", model, "dim");
-  push(
-    "turns",
-    `${GLYPHS.turns}${view.turns}/${view.max_turns}`,
-    turnsTint(view.turns, view.max_turns),
+  const activity = detailActivity(view);
+  const state = runPresentation(
+    view.status,
+    options.spinnerFrame,
+    activity.finishing,
+    view.status === "needs_input" && !!view.outcome?.question,
   );
+  const { label, compact } = state;
+  const clock = turnClock(activity);
+  // Only an ordinary running or completed Run can stand on its glyph alone.
+  const normal = view.status === "completed" || hasLiveTurn(activity);
+  const segment = (key: DockSegment["key"], plain: string, color = "dim"): DockSegment => ({
+    key,
+    plain,
+    text: theme.fg(color, plain),
+    width: visibleWidth(plain),
+  });
+  const status = (word?: string): DockSegment =>
+    segment("status", word ? `${state.glyph} ${word}` : state.glyph, state.color);
+  let kept = [status(normal ? undefined : label)];
+  const model = runModel(s.model, s.thinking);
+  if (model) kept.push(segment("model", model));
+  const { turns, max_turns } = view;
+  kept.push(segment("turns", formatTurns(turns, max_turns), turnsTint(turns, max_turns)));
   const context = view.runtime?.context;
-  const percent = contextPercent(context);
-  if (context)
-    push(
-      "context",
-      `ctx ${approxContextTokens(context.tokens, "?")}/${formatContextTokens(context.context_window)}`,
-      contextTint(percent),
-    );
-  const usage = view.usage;
-  const usageText = (withRatio: boolean): string | undefined => {
-    if (!usage) return undefined;
+  if (context) {
+    const tokens = `${approxContextTokens(context.tokens)}/${formatTokens(context.context_window)}`;
+    kept.push(segment("context", `ctx ${tokens}`, formatOccupancy(contextPercent(context)).level));
+  }
+  let shortUsage = "";
+  if (view.usage) {
     // Keep the observed subtotal even when an entire component is missing.
-    const { total, partial } = usage;
+    const { total, partial } = view.usage;
     const prompt = {
       input: total.input,
       cacheRead: total.cache_read,
       cacheWrite: total.cache_write,
-      promptPartial: partial.includes("input") || partial.includes("cache_write"),
-      cacheReadPartial: partial.includes("cache_read"),
+      ...usageWarnings(partial),
     };
-    const rate = withRatio ? cacheHitRate(prompt) : null;
-    const ratio = rate === null ? "" : ` (${rate.toFixed(1)}%)`;
-    return `↑${formatPrompt(prompt)}${ratio} ↓${formatUsageTokens(total.output, partial.includes("output"))}`;
-  };
-  const usagePlain = usageText(true);
-  if (usagePlain) push("usage", usagePlain, "dim");
-  const cost = widgetCostPair(
-    reported(usage, "cost"),
-    usage?.partial.includes("cost"),
-    view.agent_cost,
-  );
-  if (cost) push("cost", cost, "dim");
-  // Bare cumulative elapsed time, without a label or parentheses.
-  push("elapsed", formatMs(view.elapsed_ms), "dim");
-  // The live turn clock closes the row. It is last, so nothing after it needs
-  // a reservation: its own ticks never leave a trailing hole.
-  const clockSegment: DockSegment | undefined =
-    clockMs === undefined
-      ? undefined
-      : (() => {
-          const plain = `turn ${turnClockText(clockMs)}`;
-          return {
-            key: "clock",
-            plain,
-            text: theme.fg(clockMs >= 60_000 ? "warning" : "dim", plain),
-            width: visibleWidth(plain),
-          };
-        })();
-  if (clockSegment) segments.push(clockSegment);
+    const rate = cacheHitRate(prompt);
+    const sent = promptUsage(prompt);
+    const up = `↑${formatTokens(sent.tokens, sent)}`;
+    const down = `↓${formatTokens(total.output, { partial: prompt.outputPartial })}`;
+    shortUsage = `${up} ${down}`;
+    const full = rate === null ? shortUsage : `${up} (${formatPercent(rate)}) ${down}`;
+    kept.push(segment("usage", full));
+  }
+  const cost = detailCosts(view);
+  if (cost.text) kept.push(segment("cost", cost.text));
+  kept.push(segment("elapsed", runElapsed(view)));
+  const clockSegment = clock && segment("clock", `turn ${clock.text}`, clock.color);
+  if (clockSegment) kept.push(clockSegment);
 
-  const SEP = 3;
+  // A lone status glyph marks what follows it; a worded one is a group.
+  const joined = (left: DockSegment, right: DockSegment): boolean =>
+    METRIC_GROUPS[left.key] === METRIC_GROUPS[right.key] ||
+    (left.key === "status" && left.plain === state.glyph);
   const total = (list: readonly DockSegment[]): number =>
-    list.reduce((sum, segment, index) => sum + segment.width + (index ? SEP : 0), 0);
-  let kept = segments;
+    list.reduce(
+      (sum, segment, index) =>
+        sum + segment.width + (index ? (joined(list[index - 1]!, segment) ? 1 : 3) : 0),
+      0,
+    );
   const fits = (): boolean => total(kept) <= room;
   const drop = (key: DockSegment["key"]): void => {
     kept = kept.filter((segment) => segment.key !== key);
   };
-  const replace = (key: DockSegment["key"], next: DockSegment): void => {
-    kept = kept.map((segment) => (segment.key === key ? next : segment));
+  const replace = (next: DockSegment): void => {
+    kept = kept.map((current) => (current.key === next.key ? next : current));
   };
   // The model shortens before any whole figure yields, never below a
   // readable fragment.
@@ -425,59 +397,39 @@ export function renderDetailSummary(
     const current = kept.find((segment) => segment.key === "model");
     if (current && current.width > MODEL_FLOOR) {
       const plain = clipPlainText(current.plain, Math.max(MODEL_FLOOR, current.width - overflow));
-      kept = kept.map((segment) =>
-        segment === current
-          ? { ...segment, plain, text: theme.fg("dim", plain), width: visibleWidth(plain) }
-          : segment,
-      );
+      replace(segment("model", plain));
     }
   }
   // Whole figures then yield, least urgent first: the cumulative elapsed time,
-  // the cache percentage, the usage group, cost, turns (elevated turn pressure
-  // lasts longer), the shortened model, and finally the context. Ambiguous
+  // the cache percentage, the Agent's total, the usage group, cost, turns
+  // (elevated turn pressure lasts longer), the shortened model, and finally the context. Ambiguous
   // status wording compacts to its glyph before the context ever yields -- the
   // window is essential. The live clock outlasts every routine figure, then
   // yields before the context; once the context must yield, the freed row
   // takes back the most readable status that fits, and the clock beside it.
+  const shorten = (key: DockSegment["key"], plain: string): void =>
+    plain ? replace(segment(key, plain)) : drop(key);
   if (!fits()) drop("elapsed");
-  if (!fits()) {
-    const plain = usageText(false);
-    if (plain)
-      replace("usage", {
-        key: "usage",
-        plain,
-        text: theme.fg("dim", plain),
-        width: visibleWidth(plain),
-      });
-  }
+  if (!fits()) shorten("usage", shortUsage);
+  if (!fits()) shorten("cost", cost.short);
   if (!fits()) drop("usage");
   if (!fits()) drop("cost");
-  const elevatedTurns = turnsElevated(view.turns, view.max_turns);
+  const elevatedTurns = turnsElevated(turns, max_turns);
   if (!fits() && !elevatedTurns) drop("turns");
   if (!fits()) drop("model");
   if (!fits()) drop("turns");
   if (!fits() && !normal) {
-    for (const form of [labelledStatus(compact), glyphStatus()]) {
-      replace("status", form);
+    for (const form of [status(compact), status()]) {
+      replace(form);
       if (fits()) break;
     }
   }
   if (!fits()) drop("clock");
   if (!fits()) {
-    drop("context");
-    // No status form could hold the context: the freed row takes back the most
-    // readable status that fits it, never a needless glyph alone, and brings
-    // the live clock back when both still fit.
-    const statusForms = normal
-      ? [glyphStatus()]
-      : [labelledStatus(label), labelledStatus(compact), glyphStatus()];
-    const rest = kept.filter((segment) => segment.key !== "status");
-    const candidates: DockSegment[][] = [];
-    for (const form of statusForms) {
-      if (clockSegment) candidates.push([form, ...rest, clockSegment]);
-      candidates.push([form, ...rest]);
-    }
-    kept = candidates.find((candidate) => total(candidate) <= room) ?? [glyphStatus(), ...rest];
+    // Nothing else fit beside context. Give its space back to status, then the clock.
+    const forms = normal ? [status()] : [status(label), status(compact), status()];
+    kept = [forms.find((form) => form.width <= room) ?? forms.at(-1)!];
+    if (clockSegment && total([...kept, clockSegment]) <= room) kept.push(clockSegment);
   }
   // Dropping whole figures can free more than the initial model shortening
   // needed. Give those cells back to a surviving model, without restoring any
@@ -485,18 +437,20 @@ export function renderDetailSummary(
   const keptModel = kept.find((segment) => segment.key === "model");
   if (keptModel && fits()) {
     const modelRoom = Math.min(visibleWidth(model), keptModel.width + room - total(kept));
-    const label = clipPlainText(model, modelRoom);
-    replace("model", {
-      ...keptModel,
-      plain: label,
-      text: theme.fg("dim", label),
-      width: visibleWidth(label),
-    });
+    replace(segment("model", clipPlainText(model, modelRoom)));
   }
   // No segment reserves trailing cells: the clock is last, so its ticks only
   // change its own painted width and never leave a hole.
   const metrics = fits()
-    ? kept.map((segment) => segment.text).join(theme.fg("dim", " · "))
+    ? joinGroups(
+        theme,
+        kept.reduce<string[]>((groups, segment, index) => {
+          if (index && joined(kept[index - 1]!, segment))
+            groups[groups.length - 1] += ` ${segment.text}`;
+          else groups.push(segment.text);
+          return groups;
+        }, []),
+      )
     : theme.fg(state.color, clipPlainText(state.glyph, room));
   return [metrics];
 }
@@ -540,8 +494,8 @@ function collectDiagnostics(view: DetailRunView): DiagnosticEntry[] {
     out.push({ severity, label, fieldText, key, priority, noteText });
   };
   if (view.reopenedQuestion) {
-    const text = reopenedQuestionText(view.reopenedQuestion);
-    add("question", "question", text, "reopened-question", 1, text);
+    const question = `task #${view.reopenedQuestion.task} still needs an answer: ${view.reopenedQuestion.text}`;
+    add("question", "question", question, "reopened-question", 1, question);
   }
   if (view.outcome?.question) add("question", "asked", view.outcome.question, "asked", 1);
   if (view.outcome?.error) add("error", "error", view.outcome.error, "error", 2);
@@ -679,7 +633,9 @@ export function renderRetainedRunResult(
   width: number,
 ): string[] {
   if (!result)
-    return wrapText("Retained result unavailable.", width).map((row) => theme.fg("dim", row));
+    return wrapText("The retained result is unavailable.", width).map((row) =>
+      theme.fg("dim", row),
+    );
   const text = previewText(result.text);
   const rows = wrapText(text.trim() ? text : "No displayable result text.", width);
   const previewClipped = result.moreRetained || rows.length > RESULT_PREVIEW_ROWS;
@@ -688,7 +644,7 @@ export function renderRetainedRunResult(
     (previewClipped ? " · preview clipped" : "") +
     (result.retentionTruncated ? " · Owner retention truncated" : "");
   return [
-    ...wrapText(title, width).map((row) => theme.fg("accent", row)),
+    ...wrapText(title, width).map((row) => theme.bold(row)),
     ...rows.slice(0, RESULT_PREVIEW_ROWS),
   ];
 }

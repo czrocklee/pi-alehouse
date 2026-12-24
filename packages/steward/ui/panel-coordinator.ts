@@ -6,7 +6,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
-  matchesKey,
   type Component,
   type OverlayHandle,
   type TUI,
@@ -31,7 +30,6 @@ import {
   FLOATING_PANE_HEIGHT_PCT,
   FLOATING_PANE_MIN_WIDTH,
   type DetailDraft,
-  type DetailInput,
   type DetailPaneOptions,
 } from "./agent-detail.ts";
 import { SubagentsWidget, type AgentDetail } from "./subagents-widget.ts";
@@ -59,7 +57,7 @@ function steerFailure(error: unknown): string {
         : code === "INPUT_LIMIT"
           ? "this task has reached its input limit"
           : code === "INVALID_MESSAGE"
-            ? `the message is empty or longer than ${USER_STEER_MAX_UNITS} characters`
+            ? `the message is empty or longer than ${USER_STEER_MAX_UNITS} UTF-16 code units`
             : String(error);
   return `Message not sent: ${reason}. Your text is kept.`;
 }
@@ -92,6 +90,10 @@ type PaneTheme = ExtensionContext["ui"]["theme"];
  * the same one with pi-tui for components it mounts itself. */
 type HostKeys = { matches(data: string, binding: string): boolean } | null | undefined;
 const inert = (): Component => ({ render: () => [], invalidate() {} });
+const detailEntry = ({ agent_id, view, live }: AgentDetail) => ({
+  agent_id,
+  input: { view, live },
+});
 /** Floating pane width: 88% of the live terminal width, capped at 164 columns
  * so ultrawide terminals stay readable. Falls back to the plain percentage
  * when the terminal size is unknown. */
@@ -110,6 +112,7 @@ export class PanelCoordinator {
    * for a dialog; otherwise it docks through ui.custom and must close. */
   private paneFloats = false;
   private readonly yielding = new PaneYield();
+  private dialogEpoch = 0;
   private host: Pick<ExtensionContext, "ui" | "mode" | "sessionManager"> | undefined;
   private hostAttached = false;
   private tui: TUI | undefined;
@@ -131,7 +134,7 @@ export class PanelCoordinator {
   private dockedSpan: object | undefined;
   private readonly yieldHandlers;
   private delegation: { source: DelegationPanelSource; save?: DelegationSavePort } | undefined;
-  private delegationPanel: { handle: PanelHandle; panel: DelegationPanel } | undefined;
+  private delegationPanel: PanelHandle | undefined;
   private cancelDelegationSave: ReturnType<typeof openDelegationSaveReview>;
   private unwatchDelegation: (() => void) | undefined;
   private unwatchFooter: (() => void) | undefined;
@@ -206,7 +209,7 @@ export class PanelCoordinator {
 
   /** Open the Delegation panel, or close it if it is open. */
   toggleDelegation(ctx: Pick<ExtensionContext, "ui"> | undefined = this.host): void {
-    if (this.delegationPanel) this.delegationPanel.handle.close();
+    if (this.delegationPanel) this.delegationPanel.close();
     else this.openDelegation(ctx);
   }
 
@@ -234,13 +237,17 @@ export class PanelCoordinator {
       return false;
     }
     if (dialogHasKeyboard(tui) || !mountable(this.yielding, this.dialogs())) {
-      notice("Answer the open dialog first.");
+      notice(
+        this.approvals.saturated
+          ? "Too many simultaneous approvals to track. Delegation panel unavailable until a new session."
+          : "Answer the open dialog first.",
+      );
       return false;
     }
     const { source, save } = delegation;
     const blocked = () =>
       this.host !== host ||
-      this.delegationPanel?.handle !== handle ||
+      this.delegationPanel !== handle ||
       !this.options.ready() ||
       dialogHasKeyboard(tui) ||
       !mountable(this.yielding, this.dialogs());
@@ -255,14 +262,17 @@ export class PanelCoordinator {
     );
     // Docked: the conversation stays in view while the mode and its guideline change.
     const handle: PanelHandle = openDockedPanel(tui, host.ui.theme, {
-      title: "Delegation",
+      title: "Delegation · this session",
       width: 84,
-      footer: "Esc close · changes apply now, for this session",
-      renderBody: (width, rows) => panel.render(width, rows),
+      // A host may never announce the end of an approval. Leave a way out
+      // without resuming edits or claiming that the approval is over.
+      allowCloseWhileBlocked: true,
+      closeKey: "alt+s",
+      hints: () => panel.hints(blocked),
+      back: () => panel.back(),
+      renderBody: (width, rows, focused) => panel.render(width, rows, focused),
       handleInput: (data, paintedBodyRows) => {
-        // Pi runs extension shortcuts from its editor only: Alt+S here closes as it opened.
-        if (matchesKey(data, "alt+s")) handle.close();
-        else if (blocked()) panel.cancelGesture();
+        if (blocked()) panel.cancelGesture();
         else panel.handleInput(data, paintedBodyRows);
       },
       pointerRevision: (paintedBodyRows) => panel.pointerRevision(paintedBodyRows),
@@ -274,13 +284,13 @@ export class PanelCoordinator {
         return panel.handlePointer(event, paintedBodyRows);
       },
       onClose: () => {
-        if (this.delegationPanel?.handle !== handle) return;
+        if (this.delegationPanel !== handle) return;
         this.delegationPanel = undefined;
         this.cancelDelegationSave?.();
       },
       onError: (error) => this.observeDetailError(error, host),
     });
-    this.delegationPanel = { handle, panel };
+    this.delegationPanel = handle;
     return true;
   }
 
@@ -341,7 +351,7 @@ export class PanelCoordinator {
     this.host = ctx;
     this.options.widget.onOpen((agent_id) => {
       this.activateFromWidget(agent_id).catch((error: unknown) => this.observeDetailError(error));
-    });
+    }, this.rosterInputRevision);
     this.options.widget.onRosterUpdate?.((count) => {
       if (!count) this.closeEmptyDetail();
     });
@@ -379,8 +389,7 @@ export class PanelCoordinator {
         },
       },
       () => ctx.sessionManager.getSessionId(),
-      // Dialogs already open when this host binds, from Pi's load on.
-      this.openApprovals.open(ownSession()),
+      this.openApprovals.snapshot(ownSession()),
     );
     // The Agent roster mounts only when there is activity. It cannot tell us
     // which renderer a fresh/Off session uses before its first Agent exists.
@@ -391,7 +400,7 @@ export class PanelCoordinator {
         discardDisplayResult(ctx.ui.setWidget("alehouse-panel-host", undefined));
       const result = ctx.ui.setWidget("alehouse-panel-host", (tui) => {
         if (this.host === ctx) this.tui = tui;
-        return { render: () => [], invalidate() {} };
+        return inert();
       });
       discardDisplayResult(result);
     }
@@ -401,10 +410,11 @@ export class PanelCoordinator {
    * panel and a floating pane aside for it; a docked pane closes. An armed
    * Stop or close hover does not survive it. */
   private yieldToDialog(): void {
+    // A whole dialog can pass between a roster press and its release without a paint.
+    this.dialogEpoch++;
     this.cancelDelegationSave?.("interrupted");
     // Approval spans can start and end without Pi moving the keyboard.
-    if (this.delegationPanel?.panel.cancelGesture())
-      observeDisplay(() => this.tui?.requestRender());
+    observeDisplay(() => this.delegationPanel?.setInputBlocked(true));
     this.detailPane?.resetStopInteraction();
     this.detailPane?.resetCloseHover();
     this.yieldHandlers.onPrompt();
@@ -412,6 +422,7 @@ export class PanelCoordinator {
 
   /** Every dialog is gone: Agent Detail comes back, or closes if empty. */
   private dialogsIdle(): void {
+    observeDisplay(() => this.delegationPanel?.setInputBlocked(false));
     this.yieldHandlers.onIdle();
     this.closeEmptyDetail();
   }
@@ -422,8 +433,8 @@ export class PanelCoordinator {
     return this.sdkPrompts.held && !this.dockedSpan;
   }
 
-  /** Dialogs on screen besides the docked pane: approval asks, plus one for
-   * a Pi dialog. */
+  /** Holds besides the docked pane. Approval spans can precede the dialog
+   * on screen, and lost tracking keeps a hold even after all known IDs close. */
   private dialogs(): number {
     return this.approvals.pending + (this.piDialog() ? 1 : 0);
   }
@@ -441,7 +452,7 @@ export class PanelCoordinator {
       this.sdkPrompts.dispose,
       this.openApprovals.dispose,
       this.cancelDelegationSave,
-      () => delegationPanel?.handle.close(),
+      () => delegationPanel?.close(),
       this.unwatchDelegation,
       this.unwatchFooter,
       this.unwatchApprovals,
@@ -545,6 +556,25 @@ export class PanelCoordinator {
             : undefined;
         };
         let palette = paletteGeneration();
+        // A retired pane is silent. A current but blocked one explains the refusal.
+        const ownsPane = (): boolean => ownsMount() && this.detailPane === pane && pane.isOpen();
+        const available = (failure: "Message not sent" | "Stop unavailable"): boolean => {
+          if (!this.options.ready())
+            this.detailNotice(`${failure}: delegation is not open.`, "warning", ctx);
+          else if (!mountable(this.yielding, this.approvals.pending))
+            this.detailNotice(`${failure} while a permission dialog is active.`, "warning", ctx);
+          else return true;
+          return false;
+        };
+        // A failed refresh cannot undo an admitted command or invite a retry.
+        const refreshWarning = (): string => {
+          try {
+            this.options.widget.wake();
+            return "";
+          } catch {
+            return "; display refresh failed";
+          }
+        };
         const pane = new DetailPane({
           tui,
           theme,
@@ -555,18 +585,16 @@ export class PanelCoordinator {
               this.options.widget.presentationAgents?.() ?? this.options.widget.agents();
             currentAgents = new Map(agents.map((agent) => [agent.agent_id, agent]));
             mounts.dropAbsent(new Set(currentAgents.keys()));
-            return agents.map((agent) => ({
-              agent_id: agent.agent_id,
-              input: { view: agent.view, live: agent.live } satisfies DetailInput,
-            }));
+            return agents.map(detailEntry);
           },
-          freshSnapshot: () =>
-            this.options.widget.agents().map((agent) => ({
-              agent_id: agent.agent_id,
-              input: { view: agent.view, live: agent.live } satisfies DetailInput,
-            })),
+          freshSnapshot: () => this.options.widget.agents().map(detailEntry),
           revision: () => this.options.widget.presentationVersion?.(),
-          visible: () => ownsMount() && mountable(this.yielding, this.dialogs()),
+          // Pi can still hit the old frame before it reports the prompt.
+          // A docked pane itself occupies the editor's dialog slot.
+          visible: () =>
+            ownsMount() &&
+            mountable(this.yielding, this.dialogs()) &&
+            (!floating || !dialogHasKeyboard(tui)),
           readRetainedResult: this.options.readRetainedResult,
           invalidate: () => {
             const next = paletteGeneration();
@@ -616,49 +644,20 @@ export class PanelCoordinator {
                   if (ownsMount() && keepDraft === undefined) this.paneDraft = draft;
                 },
                 onSteer: (run_id: string, message: string): boolean => {
-                  // Same retirement rule as Stop: a superseded pane sends nothing.
-                  if (
-                    this.host !== ctx ||
-                    this.closePane !== request.close ||
-                    this.detailPane !== pane ||
-                    !pane.isOpen()
-                  )
-                    return false;
+                  if (!ownsPane()) return false;
                   try {
-                    if (!this.options.ready()) {
-                      this.detailNotice(
-                        "Message not sent: delegation is not open.",
-                        "warning",
-                        ctx,
-                      );
-                      return false;
-                    }
-                    if (!mountable(this.yielding, this.approvals.pending)) {
-                      this.detailNotice(
-                        "Message not sent while a permission dialog is active.",
-                        "warning",
-                        ctx,
-                      );
-                      return false;
-                    }
+                    if (!available("Message not sent")) return false;
                     try {
                       this.options.steerRun!(run_id, message);
                     } catch (error) {
                       this.detailNotice(steerFailure(error), "warning", ctx);
                       return false;
                     }
-                    // Admission cannot be undone or retried by a display failure.
-                    if (this.host !== ctx || this.closePane !== request.close) return true;
-                    let refreshFailed = false;
-                    try {
-                      this.options.widget.wake();
-                    } catch {
-                      refreshFailed = true;
-                    }
+                    if (!ownsMount()) return true;
+                    const warning = refreshWarning();
                     this.detailNotice(
-                      "Message queued for the Agent's next input opportunity; delivery is not confirmed" +
-                        (refreshFailed ? "; display refresh failed" : ""),
-                      refreshFailed ? "warning" : "info",
+                      `Message queued for the Agent's next input opportunity; delivery is not confirmed${warning}`,
+                      warning ? "warning" : "info",
                       ctx,
                     );
                     return true;
@@ -672,32 +671,9 @@ export class PanelCoordinator {
           ...(this.options.stopRun
             ? {
                 onStop: (run_id: string) => {
-                  // Retired callbacks are inert, including their notifications. A
-                  // current but blocked action instead explains why it did nothing.
-                  if (
-                    this.host !== ctx ||
-                    this.closePane !== request.close ||
-                    this.detailPane !== pane ||
-                    !pane.isOpen()
-                  )
-                    return;
+                  if (!ownsPane()) return;
                   try {
-                    if (!this.options.ready()) {
-                      this.detailNotice(
-                        "Stop unavailable: delegation is not open.",
-                        "warning",
-                        ctx,
-                      );
-                      return;
-                    }
-                    if (!mountable(this.yielding, this.approvals.pending)) {
-                      this.detailNotice(
-                        "Stop unavailable while a permission dialog is active.",
-                        "warning",
-                        ctx,
-                      );
-                      return;
-                    }
+                    if (!available("Stop unavailable")) return;
                     let result: UserStopResult;
                     try {
                       result = this.options.stopRun!(run_id);
@@ -705,14 +681,8 @@ export class PanelCoordinator {
                       this.detailNotice(`Stop request failed: ${String(error)}`, "error", ctx);
                       return;
                     }
-                    // Acceptance cannot be undone or retried by a display failure.
-                    if (this.host !== ctx || this.closePane !== request.close) return;
-                    let refreshFailed = false;
-                    try {
-                      this.options.widget.wake();
-                    } catch {
-                      refreshFailed = true;
-                    }
+                    if (!ownsMount()) return;
+                    const refresh = refreshWarning();
                     const message =
                       result.result === "already_terminal"
                         ? "Task already finished; no stop needed"
@@ -725,8 +695,8 @@ export class PanelCoordinator {
                       ? `; ${result.warnings.join("; ")}`
                       : "";
                     this.detailNotice(
-                      `${message}${refreshFailed ? "; display refresh failed" : ""}${warnings}`,
-                      refreshFailed || result.warnings?.length ? "warning" : "info",
+                      `${message}${refresh}${warnings}`,
+                      refresh || result.warnings?.length ? "warning" : "info",
                       ctx,
                     );
                   } catch (error) {
@@ -877,10 +847,17 @@ export class PanelCoordinator {
     observeDisplay(() => ctx?.ui.notify(`Steward panel failed: ${String(error)}`, "error"));
   }
 
+  /** Pi can focus a selector before reporting its prompt span. */
+  private readonly rosterInputRevision = (): number | null => {
+    const tui = this.floatingTui();
+    if ((tui && dialogHasKeyboard(tui)) || !mountable(this.yielding, this.dialogs())) return null;
+    return this.dialogEpoch;
+  };
+
   private async activateFromWidget(agent_id: string): Promise<void> {
     if (this.closePane && agent_id) {
       // A pane that stepped aside for a dialog keeps its Agent and draft.
-      if (!mountable(this.yielding, this.dialogs())) return;
+      if (this.rosterInputRevision() === null) return;
       // A normal centered backdrop click is consumed before it reaches the
       // roster. If a row callback does arrive, the current row closes outright
       // and another row selects it; either action discards the previous draft.

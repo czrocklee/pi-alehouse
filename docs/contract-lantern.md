@@ -13,8 +13,9 @@
 - Start with the main session only. A compatible in-process producer may emit
   [`pi-alehouse:lantern:stats-source-attach:v1`](../packages/lantern/README.md#attach-a-source) with the receiving
   session ID and an opaque stream ID. Only a matching observer may synchronously return the
-  sink for activity boundaries, model and tool metrics, and bounded error details. Do not send
-  prompts, result bodies, stream content or credentials. An absent sink must not affect work.
+  sink for activity boundaries, model and tool metrics, and bounded, producer-authored error
+  summaries. Do not send raw provider diagnostics, prompts, result bodies, stream content or
+  credentials. An absent sink must not affect work.
   Disconnecting keeps observations in the current window only.
 - Context estimates main-session occupancy. Cost reads Pi-accounted entries for the whole
   session, not just the active branch. Do not add overlapping source observations to that total or
@@ -37,18 +38,16 @@
   publish a health status and use their own widgets, but monitoring must not require replacing
   the host footer or terminal title. If another extension takes the footer slot, Lantern must
   not reclaim it or retire the monitoring panels.
-- Read [footer settings](joinery-footer.md) at interactive session start only. Accept `ui.footer`
+- Apply [footer settings](joinery-footer.md) only at interactive session start. Accept `ui.footer`
   only from user `alehouse.yaml`; do not read an untrusted workspace or allow even a trusted one to
   set it. Absent the key or with `ui.footer: false`, Lantern leaves the host footer alone; invalid
   or unreadable footer input warns without mounting a default. Lantern also applies
   `ui.borderLabels` to Joinery's shared panel appearance at startup,
-  allowing a trusted workspace override; an invalid value warns and leaves the current one. It
-  does not watch YAML or reread it on a command. A user's edit to
-  the file affects only a future startup read; Lantern does not write settings, receive a save
-  handoff or apply edits live.
+  allowing a trusted workspace override; an invalid value warns and leaves the current one.
+  Lantern does not write settings, receive a save handoff, watch YAML or apply edits live.
 - `/stats footer` reads `alehouse.yaml` on demand (respecting Pi project trust) and prints a
   read-only report of `ui.footer` (user-only) and `ui.borderLabels`, plus the user YAML path to
-  edit. Neither inspection nor startup applies edits live or writes the file. Another extension's
+  edit. Inspection does not replace the startup snapshot. Another extension's
   figures, such as an account quota, reach the row only as published Pi statuses; Lantern starts
   no observer for them.
 

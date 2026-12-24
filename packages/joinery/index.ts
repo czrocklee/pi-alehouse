@@ -7,6 +7,7 @@ import {
   visibleWidth,
   type Component,
   type Focusable,
+  type KeyId,
   type OverlayHandle,
   type TUI,
   type TuiMouseEvent,
@@ -15,10 +16,14 @@ import {
   centeredPanelOptions,
   createCenteredPanel,
   createBackdropDismiss,
+  createClickTargets,
+  fitKeyHints,
   onPanelAppearanceChange,
   panelChrome,
   createPanelCloseControl,
   stackedOverlayOptions,
+  type ClickTarget,
+  type KeyHint,
 } from "./controls.ts";
 import { mountOverlay } from "./dialog-guard.ts";
 import { createDockFocus } from "./dock-focus.ts";
@@ -30,6 +35,7 @@ import {
   type PanelTextSelectionRect,
 } from "./internal/panel-text-selection.mjs";
 import { rollbackUnreturnedOverlay } from "./internal/overlay-mount.mjs";
+import { sameRect } from "./internal/selection-geometry.mjs";
 import {
   paintedButtonTarget,
   resolveTuiRenderer,
@@ -73,28 +79,57 @@ export interface PanelPointerCancel {
 }
 export type PanelPointerEvent = PanelPointerHit | PanelPointerCancel;
 
+/** What a click on a key hint does: the same as its key. It receives the number of
+ * body rows in the latest paint, as `handleInput` does. */
+export type PanelHintAction = (paintedBodyRows: number) => void;
+/** A key hint on the bottom edge. `Esc` is Joinery's own, always the last one. */
+export type PanelHint = Omit<KeyHint<PanelHintAction>, "role"> & {
+  readonly role?: "move" | "other" | "main" | undefined;
+  /** Distinguish uses of the same key and label on different items. */
+  readonly target?: string | undefined;
+};
+
 export interface PanelTheme {
   fg(role: "borderAccent" | "borderMuted" | PanelTextColor, text: string): string;
   bold(text: string): string;
 }
+type BackAction = Pick<ClickTarget, "name" | "run">;
+
 export interface PanelOptions {
   /** A blank title displays as "Panel", including in the title-only layout. */
   title: string;
-  /** Defaults to "Esc close". A blank footer leaves only the bottom edge. */
+  /** Key hints for the bottom edge, read on each paint, before Joinery's own
+   * `Esc close`. A dock shows them only while it has the keyboard, except one with
+   * `attention`. Clicks run a hint's `action`. */
+  hints?(): readonly PanelHint[];
+  /** Plain text in place of the hints, also without the keyboard. Blank text leaves
+   * only the bottom edge. */
   footer?: string;
+  /** Return a function for a single back layer. If layers can replace each
+   * other, return { name, run } with a stable name for each layer. */
+  back?(): (() => void) | BackAction | undefined;
+  /** An additional key that closes the whole panel, even from a back layer.
+   * Escape and centered resize controls take priority. */
+  closeKey?: KeyId;
+  /** Keep Esc close, the close glyph and closeKey available during a host
+   * interruption. They dismiss without running `back` or taking focus. */
+  allowCloseWhileBlocked?: boolean;
   /** Preferred columns, clamped by Pi. Default 56. */
   width?: number;
-  /** Synchronous rows of plain text or styled spans. Budget excludes the chrome. */
-  renderBody(width: number, maxRows: number): readonly PanelRow[];
+  /** Synchronous body rows. Budget excludes the chrome. `focused` is false for
+   * a dock without the keyboard or while body input is blocked. Centered panels
+   * otherwise paint as focused; this is not a query for Pi's keyboard owner. */
+  renderBody(width: number, maxRows: number, focused: boolean): readonly PanelRow[];
   /** Receives keys Pi delivers to the panel and the number of body rows in its latest paint:
    * zero without a current body paint. Filler is not a body row. Esc and centered resize
    * controls stay with Joinery. Without a handler, keys do not pass through. */
   handleInput?(data: string, paintedBodyRows: number): void;
   /** Receives mouse presses and wheel events over painted body cells. Return true to
-   * claim one. A claimed press receives the rest of its gesture: drags and the release
-   * wherever the pointer goes, then a click if it did not move. It starts no text
-   * selection, and a dock takes the keyboard. Unclaimed presses select text. The
-   * row count is the same as for keys, or zero for cancellation. */
+   * claim one synchronously. A claimed press receives drags and the release wherever
+   * the pointer goes, then a click if it did not move, unless interrupted. It starts
+   * no text selection, and a dock takes the keyboard. Unclaimed presses and wheel
+   * events fall back to Pi. The row count includes dividers but not resize filler,
+   * and is zero for cancellation. */
   handlePointer?(event: PanelPointerEvent, paintedBodyRows: number): boolean;
   /** By default, replacing visible body text cancels a press. A drag preview
    * can instead identify its targets by a synchronous revision, changed whenever
@@ -111,20 +146,36 @@ export interface PanelHandle {
   close(): void;
   /** Explicitly bring this panel to the keyboard, only if it is currently visible. */
   focus(): void;
+  /** Suspend controls across a host dialog that Pi cannot see. Cancels any
+   * gesture in progress; resuming neither replays input nor requests focus. */
+  setInputBlocked(blocked: boolean): void;
+}
+
+interface FrameSize {
+  readonly viewport: string;
+  readonly width: number;
+  readonly height: number;
 }
 
 /** Only fitted caller rows participate in input and selection. A centered
  * frame can be taller than its content; a dock can be shorter than requested. */
-interface BodyFrame {
-  readonly viewport: string;
-  readonly columns: number;
-  readonly height: number;
+interface BodyFrame extends FrameSize {
   readonly rect: Readonly<PanelTextSelectionRect>;
   readonly textRevision: string;
   readonly pointerRevision: string | number | undefined;
 }
 
+/** A caller's action, named by its key, label and optional target. */
+interface HintAction {
+  readonly name: string;
+  readonly action: PanelHintAction;
+}
+
 const BODY_INSET = 2;
+
+function matchesSize(frame: FrameSize, other: Pick<FrameSize, "width" | "height">): boolean {
+  return frame.width === other.width && frame.height === other.height;
+}
 
 function insideBody({ x, y }: TuiMouseEvent, { rect }: BodyFrame): boolean {
   return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
@@ -134,12 +185,8 @@ function sameTargets(press: BodyFrame, current: BodyFrame | undefined): boolean 
   return (
     !!current &&
     press.viewport === current.viewport &&
-    press.columns === current.columns &&
-    press.height === current.height &&
-    press.rect.x === current.rect.x &&
-    press.rect.y === current.rect.y &&
-    press.rect.width === current.rect.width &&
-    press.rect.height === current.rect.height &&
+    matchesSize(press, current) &&
+    sameRect(press.rect, current.rect) &&
     press.pointerRevision === current.pointerRevision
   );
 }
@@ -176,6 +223,42 @@ const textColors: ReadonlySet<unknown> = new Set<PanelTextColor>([
   "warning",
   "error",
 ]);
+/** Check and clean a caller's hint. The name follows it through later paints. */
+function cleanHint(
+  value: unknown,
+  target: (hint: HintAction) => ClickTarget,
+): KeyHint<ClickTarget> {
+  const hint = (value ?? {}) as Partial<Record<keyof PanelHint, unknown>>;
+  if (typeof hint.label !== "string") throw new TypeError("A panel hint needs a string label");
+  const text = label(hint.label);
+  const item = hint.target;
+  if (item !== undefined && typeof item !== "string")
+    throw new TypeError("A panel hint's target must be a string");
+  const read = (from: unknown) => {
+    const { key, action } = (from ?? {}) as { key?: unknown; action?: unknown };
+    if (key !== undefined && typeof key !== "string")
+      throw new TypeError("A panel hint's key must be a string");
+    if (action !== undefined && typeof action !== "function")
+      throw new TypeError("A panel hint's action must be a function");
+    const shown = key && label(key);
+    return {
+      key: shown,
+      action:
+        action &&
+        target({ name: JSON.stringify([shown, text, item]), action: action as PanelHintAction }),
+    };
+  };
+  const { key, action } = read(hint);
+  const also = hint.also === undefined ? undefined : read(hint.also);
+  return {
+    key,
+    label: text,
+    role: hint.role === "move" || hint.role === "main" ? hint.role : "other",
+    attention: hint.attention === true,
+    action,
+    ...(also?.key && { also: { key: also.key, action: also.action } }),
+  };
+}
 const isDivider = (row: unknown): boolean =>
   !!row && typeof row === "object" && !Array.isArray(row) && (row as PanelDivider).divider === true;
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
@@ -244,13 +327,15 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
   const width = spec.width ?? 56;
   if (!Number.isSafeInteger(width) || width < 1) throw new RangeError("Expected a positive width");
   const title = label(spec.title) || "Panel";
-  const footer = label(spec.footer ?? "Esc close");
+  const footer = spec.footer === undefined ? undefined : label(spec.footer);
   function chromeLayout() {
     const { top, bottom } = panelChrome.layout({ framed: true });
-    return { rows: top.rows + (footer ? bottom.rows : 1), titleY: top.labelY };
+    return { rows: top.rows + (footer === "" ? 1 : bottom.rows), titleY: top.labelY };
   }
   const cleanup: (() => void)[] = [];
   let closed = false;
+  let inputBlocked = false;
+  const closeEnabled = () => !inputBlocked || spec.allowCloseWhileBlocked === true;
   const repaint = () => {
     if (!closed) tui.requestRender();
   };
@@ -288,9 +373,46 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       report(error);
     }
   }
+  const dismiss = { name: "close", run: close };
+  function escapeAction(): BackAction {
+    if (inputBlocked) return dismiss;
+    try {
+      const back = spec.back?.();
+      if (back === undefined) return dismiss;
+      if (typeof back === "function") return { name: "back", run: back };
+      const { name, run } = back;
+      if (typeof name !== "string" || typeof run !== "function")
+        throw new TypeError("A named back layer needs a string name and a run function");
+      return { name: `back:${name}`, run };
+    } catch (error) {
+      report(error);
+      return dismiss;
+    }
+  }
+  let keyboardLayer: string | undefined;
+  function leave(pressed?: BackAction) {
+    const expected = pressed?.name ?? keyboardLayer;
+    const current = escapeAction();
+    if (closed) return;
+    if (expected !== undefined && expected !== current.name) return repaint();
+    hintPaint = undefined;
+    try {
+      observeRejection((pressed ?? current).run(), report);
+      // A second Escape can leave the immediate successor before Pi paints it.
+      if (!closed) keyboardLayer = escapeAction().name;
+    } catch (error) {
+      report(error);
+    }
+    repaint();
+  }
   let bodyFailed = false;
+  let hintsFailed = false;
   let pointerFailed = false;
   let frame: BodyFrame | undefined;
+  let hintPaint: FrameSize | undefined;
+  const hintTargets = createClickTargets();
+  /** What Pi had painted under a pressed hint, until its click. */
+  let hintOwner: ButtonTarget | undefined;
   let paintGeneration = 0;
   /** A press the caller claimed, until its release, then until its click. */
   type Gesture = {
@@ -343,11 +465,53 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       if (redraw) repaint();
     }
   };
+  const closeHint = { name: dismiss.name, leaves: true, run: () => leave(dismiss) };
+  /** What works now. Without the keyboard only a problem still says so, for a click. */
+  function keyHints(
+    escape: BackAction | undefined,
+    paintedRows: () => number,
+  ): KeyHint<ClickTarget>[] {
+    if (!closeEnabled()) return [];
+    let hints: KeyHint<ClickTarget>[] = [];
+    if (!inputBlocked && !bodyFailed && !hintsFailed && spec.hints) {
+      try {
+        const given: unknown = spec.hints();
+        if (!Array.isArray(given)) {
+          observeRejection(given, ignoreRejection);
+          throw new TypeError("hints must return an array synchronously");
+        }
+        const target = (hint: HintAction): ClickTarget => ({
+          name: hint.name,
+          run: () => observeRejection(hint.action(paintedRows()), report),
+        });
+        hints = given.map((hint: unknown) => cleanHint(hint, target));
+      } catch (error) {
+        hintsFailed = true;
+        report(error);
+      }
+    }
+    if (!escape)
+      return hints
+        .filter(({ attention }) => attention)
+        .map(({ label, action }) => ({ label, attention: true, action }));
+    return [
+      ...hints,
+      {
+        key: "Esc",
+        label: escape === dismiss ? "close" : "back",
+        role: "escape",
+        action:
+          escape === dismiss
+            ? closeHint
+            : { name: escape.name, leaves: true, run: () => leave(escape) },
+      },
+    ];
+  }
   /** Body rows, or null for a divider. */
-  function bodyRows(width: number, budget: number): (string | null)[] {
+  function bodyRows(width: number, budget: number, focused: boolean): (string | null)[] {
     if (!bodyFailed) {
       try {
-        const lines = spec.renderBody(width, budget);
+        const lines = spec.renderBody(width, budget, focused);
         if (!Array.isArray(lines)) {
           // A JS plugin can return a promise. Reject the shape now, without leaking a late rejection.
           observeRejection(lines, ignoreRejection);
@@ -396,14 +560,17 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
     };
     let mounted: OverlayHandle | undefined;
     // A host may wrap the panel in a focused Pi Container.
-    const dialogActive = () => !mounted?.isFocused() && keyboardOnDialog(host, view);
+    const otherDialog = () => !mounted?.isFocused() && keyboardOnDialog(host, view);
+    const dialogActive = () => inputBlocked || otherDialog();
+    const canDismiss = () => !closed && closeEnabled() && !otherDialog();
     const openingViewport = stack && viewport();
     // Undefined means layout has not yet tried to paint this dock. A null or
     // obsolete viewport is not eligible for the before-first-paint shortcut.
     let dockPaintedAt: string | null | undefined;
     const resetBody = () => {
       paintGeneration++;
-      frame = undefined;
+      frame = hintPaint = hintOwner = undefined;
+      hintTargets.clear();
       control.reset(false);
       selection.reset();
       cancelGesture();
@@ -417,10 +584,32 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       if (frame && frame.viewport !== viewport()) resetBodyAndTitle();
       return frame;
     };
+    const paintedRows = () => currentFrame()?.rect.height ?? 0;
     const canContinue = (body: BodyFrame) => sameTargets(body, currentFrame()) && !dialogActive();
+    const hintsCurrent = (event: TuiMouseEvent) =>
+      hintPaint?.viewport === viewport() && matchesSize(hintPaint, event);
+    const clickHint = (
+      owner: ButtonTarget,
+      event: TuiMouseEvent,
+      target: ClickTarget | undefined,
+    ) => {
+      if (!canDismiss() || !hintsCurrent(event)) return;
+      // A host can interrupt before Pi repaints the ordinary hints.
+      if (!target || (inputBlocked && target !== closeHint)) return;
+      if (!sameButtonTarget(owner, paintedButtonTarget(tui, event))) return;
+      try {
+        target.run();
+      } catch (error) {
+        report(error);
+      }
+      if (closed) return;
+      if (dockFocus && !dialogActive()) dockFocus.focus();
+      repaint();
+    };
     const resize = docked
       ? undefined
       : createCenteredPanel({
+          backdrop,
           host: tui,
           theme,
           terminal: () => tui.terminal,
@@ -470,7 +659,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       const textRevision = JSON.stringify(rows);
       return {
         viewport,
-        columns,
+        width: columns,
         height,
         rect,
         textRevision,
@@ -494,14 +683,20 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         /* Uncached: theme and contents are read on each paint. */
       },
       render(columns) {
-        frame = undefined;
+        frame = hintPaint = undefined;
+        hintTargets.clear();
         if (closed) return [];
+        // Only docks share the screen with another keyboard owner.
+        const focused = !stack || view.focused;
         const paintedViewport = viewport();
         const maxHeight =
           stack?.available() ?? Math.min(resize?.height ?? centeredMax(), centeredMax());
         const bodyWidth = Math.max(0, columns - 2 * BODY_INSET);
         const budget = maxHeight - chromeLayout().rows;
-        const body = columns >= 9 && budget > 0 ? bodyRows(bodyWidth, budget) : undefined;
+        const body =
+          columns >= 9 && budget > 0
+            ? bodyRows(bodyWidth, budget, focused && !inputBlocked)
+            : undefined;
         if (closed) return []; // User code may have closed its own panel while rendering.
         // renderBody can change label placement. Fit this paint to the new chrome
         // without invoking the caller again, even if only a compact title now fits.
@@ -539,13 +734,31 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
             return [];
           }
         }
-        control.paint(columns, !resize?.modal, chrome.rows + height);
-        const head = resize && columns >= 30 ? clipTitle(title, resize.titleWidth(columns)) : title;
+        const closable = closeEnabled();
+        control.paint(columns, closable && !resize?.modal, chrome.rows + height);
+        const sizing = inputBlocked ? undefined : resize;
+        const head = sizing && columns >= 30 ? clipTitle(title, sizing.titleWidth(columns)) : title;
         const titleRows = panelChrome.titleRows(theme, columns, head, {
-          closable: true,
+          closable,
           closeHovered: control.hovered,
           edges,
+          focused,
         });
+        // While resizing, the title carries the only keys that work.
+        const showHints = footer === undefined && !resize?.modal;
+        const escape = focused && closable && !resize?.modal ? escapeAction() : undefined;
+        const hints = showHints
+          ? fitKeyHints(
+              theme,
+              panelChrome.labelWidth(columns, "bottom"),
+              keyHints(escape, paintedRows),
+            )
+          : undefined;
+        if (closed) return [];
+        const bottom = {
+          left: footer ? theme.fg("muted", footer) : (hints?.text ?? ""),
+          right: "",
+        };
         const fitted = body.length > height ? body.slice(0, height) : body;
         const lines = [
           ...titleRows,
@@ -554,45 +767,76 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
               ? panelChrome.rule(theme, columns, "divider", { edges })
               : left + " " + (fitted[i] ?? " ".repeat(bodyWidth)) + " " + right,
           ),
-          ...(footer
-            ? panelChrome.labelRows(theme, columns, theme.fg("muted", footer), "bottom", {
-                edges,
-              })
-            : [panelChrome.rule(theme, columns, "bottom", { edges })]),
+          ...(footer === ""
+            ? [panelChrome.rule(theme, columns, "bottom", { edges, focused })]
+            : panelChrome.labelRows(theme, columns, bottom, "bottom", { edges, focused })),
         ];
         dockTitleY = chrome.titleY;
-        const painted = resize?.paint(lines, columns, visibleWidth(head)) ?? lines;
+        const painted = sizing?.paint(lines, columns, visibleWidth(head)) ?? lines;
         const next = fitFrame(paintedViewport, columns, painted.length, titleRows.length, fitted);
         if (closed) return [];
         // A theme or revision callback may have invalidated this layout.
         if (generation !== paintGeneration || paintedViewport !== viewport()) resetBodyAndTitle();
         else {
           frame = next;
+          keyboardLayer = escape?.name;
+          if (hints) {
+            const { footerFromBottom } = panelChrome.layout({ framed: true });
+            hintPaint = { viewport: paintedViewport, width: columns, height: painted.length };
+            hintTargets.add(
+              panelChrome.labelColumn(),
+              painted.length - footerFromBottom,
+              hints.areas,
+            );
+          }
           selection.paint(next?.rect, next?.textRevision);
           if (gesture && (!canContinue(gesture.frame) || captureLost())) cancelGesture();
         }
         return closed ? [] : painted;
       },
       handleInput(data) {
-        if (closed || resize?.input(data)) return;
-        if (matchesKey(data, "escape")) close();
-        else {
-          try {
-            // Resize cancellation can close the panel or open a dialog, even without a key handler.
-            const rows = currentFrame()?.rect.height ?? 0;
-            if (closed || !("handleInput" in spec) || dialogActive()) return;
-            observeRejection(spec.handleInput?.(data, rows), report);
-          } catch (error) {
-            report(error);
-          }
-          repaint();
+        hintTargets.cancel();
+        if (!canDismiss()) return;
+        if (!inputBlocked && resize?.input(data)) return;
+        if (matchesKey(data, "escape")) return leave();
+        if (spec.closeKey && matchesKey(data, spec.closeKey)) return close();
+        if (inputBlocked) return;
+        try {
+          // Resize cancellation can close the panel or open a dialog, even without a key handler.
+          const rows = paintedRows();
+          if (closed || !("handleInput" in spec) || dialogActive()) return;
+          observeRejection(spec.handleInput?.(data, rows), report);
+        } catch (error) {
+          report(error);
         }
+        repaint();
       },
       handleMouse(event) {
-        // Do not arm chrome or start a fallback selection through a dialog.
         const { type } = event;
+        // Pi keeps the press target through a component click. Native text
+        // selection has its own click count and must not overwrite this one.
+        if (
+          type === "click" &&
+          "mousePressTarget" in host &&
+          !host.mousePressTarget &&
+          !host.mouseCapture
+        )
+          return undefined;
         const starts = type === "press" || type === "wheel";
-        if (starts && dialogActive()) {
+        // Observe even a blocked press before deciding who handles it.
+        const hintPress = hintOwner;
+        if (starts || type === "click") hintOwner = undefined;
+        const { pressed, clicked } = hintTargets.mouse(
+          event,
+          (target) =>
+            !event.alt &&
+            !event.ctrl &&
+            !event.shift &&
+            hintsCurrent(event) &&
+            canDismiss() &&
+            (!inputBlocked || target === closeHint),
+        );
+        if (starts && !canDismiss()) {
           cancelGesture();
           return { handled: true };
         }
@@ -635,15 +879,24 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
             return { handled: true, render: true };
           }
         }
-        const resizeResult = !closed && resize?.mouse(event);
+        const resizeResult = !closed && !inputBlocked && resize?.mouse(event);
         if (resizeResult) return resizeResult;
-        const hit = control.mouse(event, !closed);
+        const hit = control.mouse(event, canDismiss());
         if (hit) {
           if (hit.close) close();
           return { handled: true };
         }
-        // Compact chrome claims only a starting press, even with modifiers:
-        // a selection begun elsewhere still gets native drag and release.
+        if (type === "click" && hintPress) {
+          clickHint(hintPress, event, clicked);
+          return { handled: true };
+        }
+        if (!closed && pressed) {
+          hintOwner = paintedButtonTarget(tui, event);
+          if (hintOwner) return { handled: true };
+        }
+        // Never swallow Pi's drag and release for a selection begun elsewhere.
+        if (inputBlocked) return starts ? { handled: true } : undefined;
+        // Compact chrome claims only a starting press, even with modifiers.
         if (!closed && type === "press" && event.button === "left") {
           if (dockFocus && event.y === dockTitleY && !event.alt && !event.ctrl && !event.shift) {
             dockFocus.focus();
@@ -655,8 +908,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         if (
           !starts ||
           body?.pointerRevision === undefined ||
-          event.width !== body.columns ||
-          event.height !== body.height ||
+          !matchesSize(body, event) ||
           !insideBody(event, body)
         )
           return undefined;
@@ -743,11 +995,29 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           return current === openingViewport && stack.predecessorsMeasured;
         return dockPaintedAt === current && stack.isPainted() !== false;
       });
-    } else cleanup.push(backdrop.attach(tui, mounted, close));
+    }
+    let detachBackdrop = stack ? undefined : backdrop.attach(tui, mounted, close);
+    cleanup.push(() => detachBackdrop?.());
     return {
       close,
+      setInputBlocked(blocked) {
+        if (closed || (!blocked && !inputBlocked)) return;
+        // A new dialog can interrupt a close even while another is still open.
+        hintTargets.cancel();
+        control.cancel();
+        if (inputBlocked === blocked) return;
+        inputBlocked = blocked;
+        if (blocked) {
+          detachBackdrop?.();
+          detachBackdrop = undefined;
+          selection.reset();
+          resize?.reset();
+          cancelGesture(false);
+        } else if (!stack) detachBackdrop = backdrop.attach(tui, mounted, close);
+        repaint();
+      },
       focus: () => {
-        if (!closed) {
+        if (!closed && !inputBlocked) {
           if (dockFocus) dockFocus.focus();
           else if (!mounted.isFocused()) mounted.focus();
         }

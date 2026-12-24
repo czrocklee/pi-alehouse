@@ -126,7 +126,7 @@ async function viewHost(t, manager) {
   };
 }
 
-const titles = { stats: /Stats · main session/u, context: /Context/u, cost: /cost by model/u };
+const titles = { stats: /Stats · main session/u, context: /Context/u, cost: /^(?:╭─|│) Cost /u };
 function paint(view, name, labels) {
   const lines = view.render(width).map(stripTerminalSequences);
   const hit = panelChrome.closeHit(width, labels);
@@ -173,7 +173,7 @@ test("every Lantern panel follows the shared appearance live, in each runner", a
       const { lines } = paint(views[0], name, false);
       assert.match(lines[1], /□/u);
       views[0].handleInput("\x1bOQ"); // F2: resize uses the same title row as the view.
-      assert.match(views[0].render(width).map(stripTerminalSequences)[1], /Resize:/u);
+      assert.match(views[0].render(width).map(stripTerminalSequences)[1], /Resize/u);
       views[0].handleInput("\x1b");
     }
     hosts.forEach((host, i) => expectClose(host, views[i], name, false));

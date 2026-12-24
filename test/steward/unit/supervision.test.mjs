@@ -152,7 +152,7 @@ function roster(t) {
       set(...views, view);
       supervision.onRunAdmitted();
     }
-    return { supervision, set, admit, fire, calls, sent };
+    return { pi, supervision, set, admit, fire, calls, sent };
   }
   return { attach, frames, component: () => component, tui, scans: () => scans };
 }
@@ -411,17 +411,18 @@ test("Info reads the first retained page of the exact Run, and only from this Ow
     assert.equal(supervision.readRetainedResult(stale), undefined, JSON.stringify(stale));
 });
 
-test("child observers feed activity and a Stats source without owning the child", () => {
-  const h = host();
-  const supervision = new StewardSupervision(h.pi);
+test("child activity and Stats still observe work when a preview hook fails to install", (t) => {
+  const { attach, frames } = roster(t);
+  const { pi, supervision, fire } = attach({ ...viewOf("a1", "running"), task: 1 });
   const calls = [];
   const sink = {
     beginRun: () => calls.push("beginRun"),
+    startActivity: () => calls.push("startActivity"),
     endRun: (kind) => calls.push(`endRun:${kind}`),
     dispose: () => calls.push("dispose"),
   };
   const attachments = [];
-  h.pi.events.on(STATS_SOURCE_ATTACH, (attachment) => {
+  pi.events.on(STATS_SOURCE_ATTACH, (attachment) => {
     attachments.push({ ...attachment });
     attachment.sink = sink;
   });
@@ -443,22 +444,33 @@ test("child observers feed activity and a Stats source without owning the child"
     "recordInput",
     "release",
   ]);
-  // A failing part loses only its own view: the other still installs.
-  const childEvents = [];
+  const child = host();
+  let failed = false;
   observer.extension({
-    on(name) {
-      childEvents.push(name);
-      if (name === "message_update") throw new Error("broken child channel");
+    on(name, handler) {
+      if (name === "message_update") {
+        failed = true;
+        throw new Error("broken child channel");
+      }
+      child.pi.on(name, handler);
     },
   });
-  assert.ok(childEvents.includes("agent_start"));
+  assert.ok(failed, "the host refused the preview hook");
   assert.equal(attachments.length, 0, "a source attaches only when a Run begins");
-  observer.beginRun();
+  observer.beginRun(1);
   assert.deepEqual(attachments, [{ sessionId: PARENT, sourceId: "a1" }]);
+  child.fire("agent_start");
+  child.fire("tool_execution_start", {
+    toolCallId: "c1",
+    toolName: "read",
+    args: { path: "/work/notes.txt" },
+  });
+  fire("turn_start");
+  assert.match(frames.at(-1), /reading notes\.txt/);
   observer.endRun("aborted");
   observer.release();
   observer.release();
-  assert.deepEqual(calls, ["beginRun", "endRun:aborted", "dispose"]);
+  assert.deepEqual(calls, ["beginRun", "startActivity", "endRun:aborted", "dispose"]);
 });
 
 test("user Stop goes through the session and tells the parent model; Steer is the session's", () => {

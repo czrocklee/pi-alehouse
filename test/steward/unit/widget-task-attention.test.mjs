@@ -1,24 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { isolateHome } from "./isolated-home.mjs";
 
-// Isolate every SDK/source import from host settings, credentials and caches.
-const home = mkdtempSync("/tmp/alehouse-task-attention-");
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ...["CONFIG", "DATA", "STATE", "CACHE", "RUNTIME"].map((kind) => [
-    `XDG_${kind}_${kind === "RUNTIME" ? "DIR" : "HOME"}`,
-    join(home, "xdg", kind.toLowerCase()),
-  ]),
-  ...["TMPDIR", "TMP", "TEMP"].map((key) => [key, join(home, "tmp")]),
-]) {
-  mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+await isolateHome("alehouse-task-attention-");
 const { createJiti } = await import("jiti");
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
 
@@ -133,8 +117,8 @@ test("each single attention fact merges into the trailing task field as one pare
       assert(found(line, "otter") < found(line, "("), line);
       if (line.includes("m/high"))
         assert(found(line, "m/high") + "m/high".length <= line.indexOf("("), line);
-      if (line.includes("12.4s"))
-        assert(end(line, "12.4s") <= visibleWidth(line.slice(0, line.indexOf("("))), line);
+      if (line.includes("12s"))
+        assert(end(line, "12s") <= visibleWidth(line.slice(0, line.indexOf("("))), line);
       assert.equal(result.hits[result.hits.indexOf("fact")], "fact");
       assert(result.lines.every((text) => visibleWidth(text) <= width));
     }
@@ -267,7 +251,11 @@ test("attention keeps its own colors inside the merged field, never the title ti
 
 test("quiet roster rows keep the shared task anchor without an attention column hole", () => {
   const rows = [
-    run("calm", { name: "calm", cost: 0.27 }),
+    run("calm", {
+      name: "calm",
+      cost: 0.27,
+      agent_cost: { amount: 0.27, partial: false },
+    }),
     run("news", { name: "news", pending_updates: 2 }),
     run("loud", { name: "loud", has_run_warnings: true }),
   ];
@@ -287,15 +275,15 @@ test("quiet roster rows keep the shared task anchor without an attention column 
       { width },
     );
     const oldQuiet = header(baseline, "calm");
-    for (const token of ["worker/d3", "m/high", "↻3/256", "$0.27", "12.4s"])
+    for (const token of ["worker/d3", "m/high", "↻3/256", "$0.27", "12s"])
       assert.equal(end(quiet, token), end(oldQuiet, token), `${width}: ${token}`);
     if (!lines.some((line) => line.includes("(worker/d3)"))) {
       const starts = new Set(
         lines.map((line) => visibleWidth(line.slice(0, line.indexOf("Review task")))),
       );
       assert.equal(starts.size, 1, `${width}: grid task anchors are shared`);
-      assert.match(quiet, /12\.4s {2}Review task/, `${width}: ${quiet}`);
-      assert.match(lines[1], /12\.4s {2}Review task \(2 pending\)/, `${width}: ${lines[1]}`);
+      assert.match(quiet, /12s {2}Review task/, `${width}: ${quiet}`);
+      assert.match(lines[1], /12s {2}Review task \(2 pending\)/, `${width}: ${lines[1]}`);
     }
     assert(result.lines.every((line) => visibleWidth(line) <= width));
     assert.deepEqual(result.hits.filter(Boolean).sort(), ["calm", "loud", "news"]);
@@ -634,7 +622,7 @@ test("right-aligned metric cells keep their shared column under merged attention
     const result = frame(rows, { width });
     const lines = rows.map((row) => header(result, row.agent_id));
     assert.equal(end(lines[0], "$0.27"), end(lines[1], "$12.30"), `${width}: ${lines.join("\n")}`);
-    assert.equal(end(lines[0], "12.4s"), end(lines[1], "12.4s"), `${width}: ${lines.join("\n")}`);
+    assert.equal(end(lines[0], "12s"), end(lines[1], "12s"), `${width}: ${lines.join("\n")}`);
     assert(lines[1].endsWith("Review task (1 pending)"), `${width}: ${lines[1]}`);
     assert(result.lines.every((line) => visibleWidth(line) <= width));
   }

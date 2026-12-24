@@ -142,9 +142,119 @@ function tabLine(mounted, width = 100) {
   return plain(paint(mounted, width)[1] ?? "");
 }
 
+/** The notes page of the open view; Esc returns to its tables. */
+function notesOf(mounted, width) {
+  const page = () => paint(mounted, width).map(plain).slice(3, -1);
+  page(); // Only a painted view has notes.
+  mounted.view.handleInput("n");
+  const lines = page();
+  for (let before = lines; ;) {
+    mounted.view.handleInput("\x1b[B");
+    const next = page();
+    if (next.join() === before.join()) break;
+    lines.push(next.at(-1));
+    before = next;
+  }
+  mounted.view.handleInput("\x1b");
+  return lines;
+}
+
+/** A page as running text, without its frame or line breaks. */
+const prose = (lines) =>
+  lines
+    .map((line) => line.replace(/^│|[│┃]$/gu, "").trim())
+    .join(" ")
+    .replace(/ +/gu, " ");
+
 function click(view, x, y, width = 100) {
   return view.handleMouse({ type: "click", button: "left", x, y, width, height: 30 });
 }
+
+/** The cell where the last painted row with `label` shows it. */
+function find(mounted, label, width) {
+  const lines = paint(mounted, width).map(plain);
+  const y = lines.findLastIndex((line) => line.includes(label));
+  assert(y >= 0, `${label} is painted:\n${lines.join("\n")}`);
+  return [lines[y].indexOf(label), y];
+}
+
+for (const rows of [16, 20, 24])
+  test(`a refresh under a held button never clicks what moved there (rows=${rows})`, () => {
+    for (let width = 50; width <= 100; width += 5)
+      for (let cell = 0; cell < 5; cell++) {
+        const quiet = snapshot({ models: [model("a")] });
+        const busy = snapshot({
+          models: [model("a")],
+          recentErrors: Array.from({ length: 3 }, (_, atMs) => ({
+            atMs,
+            model: "a",
+            message: "x",
+          })),
+        });
+        const held = mount({ rows, data: quiet });
+        const [x, y] = find(held, "notes", width);
+        const send = (type) =>
+          held.view.handleMouse({ type, button: "left", x: x + cell, y, width, height: 30 });
+        send("press");
+        held.data = busy;
+        const after = paint(held, width).map(plain);
+        send("release");
+        send("click");
+        const now = paint(held, width).map(plain);
+        if ((after[y] ?? "").slice(x, x + 5) === "notes")
+          assert.match(now[3], /Notes/, "the same hint in the same place still acts");
+        else assert.deepEqual(now, after, `${width}:${cell}: ${after[y]}`);
+        assert.equal(held.closes(), 0);
+      }
+  });
+
+for (const back of ["\x1b", "n", "2"])
+  test(`leaving the notes keeps the place before the next paint (${JSON.stringify(back)})`, () => {
+    const models = Array.from({ length: 20 }, (_, index) => model(`m${index}`));
+    const mounted = mount({ rows: 14, data: snapshot({ models }) });
+    paint(mounted, 120);
+    mounted.view.handleInput("2");
+    paint(mounted, 120);
+    mounted.view.handleInput("\x1b[F");
+    const end = paint(mounted, 120).map(plain);
+    assert.match(end.join("\n"), /m19/);
+    mounted.view.handleInput("n");
+    assert.match(paint(mounted, 120).map(plain).join("\n"), /Notes/);
+    // The tables come back, or the open notes stay: nothing scrolls by the other's length.
+    mounted.view.handleInput(back);
+    for (const key of ["j", "\x1b[F", "\x1b[6~"]) mounted.view.handleInput(key);
+    mounted.view.handleMouse({ type: "wheel", wheelDelta: 3, width: 120 });
+    if (back === "n") mounted.view.handleInput("\x1b");
+    assert.deepEqual(paint(mounted, 120).map(plain), end);
+  });
+
+test("Esc is clicked as its key at any height, one layer at a time", () => {
+  for (const rows of [4, 5, 6, 7, 8, 24]) {
+    const mounted = mount({ rows });
+    const [x, y] = find(mounted, "Esc close", 80);
+    click(mounted.view, x + 1, y, 80);
+    assert.equal(mounted.closes(), 1, `${rows} rows`);
+  }
+  const mounted = mount();
+  paint(mounted, 80);
+  mounted.view.handleInput("n");
+  const [x, y] = find(mounted, "Esc back", 80);
+  const twice = (clickCount) =>
+    mounted.view.handleMouse({
+      type: "click",
+      button: "left",
+      x,
+      y,
+      width: 80,
+      height: 30,
+      clickCount,
+    });
+  twice(1);
+  paint(mounted, 80);
+  twice(2);
+  assert.equal(mounted.closes(), 0);
+  assert.match(paint(mounted, 80).map(plain).join("\n"), /Esc close/, "the tables stay open");
+});
 
 test("frame is ANSI/unicode-safe and never exceeds 75% of terminal rows", () => {
   const colors = [];
@@ -169,7 +279,7 @@ test("frame is ANSI/unicode-safe and never exceeds 75% of terminal rows", () => 
   }
 });
 
-test("overview declares observation scope, overlap and unknown-versus-zero legend", () => {
+test("the overview's notes declare its scope, overlap and unknown-versus-zero legend", () => {
   const mounted = mount({
     rows: 30,
     data: snapshot({ health: "idle", privateOutput: "top-secret output" }),
@@ -177,13 +287,14 @@ test("overview declares observation scope, overlap and unknown-versus-zero legen
   const view = paint(mounted, 120).map(plain).join("\n");
   assert.match(view, /Stats · main session ─/);
   assert.doesNotMatch(view, /sources|Open connections|Active runs/i);
-  assert.match(view, /compaction, cache warming and hidden retries excluded/);
-  assert.match(view, /LLM\/tool sums overlap; they are not additive/);
-  assert.match(view, /— not reported · 0 observed zero · \* partial/);
-  assert.match(view, /Output speed +12\.5 tok\/s/);
-  assert.match(view, /Latency starts at SDK turn start \(includes preflight\)/);
+  assert.match(view, /Output tok\/s +12\.5 /);
+  const notes = prose(notesOf(mounted, 120));
+  assert.match(notes, /compaction, cache warming and hidden retries are not counted\./);
+  assert.match(notes, /LLM and tool sums overlap; they do not add up to wall time\./);
+  assert.match(notes, /\? was not reported, 0 is an observed zero and — does not apply\./);
+  assert.match(notes, /Latency starts with the SDK turn, so it includes preflight\./);
   assert(
-    !view.includes("top-secret output"),
+    !(view + notes).includes("top-secret output"),
     "the view only renders the stats contract, never output bodies",
   );
 });
@@ -199,7 +310,7 @@ test("overview tables share a band when they fit and stack when they do not", ()
   const header = wide.find((line) => /Time +Main +Attached sources/.test(line));
   assert(header?.includes("Now") && header.includes("Last main request"), wide.join("\n"));
   assert(
-    wide.some((line) => /Busy +1m +1\.0s +Open connections +1 +TTFT +250ms/.test(line)),
+    wide.some((line) => /Busy +1m00s +1\.0s +Open connections +— +1 +TTFT +250ms/.test(line)),
     wide.join("\n"),
   );
   const stacked = paint(mounted, 50).map(plain);
@@ -213,17 +324,17 @@ test("overview tables share a band when they fit and stack when they do not", ()
 
   const narrow = paint(mounted, 40).map(plain).join("\n");
   assert.match(narrow, /Now +Main +Sources +│/, narrow);
-  assert.match(narrow, /Open connections +1 +│/, narrow);
-  assert.match(narrow, /Approvals pending +0 +│/, narrow);
+  assert.match(narrow, /Open connections +— +1 +│/, narrow);
+  assert.match(narrow, /Approvals pending +0 +— +│/, narrow);
 });
 
 test("health uses neutral idle and semantic busy/waiting/error colors without thresholds", () => {
   for (const [health, phrase, expected] of [
-    ["unknown", "● no activity yet", "dim"],
-    ["idle", "● idle", "dim"],
+    ["unknown", "○ no activity yet", "dim"],
+    ["idle", "○ idle", "dim"],
     ["busy", "● busy", "accent"],
-    ["waiting", "● waiting", "warning"],
-    ["error", "● error", "error"],
+    ["waiting", "? waiting", "warning"],
+    ["error", "✗ error", "error"],
   ]) {
     const calls = [];
     const mounted = mount({ data: snapshot({ health }), theme: styledTheme(calls) });
@@ -247,24 +358,26 @@ test("health uses neutral idle and semantic busy/waiting/error colors without th
 });
 
 test("1/2/3, Tab/Shift+Tab and pointer tabs select all views", () => {
-  const mounted = mount();
+  const underline = (text) => `[${text}]`;
+  const mounted = mount({ theme: { ...plainTheme, underline } });
   tabLine(mounted);
   mounted.view.handleInput("2");
-  assert.match(tabLine(mounted), /›2 Models‹/);
+  assert.match(tabLine(mounted), /\[Models\]/);
   mounted.view.handleInput("3");
-  assert.match(tabLine(mounted), /›3 Tools‹/);
+  assert.match(tabLine(mounted), /\[Tools\]/);
   mounted.view.handleInput("1");
-  assert.match(tabLine(mounted), /›1 Overview‹/);
+  assert.match(tabLine(mounted), /\[Overview\]/);
   mounted.view.handleInput("\t");
-  assert.match(tabLine(mounted), /›2 Models‹/);
+  assert.match(tabLine(mounted), /\[Models\]/);
   mounted.view.handleInput("\x1b[Z");
-  assert.match(tabLine(mounted), /›1 Overview‹/);
+  assert.match(tabLine(mounted), /\[Overview\]/);
 
   const tabs = tabLine(mounted);
-  const toolsX = tabs.indexOf("3 Tools");
+  // The test's brackets around the selected name are not in the view's own cells.
+  const toolsX = tabs.indexOf("Tools") - "[]".length;
   assert(toolsX >= 0, tabs);
   assert.deepEqual(click(mounted.view, toolsX, 1), { handled: true });
-  assert.match(tabLine(mounted), /›3 Tools‹/);
+  assert.match(tabLine(mounted), /\[Tools\]/);
 });
 
 test("arrows, pages, Home/End and wheel stay within the current tab's scroll bounds across refresh", () => {
@@ -310,6 +423,67 @@ test("arrows, pages, Home/End and wheel stay within the current tab's scroll bou
   assert(paint(mounted, 100).map(plain).join("\n").includes("model-0"));
 });
 
+test("TTFT marks a subset of requests even when all usage and prices were reported", () => {
+  let now = 0;
+  const stats = new SessionStats(() => now);
+  stats.startActivity();
+  for (const output of ["first", ""]) {
+    stats.requestStart("demo", "fixture");
+    now += 100;
+    stats.delta("text_delta", output);
+    stats.messageEnd({
+      role: "assistant",
+      stopReason: "stop",
+      usage: { output: 1, cost: { total: 0 } },
+    });
+  }
+  const data = stats.snapshot();
+  assert.equal(data.partial, false);
+  assert.equal(data.models[0].ttftSamples, 1);
+  const mounted = mount({ data });
+  mounted.view.handleInput("2");
+  assert.match(paint(mounted, 100).join("\n"), /fixture\/demo +2 +0 +200ms +≈100ms +10\.0 /u);
+  assert.match(prose(notesOf(mounted, 100)), /≈ means only some requests contributed/u);
+  mounted.view.dispose();
+});
+
+test("Models distinguishes tok/s coverage even when total output and duration match", () => {
+  let now = 0;
+  const stats = new SessionStats(() => now);
+  stats.startActivity();
+  const request = (name, duration, output, cost = 0) => {
+    stats.requestStart(name, "fixture");
+    now += duration;
+    stats.messageEnd({
+      role: "assistant",
+      stopReason: "stop",
+      usage: { output, cost: { total: cost } },
+    });
+  };
+  // Both models report 10 tokens in 1s. The untimed 2 count toward Out only;
+  // the 800ms with reported zero count toward the rate's denominator.
+  request("subset", 200, 8);
+  request("subset", 800, 0);
+  request("subset", 0, 2);
+  request("full", 100, 10);
+  request("full", 400, 0);
+  request("full", 500, 0);
+  assert.equal(stats.snapshot().partial, false, "zero-duration turns still report usage");
+  request("zero", 100, 0);
+  request("zero", 100, undefined);
+  request("no-time", 0, 3);
+  request("no-cost", 100, 1, null);
+  const mounted = mount({ data: stats.snapshot() });
+  mounted.view.handleInput("2");
+  const rows = paint(mounted, 120).join("\n");
+  assert.match(rows, /subset +3 +0 +1\.0s +— +≈8\.00 +10 /u);
+  assert.match(rows, /full +3 +0 +1\.0s +— +10\.0 +10 /u);
+  assert.match(rows, /zero ! +2 +0 +200ms +— +≈0\.00 /u);
+  assert.match(rows, /no-time +1 +0 +0ms +— +\? /u);
+  assert.match(rows, /no-cost ! +1 +0 +100ms +— +10\.0 /u);
+  mounted.view.dispose();
+});
+
 test("the Models tab labels the reported subtotal when one request has no price", () => {
   const stats = new SessionStats(() => 0);
   stats.startActivity();
@@ -321,10 +495,10 @@ test("the Models tab labels the reported subtotal when one request has no price"
   mounted.view.handleInput("2");
   for (const [width, header] of [
     [100, "Reported cost"],
-    [56, "Rpt. $"],
+    [58, " Cost "],
   ]) {
     const rendered = paint(mounted, width).map(plain).join("\n");
-    assert.match(rendered, /demo-model\* +2 +[^\n]*<\$0\.001 /);
+    assert.match(rendered, /demo-model ! +2 +[^\n]*<\$0\.001 /);
     assert.ok(rendered.includes(header), rendered);
   }
 });
@@ -364,10 +538,10 @@ test("models mark real zero, missing reports and partial figures distinctly, and
   const rendered = modelLines.join("\n");
   assert.match(rendered, /Model +Req +Err +LLM Σ +TTFT +tok\/s +Out +Reported cost/);
   // Partial marks the row; zero stays a figure; no samples means no mean.
-  assert.match(rendered, /evil-red model\* +0 +0 +0ms +— +0\.00 +0 +\$0\.000 /);
+  assert.match(rendered, /evil-red model ! +0 +0 +0ms +— +0\.00 +0 +\$0\.000 /);
   assert.match(
     rendered,
-    /missing +2 +0 +12s +800ms +— +— +— /,
+    /missing +2 +0 +12s +800ms +\? +\? +\? /,
     "ttftMs is already the reported mean",
   );
   assert(
@@ -423,7 +597,8 @@ test("a compact cost header keeps both prices beside their provider-qualified mo
   const text = paint(mounted, 64).map(plain).join("\n");
   assert.match(text, /provider-a\/demo +[^\n]*\$0\.012 /);
   assert.match(text, /provider-b\/demo +[^\n]*\$0\.034 /);
-  assert.match(text, /Rpt\. \$/);
+  assert.match(text, /tok\/s +Cost /);
+  assert.doesNotMatch(text, /Reported cost/);
 });
 
 test("same model ids from different providers keep their prefixes; optional columns give way first", () => {
@@ -449,6 +624,36 @@ test("same model ids from different providers keep their prefixes; optional colu
   assert.doesNotMatch(tight, / Out | Reported cost |\$/, tight);
 });
 
+test("regular Stats explains running calls and incomplete observations without inventing time", () => {
+  let now = 0;
+  const stats = new SessionStats(() => now);
+  stats.startActivity();
+  stats.toolStart("active", "read");
+  now = 9000;
+  const summary = statsSummary(stats.snapshot()).join("\n");
+  assert.match(summary, /Busy +9\.0s/u);
+  assert.match(summary, /Tools Σ +0ms/u);
+  assert.match(summary, /Tools Σ excludes running calls/u);
+  assert.doesNotMatch(summary, /Some observations are incomplete/u);
+});
+
+test("running tools do not hide missing model data in the summary or Notes", () => {
+  const stats = new SessionStats(() => 0);
+  stats.startActivity();
+  stats.requestStart("demo", "fixture");
+  stats.messageEnd({ role: "assistant", stopReason: "toolUse" });
+  stats.toolStart("active", "read");
+  const mounted = mount({ data: stats.snapshot() });
+  const texts = [statsSummary(mounted.data).join("\n"), prose(notesOf(mounted, 120))];
+  mounted.view.handleInput("3");
+  texts.push(prose(notesOf(mounted, 120)));
+  mounted.view.dispose();
+  for (const text of texts) {
+    assert.match(text, /Tools Σ excludes running calls/u);
+    assert.match(text, /Some observations are incomplete/u);
+  }
+});
+
 test("Now qualifies the count and age when an older tool call went untracked", () => {
   let now = 0;
   const stats = new SessionStats(() => now);
@@ -462,7 +667,7 @@ test("Now qualifies the count and age when an older tool call went untracked", (
   const [summary, dashboard] = overviewTexts(mount({ rows: 40, data }));
   for (const text of [summary, dashboard]) assert.match(text, /Some tool calls were not tracked/);
   assert.match(dashboard, /Tracked tool calls +1 /);
-  assert.match(dashboard, /Oldest tracked call +4s ago/);
+  assert.match(dashboard, /Oldest tracked call +4s /);
 });
 
 test("main and source metrics stay separate even for identical model/tool names", () => {
@@ -495,16 +700,13 @@ test("main and source metrics stay separate even for identical model/tool names"
   let text = lines.join("\n");
   assert.match(lines[0], /Stats · main session \+ sources ─/);
   assert.match(text, /Busy +500ms +3\.0s/);
-  assert.match(text, /Idle +500ms +[│ ]/, "source busy is a sum, so it has no idle counterpart");
-  assert.match(text, /Open connections +2 +/);
-  assert.match(text, /Active runs +1 +/);
-  assert.match(
-    text,
-    /Oldest tracked call +1m ago +4s ago/,
-    "running calls' age is apart from Tools Σ",
-  );
-  assert.match(text, /Total connections: 3\. Reconnecting the same source ID counts again\./);
-  assert.match(text, /Approval wait counts main-session dialogs only\./);
+  assert.match(text, /Idle +500ms +— /, "source busy is a sum, so it has no idle counterpart");
+  assert.match(text, /Open connections +— +2 +/);
+  assert.match(text, /Active runs +— +1 +/);
+  assert.match(text, /Oldest tracked call +1m05s +4s /, "running calls' age is apart from Tools Σ");
+  const notes = prose(notesOf(mounted, 140));
+  assert.match(notes, /Total connections: 3\. Reconnecting the same source ID counts again\./);
+  assert.match(notes, /Approval wait counts dialogs in the main session only\./);
   assert.doesNotMatch(text, /Agents running|\bworkers?\b|resident|release/i);
   const order = (...patterns) =>
     patterns.map((pattern) => lines.findIndex((line) => pattern.test(line)));
@@ -534,20 +736,24 @@ test("main and source metrics stay separate even for identical model/tool names"
 test("the footer is inlaid in the bottom edge and names only keys that do something", () => {
   const mounted = mount({ rows: 40 });
   let bottom = plain(paint(mounted, 100).at(-1));
-  assert.match(bottom, /^╰─ 1-3\/Tab view · Esc close ─+╯$/);
+  assert.match(bottom, /^╰─ Tab view · notes · Esc close ─+╯$/);
   const many = mount({
     rows: 24,
     data: snapshot({ models: Array.from({ length: 40 }, (_, index) => model(`model-${index}`)) }),
   });
   many.view.handleInput("2");
   bottom = plain(paint(many, 100).at(-1));
-  assert.match(
-    bottom,
-    /^╰─ 1-3\/Tab view · ↑↓ PgUp\/PgDn scroll · Esc close ─+ \d+\/\d+ lines ─╯$/,
+  assert.match(bottom, /^╰─ ↑↓ scroll · Tab view · notes · Esc close ─+╯$/);
+  // The frame beside the rows says where they are, and Esc outlives every hint.
+  assert.equal(
+    paint(many, 100)
+      .map(plain)
+      .filter((line) => line.endsWith("┃")).length,
+    4,
   );
-  // Narrower, the keys shorten before the position gives way, as in the agent detail pane.
-  assert.match(plain(paint(many, 40).at(-1)), /^╰─ Tab · ↑↓ · Esc ─+ \d+\/\d+ lines ─╯$/);
-  assert.match(plain(paint(many, 30).at(-1)), /^╰─ Esc ─+ \d+\/\d+ lines ─╯$/);
+  assert.match(plain(paint(many, 40).at(-1)), /^╰─ ↑↓ · Tab view · notes · Esc close ─+╯$/);
+  assert.match(plain(paint(many, 20).at(-1)), /^╰─ Esc close ─+╯$/);
+  assert.match(plain(paint(many, 12).at(-1)), /^╰─ Esc ─+╯$/);
   for (const width of [8, 12, 30, 60]) assert.equal(visibleWidth(paint(many, width).at(-1)), width);
 });
 
@@ -568,6 +774,29 @@ test("the box is sized to its content: no blank 75% reservation, no width or hei
   assert(grown > width, "grows with a wider table");
   mounted.data = snapshot();
   assert.equal(mounted.view.preferredWidth(300), grown, "never narrows while open");
+});
+
+test("clamped widths keep full numeric cells or drop the column, including error ages", () => {
+  const data = snapshot({
+    models: [model("m", { partial: true, ttftMs: 987, ttftSamples: 1 })],
+    tools: [tool("read", { partial: true, totalMs: 876, timedCalls: 1 })],
+    sources: sourceStats({ toolMs: 765 }),
+    recentErrors: [{ sourceId: "a-very-long-name", ageMs: 54000, message: "error" }],
+  });
+  const mounted = mount({ rows: 60, data });
+  for (const [tab, expected] of [
+    ["1", "765ms"],
+    ["2", "≈987ms"],
+    ["3", "≥876ms"],
+  ]) {
+    mounted.view.handleInput(tab);
+    for (let width = 3; width <= 46; width++) {
+      const lines = paint(mounted, width).map(plain).join("\n");
+      assert.doesNotMatch(lines, /[≈≥\d][\d.mhs ]*…/u, `${tab}:${width}\n${lines}`);
+      if (width === 46) assert.ok(lines.includes(expected), lines);
+    }
+  }
+  mounted.view.dispose();
 });
 
 test("recent errors say where, when, which model and what failed, newest first", () => {
@@ -606,13 +835,13 @@ test("recent errors say where, when, which model and what failed, newest first",
   assert(a7 >= 0, text);
   assert.match(lines[a7 + 1], /^│ +\S/, "a long message wraps under its own column");
   assert(
-    a7 < row(/! b2 +30s ago +— +Run failed/) &&
-      row(/! b2/) < row(/· main +12m ago +anthropic\/opus +overloaded/),
+    a7 < row(/! b2 +30s ago +\? +Run failed/) &&
+      row(/! b2/) < row(/│ {5}main +12m ago +anthropic\/opus +overloaded/),
     "newest first, whatever the source",
   );
   assert.match(
-    text,
-    /! warning active, · warning cleared\. Clearing only changes the display; it does not confirm result delivery\./,
+    prose(notesOf(mount({ rows: 60, data }), 140)),
+    /! marks an active warning\. A cleared one stays in the list without it; clearing does not confirm result delivery\./,
   );
 
   const narrow = paint(mount({ rows: 60, data }), 60)
@@ -626,7 +855,10 @@ test("recent errors say where, when, which model and what failed, newest first",
   assert.doesNotMatch(narrow, /zai\/glm/);
   const summary = statsSummary(data).join("\n");
   assert.match(summary, /^ {2}! a7 +12s ago +zai\/glm +429 Rate limit/m);
-  assert.match(summary, /Clearing only changes the display; it does not confirm result delivery\./);
+  assert.match(summary, /clearing does not confirm result delivery\./);
+  // Regular-mode Pi has no notes page, so the report says itself what it leaves out.
+  assert.match(summary, /^LLM and tool sums overlap; they do not add up to wall time\.$/m);
+  assert.match(summary, /^Earlier history, compaction, .+ are not counted\.$/m);
   assert.doesNotMatch(
     paint(mount({ rows: 60 }), 140)
       .map(plain)
@@ -644,8 +876,10 @@ function failedSource(sources, id, errorMessage) {
   return sink;
 }
 
+/** What each Stats surface says, the panel with its notes. */
 function overviewTexts(mounted) {
-  return [statsSummary(mounted.data).join("\n"), paint(mounted, 140).join("\n")];
+  const tables = paint(mounted, 140).join("\n");
+  return [statsSummary(mounted.data).join("\n"), `${tables}\n${notesOf(mounted, 140).join("\n")}`];
 }
 
 test("a source warning survives both the source history cap and newer cleared main errors", () => {
@@ -674,8 +908,8 @@ test("a source warning survives both the source history cap and newer cleared ma
     })),
   });
   for (const text of overviewTexts(mount({ rows: 60, data }))) {
-    assert.match(text, /! s0 +6s ago +— +still failing/);
-    assert.equal(text.match(/· main +now/g).length, 4);
+    assert.match(text, /! s0 +6s ago +\? +still failing/);
+    assert.equal(text.match(/ {4}main +now/g).length, 4);
   }
   sources.clearSettledFailures();
   assert.equal(sources.health, "idle");
@@ -734,13 +968,13 @@ test("ambiguous source calls qualify tool times and errors in regular and fullsc
     const data = snapshot({ sources: sources.snapshot() });
     const mounted = mount({ rows: 60, data });
     for (const text of overviewTexts(mounted)) {
-      assert.match(text, reuse ? /Tools Σ +18s +≥34ms/ : /Tools Σ +18s +—/);
+      assert.match(text, reuse ? /Tools Σ +18s +≥34ms/ : /Tools Σ +18s +\?/);
       assert.match(text, /omit ambiguous calls, including their errors and timing/);
     }
     mounted.view.handleInput("3");
     const tools = paint(mounted, 140).join("\n");
     assert.match(tools, reuse ? /write +2 +1 +34ms +17ms +21ms/ : /No matched source tool calls/);
-    assert.match(tools, /omit ambiguous calls, including their errors and timing/);
+    assert.match(prose(notesOf(mounted, 140)), /omit ambiguous calls, including their errors/);
     assert.doesNotMatch(tools, /42ms|100ms/);
     mounted.view.dispose();
   }
@@ -754,7 +988,7 @@ test("the plain summary and dashboard use the same source scope, including detac
   const mounted = mount({ rows: 50, data: main });
   assert.equal(statsTitle(main), "Stats · main session");
   const mainSummary = statsSummary(main).join("\n");
-  assert.match(mainSummary, /^Time +Main\nBusy +1m\nIdle +2m\n/);
+  assert.match(mainSummary, /^● busy · open 3m00s\n\nTime +Main\nBusy +1m00s\nIdle +2m00s\n/);
   assert.doesNotMatch(mainSummary, /sources|Open connections|Active runs/i);
   for (const key of ["1", "2", "3"]) {
     mounted.view.handleInput(key);
@@ -767,14 +1001,14 @@ test("the plain summary and dashboard use the same source scope, including detac
   mounted.view.handleInput("1");
   const text = paint(mounted, 120).map(plain).join("\n");
   assert.equal(statsTitle(sourced), "Stats · main session + sources");
-  assert.match(text, /Open connections +0 +/);
-  assert.match(text, /Active runs +0 +/);
+  assert.match(text, /Open connections +— +0 +/);
+  assert.match(text, /Active runs +— +0 +/);
   const scope = "Total connections: 2. Reconnecting the same source ID counts again.";
-  assert(text.includes(scope));
+  assert(prose(notesOf(mounted, 120)).includes(scope));
   const lines = statsSummary(sourced);
-  assert.match(lines[0], /^Time +Main +Attached sources$/);
-  assert.match(lines[1], /^Busy +1m +1\.0s$/);
-  assert.match(lines[2], /^Idle +2m$/);
+  assert.match(lines[2], /^Time +Main +Attached sources$/);
+  assert.match(lines[3], /^Busy +1m00s +1\.0s$/);
+  assert.match(lines[4], /^Idle +2m00s +—$/);
   assert(lines.includes(scope));
   assert(lines.every((line) => !line.includes("\x1b")));
   mounted.view.dispose();
@@ -785,13 +1019,12 @@ test("compact painting does not read a source snapshot just to title an empty vi
   const compact = paint(mounted, 40).map(plain);
   assert.match(compact[0], /^╭─ Stats ─+ ✕ ─╮$/);
   assert.equal(mounted.reads(), 0);
-  const modelX = compact[1].indexOf("2 Models");
-  assert(modelX >= 0);
-  click(mounted.view, modelX, 1, 40);
+  assert.doesNotMatch(compact.join("\n"), /Models/, "there is no view to switch");
+  click(mounted.view, 14, 1, 40);
   mounted.tui.terminal.rows = 40;
   const expanded = paint(mounted, 36).map(plain);
   assert.match(expanded[0], /Stats · main \+ sources ─/);
-  assert.match(expanded[1], /›2 Models‹/);
+  assert.match(expanded[3], /^│ Time /, "a click on the message chose no view");
   assert.equal(mounted.reads(), 1);
   click(mounted.view, expanded[0].indexOf("✕"), 0, 36);
   assert.equal(mounted.closes(), 1);

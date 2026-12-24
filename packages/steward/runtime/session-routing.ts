@@ -7,8 +7,10 @@ import {
   type DelegationBehavior,
   type DelegationModels,
   type DelegationSlot,
+  type Effort,
+  type ThinkingLevel,
 } from "../settings/delegation.ts";
-import { inheritedThinking, type Effort, type ThinkingLevel } from "./resolve-route.ts";
+import { inheritedThinking } from "./resolve-route.ts";
 
 /** What choosing a default preset did: `routed` when roles that follow the
  * default now route new Agents through it; `unchanged` when every offered role
@@ -149,6 +151,16 @@ export class SessionRouting {
     return (this.changes.get(preset)?.size ?? 0) > 0;
   }
 
+  /** Whether the mode, default preset or a slot differs from the settings, so that
+   * saving it as a default can change something. On and Off are never saved. */
+  get unsaved(): boolean {
+    return (
+      this.modeValue !== this.saved.mode ||
+      this.presetValue !== this.savedPreset ||
+      this.changes.size > 0
+    );
+  }
+
   /** Preview only. The router checks the actual parent again on spawn. */
   canInherit(parent: ThinkingLevel, levels: readonly string[]): boolean {
     return inheritedThinking(parent, levels) !== undefined;
@@ -246,7 +258,7 @@ export class SessionRouting {
         const valid =
           isDelegationSlot(slot) &&
           (model === undefined || (typeof model === "string" && MODEL_REF.test(model))) &&
-          (effort === undefined || (DELEGATION_EFFORTS as readonly unknown[]).includes(effort));
+          (effort === undefined || DELEGATION_EFFORTS.includes(effort));
         if (valid) this.change(name, slot, { ...(model && { model }), ...(effort && { effort }) });
         else dropped.push(`${name} ${slot}`);
       }
@@ -271,17 +283,13 @@ export class SessionRouting {
   status(): string {
     if (!this.enabledValue) return "off";
     const mode = this.modeValue;
-    const mark = this.inUse().some((preset) => this.edited(preset)) ? "*" : "";
-    return this.followsDefault ? `${mode}/${this.presetValue}${mark}` : `${mode}${mark}`;
-  }
-
-  /** The presets new Agents of the offered roles route through. */
-  private inUse(): string[] {
     const { rolePresets } = this.saved.models;
-    return this.offered.flatMap((role) => {
+    const edited = this.offered.some((role) => {
       const preset = Object.hasOwn(rolePresets, role) ? rolePresets[role] : this.presetValue;
-      return preset === undefined ? [] : [preset];
+      return preset !== undefined && this.edited(preset);
     });
+    const label = this.followsDefault ? `${mode}/${this.presetValue}` : mode;
+    return edited ? `${label}*` : label;
   }
 
   private definition(preset: string) {

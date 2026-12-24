@@ -121,10 +121,9 @@ function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) =>
 
 type Presentation = { footer: FooterRecipe | false | undefined };
 
-/** Capture one immutable choice for this interactive session before any of its
- * views mount, and apply its panel appearance to Joinery, which every panel in
- * this process shares. Never reread it on a paint, slash command, or settings
- * inspection. An invalid appearance leaves the current one. */
+/** Capture the footer recipe and apply the shared panel appearance before
+ * mounting views. `/stats footer` reads the files separately and must not
+ * replace this session's choices. Invalid appearance leaves the current one. */
 export function registerLanternSettings<T>(
   pi: ExtensionAPI,
   register: (get: () => Presentation | undefined) => T,

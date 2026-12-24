@@ -185,7 +185,7 @@ interface Agent<Extra extends object = object> {
   /** Messages joined to the current Run; pending until input entry or exit. */
   inbox: string[];
   /** Default per-task turn limit chosen at creation; individual tasks may override it. */
-  limits: { max_turns?: number };
+  defaultMaxTurns: number;
   /** kill() on a busy Agent: release once its task settles. */
   exiting?: true;
   /** A prompt has been composed; the inherited context snapshot went with it. */
@@ -200,6 +200,7 @@ interface RunInstant {
   native: number;
   host?: number;
 }
+type FinalizationWait = "inputs" | "release" | "history";
 interface LiveRun<Extra extends object = object> {
   record: RunRecord;
   output: Output;
@@ -227,14 +228,13 @@ interface LiveRun<Extra extends object = object> {
   history?: HistoryPort;
   hadSession: boolean;
   quarantine?: string;
-  cleanup?: Promise<void>;
   /** Installed but its own submit/resume notification has not returned. The
    * scheduler never starts or dependency-fails it: no Run acts before it is announced. */
   announcing?: true;
   drain?: { waiting_for: NonNullable<RunView["drain"]>["waiting_for"]; startedMono: RunInstant };
   /** Diagnostics only: which settle-path await this Run is parked on. Never
    * gates release — a stuck wait keeps ownership exactly as before. */
-  finalizeWait?: { wait: "inputs" | "release" | "history"; startedMono: RunInstant };
+  finalizeWait?: { wait: FinalizationWait; startedMono: RunInstant };
   /** Diagnostics only: when the stop was requested, for stats().stopping. */
   stopRequestedMono?: RunInstant;
   /** The prompt includes the inbox; later updates need steering. */
@@ -245,6 +245,49 @@ interface LiveRun<Extra extends object = object> {
     error: string;
   };
 }
+
+function outcome(
+  run: LiveRun,
+  status: Outcome["status"],
+  reason: Outcome["reason"],
+  error: string | undefined,
+): Outcome {
+  const { model_stop_reason, limit_reached, stop_source } = run.record;
+  return {
+    status,
+    model_stop_reason,
+    reason,
+    error: error?.slice(0, 2048),
+    question: run.question,
+    limit_reached,
+    ...(stop_source ? { stop_source } : {}),
+  };
+}
+
+/** An accepted stop decides the outcome even if missing input separately
+ * requires retiring the Agent. A question never overrides a failure. */
+function executionOutcome(run: LiveRun, facts: ExecutionFacts, inputMissing: boolean): Outcome {
+  const { stop_reason } = run.record;
+  if (stop_reason === "stop_requested") return outcome(run, "stopped", undefined, facts.error);
+  if (stop_reason === "hard_budget") return outcome(run, "failed", "turn_limit", facts.error);
+  if (inputMissing) return outcome(run, "failed", "input_not_observed", facts.error);
+  if (facts.kind === "success")
+    return outcome(run, run.question ? "needs_input" : "completed", undefined, facts.error);
+  let reason: string;
+  if (facts.model_stop_reason === "length") reason = "output_limit";
+  else if (run.quarantine === "context_change_failed") reason = "context_change_failed";
+  else if (run.prestartFailure) reason = run.prestartFailure.reason;
+  else reason = facts.kind === "aborted" ? "unexpected_abort" : "execution_error";
+  return outcome(run, "failed", reason, facts.error);
+}
+
+// The caller owns failure handling. A finally() here would fork an unobserved rejection.
+function trackUntilSettled(pending: Set<Promise<void>>, task: Promise<void>): void {
+  pending.add(task);
+  const forget = () => pending.delete(task);
+  void task.then(forget, forget);
+}
+
 type ValidatedRequest<Extra extends object> =
   | Extract<SubmitRequest, { resume: string }>
   | (Extract<SubmitRequest, { spec: AgentSpec }> & {
@@ -319,7 +362,8 @@ export interface SendOptions {
   settle_ms?: number;
   signal?: AbortSignal;
   prepare?: () => void;
-  /** Model callers return queued reports before steering this exact Run. */
+  /** Refuse a fresh steer with `updates_pending` if this Run has queued
+   * reports. This does not publish them or retry the instruction. */
   deferIfUpdates?: true;
 }
 interface RunWaitOptions {
@@ -593,10 +637,9 @@ export class OwnerController<Extra extends object = object> {
   private active = 0;
   /** Transient occupancy for one non-reentrant pump, never retained authority.
    * Active transitions update it even when execution exits synchronously. */
-  private pumping?: Map<string, number>;
+  private pumping?: ReturnType<typeof providerActivity>;
   /** Settled child usage the host has not taken yet. See `drainUsage`. */
   private unreported: UsageLedger | undefined;
-  private sequence = 0;
   private retainedOutputChars = 0;
   private reservedOutputChars = 0;
   private closing = false;
@@ -899,18 +942,7 @@ export class OwnerController<Extra extends object = object> {
       this.internalError = this.diagnostic(error);
       this.wake();
     });
-    this.tasks.add(tracked);
-    // Classification above owns failures; this observer only forgets settled
-    // work, including rejection while notifying a watcher. Do not fork an
-    // unobserved rejecting promise with finally().
-    void tracked.then(
-      () => {
-        this.tasks.delete(tracked);
-      },
-      () => {
-        this.tasks.delete(tracked);
-      },
-    );
+    trackUntilSettled(this.tasks, tracked);
   }
 
   private validate(request: SubmitRequest): ValidatedRequest<Extra> {
@@ -1312,7 +1344,7 @@ export class OwnerController<Extra extends object = object> {
           resident: true,
           specView: request.specView,
           inbox: [],
-          limits: { max_turns: request.max_turns },
+          defaultMaxTurns: request.max_turns ?? 256,
         };
     if (agent.current) throw new OrchestrationError("AGENT_BUSY", { run_id: agent.current });
     // An Agent lives until kill. One whose first task never started has no
@@ -1334,12 +1366,12 @@ export class OwnerController<Extra extends object = object> {
       agent_id: agent.id,
       request_id,
       request_digest,
-      enqueue_sequence: this.sequence + 1,
+      enqueue_sequence: this.runs.size + 1, // Runs are never evicted.
       name: agent.name,
       spec: agent.spec, // Fixed at creation; only detached projections leave the Owner.
       prompt: request.prompt,
       description: original?.record.description ?? request.description ?? "Follow-up task",
-      max_turns: request.max_turns ?? agent.limits.max_turns ?? 256,
+      max_turns: request.max_turns ?? agent.defaultMaxTurns,
       ...(request.after ? { after: [...request.after] } : {}),
       input_entered: false,
       status: "queued",
@@ -1378,13 +1410,22 @@ export class OwnerController<Extra extends object = object> {
     this.runs.set(record.run_id, run);
     this.requests.set(record.request_id, record.run_id);
     this.queue.push(record.run_id);
-    this.sequence = record.enqueue_sequence;
   }
 
   private removeQueued(id: string): void {
     this.assertEffectAllowed();
     const index = this.queue.indexOf(id);
     if (index >= 0) this.queue.splice(index, 1);
+  }
+  private schedulerLeaseHeld(): boolean {
+    try {
+      this.assertLeaseHeld();
+      return true;
+    } catch (error) {
+      this.internalError = this.diagnostic(error);
+      this.wake();
+      return false;
+    }
   }
   /** A queued Run whose fixed dependency settled without completing can never
    * start, so fail it now: neither its other dependencies nor a free execution
@@ -1402,13 +1443,7 @@ export class OwnerController<Extra extends object = object> {
         continue;
       const { failed } = dependencies(run, (dep) => this.requireRun(dep));
       if (!failed) continue;
-      try {
-        this.assertLeaseHeld();
-      } catch (error) {
-        this.internalError = this.diagnostic(error);
-        this.wake();
-        return;
-      }
+      if (!this.schedulerLeaseHeld()) return;
       this.removeQueued(id);
       this.failBeforeStart(run, dependencyFailure(failed));
     }
@@ -1417,15 +1452,12 @@ export class OwnerController<Extra extends object = object> {
     run.prestartFailure = failure;
     this.track(this.finish(run, { kind: "error", error: failure.error, output: run.output }));
   }
-  private concurrencyFor(provider: string): number {
-    return this.concurrencyByProvider.get(provider) ?? this.limits.concurrency;
-  }
   private providerActivity() {
     return providerActivity(
       this.runs.values(),
       this.queue,
       (id) => this.requireRun(id),
-      (provider) => this.concurrencyFor(provider),
+      (provider) => this.concurrencyByProvider.get(provider) ?? this.limits.concurrency,
     );
   }
   /** Per-projection snapshot, only needed when a row could have a queue wait. */
@@ -1442,10 +1474,8 @@ export class OwnerController<Extra extends object = object> {
     if (this.pumping || !this.queue.length || this.closing || this.closed) return;
     // Scan retained Runs once, not once per queue slot. Synchronous exits update
     // this transient map and recursive pump calls leave scheduling to this pass.
-    const activeByProvider = new Map(
-      [...this.providerActivity()].map(([provider, row]) => [provider, row.active]),
-    );
-    this.pumping = activeByProvider;
+    const providers = this.providerActivity();
+    this.pumping = providers;
     try {
       this.failDoomed();
       while (this.queue.length && !this.closing && !this.closed) {
@@ -1453,21 +1483,12 @@ export class OwnerController<Extra extends object = object> {
         const index = nextQueuedIndex(
           this.queue,
           (id) => this.requireRun(id),
-          activeByProvider,
-          (provider) => this.concurrencyFor(provider),
+          providers,
           fault !== undefined,
         );
         if (index < 0) return;
-        if (!fault) {
-          // A reentrant lease adapter cannot move the queue under this index.
-          try {
-            this.assertLeaseHeld();
-          } catch (error) {
-            this.internalError = this.diagnostic(error);
-            this.wake();
-            continue; // Settle the queue without probing the lost lease again.
-          }
-        }
+        // Re-enter on lease loss to settle the queue under the sticky fault.
+        if (!fault && !this.schedulerLeaseHeld()) continue;
         const run = this.requireRun(this.queue.splice(index, 1)[0]!);
         if (run.record.status !== "queued") continue;
         if (fault) {
@@ -1484,8 +1505,7 @@ export class OwnerController<Extra extends object = object> {
         }
         run.active = true;
         this.active++;
-        const provider = run.record.spec.provider;
-        activeByProvider.set(provider, (activeByProvider.get(provider) ?? 0) + 1);
+        providers.get(run.record.spec.provider)!.active++;
         run.record.status = "running";
         run.record.phase = "initializing";
         this.presentationVersion++;
@@ -1569,6 +1589,86 @@ export class OwnerController<Extra extends object = object> {
     } catch (error) {
       run.record.cleanup_errors.push(`SOFT_BUDGET_MESSAGE_REJECTED: ${this.diagnostic(error)}`);
     }
+  }
+  private runCallbacks(run: LiveRun, agent: Agent): RunCallbacks {
+    // Stop closes communication, not observations. Even a late callback must
+    // pass the effect guard before we inspect its arguments or drop it.
+    const observing = () => {
+      this.assertEffectAllowed();
+      return this.current(run) && !run.record.execution_exited;
+    };
+    return {
+      inputEntered: () => {
+        if (!observing()) return;
+        run.record.input_entered = true;
+        if (agent.inbox.length) {
+          run.record.delivered_updates = agent.inbox.length;
+          agent.inbox.length = 0;
+        }
+        this.presentationVersion++;
+        if (agent.question?.reserved_by === run.record.run_id) agent.question = undefined;
+      },
+      output: (value) => {
+        if (observing()) this.output(run, value);
+      },
+      outputDelta: (value) => {
+        if (observing()) this.outputDelta(run, value);
+      },
+      runtime: (value) => {
+        if (!observing()) return;
+        let next: RunTelemetry | undefined;
+        try {
+          next = normalizeRuntime(structuredClone(value));
+        } catch {
+          return;
+        }
+        if (!next) return;
+        const previous = run.runtime;
+        run.runtime = {
+          activity: next.activity,
+          context: next.context ?? previous?.context,
+          usage: cumulativeUsage(previous?.usage, next.usage),
+        };
+        this.presentationVersion++;
+      },
+      drain: (waiting_for) => {
+        if (!observing() || !["deliveries", "sdk_idle"].includes(waiting_for)) return;
+        run.drain = { waiting_for, startedMono: run.drain?.startedMono ?? this.instant() };
+        this.presentationVersion++;
+      },
+      turnStart: () => {
+        if (!observing()) return;
+        run.record.turns++;
+        run.turnStarted = this.instant();
+        this.presentationVersion++;
+        if (run.record.turns > run.record.max_turns + this.limits.grace) {
+          run.record.limit_reached = true;
+          this.requestStop(run, "hard_budget");
+        } else if (run.record.turns > run.record.max_turns) this.wrapUp(run);
+      },
+      turnEnd: (continuing) => {
+        // Keep the clock until the next turn starts or execution exits.
+        if (observing() && continuing && run.record.turns >= run.record.max_turns) this.wrapUp(run);
+      },
+      question: (text) => {
+        this.assertCommunicationOpen(run);
+        const result = recordFirstQuestion(run, text);
+        if (result === "recorded") this.presentationVersion++;
+        return result;
+      },
+      update: (text) => {
+        this.assertCommunicationOpen(run);
+        enqueueUpdate(this.updates, run, text);
+        const number = ++run.reportCount;
+        this.wake(); // Observer errors cannot undo an accepted child update.
+        return number;
+      },
+      hostFeedback: (message) => {
+        this.assertEffectAllowed();
+        if (enqueueHostFeedback(this.updates, run, message, this.communicationOpen(run)))
+          this.wake();
+      },
+    };
   }
   private async execute(run: LiveRun): Promise<void> {
     this.assertEffectAllowed();
@@ -1656,92 +1756,7 @@ export class OwnerController<Extra extends object = object> {
         run.record.phase = "executing";
         run.inputOpen = true;
         this.presentationVersion++;
-        const callbacks: RunCallbacks = {
-          inputEntered: () => {
-            this.assertEffectAllowed();
-            if (!this.current(run) || run.record.execution_exited) return;
-            run.record.input_entered = true;
-            if (agent.inbox.length) {
-              run.record.delivered_updates = agent.inbox.length;
-              agent.inbox.length = 0;
-            }
-            this.presentationVersion++;
-            if (agent.question?.reserved_by === run.record.run_id) agent.question = undefined;
-          },
-          output: (value) => {
-            this.assertEffectAllowed();
-            if (this.current(run) && !run.record.execution_exited) this.output(run, value);
-          },
-          outputDelta: (value) => {
-            this.assertEffectAllowed();
-            if (this.current(run) && !run.record.execution_exited) this.outputDelta(run, value);
-          },
-          runtime: (value) => {
-            this.assertEffectAllowed();
-            if (!this.current(run) || run.record.execution_exited) return;
-            let next: RunTelemetry | undefined;
-            try {
-              next = normalizeRuntime(structuredClone(value));
-            } catch {
-              return;
-            }
-            if (!next) return;
-            const previous = run.runtime;
-            run.runtime = {
-              activity: next.activity,
-              context: next.context ?? previous?.context,
-              usage: cumulativeUsage(previous?.usage, next.usage),
-            };
-            this.presentationVersion++;
-          },
-          drain: (waiting_for) => {
-            this.assertEffectAllowed();
-            if (
-              !this.current(run) ||
-              run.record.execution_exited ||
-              !["deliveries", "sdk_idle"].includes(waiting_for)
-            )
-              return;
-            run.drain = { waiting_for, startedMono: run.drain?.startedMono ?? this.instant() };
-            this.presentationVersion++;
-          },
-          turnStart: () => {
-            this.assertEffectAllowed();
-            if (!this.current(run) || run.record.execution_exited) return;
-            run.record.turns++;
-            run.turnStarted = this.instant();
-            this.presentationVersion++;
-            if (run.record.turns > run.record.max_turns + this.limits.grace) {
-              run.record.limit_reached = true;
-              this.requestStop(run, "hard_budget");
-            } else if (run.record.turns > run.record.max_turns) this.wrapUp(run);
-          },
-          turnEnd: (continuing) => {
-            this.assertEffectAllowed();
-            if (!this.current(run)) return;
-            // Kept until the next turn starts or execution exits, so the UI reads
-            // "time since the last turn began" instead of blinking out between turns.
-            if (continuing && run.record.turns >= run.record.max_turns) this.wrapUp(run);
-          },
-          question: (text) => {
-            this.assertCommunicationOpen(run);
-            const result = recordFirstQuestion(run, text);
-            if (result === "recorded") this.presentationVersion++;
-            return result;
-          },
-          update: (text) => {
-            this.assertCommunicationOpen(run);
-            enqueueUpdate(this.updates, run, text);
-            const number = ++run.reportCount;
-            this.wake(); // Observer errors cannot undo an accepted child update.
-            return number;
-          },
-          hostFeedback: (message) => {
-            this.assertEffectAllowed();
-            const open = this.communicationOpen(run);
-            if (enqueueHostFeedback(this.updates, run, message, open)) this.wake();
-          },
-        };
+        const callbacks = this.runCallbacks(run, agent);
         // task_prompt carries the parent's instructions, including joined
         // messages. Dependency output is reference material, not an instruction.
         const updates = updatesText(agent.inbox);
@@ -1769,7 +1784,7 @@ export class OwnerController<Extra extends object = object> {
           generation: run.record.generation,
           agent_id: run.record.agent_id,
           run_id: run.record.run_id,
-          task: taskOrdinal(run, [...this.runs.values()]),
+          task: taskOrdinal(run, this.runs.values()),
           task_prompt: instructions,
         });
       }
@@ -1814,7 +1829,27 @@ export class OwnerController<Extra extends object = object> {
     this.presentationVersion++;
     this.wake();
   }
-  private async finish(run: LiveRun, facts: ExecutionFacts): Promise<void> {
+  private setFinalizationWait(run: LiveRun, wait?: FinalizationWait): void {
+    run.finalizeWait = wait ? { wait, startedMono: this.instant() } : undefined;
+    this.presentationVersion++;
+  }
+  private finalFacts(run: LiveRun, raw: ExecutionFacts): ExecutionFacts {
+    const { facts, invalid } = normalizeFacts(raw, run.output);
+    if (invalid) run.quarantine = "invalid_execution_facts";
+    if (!this.output(run, facts.output)) {
+      // A new revision can replace a message, but this revision cannot erase
+      // the prefix already observed. Keep it and mark retention uncertain.
+      run.output = { ...run.output, truncated: true };
+      run.quarantine = "output_uncertain";
+      run.record.cleanup_errors.push("EXECUTION_OUTPUT_REGRESSED");
+      if (facts.kind === "success")
+        return { ...facts, kind: "error", error: "EXECUTION_OUTPUT_REGRESSED" };
+    }
+    return run.quarantine === "invalid_execution_facts"
+      ? { ...facts, kind: "error", error: "INVALID_EXECUTION_FACTS" }
+      : facts;
+  }
+  private async finish(run: LiveRun, raw: ExecutionFacts): Promise<void> {
     this.assertEffectAllowed();
     if (!this.current(run) || run.record.execution_exited) return;
     run.inputOpen = false;
@@ -1824,11 +1859,9 @@ export class OwnerController<Extra extends object = object> {
     if (run.active) {
       run.active = false;
       this.active--;
-      const provider = run.record.spec.provider;
-      if (this.pumping) this.pumping.set(provider, (this.pumping.get(provider) ?? 0) - 1);
+      if (this.pumping) this.pumping.get(run.record.spec.provider)!.active--;
     }
     let agent: Agent;
-    const stopped = run.record.stop_reason;
     let accrued = false;
     let inputMissing = false;
     try {
@@ -1837,42 +1870,7 @@ export class OwnerController<Extra extends object = object> {
       if (run.output instanceof OutputBuffer) run.output = run.output.snapshot();
       if (run.executionStartedMono !== undefined)
         run.record.execution_elapsed_ms = this.elapsed(run.executionStartedMono);
-      const normalized = normalizeFacts(facts, run.output);
-      facts = normalized.facts;
-      if (normalized.invalid) run.quarantine = "invalid_execution_facts";
-      // A port may preserve a new SDK stop reason before this controller knows
-      // its semantics. Only Pi's explicit normal terminal reasons can support a
-      // successful outcome; absence remains compatible with non-SDK ports.
-      if (
-        facts.kind === "success" &&
-        facts.model_stop_reason &&
-        !["stop", "toolUse"].includes(facts.model_stop_reason)
-      )
-        facts = {
-          ...facts,
-          kind: "error",
-          error:
-            facts.error ??
-            (facts.model_stop_reason === "length"
-              ? "MODEL_OUTPUT_LIMIT"
-              : `UNEXPECTED_MODEL_STOP_REASON: ${facts.model_stop_reason}`),
-        };
-      if (!this.output(run, facts.output)) {
-        // Different messages may replace each other; a final report may not erase
-        // the last observed prefix within the SAME message revision.
-        run.output = {
-          text: run.output.text,
-          total_chars: run.output.total_chars,
-          revision: run.output.revision,
-          truncated: true,
-        };
-        run.quarantine = "output_uncertain";
-        run.record.cleanup_errors.push("EXECUTION_OUTPUT_REGRESSED");
-        if (facts.kind === "success")
-          facts = { ...facts, kind: "error", error: "EXECUTION_OUTPUT_REGRESSED" };
-      }
-      if (run.quarantine === "invalid_execution_facts")
-        facts = { ...facts, kind: "error", error: "INVALID_EXECUTION_FACTS" };
+      const facts = this.finalFacts(run, raw);
       // Accrue once at settlement, including failed and stopped Runs. The port
       // already split usage by responding model, not by the routing alias.
       const { usage, contribution } = settledUsage(
@@ -1890,45 +1888,13 @@ export class OwnerController<Extra extends object = object> {
       // Execution has exited: inputEntered can no longer change. Resolve the
       // success witness before any observer sees this outcome during drain.
       inputMissing = facts.kind === "success" && !run.record.input_entered;
-      run.record.outcome = {
-        status:
-          stopped === "stop_requested"
-            ? "stopped"
-            : stopped === "hard_budget" || facts.kind !== "success" || inputMissing
-              ? "failed"
-              : run.question
-                ? "needs_input"
-                : "completed",
-        model_stop_reason: facts.model_stop_reason,
-        reason:
-          stopped === "hard_budget"
-            ? "turn_limit"
-            : stopped
-              ? undefined
-              : inputMissing
-                ? "input_not_observed"
-                : facts.model_stop_reason === "length"
-                  ? "output_limit"
-                  : run.quarantine === "context_change_failed"
-                    ? "context_change_failed"
-                    : run.prestartFailure
-                      ? run.prestartFailure.reason
-                      : facts.kind === "aborted"
-                        ? "unexpected_abort"
-                        : facts.kind === "error"
-                          ? "execution_error"
-                          : undefined,
-        error: facts.error?.slice(0, 2048),
-        question: run.question,
-        limit_reached: run.record.limit_reached,
-        ...(run.record.stop_source ? { stop_source: run.record.stop_source } : {}),
-      };
+      run.record.outcome = executionOutcome(run, facts, inputMissing);
     } catch (error) {
       // A synchronous finalization fault (internal bug or a hostile getter in
       // the port's facts) must not wedge this Run in "finalizing" with its
       // output reservation held forever. Execution exit is already confirmed,
       // so settle it failed: quarantine the Agent so the tail releases it.
-      // Never touch `facts` again: they may be what threw.
+      // Never read `raw` again: its getters may be what threw.
       run.quarantine = "finalization_failed";
       const detail = `FINALIZATION_FAILED: ${this.diagnostic(error)}`;
       run.record.cleanup_errors.push(detail);
@@ -1938,15 +1904,12 @@ export class OwnerController<Extra extends object = object> {
         this.unreported = recovered.unreported;
       }
       agent = this.requireAgent(run.record.agent_id);
-      run.record.outcome = {
-        status: stopped === "stop_requested" ? "stopped" : "failed",
-        model_stop_reason: run.record.model_stop_reason,
-        reason: "finalization_failed",
-        error: detail.slice(0, 2048),
-        question: run.question,
-        limit_reached: run.record.limit_reached,
-        ...(run.record.stop_source ? { stop_source: run.record.stop_source } : {}),
-      };
+      run.record.outcome = outcome(
+        run,
+        run.record.stop_reason === "stop_requested" ? "stopped" : "failed",
+        "finalization_failed",
+        detail,
+      );
     }
     // Composing a prompt does not confirm its entry; never transfer unacknowledged joins.
     run.record.discarded_inputs.push(...agent.inbox.splice(0));
@@ -1958,13 +1921,11 @@ export class OwnerController<Extra extends object = object> {
     // settle before SDK queue clearing or reuse. A hung delivery keeps ownership.
     // Each settle-path await is observable (stats().finalizing_waits) so a
     // wedged finalization is diagnosable without weakening its fail-closed hold.
-    run.finalizeWait = { wait: "inputs", startedMono: this.instant() };
-    this.presentationVersion++;
+    this.setFinalizationWait(run, "inputs");
     try {
-      await Promise.all([...run.inputs]);
+      await Promise.all(run.inputs);
     } finally {
-      run.finalizeWait = undefined;
-      this.presentationVersion++;
+      this.setFinalizationWait(run);
     }
     // An unstarted Run owns no executor input, even a stopped queued answer
     // on a reused session.
@@ -1994,15 +1955,13 @@ export class OwnerController<Extra extends object = object> {
         !run.record.stop_reason &&
         !run.prestartFailure)
     ) {
-      run.cleanup = this.releaseAgent(agent, run.quarantine ?? "initialization_failed", run);
-      run.finalizeWait = { wait: "release", startedMono: this.instant() };
-      this.presentationVersion++;
+      const cleanup = this.releaseAgent(agent, run.quarantine ?? "initialization_failed", run);
+      this.setFinalizationWait(run, "release");
       try {
-        await run.cleanup;
+        await cleanup;
       } finally {
-        run.finalizeWait = undefined;
-        this.presentationVersion++;
-      } // Known cleanup facts precede optional history metadata.
+        this.setFinalizationWait(run);
+      }
     }
     const finished: RunRecord = {
       ...run.record,
@@ -2026,8 +1985,7 @@ export class OwnerController<Extra extends object = object> {
           this.internalError ??= this.diagnostic(error);
           throw new OrchestrationError("OWNER_INTERNAL_ERROR", { error: this.internalError });
         }
-        run.finalizeWait = { wait: "history", startedMono: this.instant() };
-        this.presentationVersion++;
+        this.setFinalizationWait(run, "history");
         try {
           const start = finished.history_ref;
           const finish = this.historyField(history, "finish");
@@ -2046,8 +2004,7 @@ export class OwnerController<Extra extends object = object> {
             this.observations.guardRead(() => projectHistoryFinish(end, start)),
           );
         } finally {
-          run.finalizeWait = undefined;
-          this.presentationVersion++;
+          this.setFinalizationWait(run);
         }
       } catch (error) {
         finished.history_error = this.historyFailed(run, error);
@@ -2064,8 +2021,8 @@ export class OwnerController<Extra extends object = object> {
     }
     run.record = finished; // Completion is live state, NOT a durability promise.
     if (run.quarantine && !agent.release) {
-      run.cleanup = this.releaseAgent(agent, run.quarantine, run);
-      this.track(run.cleanup); // Volatile results may be observed while cleanup drains.
+      // Volatile results may be observed while cleanup drains.
+      this.track(this.releaseAgent(agent, run.quarantine, run));
     }
     if (
       run.record.status === "needs_input" &&
@@ -2177,8 +2134,8 @@ export class OwnerController<Extra extends object = object> {
     return this.deliverPreparedInput(run, message, "steer", source);
   }
   /**
-   * Sends parent input to the current or latest Run at the time of a fresh call;
-   * the target never drifts while the call waits for an ending Run. Input can
+   * A fresh call targets the current Run, else the unanswered question's Run,
+   * else the latest Run. Waiting for an ending Run never retargets it. Input can
    * join a prompt not yet composed or steer an accepting Run. Ended or asking
    * Runs do not take input; only `answer()` creates a question continuation.
    * A disposition describes a local decision, not executor receipt.
@@ -2298,13 +2255,6 @@ export class OwnerController<Extra extends object = object> {
     this.submitTail = submission.catch(() => {});
     return submission;
   }
-  private trackRunInput(run: LiveRun, promise: Promise<void>): void {
-    run.inputs.add(promise);
-    const done = () => {
-      run.inputs.delete(promise);
-    };
-    void promise.then(done, done);
-  }
   private assertInputOpen(run: LiveRun, kind: InputKind): void {
     const fault = this.ownerFault(false);
     if (fault) throw ownerFaultError(fault);
@@ -2314,9 +2264,7 @@ export class OwnerController<Extra extends object = object> {
   private prepareInput(run: LiveRun, message: string, kind: InputKind): void {
     this.assertEffectAllowed();
     this.assertInputOpen(run, kind);
-    // Resolve unknown/closed input first, preserving terminal-result replies even
-    // through cached tools while Off. Only new external input needs admission;
-    // internal finish-budget input remains allowed for already accepted work.
+    // Off blocks new external input, not the wrap-up reminder for accepted work.
     if (kind !== "soft_budget") {
       this.assertExternalSteerAdmission();
       // The trusted admission callback may reenter; retain the original post-
@@ -2373,7 +2321,7 @@ export class OwnerController<Extra extends object = object> {
         this.presentationVersion++;
       });
     // Delivery failure was classified above; cleanup observes both outcomes.
-    this.trackRunInput(run, delivery);
+    trackUntilSettled(run.inputs, delivery);
     return { accepted: true, event_id };
   }
   private requestStop(run: LiveRun, reason: StopReason, source?: StopSource): void {
@@ -2406,7 +2354,7 @@ export class OwnerController<Extra extends object = object> {
           this.presentationVersion++;
         });
       // Stop failure was classified above; cleanup is not another stop owner.
-      this.trackRunInput(run, stopping);
+      trackUntilSettled(run.inputs, stopping);
     }
     this.wake();
   }
@@ -2454,13 +2402,15 @@ export class OwnerController<Extra extends object = object> {
       if (retained.record.agent_id === run.record.agent_id) includeRun(totals, retained);
       if (retained === run) break;
     }
-    return this.projectRun(run, leaseHeld, totals, this.projectionActivity([run]));
+    const pending = scopedUpdates(this.updates, { kind: "run", run });
+    return this.projectRun(run, leaseHeld, totals, this.projectionActivity([run]), pending.length);
   }
   private projectRun(
     run: LiveRun<Extra>,
     leaseHeld: boolean,
     totals: AgentRunTotals,
     providers: ProviderActivity,
+    pending_updates: number,
   ): RunView<Extra> {
     const record = run.record,
       run_id = record.run_id,
@@ -2494,7 +2444,7 @@ export class OwnerController<Extra extends object = object> {
           : undefined,
       has_question: agent.question?.run_id === run_id,
       question_id: actionableQuestionId(agent, run, this.communicationHealthy() && leaseHeld),
-      pending_updates: this.updates.filter((update) => update.run === run).length,
+      pending_updates,
       ...wait,
     });
   }
@@ -2543,26 +2493,33 @@ export class OwnerController<Extra extends object = object> {
   /** One latest Run per Agent in creation order, including released Agents by
    * default. This is a roster, not a list of every retained Run. */
   listAgents(options: { include_released?: boolean } = {}): RunView<Extra>[] {
-    const latest = new Map<string, LiveRun<Extra>>(),
-      totals = new Map<string, AgentRunTotals>();
-    // Runs enter this map in enqueue order and are never evicted. Derive each
-    // Agent's latest ordinal and observed usage in the same history pass.
+    const roster = new Map<
+      string,
+      { run: LiveRun<Extra>; totals: AgentRunTotals; pending: number }
+    >();
+    // A reused Agent keeps its creation order and accumulated cost, but only
+    // updates on its latest Run belong to the displayed task.
     for (const run of this.runs.values()) {
       const id = run.record.agent_id;
       if (options.include_released === false && !this.requireAgent(id).resident) continue;
-      const sum = totals.get(id) ?? { task: 0, partial: false };
-      includeRun(sum, run);
-      totals.set(id, sum);
-      latest.set(id, run);
+      let row = roster.get(id);
+      if (!row) {
+        row = { run, totals: { task: 0, partial: false }, pending: 0 };
+        roster.set(id, row);
+      }
+      row.run = run;
+      includeRun(row.totals, run);
     }
-    if (!latest.size) return [];
-    // Occupancy belongs to this projection only, just like lease health and
-    // ordinals. Do not rescan retained Runs for each queued row or cache it
-    // across independent views/commands.
-    const leaseHeld = this.observationLeaseHeld(),
-      providers = this.projectionActivity(latest.values());
-    return [...latest.values()].map((run) =>
-      this.projectRun(run, leaseHeld, totals.get(run.record.agent_id)!, providers),
+    if (!roster.size) return [];
+    for (const { run } of this.updates) {
+      const row = roster.get(run.record.agent_id);
+      if (row?.run === run) row.pending++;
+    }
+    const rows = [...roster.values()];
+    const leaseHeld = this.observationLeaseHeld();
+    const providers = this.projectionActivity(rows.map((row) => row.run));
+    return rows.map(({ run, totals, pending }) =>
+      this.projectRun(run, leaseHeld, totals, providers, pending),
     );
   }
   stats() {
@@ -2571,7 +2528,7 @@ export class OwnerController<Extra extends object = object> {
     const finalizingWaits: Array<{
       run_id: string;
       agent_id: string;
-      wait: "inputs" | "release" | "history";
+      wait: FinalizationWait;
       elapsed_ms: number;
     }> = [];
     const stopping: Array<{
@@ -2803,28 +2760,16 @@ export class OwnerController<Extra extends object = object> {
       const run = this.requireRun(request.run_id);
       targets = [run];
       scope = { kind: "run", run };
-      const task = taskOrdinal(run, [...this.runs.values()]);
-      if (request.kind === "unsent") {
-        action = {
-          type: "agent_send",
-          agent: run.record.name,
-          task,
-          delivery: "refused_unread_updates",
-        };
-      } else if (request.kind === "action") {
+      const task = taskOrdinal(run, this.runs.values());
+      const agent = run.record.name;
+      if (request.kind === "unsent")
+        action = { type: "agent_send", agent, task, delivery: "refused_unread_updates" };
+      else {
+        const { type } = request.action;
         action =
-          request.action.type === "agent_send"
-            ? {
-                type: "agent_send",
-                agent: run.record.name,
-                task,
-                delivery: modelSendDelivery(request.action.delivery),
-              }
-            : {
-                type: request.action.type,
-                agent: run.record.name,
-                task,
-              };
+          type === "agent_send"
+            ? { type, agent, task, delivery: modelSendDelivery(request.action.delivery) }
+            : { type, agent, task };
       }
     }
     const wait_ms =

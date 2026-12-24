@@ -47,36 +47,38 @@ export function observeApprovalUi(bus, currentSessionId, notify) {
   });
 }
 
-/** At most this many sessions, and dialogs per session, are remembered. */
 const LEDGER_SESSIONS = 64;
-const LEDGER_DIALOGS = 128;
+export const MAX_OPEN_APPROVALS = 128;
 
-/** The approval dialogs open on each session, from the moment this is
- * created. Create it when the plugin loads: a view that binds to its session
- * later still learns of a dialog that opened first. Only a close for a dialog
- * seen opening ends it.
+/** Subscribe at plugin load. A view binding later needs both the pending IDs
+ * and any loss of tracking: after overflow even the last matching close
+ * cannot prove there's no other dialog waiting.
  * @param {ApprovalBus} bus */
 export function approvalLedger(bus) {
-  /** @type {Map<string, Set<string>>} */
+  /** @type {Map<string, { ids: Set<string>, saturated: boolean }>} */
   const sessions = new Map();
   const dispose = observeApprovalSpans(bus, (id, phase, request) => {
     let open = sessions.get(id);
     if (phase === "close") {
-      if (open?.delete(request) && !open.size) sessions.delete(id);
+      if (open?.ids.delete(request) && !open.ids.size && !open.saturated) sessions.delete(id);
       return;
     }
     if (!open) {
-      // The oldest session goes first; its dialogs have long been answered or abandoned.
+      // Bound pre-bind history; bound views track their own session independently.
       if (sessions.size >= LEDGER_SESSIONS)
         sessions.delete(/** @type {string} */ (sessions.keys().next().value));
-      sessions.set(id, (open = new Set()));
+      open = { ids: new Set(), saturated: false };
+      sessions.set(id, open);
     }
-    if (open.size < LEDGER_DIALOGS) open.add(request);
+    if (open.ids.size < MAX_OPEN_APPROVALS) open.ids.add(request);
+    else if (!open.ids.has(request)) open.saturated = true;
   });
   return {
-    /** The dialogs open on `sessionId` now, by request ID.
-     * @param {string | undefined} sessionId @returns {string[]} */
-    open: (sessionId) => (sessionId === undefined ? [] : [...(sessions.get(sessionId) ?? [])]),
+    /** @param {string | undefined} sessionId */
+    snapshot(sessionId) {
+      const open = sessionId === undefined ? undefined : sessions.get(sessionId);
+      return { ids: [...(open?.ids ?? [])], saturated: open?.saturated ?? false };
+    },
     dispose,
   };
 }

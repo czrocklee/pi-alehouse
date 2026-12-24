@@ -38,7 +38,7 @@ export interface PanelAppearance {
   /** Labels inlaid on the border (true, the default) or inset inside it. */
   readonly borderLabels: boolean;
 }
-/** A frozen copy, shared by all bundled copies. Joinery reads no settings. */
+/** A frozen snapshot of the shared appearance. Joinery reads no settings. */
 export function panelAppearance(): PanelAppearance;
 /** Validates every given field first; an omitted field keeps its value. Only an actual change notifies. */
 export function applyPanelAppearance(appearance: Partial<PanelAppearance>): void;
@@ -63,6 +63,17 @@ export function panelInlay(
   edges?: FrameEdges,
 ): string;
 
+/** Where a label starts in the chosen placement. */
+export function panelLabelColumn(borderLabels?: boolean): number;
+
+/** Columns a label may use in the chosen placement. */
+export function panelLabelWidth(
+  width: number,
+  kind: "top" | "bottom",
+  closable?: boolean,
+  borderLabels?: boolean,
+): number;
+
 /** Three-row inset band used when the label is off the border. */
 export function panelInsetLabelRows(
   theme: ChromeTheme,
@@ -83,6 +94,7 @@ export function panelTitleRows(
   hovered?: boolean,
   edges?: FrameEdges,
   borderLabels?: boolean,
+  focused?: boolean,
 ): string[];
 
 /** Shared close hit with the row for the chosen placement. */
@@ -97,7 +109,8 @@ export function panelChromeLayout(
   borderLabels?: boolean,
 ): ChromeLayout;
 
-/** Painted text cells inside the shared frame, excluding chrome and gutters.
+/** Painted text cells inside the frame. `inset` counts cells on each side,
+ * including the frame (default 1); use 2 for a one-cell gutter as well.
  * Invalid/empty geometry has no selection region. */
 export function panelTextRect(
   width: number,

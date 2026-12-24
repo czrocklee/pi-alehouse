@@ -52,9 +52,16 @@ Use an opaque, unique request ID per dialog (at most 256 UTF-16 code units). Do
 not send a path, prompt text or verdict. A missing listener changes nothing,
 and `close` does not mean approved. An SDK dialog ending cannot identify which
 request ended, so a missing `close` can keep Steward's panels and Stats from
-opening for that session; more than 128 simultaneous open
-IDs has the same effect until a fresh session. Neither condition blocks delegation or alters
-permission rules.
+opening for that session. Keep at most 128 distinct approval IDs open at once
+per session. Beyond that, even closing every known ID cannot prove the queue
+is empty. The panels cannot reopen until a fresh session, and Stats marks its
+observations incomplete. Neither condition blocks delegation or alters permission
+rules.
+
+Report to the session showing the dialog, not a shared stream of unrelated
+sessions. Before a plugin binds, it remembers pending approvals for up to 64
+sessions, dropping the oldest session first. After binding, each view tracks its
+own session independently.
 
 Consult [architecture](architecture.md) for ownership boundaries and
 [development](development.md) before changing dependency pins. Neither UI

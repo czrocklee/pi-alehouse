@@ -1,4 +1,5 @@
 import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import { formatRange } from "../../joinery/format.ts";
 import type { PanelRow, PanelSpan } from "../../joinery/index.ts";
 import { DELEGATION_SLOTS, type DelegationSlot } from "../settings/delegation.ts";
 import type { SessionRouting } from "../runtime/session-routing.ts";
@@ -19,14 +20,8 @@ export type Target =
   | { readonly kind: "slot"; readonly slot: DelegationSlot }
   | { readonly kind: "model-cell"; readonly slot: DelegationSlot }
   | { readonly kind: "effort"; readonly slot: DelegationSlot; readonly delta: -1 | 1 }
-  | { readonly kind: "model"; readonly ref: string }
-  | { readonly kind: "key"; readonly data: string; readonly selection?: HintSelection };
+  | { readonly kind: "model"; readonly ref: string };
 
-type HintSelection = {
-  readonly preset?: string;
-  readonly slot?: DelegationSlot;
-  readonly ref?: string;
-};
 /** A hit without a target masks a fallback on that cell. */
 type Hit = { readonly start: number; readonly end: number; readonly target?: Target };
 
@@ -51,49 +46,17 @@ const OFF_TEXT =
 const modeLabel = (mode: string): string => mode.charAt(0).toUpperCase() + mode.slice(1);
 /** Minimum body width and height for the side-by-side Presets | Slots view. */
 const SPLIT_MIN_WIDTH = 58;
-const SPLIT_MIN_ROWS = 11;
+const SPLIT_MIN_ROWS = 10;
 const SPLIT_LEFT_MIN = 16;
 const SPLIT_LEFT_MAX = 24;
 const SPLIT_SEP = " │ ";
-/** Maximum preset rows shown at once in the side-by-side split pane. */
-const SPLIT_MAX_ROWS = 8;
-/** Maximum model rows shown at once in the model picker when space permits. */
-const MODEL_MAX_ROWS = 8;
+/** The split list and the picker that replaces it show at most eight entries. */
+const MAX_LIST_ROWS = 8;
+const PRESETS = "Presets";
 /** Rows under the mode bar the panel keeps, whichever stop it shows, so the dock does not jump. */
 const GUIDELINE_ROWS = 6;
 /** Guideline rows that outrank secondary rows while presets have focus. */
 const GUIDELINE_FIRST = 2;
-
-/** A key, an optional second key (`G/W`) and what they do. */
-type Hint = {
-  readonly key: string;
-  readonly label: string;
-  readonly data?: string;
-  readonly usesSelection?: boolean;
-  readonly alt?: { readonly key: string; readonly data: string };
-};
-const SAVE_HINT: Hint = { key: "G", data: "g", alt: { key: "W", data: "w" }, label: "save" };
-const HINTS: Record<Focus, readonly Hint[]> = {
-  presets: [
-    { key: "←→", label: "mode" },
-    { key: "↑↓", label: "preset" },
-    { key: "Enter", label: "use", data: "\r", usesSelection: true },
-    { key: "E", label: "slots", data: "e", usesSelection: true },
-  ],
-  slots: [
-    { key: "↑↓", label: "slot" },
-    { key: "←→", label: "effort" },
-    { key: "M", label: "model", data: "m", usesSelection: true },
-    { key: "R", label: "reset", data: "r", usesSelection: true },
-    { key: "Tab", label: "presets", data: "\t" },
-  ],
-  models: [
-    { key: "", label: "type to filter" },
-    { key: "↑↓", label: "choose" },
-    { key: "Enter", label: "use", data: "\r", usesSelection: true },
-    { key: "Tab", label: "slots", data: "\t" },
-  ],
-};
 
 /** One candidate row. Lower ranks are kept first when rows run short; `keys`
  * names what a key would change on this row, `whole` what a press anywhere
@@ -107,13 +70,13 @@ type Line = {
   readonly cut?: PanelRow;
 };
 type Add = (row: Row | PanelRow, rank: number, more?: Omit<Line, "row" | "rank">) => void;
-/** The selected row, the hints and the last note always come first. */
+/** The selected row and the last note always come first. */
 const FIRST = 0;
 /** Dividers show only when everything else fits. */
 const DIVIDER_RANK = 90;
 
 export const cantTurnOff = (unfinished: number): Note => ({
-  text: `Can't turn off: ${unfinished} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).`,
+  text: `Cannot turn off: ${unfinished} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).`,
   tone: "warning",
 });
 
@@ -192,7 +155,7 @@ function addModelRef(
   const slash = text.indexOf("/");
   if (slash <= 0) row.add(text, emphasis, target);
   else {
-    row.add(text.slice(0, slash + 1), emphasis?.color === "accent" ? MUTED : DIM, target);
+    row.add(text.slice(0, slash + 1), MUTED, target);
     row.add(text.slice(slash + 1), emphasis, target);
   }
   if (clipped) row.ellipsis(emphasis);
@@ -246,6 +209,8 @@ interface DelegationView {
     "presets" | "preset" | "savedPreset" | "followsDefault" | "slot" | "edited" | "guideline"
   >;
   readonly focus: Focus;
+  /** False while the keyboard is elsewhere: the cursor is dim and no list is accented. */
+  readonly keyboard: boolean;
   readonly row: number;
   readonly slotRow: number;
   readonly current: string;
@@ -253,7 +218,6 @@ interface DelegationView {
   readonly preview?: string;
   readonly blocking: number;
   readonly note?: Note;
-  readonly save: boolean;
   readonly filter: string;
   readonly models: readonly { readonly ref: string }[];
   readonly modelCount: number;
@@ -269,11 +233,9 @@ export function layoutDelegation(view: DelegationView, width: number, maxRows: n
   const add: Add = (row, rank, more = {}) => {
     if (!(row instanceof Row)) lines.push({ row, rank, ...more });
     else if (row.width > width) {
-      // Only complete, independent key hints and slot IDs before Joinery's
-      // ellipsis survive. Selecting a slot is not permission to edit it.
-      const hits = row.hits.filter(
-        ({ target, end }) => (target?.kind === "key" || target?.kind === "slot") && end < width,
-      );
+      // Only a complete slot ID before Joinery's ellipsis survives. Selecting a
+      // slot is not permission to edit it.
+      const hits = row.hits.filter(({ target, end }) => target?.kind === "slot" && end < width);
       lines.push({ row: row.spans, rank, hits });
     } else lines.push({ row: row.spans, rank, hits: row.hits, ...more });
   };
@@ -281,21 +243,23 @@ export function layoutDelegation(view: DelegationView, width: number, maxRows: n
   const presets = routing.presets;
   let modelRef: string | undefined;
   const preset = presets[view.row];
-  const noteLines = view.note ? wrap(view.note.text, width) : [];
   const useSplit =
     focus !== "models" &&
     preset !== undefined &&
     width >= SPLIT_MIN_WIDTH &&
     maxRows >= SPLIT_MIN_ROWS;
 
-  modeRows(view, add, width);
+  const noteRows = modeRows(view, add, width);
   add(DIVIDER, DIVIDER_RANK);
-
+  let stackedHeader = -1;
   if (useSplit) {
-    splitRows(view, add, presets, preset, width, maxRows, noteLines.length);
+    splitRows(view, add, presets, preset, width, maxRows, noteRows);
   } else if (focus === "models" && preset !== undefined) {
-    modelRef = modelRows(view, add, preset, width, maxRows);
+    // Besides the models: the mode, this heading and the note.
+    modelRef = modelRows(view, add, preset, width, maxRows - 2 - noteRows);
   } else {
+    stackedHeader = lines.length;
+    add("", focus === "presets" ? 2 : 40); // Filled once we know the visible range.
     stackedPresetRows(view, add, presets, width);
     if (preset !== undefined) {
       add(DIVIDER, DIVIDER_RANK);
@@ -310,37 +274,24 @@ export function layoutDelegation(view: DelegationView, width: number, maxRows: n
     );
   }
 
-  add(DIVIDER, DIVIDER_RANK);
-  if (view.note) {
-    const style: Style = { color: view.note.tone };
-    noteLines.forEach((words, index) => {
-      // Keep the first line and the hints ahead of a long note's continuation.
-      add(new Row().add(words, style), index === 0 ? FIRST : 1, {
-        ...(index + 1 < noteLines.length && {
-          cut: [{ text: continued(words, width), ...style }],
-        }),
-      });
-    });
+  const { rows, targets, shown } = keep(lines, maxRows);
+  const at = shown.indexOf(stackedHeader);
+  if (at >= 0) {
+    const first = stackedHeader + 1;
+    const visible = shown.filter((i) => i >= first && i < first + presets.length);
+    const start = (visible[0] ?? first) - first;
+    rows[at] = presetHeading(view, width, presets.length, start, start + visible.length).spans;
   }
-  add(
-    hints(view, width, {
-      preset,
-      slot: focus === "presets" ? undefined : SLOTS[view.slotRow],
-      ref: modelRef,
-    }),
-    FIRST,
-  );
-  const { rows, targets } = keep(lines, maxRows);
   const paint: DelegationPaint = { width, mode: view.current, focus, rows: targets };
   return { rows, paint, modelRef };
 }
 
-/** The full-width slider, then the active or previewed stop's guideline
- * inside a subtle callout stripe. Height stays constant across stops so the
- * dock does not jump. */
-function modeRows(view: DelegationView, add: Add, width: number): void {
-  const { routing, focus } = view;
-  const blocking = view.blocking;
+/** The full-width slider, then a callout stripe with the active or previewed
+ * stop's guideline, or with the last note in its place until the next key.
+ * Preview replaces the text, not the note's height or priority: reflow
+ * under the pointer would cancel the drag. */
+function modeRows(view: DelegationView, add: Add, width: number): number {
+  const { routing, focus, blocking, preview } = view;
   const slider = modeSlider(view, width, blocking > 0);
   add(slider ?? stepper(view, width), focus === "presets" ? 1 : 5, {
     keys: ["mode"],
@@ -350,31 +301,49 @@ function modeRows(view: DelegationView, add: Add, width: number): void {
   const stripe = width >= 24;
   const prefixWidth = 2;
   const room = Math.max(1, width - prefixWidth);
-  const meaning = (stop: string): string =>
-    stop !== OFF ? routing.guideline(stop) : blocking ? cantTurnOff(blocking).text : OFF_TEXT;
-  const height = Math.min(
-    GUIDELINE_ROWS,
-    Math.max(...view.stops.map((stop) => wrap(meaning(stop), room).length)),
-  );
-  // A quiet breath row between the slider and guideline when everything fits.
+  const shown = preview ?? view.current;
+  const off = blocking ? cantTurnOff(blocking).text : OFF_TEXT;
+  let guidance: string[] = [];
+  let longest = 0;
+  for (const stop of view.stops) {
+    const words = wrap(stop === OFF ? off : routing.guideline(stop), room);
+    if (stop === shown) guidance = words;
+    longest = Math.max(longest, words.length);
+  }
   if (stripe) add("", 75);
-  const shown = view.preview ?? view.current;
-  const text = wrap(meaning(shown), room);
+  const noteRows = view.note ? wrap(view.note.text, room) : [];
+  const note = preview === undefined ? view.note : undefined;
+  const text = note ? noteRows : guidance;
+  const limit = note ? text.length : GUIDELINE_ROWS;
+  const height = Math.max(Math.min(GUIDELINE_ROWS, longest), noteRows.length);
   const blockedPreview = shown === OFF && blocking > 0;
-  const barStyle: Style = blockedPreview ? WARNING : shown === OFF ? DIM : ACCENT;
-  const textStyle: Style = blockedPreview ? WARNING : MUTED;
+  const tone: Style | undefined = note
+    ? { color: note.tone }
+    : blockedPreview
+      ? WARNING
+      : undefined;
+  const barStyle: Style = tone ?? (shown === OFF ? DIM : ACCENT);
+  const textStyle: Style = tone ?? MUTED;
   const line = (words: string) =>
     stripe
       ? new Row().add("▎", barStyle).add(" ").add(words, textStyle).spans
       : new Row().pad(prefixWidth).add(words, textStyle).spans;
   const cut = (words: string) => line(continued(words, room));
   for (let index = 0; index < height; index++) {
-    const words = text[index];
-    const rank = focus !== "presets" ? 45 + index : index < GUIDELINE_FIRST ? 2 : 60 + index;
+    const words = index < limit ? text[index] : undefined;
+    const rank =
+      index < noteRows.length
+        ? Math.min(index, 1)
+        : focus !== "presets"
+          ? 45 + index
+          : index < GUIDELINE_FIRST
+            ? 2
+            : 60 + index;
     if (words === undefined) add("", rank);
-    else if (index === height - 1 && text.length > height) add(cut(words), rank);
+    else if (index === limit - 1 && text.length > limit) add(cut(words), rank);
     else add(line(words), rank, index + 1 < text.length ? { cut: cut(words) } : {});
   }
+  return noteRows.length;
 }
 
 /** Off and every mode across one edge-to-edge track: the current stop filled
@@ -435,6 +404,19 @@ function stepper(view: DelegationView, width: number): Row {
   return prefix.append(control);
 }
 
+/** Presets occupy the contiguous window [start, end) in either layout. */
+function presetHeading(
+  view: DelegationView,
+  width: number,
+  total: number,
+  start: number,
+  end: number,
+): Row {
+  const title = new Row().add(PRESETS, heading(view, view.focus === "presets"));
+  if (end === start || end - start === total) return title;
+  return spread(title, new Row().add(formatRange(start + 1, end, total), MUTED), width, 1);
+}
+
 /** Master-detail split: Presets on the left, highlighted preset's Slots on the right. */
 function splitRows(
   view: DelegationView,
@@ -446,47 +428,48 @@ function splitRows(
   noteRows: number,
 ): void {
   const { routing, focus } = view;
+  // Reserve the mode, callout and heading. Sacrifice the divider and role
+  // notice before a slot, but never count a row a long note would displace.
+  const room = Math.max(1, maxRows - 2 - Math.max(GUIDELINE_FIRST, noteRows));
+  const preferred = room - (routing.followsDefault ? 1 : 2);
+  const total = presets.length;
+  const rowCount = Math.min(
+    room,
+    Math.max(SLOTS.length, Math.min(total, MAX_LIST_ROWS, preferred)),
+  );
+  const { start, end } = windowSlice(total, view.row, rowCount);
+
   const longestName = Math.max(0, ...presets.map((name) => visibleWidth(name)));
   const leftWidth = Math.min(
     SPLIT_LEFT_MAX,
-    Math.max(SPLIT_LEFT_MIN, Math.min(width - 42, longestName + 7)),
+    Math.max(
+      SPLIT_LEFT_MIN,
+      Math.min(width - 42, longestName + 7),
+      // The widest range, so that scrolling does not move the column.
+      total > rowCount ? PRESETS.length + 1 + visibleWidth(formatRange(total, total, total)) : 0,
+    ),
   );
   const rightWidth = width - leftWidth - visibleWidth(SPLIT_SEP);
-
-  // Reserve room for mode bar, minimal guideline, dividers, header, note & hints.
-  const overhead = 1 + GUIDELINE_FIRST + 2 + 1 + (routing.followsDefault ? 0 : 1) + noteRows + 1;
-  const listCap = Math.max(SLOTS.length, Math.min(SPLIT_MAX_ROWS, maxRows - overhead));
-  const rowCount = Math.max(SLOTS.length, Math.min(presets.length, listCap));
-  const { start, end } = windowSlice(presets.length, view.row, rowCount);
 
   const presetsFocused = focus === "presets";
   const slotsFocused = focus === "slots";
 
-  // Header row: PRESETS [n/m]  │  SLOTS · <preset>    [tags]
-  const leftHeader = spread(
-    new Row().add("PRESETS", presetsFocused ? KEY : MUTED),
-    presets.length > rowCount ? new Row().add(`${view.row + 1}/${presets.length}`, DIM) : new Row(),
-    leftWidth,
-    1,
-  );
+  const leftHeader = presetHeading(view, leftWidth, total, start, end);
   const rightHeader = slotsHeader(view, preset, rightWidth, slotsFocused);
   add(new Row().append(leftHeader).pad(leftWidth).add(SPLIT_SEP, DIM).append(rightHeader), 2);
 
   const slots = slotCells(view, preset, rightWidth);
-
+  const slotStart = slotsFocused ? windowSlice(slots.length, view.slotRow, rowCount).start : 0;
   for (let index = 0; index < rowCount; index++) {
     const presetIndex = start + index;
     const name = presetIndex < end ? presets[presetIndex] : undefined;
-    const slot = slots[index];
+    const slot = slots[slotStart + index];
     const keys: string[] = [];
     const row = new Row();
 
     if (name !== undefined) {
-      const here = presetIndex === view.row;
-      const active = routing.preset === name;
-      const edited = routing.edited(name);
-      const cell = presetCell(name, here, presetsFocused, active, edited, leftWidth);
-      row.append(cell).pad(leftWidth);
+      const here = presetsFocused && presetIndex === view.row;
+      row.append(presetCell(view, name, here, leftWidth).row).pad(leftWidth);
       row.cover(0, leftWidth, { kind: "preset", name });
       keys.push(`preset:${name}`);
     } else {
@@ -502,71 +485,54 @@ function splitRows(
 
     const rank =
       (presetsFocused && name !== undefined && presetIndex === view.row) ||
-      (slotsFocused && slot !== undefined && index === view.slotRow)
+      (slotsFocused && slotStart + index === view.slotRow)
         ? FIRST
         : 3 + index;
     add(row, rank, { ...(keys.length && { keys }) });
   }
 }
 
+/** Of several lists, only the one taking keys has an accent heading. */
+const heading = (view: DelegationView, takesKeys: boolean): Style =>
+  takesKeys && view.keyboard ? KEY : BOLD;
+
+/** The cursor column of a row. */
+const cursor = (view: DelegationView, here: boolean): Row =>
+  new Row().add(here ? "▸" : " ", view.keyboard ? ACCENT : DIM).add(" ");
+
+const presetStyle = (view: DelegationView, name: string, here: boolean): Style | undefined =>
+  here && view.keyboard ? KEY : view.routing.preset === name ? ACCENT : undefined;
+
+/** A preset's name and marks. `named` is false when no part of the name fits. */
 function presetCell(
+  view: DelegationView,
   name: string,
   here: boolean,
-  focused: boolean,
-  active: boolean,
-  edited: boolean,
   width: number,
-): Row {
-  const cursor = here ? (focused ? "▸" : "·") : " ";
-  const cursorStyle = here ? (focused ? ACCENT : MUTED) : DIM;
-  const badge = active ? "●" : "";
+): { row: Row; named: boolean } {
+  const edited = view.routing.edited(name);
+  const badge = view.routing.preset === name ? "●" : "";
   const rightSpace = badge ? 2 : 0; // " ●"
   const nameRoom = Math.max(1, width - 2 - (edited ? 1 : 0) - rightSpace);
   const { text, clipped } = clip(name, nameRoom);
-  const nameStyle: Style | undefined =
-    active && here && focused
-      ? KEY
-      : active
-        ? ACCENT
-        : here && focused
-          ? BOLD
-          : here
-            ? undefined
-            : MUTED;
-  const left = new Row().add(cursor, cursorStyle).add(" ").add(text, nameStyle);
+  const nameStyle = presetStyle(view, name, here);
+  const left = cursor(view, here).add(text, nameStyle);
   if (clipped) left.ellipsis(nameStyle);
   if (edited) left.add("*", ACCENT);
-  if (!badge) return left;
-  return spread(left, new Row().add(badge, ACCENT), width, 1);
+  const row = badge ? spread(left, new Row().add(badge, ACCENT), width, 1) : left;
+  return { row, named: text !== "" };
 }
 
 function slotsHeader(view: DelegationView, preset: string, width: number, editing: boolean): Row {
   const { routing } = view;
-  const tags = [
-    preset === routing.savedPreset ? { text: "settings default", style: MUTED } : undefined,
-    routing.edited(preset) ? { text: "changed", style: ACCENT } : undefined,
-    editing ? { text: "editing", style: ACCENT } : undefined,
-  ].filter((tag): tag is { text: string; style: Style } => tag !== undefined);
-  const left = new Row()
-    .add("SLOTS", editing ? KEY : MUTED)
-    .add(" · ", DIM)
-    .add(preset, editing ? BOLD : undefined);
-  const right = new Row();
-  tags.forEach((tag, index) => {
-    if (index) right.add(" · ", DIM);
-    right.add(tag.text, tag.style);
-  });
-  if (left.width + 4 + right.width <= width) return spread(left, right, width, 4);
-  // Drop verbose "settings default" tag first if the header gets tight.
-  const compact = tags.filter((tag) => tag.text !== "settings default");
-  const shortRight = new Row();
-  compact.forEach((tag, index) => {
-    if (index) shortRight.add(" · ", DIM);
-    shortRight.add(tag.text, tag.style);
-  });
-  if (shortRight.width && left.width + 2 + shortRight.width <= width)
-    return spread(left, shortRight, width, 2);
-  return left;
+  const left = new Row().add("Slots", heading(view, editing)).add(" · ", DIM).add(preset, BOLD);
+  const changed = routing.edited(preset) ? new Row().add("changed", ACCENT) : new Row();
+  if (preset === routing.savedPreset) {
+    const both = new Row().add("settings default", MUTED);
+    if (changed.width) both.add(" · ", DIM).append(changed);
+    if (left.width + 4 + both.width <= width) return spread(left, both, width, 4);
+  }
+  return spread(left, changed, width);
 }
 
 /** Size and paint both layouts from the same five slot readings. */
@@ -575,24 +541,25 @@ function slotCells(view: DelegationView, preset: string, width: number) {
   const available = new Set(view.models.map(({ ref }) => ref));
   const cells = SLOTS.map((slot) => view.routing.slot(preset, slot));
   const anyEffortChanged = cells.some((cell) => cell.changed.effort);
-  const effortInner = Math.max(...cells.map((cell) => cell.effort.length)) + (editing ? 4 : 0);
+  const effortWidth = Math.max(...cells.map((cell) => cell.effort.length));
   return cells.map((cell, index) => {
     const slot = SLOTS[index]!;
     const here = editing && index === view.slotRow;
-    const effort = new Row();
-    const effortTextStyle: Style | undefined = here ? KEY : cell.effort === "inherit" ? DIM : MUTED;
+    const selected = here && view.keyboard;
+    const effort = new Row().pad(effortWidth - cell.effort.length);
+    const effortTextStyle: Style | undefined = selected
+      ? KEY
+      : cell.effort === "inherit"
+        ? MUTED
+        : undefined;
     if (editing) {
-      const innerWidth = cell.effort.length + 4;
       effort
-        .pad(effortInner - innerWidth)
-        .add("‹", here ? ACCENT : DIM, { kind: "effort", slot, delta: -1 })
+        .add("‹", selected ? ACCENT : DIM, { kind: "effort", slot, delta: -1 })
         .add(" ")
         .add(cell.effort, effortTextStyle)
         .add(" ")
-        .add("›", here ? ACCENT : DIM, { kind: "effort", slot, delta: 1 });
-    } else {
-      effort.pad(effortInner - cell.effort.length).add(cell.effort, effortTextStyle);
-    }
+        .add("›", selected ? ACCENT : DIM, { kind: "effort", slot, delta: 1 });
+    } else effort.add(cell.effort, effortTextStyle);
     if (anyEffortChanged) effort.add(cell.changed.effort ? "*" : " ", ACCENT);
 
     // Prefix: `▸ d5  ` when editing (6 cols), `d5  ` when browsing (4 cols).
@@ -606,11 +573,11 @@ function slotCells(view: DelegationView, preset: string, width: number) {
         : "!";
     const room = rest - (tag ? tag.length + 2 : 0);
     const row = new Row();
-    if (editing) row.add(here ? "▸" : " ", ACCENT).add(" ");
+    if (editing) row.append(cursor(view, here));
     const slotStart = row.width;
-    row.add(slot, here ? KEY : DIM).add("  ");
+    row.add(slot, selected ? KEY : MUTED).add("  ");
     const modelTarget: Target = { kind: "model-cell", slot };
-    const editable = addModelRef(row, cell.model, room, here ? BOLD : undefined, modelTarget);
+    const editable = addModelRef(row, cell.model, room, selected ? BOLD : undefined, modelTarget);
     if (room > 0 && cell.changed.model) row.add("*", ACCENT, modelTarget);
     if (tag) row.add("  ").add(tag, WARNING);
     row.pad(width - effort.width).append(effort);
@@ -631,41 +598,13 @@ function stackedPresetRows(
   presets: readonly string[],
   width: number,
 ): void {
-  const { routing, focus } = view;
-  const presetsFocused = focus === "presets";
-  add(new Row().add("PRESETS", presetsFocused ? KEY : MUTED), presetsFocused ? 2 : 40);
+  const presetsFocused = view.focus === "presets";
   presets.forEach((name, index) => {
-    const here = index === view.row;
-    const active = routing.preset === name;
-    const edited = routing.edited(name);
-    const tags = [
-      active ? "●" : "",
-      name === routing.savedPreset ? "settings default" : "",
-      edited ? "changed" : "",
-    ].filter(Boolean);
-    const left = new Row()
-      .add(here ? (presetsFocused ? "▸" : "·") : " ", here && presetsFocused ? ACCENT : DIM)
-      .add(" ")
-      .add(
-        name,
-        active && here && presetsFocused
-          ? KEY
-          : active
-            ? ACCENT
-            : here && presetsFocused
-              ? BOLD
-              : MUTED,
-      )
-      .add(edited ? "*" : "", ACCENT);
-    const right = new Row();
-    tags.forEach((tag, tagIndex) => {
-      if (tagIndex) right.add(" · ", DIM);
-      right.add(tag, tag === "●" || tag === "changed" ? ACCENT : MUTED);
-    });
+    const here = presetsFocused && index === view.row;
+    const { row, named } = presetCell(view, name, here, width);
     const distance = Math.abs(index - view.row);
-    add(spread(left, right, width, 2), presetsFocused ? near(distance) : 50 + distance, {
-      keys: [`preset:${name}`],
-      whole: { kind: "preset", name },
+    add(row, presetsFocused ? near(distance) : 50 + distance, {
+      ...(named && { keys: [`preset:${name}`], whole: { kind: "preset", name } }),
     });
   });
 }
@@ -685,7 +624,7 @@ function modelRows(
   add: Add,
   preset: string,
   width: number,
-  maxRows: number,
+  room: number,
 ): string | undefined {
   const { models, modelCount: total } = view;
   const slot = SLOTS[view.slotRow]!;
@@ -695,18 +634,21 @@ function modelRows(
   );
 
   const headerLeft = new Row()
-    .add("MODEL", KEY)
+    .add("Model", heading(view, true))
     .add(" · ", DIM)
     .add(`${preset} ${slot}`, BOLD)
     .add("   filter: ", MUTED)
     .add(`${view.filter}▏`);
-  const countLabel = view.filter ? `${models.length}/${total}` : `${total}`;
-  add(spread(headerLeft, new Row().add(countLabel, DIM), width, 2), 1);
-
-  const listHeight = Math.max(
-    SLOTS.length,
-    Math.min(Math.max(view.routing.presets.length, SLOTS.length), MODEL_MAX_ROWS),
-  );
+  const listHeight = Math.max(SLOTS.length, Math.min(view.routing.presets.length, MAX_LIST_ROWS));
+  const visibleCount = Math.min(models.length, Math.max(1, Math.min(listHeight, room)));
+  const { start, end } = windowSlice(models.length, selected, visibleCount);
+  const count =
+    visibleCount < models.length
+      ? formatRange(start + 1, end, models.length)
+      : view.filter
+        ? `${models.length} of ${total}`
+        : "";
+  add(spread(headerLeft, new Row().add(count, MUTED), width, 2), 1);
   if (!models.length) {
     add(new Row().pad(2).add("No matching model with credentials in Pi.", MUTED), FIRST);
     for (let pad = 1; pad < listHeight; pad++) add("", 70 + pad);
@@ -714,16 +656,14 @@ function modelRows(
   }
 
   const currentModel = view.routing.slot(preset, slot).model;
-  const visibleCount = Math.min(models.length, Math.max(1, Math.min(listHeight, maxRows)));
-  const { start, end } = windowSlice(models.length, selected, visibleCount);
   for (let index = start; index < end; index++) {
     const { ref } = models[index]!;
     const here = index === selected;
     const isCurrent = ref === currentModel;
-    const right = isCurrent ? new Row().add("current", MUTED) : new Row();
-    const room = Math.max(1, width - 2 - (isCurrent ? right.width + 2 : 0));
-    const left = new Row().add(here ? "▸" : " ", ACCENT).add(" ");
-    const visible = addModelRef(left, ref, room, here ? KEY : undefined);
+    const right = isCurrent ? new Row().add("●", ACCENT) : new Row();
+    const refRoom = Math.max(1, width - 2 - (isCurrent ? right.width + 2 : 0));
+    const left = cursor(view, here);
+    const visible = addModelRef(left, ref, refRoom, here && view.keyboard ? KEY : undefined);
     const row = spread(left, right, width, 2);
     const rank = near(Math.abs(index - selected));
     const key = `model:${preset}:${slot}:${ref}`;
@@ -732,35 +672,6 @@ function modelRows(
   }
   for (let pad = end - start; pad < listHeight; pad++) add("", 70 + pad);
   return models[selected]?.ref;
-}
-
-/** The keys for this focus; the ones that act alone can be clicked. */
-function hints(view: DelegationView, width: number, selection: HintSelection): Row {
-  const save = view.save && view.focus !== "models" ? [SAVE_HINT] : [];
-  const items: readonly Hint[] =
-    view.focus === "presets"
-      ? [
-          ...HINTS.presets,
-          { key: "O", label: view.current !== OFF ? "off" : "on", data: "o" },
-          ...save,
-        ]
-      : [...HINTS[view.focus], ...save];
-  const build = (labels: boolean) => {
-    const row = new Row();
-    items.forEach(({ key, label, data, alt, usesSelection }, index) => {
-      if (index) row.add(labels ? " · " : " ", DIM);
-      const target: Target | undefined =
-        data === undefined
-          ? undefined
-          : { kind: "key", data, selection: usesSelection ? selection : undefined };
-      if (key) row.add(key, KEY, target);
-      if (alt) row.add("/", DIM).add(alt.key, KEY, { kind: "key", data: alt.data });
-      if (labels || !key) row.add(key ? ` ${label}` : label, MUTED, alt ? undefined : target);
-    });
-    return row;
-  };
-  const full = build(true);
-  return full.width <= width ? full : build(false);
 }
 
 /** Keep the most important rows that fit, in screen order, and record what
@@ -783,5 +694,5 @@ function keep(lines: readonly Line[], maxRows: number) {
     rows.push(cut && shown[at + 1] !== index + 1 ? cut : row);
     return { keys, hits, whole };
   });
-  return { rows, targets };
+  return { rows, targets, shown };
 }

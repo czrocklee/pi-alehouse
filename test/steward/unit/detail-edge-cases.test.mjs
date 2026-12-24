@@ -229,7 +229,7 @@ test("every accepted steer takes over the one admission row", (t) => {
     steer(text);
     const fresh = admission();
     assert.equal(fresh.length, 1, fresh.join("\n"));
-    assert.match(fresh[0], /Steer accepted · delivery unconfirmed/);
+    assert.match(fresh[0], /Steer accepted, delivery unconfirmed/);
     now += 6000;
     const settled = admission();
     assert.equal(settled.length, 1, settled.join("\n"));
@@ -406,7 +406,7 @@ test("compact drafts skip hidden tabs while keeping visible bottom metrics", (t)
   // The bottom metrics now survive this height; tabs still ride the edge.
   const before = f.paint();
   assert.match(before.at(-1), /cobalt/);
-  assert.match(before.at(-2), /^⠋ · /);
+  assert.match(before.at(-2), /^⠋ controlled/);
   assert.ok(modelReads > 0, "the visible summary is formatted");
   // A compact draft owns that edge: only the hidden tabs skip formatting.
   f.pane.handleInput("m");
@@ -415,7 +415,7 @@ test("compact drafts skip hidden tabs while keeping visible bottom metrics", (t)
   const composing = f.paint();
   assert.match(composing.at(-1), /^› /);
   assert.doesNotMatch(composing.at(-1), /cobalt/);
-  assert.match(composing.at(-2), /^⠋ · /);
+  assert.match(composing.at(-2), /^⠋ controlled/);
   assert.ok(modelReads > previousReads, "the summary remains visible beside a compact draft");
 });
 

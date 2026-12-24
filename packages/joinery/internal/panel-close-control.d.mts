@@ -24,6 +24,8 @@ export interface PanelCloseControl {
     event: PanelCloseMouseEvent,
     active?: boolean,
   ): { handled: true; close: boolean } | undefined;
+  /** End a held press without retiring the painted close hit. */
+  cancel(): void;
   /** Retire geometry until the next paint, including during a temporary hide.
    * A pending claimed gesture remains observed until its click or interruption.
    * Pass false when the caller already owns the repaint. */

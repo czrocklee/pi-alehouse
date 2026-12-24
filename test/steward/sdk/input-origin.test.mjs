@@ -506,6 +506,9 @@ for (const parentFirst of [true, false])
         assert.deepEqual(f.session.getSteeringMessages(), [wire, wire]);
         releaseFirst.resolve();
         assert.deepEqual(await second.promise, ["CONSUME_TASK", wire]);
+        const consumed = userMessages(f.activity.entries()).at(-1);
+        assert.equal(textOf(consumed), wire);
+        assert.equal(f.activity.inputOrigin(consumed), parentFirst ? "parent" : "user");
         assert.deepEqual(f.session.getSteeringMessages(), [wire]);
         stopping = f.port.stop();
       } finally {

@@ -3,7 +3,8 @@ import type { QuestionId } from "./question-id.ts";
 import { encodeResultCursor } from "./result-cursor.ts";
 import type { TaskMetadata } from "./task-metadata.ts";
 
-/** Fixed model-facing bounds, not limits on a general-purpose OwnerController. */
+/** Model binding limits Agent names and resident count. The Owner enforces
+ * question and update bounds even without a bound model publisher. */
 export const COMMUNICATION_LIMITS = Object.freeze({
   agents: 16,
   finished: 8,
@@ -191,7 +192,7 @@ export interface UpdateEntry {
   readonly agent: string;
   readonly task: number;
   readonly label: string; // At most 120 UTF-16 units, outside the text budget.
-  readonly message: string; // 1..8192 non-whitespace UTF-16 units, always shown whole.
+  readonly message: string; // Nonblank, 1..8192 UTF-16 units including whitespace, shown whole.
   /** Absent on child-authored text, even if it imitates host feedback. */
   readonly source?: "host";
 }

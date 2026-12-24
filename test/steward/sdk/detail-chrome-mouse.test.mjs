@@ -6,6 +6,9 @@ import { stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-wo
 // Direct source import: this regression must not depend on a build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { applyPanelAppearance, panelAppearance } = await jiti.import(
+  "../../../packages/joinery/controls.ts",
+);
 const { createInteractiveTuiReference } = await import(
   new URL(
     "modes/interactive/tui-renderer.js",
@@ -135,9 +138,9 @@ function chromeFixture(
     assert.ok(y >= 0, `missing ${label}`);
     return { x: visibleWidth(screen[y].slice(0, screen[y].indexOf(label))), y };
   };
-  // The normal control is bare `stop`; a confirmation is `confirm stop`.
+  // The normal control is `stop`; the prompt's names its key too.
   const locateNormalStop = (screen = paint()) => {
-    const y = screen.findIndex((line) => line.includes("stop") && !line.includes("confirm stop"));
+    const y = screen.findIndex((line) => line.includes("stop") && !line.includes("Ctrl+S stop"));
     assert.ok(y >= 0, "missing normal Stop");
     const at = screen[y].lastIndexOf("stop");
     return { x: visibleWidth(screen[y].slice(0, at)), y };
@@ -181,13 +184,261 @@ function chromeFixture(
   };
 }
 
+for (const esc of ["\x1b", "\x1b[27u"])
+  test(`Esc after Alt+[ and a Stop click keeps the draft (${JSON.stringify(esc)})`, (t) => {
+    const h = chromeFixture(t, { steer: true });
+    const key = (data) => h.tui.handleTerminalInput(data);
+    h.paint();
+    key("m");
+    key("draft");
+    key("\x1b[");
+    const stop = h.locateNormalStop();
+    h.click(stop.x, stop.y);
+    h.locate("Esc cancel");
+    key(esc);
+    h.locate("› draft");
+    h.locate("Esc discard");
+    assert.deepEqual(h.stopped, []);
+    assert.deepEqual(h.steered, []);
+    key(esc);
+    h.locate("Esc close");
+  });
+
+for (const [digit, send] of [
+  [false, "click"],
+  [true, "click"],
+  [true, "Enter"],
+])
+  test(`${send} after a timed-out prefix cannot turn a late paste into keys (digit=${digit})`, (t) => {
+    const h = chromeFixture(t, { steer: true });
+    h.paint();
+    const key = (data) => h.tui.handleTerminalInput(data);
+    key("m");
+    key("draft");
+    key("\x1b[");
+    if (digit) key("2");
+    h.advance(501);
+    const { x, y } = h.locate("Enter send");
+    if (send === "Enter") key("\r");
+    else h.click(x, y);
+    const expected = digit ? [] : [["run-peer0", "draft"]];
+    assert.deepEqual(h.steered, expected);
+    h.advance(490);
+    h.paint();
+    key(digit ? "00~" : "200~");
+    h.advance(15); // Past the opening marker's deadline, but the paste just started.
+    for (const chunk of ["s", "\x13", "\r", "\x1b", "\x1b[201~"]) {
+      h.paint();
+      key(chunk);
+    }
+    assert.deepEqual(h.stopped, []);
+    assert.deepEqual(h.steered, expected);
+    h.locate(digit ? "› draft2" : "Esc close");
+  });
+
+test("a steady paste keeps Enter as data even after half a second", (t) => {
+  const h = chromeFixture(t, { steer: true });
+  const key = (data) => h.tui.handleTerminalInput(data);
+  h.paint();
+  key("m");
+  key("draft");
+  key("\x1b[200~");
+  for (const chunk of [" ", " "]) {
+    h.advance(300);
+    key(chunk);
+  }
+  h.paint();
+  key("\r");
+  assert.deepEqual(h.steered, []);
+  key("tail\x1b[201~");
+  h.locate("Enter send");
+  key("\r");
+  assert.deepEqual(h.steered, [["run-peer0", "draft   tail"]]);
+});
+
+test("switching Agents during a steady paste cannot turn its tail into Stop", (t) => {
+  const h = chromeFixture(t, { steer: true });
+  const key = (data) => h.tui.handleTerminalInput(data);
+  h.paint();
+  key("m");
+  key("\x1b[200~text");
+  const { x, y } = h.locate("peer1");
+  h.click(x, y);
+  assert.deepEqual(h.selections, ["peer1"]);
+  for (const chunk of [" ", "s", "\x13"]) {
+    h.advance(300);
+    h.paint();
+    key(chunk);
+  }
+  key("\x1b[201~");
+  assert.deepEqual(h.stopped, []);
+  h.paint();
+  key("s");
+  h.locate("Ctrl+S stop");
+  key("\x13");
+  assert.deepEqual(h.stopped, ["run-peer1"]);
+});
+
+test("Esc cancels an action that replaced a painted menu in the same input batch", (t) => {
+  const h = chromeFixture(t, { steer: true, transcript: true });
+  const key = (data) => h.tui.handleTerminalInput(data);
+  const menu = () => {
+    h.paint();
+    key(".");
+    h.locate("Expand tools");
+  };
+  menu();
+  for (const data of ["m", "n", "o", "\x1b", "\r"]) key(data);
+  assert.deepEqual(h.steered, []);
+  h.locate("Esc close");
+
+  menu();
+  key("s");
+  key("\x1b");
+  h.locate("Esc close");
+  key("\x13");
+  assert.deepEqual(h.stopped, []);
+
+  menu();
+  key("i");
+  key("\x1b");
+  h.locate("Esc close");
+  h.locate("ROW");
+});
+
+for (const [width, label, next] of [
+  [76, "peer2", "peer4"],
+  [68, "+6", "peer3"],
+]) {
+  test(`repeated clicks on ${label} cannot follow a shifting Agent strip`, (t) => {
+    const h = chromeFixture(t, { width, count: 8, steer: true });
+    const { x, y } = h.locate(label);
+    const cell = x + label.length - 1;
+    h.click(cell, y);
+    assert.deepEqual(h.selections, ["peer2"]);
+    for (let i = 0; i < 2; i++) {
+      h.paint();
+      h.advance(50);
+      h.click(cell, y);
+    }
+    assert.deepEqual(h.clicks, [1, 2, 3]);
+    assert.deepEqual(h.selections, ["peer2"]);
+    h.advance(501);
+    h.click(cell, y);
+    assert.deepEqual(h.selections, ["peer2", next], "a new click selects the replacement tab");
+  });
+}
+
+function stopWithDraft(t) {
+  const h = chromeFixture(t, { width: 46, steer: true });
+  h.paint();
+  h.pane.handleInput("m");
+  h.pane.handleInput("draft");
+  const stop = h.locateNormalStop();
+  h.click(stop.x, stop.y);
+  return h;
+}
+
+for (const borderLabels of [true, false]) {
+  for (const [label, offset, replacement, stops] of [
+    ["Esc cancel", 0, "peer3", []],
+    ["Ctrl+S stop", 4, "peer2", ["run-peer0"]],
+  ]) {
+    test(`double-clicking ${label} keeps the draft on its Agent (borderLabels=${borderLabels})`, (t) => {
+      const previous = panelAppearance();
+      t.after(() => applyPanelAppearance(previous));
+      applyPanelAppearance({ borderLabels });
+      const h = stopWithDraft(t);
+      const { x, y } = h.locate(label);
+      h.click(x + offset, y);
+      h.locate("Esc discard");
+      h.advance(50);
+      h.click(x + offset, y);
+      assert.deepEqual(h.clicks, [1, 1, 2]);
+      assert.deepEqual(h.selections, []);
+      assert.deepEqual(h.stopped, stops);
+      assert.deepEqual(h.steered, []);
+      h.locate("› draft");
+      h.advance(501);
+      h.click(x + offset, y);
+      assert.deepEqual(h.selections, [replacement]);
+    });
+  }
+}
+
+test("three clicks on Stop keep the draft when only the last sees the new tabs", (t) => {
+  const h = stopWithDraft(t);
+  const { x, y } = h.locate("Ctrl+S stop");
+  h.click(x + 4, y);
+  h.advance(300);
+  h.click(x + 4, y);
+  h.locate("Esc discard");
+  h.advance(300);
+  h.click(x + 4, y);
+  assert.deepEqual(h.stopped, ["run-peer0"]);
+  assert.deepEqual(h.selections, []);
+  assert.deepEqual(h.clicks, [1, 1, 2, 3]);
+  h.locate("› draft");
+});
+
+test("a double click cannot open the menu revealed by confirming Stop", (t) => {
+  const h = chromeFixture(t, { width: 44, count: 8, steer: true, transcript: true });
+  h.paint();
+  h.pane.handleInput("s");
+  const { x, y } = h.locate("Ctrl+S stop");
+  h.click(x, y);
+  assert.deepEqual(h.stopped, ["run-peer0"]);
+  h.paint();
+  h.advance(50);
+  h.click(x, y);
+  assert.deepEqual(h.clicks, [1, 2]);
+  h.locate("Esc close");
+  h.advance(501);
+  h.click(x, y);
+  h.locate("Expand tools");
+});
+
+test("a double click that dismisses the menu cannot switch Agents", (t) => {
+  const h = chromeFixture(t);
+  const { x, y } = h.locate("peer1");
+  h.click(x, y);
+  h.pane.handleInput("h");
+  h.paint();
+  h.pane.handleInput(".");
+  h.locate("Expand tools");
+  h.advance(501);
+  h.click(x, y);
+  h.locate("Esc close");
+  h.advance(50);
+  h.click(x, y);
+  assert.deepEqual(h.clicks, [1, 1, 2]);
+  assert.deepEqual(h.selections, ["peer1", "peer0"]);
+});
+
+for (const replaced of [false, true]) {
+  test(`a cancelled tab press can retry only the same Agent (replaced=${replaced})`, (t) => {
+    const h = chromeFixture(t);
+    const { x, y } = h.locate("peer1");
+    h.send(x, y, false);
+    h.pane.handleInput("t");
+    if (replaced) h.entries.splice(1, 1);
+    assert.deepEqual(h.locate(replaced ? "peer2" : "peer1"), { x, y });
+    h.send(x, y, true);
+    assert.deepEqual(h.selections, []);
+    h.advance(50);
+    h.click(x, y);
+    assert.deepEqual(h.clicks, [1, 2]);
+    assert.deepEqual(h.selections, replaced ? [] : ["peer1"]);
+  });
+}
+
 for (const frame of [false, true]) {
-  test(`rapid › gestures navigate once per click through the SDK (frame=${frame})`, (t) => {
+  test(`rapid tab clicks navigate once per click through the SDK (frame=${frame})`, (t) => {
     const h = chromeFixture(t, { frame });
     for (const expected of ["peer1", "peer2", "peer3"]) {
       // Repaint and relocate: activating a control can rearrange the strip.
-      const arrow = h.locate("›");
-      h.click(arrow.x, arrow.y);
+      const tab = h.locate(expected);
+      h.click(tab.x, tab.y);
       h.paint();
       assert.deepEqual(h.selections.slice(-1), [expected]);
       h.advance(50);
@@ -195,15 +446,15 @@ for (const frame of [false, true]) {
     assert.deepEqual(h.selections, ["peer1", "peer2", "peer3"]);
     assert.deepEqual(
       h.clicks,
-      [1, 2, 3],
-      "each rapid gesture stays a component-counted click, never SDK text selection",
+      [1, 1, 1],
+      "each click on another tab is a component-counted click, never SDK text selection",
     );
   });
 
-  test(`‹ wraps, and a visible peer tab click selects that Agent (frame=${frame})`, (t) => {
+  test(`a visible peer tab click selects that Agent (frame=${frame})`, (t) => {
     const h = chromeFixture(t, { frame });
-    const back = h.locate("‹");
-    h.click(back.x, back.y);
+    const last = h.locate("peer3");
+    h.click(last.x, last.y);
     h.paint();
     assert.deepEqual(h.selections, ["peer3"]);
     const tab = h.locate("peer2");
@@ -214,26 +465,26 @@ for (const frame of [false, true]) {
 
   test(`a chrome press claims without activating; a drag away never activates (frame=${frame})`, (t) => {
     const h = chromeFixture(t, { frame });
-    const arrow = h.locate("›");
-    h.send(arrow.x, arrow.y, false);
+    const tab = h.locate("peer1");
+    h.send(tab.x, tab.y, false);
     assert.deepEqual(h.selections, [], "press alone never navigates");
-    h.drag(arrow.x + 6, arrow.y - 2);
-    h.send(arrow.x + 6, arrow.y - 2, true);
+    h.drag(tab.x + 6, tab.y - 2);
+    h.send(tab.x + 6, tab.y - 2, true);
     assert.deepEqual(h.selections, [], "a moved release never activates");
     assert.deepEqual(h.clicks, []);
     assert.equal(h.tui.hasActiveSelection(), false, "claiming the press starts no selection");
-    const fresh = h.locate("›");
+    const fresh = h.locate("peer1");
     h.click(fresh.x, fresh.y);
     assert.deepEqual(h.selections, ["peer1"], "a later unmoved gesture still navigates");
   });
 
   test(`stale terminal geometry voids painted chrome hits (frame=${frame})`, (t) => {
     const h = chromeFixture(t, { frame });
-    const arrow = h.locate("›");
+    const tab = h.locate("peer1");
     h.terminal.columns = 100; // Resize without an intervening repaint.
-    h.click(arrow.x, arrow.y);
+    h.click(tab.x, tab.y);
     assert.deepEqual(h.selections, [], "the old paint's hit is void after a resize");
-    const fresh = h.locate("›");
+    const fresh = h.locate("peer1");
     h.click(fresh.x, fresh.y);
     assert.deepEqual(h.selections, ["peer1"], "a fresh paint restores the control");
   });
@@ -242,7 +493,7 @@ for (const frame of [false, true]) {
     const h = chromeFixture(t, { frame });
     const stop = h.locateNormalStop();
     h.click(stop.x, stop.y);
-    const confirmation = h.locate("confirm stop");
+    const confirmation = h.locate("Ctrl+S stop");
     assert.equal(confirmation.y, stop.y);
     assert.deepEqual(h.stopped, [], "the initial click only arms confirmation");
     for (let repeat = 0; repeat < 2; repeat++) {
@@ -253,7 +504,7 @@ for (const frame of [false, true]) {
     assert.deepEqual(h.stopped, [], "double and triple clicks never confirm");
     assert.deepEqual(h.clicks, [1, 2, 3]);
     h.advance(501);
-    const armed = h.locate("confirm stop");
+    const armed = h.locate("Ctrl+S stop");
     h.click(armed.x, armed.y);
     assert.deepEqual(h.stopped, ["run-peer0"]);
   });
@@ -429,24 +680,24 @@ test("a fresh snapshot cannot replace Message paint reentrantly and admit the ol
 test("a hidden pane never activates chrome from a stale paint", (t) => {
   let shown = true;
   const h = chromeFixture(t, { frame: true, visible: () => shown });
-  const arrow = h.locate("›");
+  const tab = h.locate("peer1");
   shown = false; // Permission yield hides the mounted pane without disposing it.
-  h.click(arrow.x, arrow.y);
+  h.click(tab.x, tab.y);
   assert.deepEqual(h.selections, []);
   shown = true;
-  const fresh = h.locate("›", h.paint());
+  const fresh = h.locate("peer1", h.paint());
   h.click(fresh.x, fresh.y);
   assert.deepEqual(h.selections, ["peer1"]);
 });
 
 test("a mid-gesture page transition voids the painted chrome target", (t) => {
   const h = chromeFixture(t, { frame: false, transcript: true });
-  const arrow = h.locate("›");
-  h.send(arrow.x, arrow.y, false); // The press is claimed by the current paint.
+  const tab = h.locate("peer1");
+  h.send(tab.x, tab.y, false); // The press is claimed by the current paint.
   h.pane.handleInput("i"); // The page flips before the release.
-  h.send(arrow.x, arrow.y, true);
+  h.send(tab.x, tab.y, true);
   assert.deepEqual(h.selections, [], "the released click finds no live chrome paint");
-  const fresh = h.locate("›", h.paint());
+  const fresh = h.locate("peer1", h.paint());
   h.click(fresh.x, fresh.y);
   assert.deepEqual(h.selections, ["peer1"]);
 });

@@ -215,7 +215,7 @@ function mount(t, { native = true, stats = false } = {}) {
 
 test("Pi footer activates one local action; Stats and other status claims prevent Cost", (t) => {
   const h = mount(t, { stats: true });
-  const health = h.find("●");
+  const health = h.find("○");
   const releaseClick = {
     type: "click",
     button: "left",
@@ -247,7 +247,7 @@ test("Pi footer activates one local action; Stats and other status claims preven
   assert.equal(h.overlays, 0);
   h.click(h.find("free status"));
   assert.deepEqual(h.hits.slice(2), ["ordinary"]);
-  assert(h.paint().some((line) => line.includes("cost by model")));
+  assert(h.paint().some((line) => line.includes("─ Cost ")));
   h.click(h.find("↑"));
   assert.equal(h.overlays, 0, "Cost figures toggle the same panel");
   h.click(h.find("~/synthetic/footer"));
@@ -268,14 +268,14 @@ test("Pi footer activates one local action; Stats and other status claims preven
 
 test("Pi owns selection even when a drag starts on a clickable status or returns to it", async (t) => {
   const h = mount(t, { stats: true });
-  const health = h.find("●");
+  const health = h.find("○");
   const ordinary = h.find("free status");
   h.send(health);
   h.send(ordinary, 32);
   h.send(ordinary, 0, true);
   assert.equal(h.tui.hasActiveSelection(), true);
   assert.equal(await h.tui.copyActiveSelectionToClipboard(), true);
-  assert.match(h.clipboard[0], /free status.*●/);
+  assert.match(h.clipboard[0], /free status.*○/);
   assert.deepEqual(h.hits, []);
 
   h.send(health);

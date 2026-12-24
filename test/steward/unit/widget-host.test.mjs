@@ -23,9 +23,25 @@ import { addToLedger } from "../../../dist/packages/hearth/core/usage-ledger.js"
 import { SessionUnavailableError } from "../../../dist/packages/hearth/core/ports.js";
 import { ended, fixture, task, until } from "../../support/controller-fixture.mjs";
 
+function mountWithOpens(t, views, residentLimit) {
+  const h = mounted(views, residentLimit);
+  t.after(() => h.widget.dispose());
+  const opened = [];
+  h.widget.onOpen((id) => {
+    opened.push(id);
+  });
+  return { h, opened };
+}
+
+const idleViews = (count) =>
+  Array.from({ length: count }, (_, i) => ({
+    ...viewOf(`id-${i}`, "completed"),
+    name: `idle${i}`,
+  }));
+
 for (const [waiting_for, label] of [
   ["sdk_idle", "SDK idle"],
-  ["deliveries", "tracked inputs/abort"],
+  ["deliveries", "tracked inputs or abort"],
 ]) {
   test(`widget and detail show live drain waits instead of stale activity (${waiting_for})`, (t) => {
     const view = viewOf("a", "stopping");
@@ -34,21 +50,21 @@ for (const [waiting_for, label] of [
     const h = mounted([view]);
     t.after(() => h.widget.dispose());
     h.widget.wake();
-    assert(h.lines().join("\n").includes(`draining 5.0s · awaiting ${label}`));
+    assert(h.lines().join("\n").includes(`draining 5s, awaiting ${label}`));
     assert.doesNotMatch(h.lines().join("\n"), /retrying provider request|thinking…/);
     const live = { active_tools: [], tool_uses: 0, preview: "" };
     assert(
       renderDetailFields({ view, live }, theme, 120)
         .join("\n")
-        .includes(`draining 5.0s · awaiting ${label}`),
+        .includes(`draining 5s, awaiting ${label}`),
     );
     view.drain.elapsed_ms = 8000;
     assert(
-      h.lines().join("\n").includes(`draining 5.0s · awaiting ${label}`),
+      h.lines().join("\n").includes(`draining 5s, awaiting ${label}`),
       "render uses the detached tick snapshot",
     );
     h.widget.wake();
-    assert(h.lines().join("\n").includes(`draining 8.0s · awaiting ${label}`));
+    assert(h.lines().join("\n").includes(`draining 8s, awaiting ${label}`));
     for (const width of [20, 40, 80])
       assert(h.lines(width).every((line) => visibleWidth(line) <= width));
     view.execution_exited = true;
@@ -59,10 +75,7 @@ for (const [waiting_for, label] of [
 test("resident summaries keep disclosure stable and retain released diagnostic clicks", (t) => {
   const idle = viewOf("idle", "completed");
   const failed = { ...viewOf("released", "failed"), enqueue_sequence: 1, resident: false };
-  const h = mounted([idle, failed]),
-    opened = [];
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => opened.push(id));
+  const { h, opened } = mountWithOpens(t, [idle, failed]);
   h.widget.wake();
   assert.equal(h.lines()[0], "▸ Subagents · ✓1");
   assert.match(h.lines()[1], /✗ worker/);
@@ -123,10 +136,7 @@ test("recency reordering opens the painted immutable identity and retires earlie
     { ...viewOf("failed", "failed"), name: "same-label" },
     { ...viewOf("queued", "queued"), name: "same-label" },
   ];
-  const h = mounted(views),
-    opened = [];
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => opened.push(id));
+  const { h, opened } = mountWithOpens(t, views);
   h.widget.wake();
   const compact = h.lines();
   assert.match(compact[1], /^├─ ✓ same-label/);
@@ -163,11 +173,8 @@ test("a reserved older question opens its painted Agent identity", (t) => {
       enqueue_sequence: i + 2,
     })),
   ];
-  const h = mounted(views);
-  const opened = [];
+  const { h, opened } = mountWithOpens(t, views);
   h.tui.terminal.rows = 18;
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => opened.push(id));
   h.widget.wake();
   const lines = h.lines();
   const y = lines.findIndex((line) => line.includes("old-question"));
@@ -192,11 +199,8 @@ test("mounted reservation uses the current question, not a newer cleared outcome
     has_question: false,
     outcome: { status: "needs_input", question: "Already cleared?" },
   };
-  const h = mounted([pending, live, cleared]);
-  const opened = [];
+  const { h, opened } = mountWithOpens(t, [pending, live, cleared]);
   h.tui.terminal.rows = 15;
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => opened.push(id));
   h.widget.wake();
   let lines = h.lines();
   assert.match(lines[1], /pending-question/);
@@ -240,7 +244,7 @@ test("resuming paints the live Run and cumulative Agent prices without adding co
   t.after(() => h.widget.dispose());
   h.widget.wake();
   assert.equal(h.lines()[0], "▸ Subagents · ✓1");
-  assert.match(h.lines()[1], /\$0\.50\/0\.50/);
+  assert.match(h.lines()[1], / \$0\.50 {2}/, "one figure where both are the same");
   const current = {
     ...viewOf("a", "running", "second"),
     agent_cost: { amount: 0.5, partial: true },
@@ -248,13 +252,13 @@ test("resuming paints the live Run and cumulative Agent prices without adding co
   h.set([current, released]);
   h.widget.wake();
   assert.equal(h.lines()[0], "▸ Subagents · ▹1");
-  assert.match(h.lines()[1], /\?\/≥\$0\.50/);
+  assert.match(h.lines()[1], /\$\? \(≥\$0\.50 total\)/);
   current.usage = usage(0.12);
   current.agent_cost.amount = 0.62;
   current.agent_cost.partial = false;
-  assert.match(h.lines()[1], /\?\/≥\$0\.50/, "roster painting reuses detached prices");
+  assert.match(h.lines()[1], /\$\? \(≥\$0\.50 total\)/, "roster painting reuses detached prices");
   h.widget.wake();
-  assert.match(h.lines()[1], /\$0\.12\/0\.62/);
+  assert.match(h.lines()[1], /\$0\.12 \(\$0\.62 total\)/);
   assert.doesNotMatch(h.lines()[1], /\$0\.50/);
   assert.doesNotMatch(h.lines()[0], /latest|Σ|\$/);
 });
@@ -310,13 +314,10 @@ test("explicit opt-in heading clicks toggle only the leading mug with equal geom
 
 test("appearance changes retire heading, Agent and page hits without Owner reads or acknowledgements", (t) => {
   const views = Array.from({ length: 13 }, (_, i) => viewOf(`idle-${i}`, "completed"));
-  const before = structuredClone(views),
-    h = mounted(views, 16),
-    opened = [],
-    counts = [];
-  t.after(() => h.widget.dispose());
+  const before = structuredClone(views);
+  const { h, opened } = mountWithOpens(t, views, 16);
+  const counts = [];
   h.tui.terminal.rows = 18;
-  h.widget.onOpen((id) => opened.push(id));
   h.widget.onRosterUpdate((count) => counts.push(count));
   h.widget.setBeerMugs(false);
   assert.equal(h.reads(), 0, "setting appearance before a mount does not project the Owner");
@@ -446,13 +447,13 @@ test("a painted row keeps cost but leaves cumulative tokens to the detail pane",
     return h.lines()[1] ?? "";
   };
   const line = paint(usageFor(100, 20, 9000, 10, 0.0042), { amount: 0.0042, partial: false });
-  assert.match(line, /<\$0\.01\/<0\.01/, line);
+  assert.match(line, / <\$0\.01 /, line);
   assert.doesNotMatch(line, /130|9\.1k|token/, "no cumulative token figure is painted");
   // Unknown and a reported zero are different facts, and the row says which.
   assert.ok(!paint(usageFor(100, 20, 0, 10, null)).includes("$"), "an unpriced Run shows no cost");
   assert.match(
     paint(usageFor(100, 20, 0, 10, 0), { amount: 0, partial: false }),
-    /\$0\.00\/0\.00/,
+    / \$0\.00 /,
     "a Run that reported zero says zero",
   );
   assert.ok(!paint(undefined).includes("token"), "a Run that reported nothing shows no figures");
@@ -479,7 +480,7 @@ test("painted Agent rows show the resolved model and current context, not cumula
     h.widget.wake();
     const line = h.lines()[1];
     assert.match(line, /gpt-5\.6-sol\/off/);
-    assert.match(line, /ctx 85% {2,}\$0\.50\/0\.50/);
+    assert.match(line, /ctx 85% {2,}\$0\.50 {2}/);
     assert.doesNotMatch(line, /openai-codex|231k|272k|700|token/);
     assert.deepEqual(view, before, "presentation never changes routing or billing metadata");
   }
@@ -583,13 +584,8 @@ test("active timer ticks refresh cached activity and stop once idle", (t) => {
 
 for (const mode of ["regular", undefined])
   test(`nonfullscreen widgets advertise no disclosure and reject mouse input (mode=${mode})`, (t) => {
-    const h = mounted([viewOf("idle", "completed")]),
-      opened = [];
-    t.after(() => h.widget.dispose());
+    const { h, opened } = mountWithOpens(t, [viewOf("idle", "completed")]);
     h.tui.mode = mode;
-    h.widget.onOpen((id) => {
-      opened.push(id);
-    });
     h.widget.wake();
     assert.doesNotMatch(h.lines()[0], /[▸▾]|🍺|🍻/);
     const held = { list: h.reads(), stats: h.statsReads(), renders: h.renders() };
@@ -723,17 +719,9 @@ test("unreadable tiny controls refuse unseen actions, and extreme line budgets s
 });
 
 test("page geometry is paint-local across resizing, page changes and roster shrink", (t) => {
-  const idle = Array.from({ length: 12 }, (_, i) => ({
-    ...viewOf(`id-${i}`, "completed"),
-    name: `idle${i}`,
-  }));
-  const h = mounted(idle, 12),
-    opened = [];
-  t.after(() => h.widget.dispose());
+  const idle = idleViews(12);
+  const { h, opened } = mountWithOpens(t, idle, 12);
   h.tui.terminal.rows = 18;
-  h.widget.onOpen((id) => {
-    opened.push(id);
-  });
   h.widget.wake();
   h.widget.onTurnStart();
   h.lines();
@@ -791,10 +779,7 @@ test("twelve idle residents have a compact heading and a bounded complete static
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const interval = t.mock.method(globalThis, "setInterval"),
     timeout = t.mock.method(globalThis, "setTimeout");
-  const idle = Array.from({ length: 12 }, (_, i) => ({
-    ...viewOf(`id-${i}`, "completed"),
-    name: `idle${i}`,
-  }));
+  const idle = idleViews(12);
   const h = mounted(idle, 12);
   t.after(() => h.widget.dispose());
   h.widget.wake();
@@ -820,16 +805,8 @@ test("twelve idle residents have a compact heading and a bounded complete static
 });
 
 test("nonfull idle rosters expand and every painted Agent row opens its immutable id", (t) => {
-  const idle = Array.from({ length: 7 }, (_, i) => ({
-    ...viewOf(`id-${i}`, "completed"),
-    name: `idle${i}`,
-  }));
-  const h = mounted(idle, 12),
-    opened = [];
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => {
-    opened.push(id);
-  });
+  const idle = idleViews(7);
+  const { h, opened } = mountWithOpens(t, idle, 12);
   h.widget.wake();
   h.widget.onTurnStart();
   assert.deepEqual(h.lines(), ["▸ Subagents · ✓7"]);
@@ -849,12 +826,7 @@ test("expanded queued rows open each Agent and toggles invalidate old row target
     ...viewOf(`queued-id-${i}`, "queued"),
     name: "same-label",
   }));
-  const h = mounted(queued, 24),
-    opened = [];
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => {
-    opened.push(id);
-  });
+  const { h, opened } = mountWithOpens(t, queued, 24);
   h.widget.wake();
   assert.match(h.lines()[1], /16 queued$/);
   assert.equal(
@@ -941,16 +913,11 @@ test("a blocked but empty painted heading cannot toggle", (t) => {
 
 test("heading inspection refreshes explicitly; unseen controls and other events never project or notify", (t) => {
   const view = { ...viewOf("immutable-id", "completed"), name: "otter", pending_updates: 2 };
-  const before = structuredClone(view),
-    h = mounted([view]),
-    counts = [],
-    opened = [];
-  t.after(() => h.widget.dispose());
+  const before = structuredClone(view);
+  const { h, opened } = mountWithOpens(t, [view]);
+  const counts = [];
   h.widget.onRosterUpdate((count) => {
     counts.push(count);
-  });
-  h.widget.onOpen((id) => {
-    opened.push(id);
   });
   h.widget.wake();
   const component = h.component(),
@@ -1087,12 +1054,7 @@ test("multiple host instances from one factory never share hit or heading author
 });
 
 test("expansion is binding-local and stale components cannot toggle or open after a rebind", (t) => {
-  const h = mounted([viewOf("a", "completed")]);
-  t.after(() => h.widget.dispose());
-  const opened = [];
-  h.widget.onOpen((id) => {
-    opened.push(id);
-  });
+  const { h, opened } = mountWithOpens(t, [viewOf("a", "completed")]);
   h.widget.wake();
   h.lines();
   const old = h.component();
@@ -1121,12 +1083,7 @@ test("expansion is binding-local and stale components cannot toggle or open afte
 
 for (const reset of ["empty", "dispose"])
   test(`a ${reset} reset drops disclosure state and stale hit targets`, (t) => {
-    const h = mounted([viewOf("a", "completed")]),
-      opened = [];
-    t.after(() => h.widget.dispose());
-    h.widget.onOpen((id) => {
-      opened.push(id);
-    });
+    const { h, opened } = mountWithOpens(t, [viewOf("a", "completed")]);
     h.widget.wake();
     h.lines();
     const old = h.component();
@@ -1310,7 +1267,7 @@ test("the paint loop starts when a Run is there, not when delegation is only abo
   h.widget.wake();
   assert.match(
     h.lines()[1],
-    /^└─ \S worker .*m\/off {2}↻1\/8 +(?:\d+\.\ds|\d+m\d{2}s) {2}Task$/,
+    /^└─ \S worker .*m\/off {2}↻1\/8 +(?:\d+s|\d+m\d{2}s) {2}Task$/,
     "the Run is on screen as soon as it exists",
   );
   t.mock.timers.tick(240);
@@ -1428,28 +1385,15 @@ test("expansion does not resurrect released successes or extend released failure
 });
 
 test("a recent released failure expires without reviving its old hit or extending linger", (t) => {
-  const idle = Array.from({ length: 12 }, (_, i) => ({
-    ...viewOf(`id-${i}`, "completed"),
-    name: `idle${i}`,
-  }));
-  const h = mounted(
-      [
-        ...idle,
-        {
-          ...viewOf("failed", "failed"),
-          enqueue_sequence: 1,
-          resident: false,
-          outcome: { status: "failed", error: "expired diagnostic" },
-        },
-      ],
-      12,
-    ),
-    opened = [];
+  const idle = idleViews(12);
+  const failed = {
+    ...viewOf("failed", "failed"),
+    enqueue_sequence: 1,
+    resident: false,
+    outcome: { status: "failed", error: "expired diagnostic" },
+  };
+  const { h, opened } = mountWithOpens(t, [...idle, failed], 12);
   h.tui.terminal.rows = 36; // Keep this stale-page test on a smaller, paginated budget.
-  t.after(() => h.widget.dispose());
-  h.widget.onOpen((id) => {
-    opened.push(id);
-  });
   h.widget.wake();
   h.lines();
   h.component().handleMouse(headingClick);
@@ -1585,7 +1529,7 @@ test("a real Controller's automatic release frees capacity but retains clickable
   widget.onTurnStart();
   assert.deepEqual(widget.agents(), []);
   assert.equal(content, undefined);
-  assert.match(pane.render(120).join("\n"), /No agents are available to inspect/);
+  assert.match(pane.render(120).join("\n"), /No Agents to show\./);
   assert.equal(
     activities.observations.get(run.agent_id),
     undefined,
@@ -1649,8 +1593,6 @@ test("painting reads a child's activity and never resets it", (t) => {
     args: { path: "/w/src/a.ts" },
   });
   emit("tool_execution_end", { toolCallId: "t2" });
-  // Through the widget, not around it: project()/rows() is the tempting place to
-  // reset a Run's activity, so the pin has to be a real frame.
   h.widget.wake();
   const painted = h.lines();
   assert.match(painted.join("\n"), /⎿ {2}running npm test/, painted.join("\n"));
@@ -1669,52 +1611,35 @@ test("painting reads a child's activity and never resets it", (t) => {
   assert.equal(child.snapshot().tool_uses, 2);
 });
 
-/**
- * Runs share one session, so a resumed Agent has to start from zero -- but at
- * the submission, not at the next paint. A tool that starts before the first
- * paint of the new Run would otherwise be cleared out from under itself, and
- * its `tool_execution_end` would find nothing to delete and never count it.
- */
-test("a resumed Agent starts its Run clean without losing what that Run already did", (t) => {
-  const h = mounted();
+test("the first paint of a resumed Run preserves tools started since execution began", (t) => {
+  const h = mounted([{ ...viewOf("a", "running"), task: 1 }]);
   t.after(() => h.widget.dispose());
   const child = h.activities.track("a", "/w");
   const handlers = new Map();
   child.extension({ on: (event, handler) => handlers.set(event, handler) });
   const emit = (event, payload) => handlers.get(event)(payload);
+  child.begin(1);
   emit("tool_execution_start", { toolCallId: "t1", toolName: "read", args: { path: "/w/a.ts" } });
   emit("tool_execution_end", { toolCallId: "t1" });
-  assert.equal(child.snapshot().tool_uses, 1);
+  h.widget.wake();
+  assert.equal(h.widget.agents()[0].live.tool_uses, 1);
 
-  child.begin();
+  h.set([{ ...viewOf("a", "running", "a-2"), task: 2 }]);
+  child.begin(2);
   assert.deepEqual(
     child.snapshot(),
     { active_tools: [], tool_uses: 0, preview: "" },
     "the previous Run is not this Run",
   );
-  // The resumed worker reports before anything paints, as it always does.
   emit("tool_execution_start", { toolCallId: "t2", toolName: "bash", args: { command: "make" } });
-  assert.deepEqual(
-    child.snapshot().active_tools,
-    [{ name: "bash", detail: "make" }],
-    "work started before the first paint is still on screen",
-  );
+  h.widget.wake();
+  assert.match(h.lines().join("\n"), /running make/);
+  assert.deepEqual(child.snapshot().active_tools, [{ name: "bash", detail: "make" }]);
   emit("tool_execution_end", { toolCallId: "t2" });
-  assert.equal(child.snapshot().tool_uses, 1, "and still counts when it finishes");
+  assert.equal(h.widget.agents()[0].live.tool_uses, 1, "the tool still counts when it finishes");
 });
 
-/**
- * A row is one array element and one terminal line. Model-supplied names and
- * descriptions, tool arguments and `String(cause)` error text all reach these
- * rows, and any of them can carry a break: then the array and the screen
- * disagree about how many rows there are, and every hit index below the
- * offender names the wrong Agent.
- */
-/**
- * `needs_input` is terminal but not finished: the Run is blocked on an answer
- * only the parent can give. Ageing it out of the widget hides the one row whose
- * absence stalls everything, and the parent has no other standing readout.
- */
+// The Run is terminal, but the Agent still needs the parent's answer.
 test("an Agent waiting on an answer never ages out, however long the parent takes", (t) => {
   const h = mounted([viewOf("a", "needs_input")]);
   t.after(() => h.widget.dispose());
@@ -1729,10 +1654,6 @@ test("an Agent waiting on an answer never ages out, however long the parent take
   assert.deepEqual(h.lines(), ["▸ Subagents · ✓1"]);
 });
 
-/**
- * A full roster refuses the next delegation. A widget that vanished because
- * every Agent went idle leaves no visible reason for that refusal.
- */
 test("a saturated roster stays on screen even when every Agent is idle", (t) => {
   const idle = Array.from({ length: 8 }, (_, i) => viewOf(`a${i}`, "completed"));
   const h = mounted(idle);

@@ -46,8 +46,9 @@ before changing ownership or dependencies. Read `docs/development.md`,
   and `yaml@2.9.1`.
 - `packages/joinery`: Non-autoloading TUI panel library; use its
   root (`@pi-alehouse/joinery`) for text panels or
-  `@pi-alehouse/joinery/controls` for custom views. Product consumers must not
-  import its internals.
+  `@pi-alehouse/joinery/controls` for custom views and
+  `@pi-alehouse/joinery/format` for figures. Product consumers must not import
+  its internals.
 - `src/commands`, `src/settings`, `src/shared`: shared `/alehouse` command
   registrar, shared `alehouse.yaml` envelope, appearance and read-only report
   helpers, and neutral cross-product protocols and helpers (including the

@@ -19,7 +19,7 @@ import {
 } from "./compaction-animation.ts";
 import { ContextView, contextMinRows, contextSummary } from "./context-view.ts";
 import type { ContextSnapshot } from "./context-stats.ts";
-import type { ModelUsage } from "./session-usage.ts";
+import type { SessionUsage } from "./session-usage.ts";
 import {
   costChromeRows,
   costTable,
@@ -42,12 +42,15 @@ function runCleanups(...actions: Array<(() => void) | undefined>): void {
   if (failure) throw failure.error;
 }
 
+/** How a text that stands in for a panel ends. */
+export const SEE_PANEL = "Use fullscreen Pi to see the full panel.";
+
 /** Pinned monitoring panels; lifecycle and accounting stay with the caller. */
 export function createMonitorPanels(options: {
   ctx: ExtensionContext;
   tui: TUI;
   theme: Theme;
-  usage: () => ModelUsage[];
+  usage: () => SessionUsage;
   contextSnapshot: () => ContextSnapshot;
   compaction: () => string | undefined;
   compactionPainted?: () => void;
@@ -58,13 +61,8 @@ export function createMonitorPanels(options: {
   const minContextRows = () => contextMinRows(chromeLayout().rows);
   let disposed = false;
   const isCurrent = () => !disposed && options.isCurrent();
-  // The Cost panel is a fullscreen-only affordance, and for two
-  // reasons that happen to coincide: Pi reports mouse events only on the
-  // alternate screen, and only its compositor repaints by absolute address.
-  // The regular renderer draws into the array that backs scrollback, where
-  // one append can commit a row of overlay chrome to terminal history.
-  // While a dialog in the editor's place has the keyboard, Joinery steps
-  // both docks aside and holds back keys; they return in their places.
+  // Only fullscreen Pi reports mouse events and keeps overlays out of
+  // scrollback. Joinery steps both docks aside while a dialog owns the keyboard.
   function createPinnedDockSlot<T>(slot: {
     mount: (member: StackMember, state: T) => OverlayHandle;
     beforeHide?: () => void;
@@ -121,9 +119,11 @@ export function createMonitorPanels(options: {
   }
   /** Close-control geometry follows the latest paint, not event bounds. */
   let paintedWidth = 0;
-  // Pi may dispatch using cached bounds before consulting visibility getters.
   const placement = (place: StackMember) =>
     `${place.paintBounds().bottom}:${tui.terminal.rows}:${tui.terminal.columns}`;
+  // Pi can deliver a captured release before layout hides the pin for a dialog.
+  const pointerCurrent = (place: StackMember, painted: string | undefined) =>
+    !dialogHasKeyboard(tui) && painted === placement(place);
   let costPlacement: string | undefined;
   let costPressed = false;
   let suppressCostClick = false;
@@ -139,7 +139,7 @@ export function createMonitorPanels(options: {
     const room = place.available();
     if (room >= withTotal) return withTotal;
     if (room < top + 2) return top + 2; // Not even the empty table fits.
-    const count = usage().length;
+    const count = usage().rows.length;
     return count > 1 ? withTotal : top + (count ? 3 : 2);
   };
   const costSlot = createPinnedDockSlot<ReturnType<typeof createCost>>({
@@ -155,8 +155,8 @@ export function createMonitorPanels(options: {
         fitPainted: true,
         // The editor keeps the keyboard: this is a lightweight panel, not a dialog.
         nonCapturing: true,
-        onHide: () => view.resetPointer(),
-        onMove: () => view.resetPointer(),
+        onHide: view.resetPointer,
+        onMove: view.resetPointer,
       });
       costVisible = () => layout.visible();
       return mountOverlay(tui, view, layout);
@@ -208,15 +208,8 @@ export function createMonitorPanels(options: {
         }
         paintedWidth = closable ? width : 0;
         costPlacement = placement(place);
-        // Selectable text is the table body between the title band and the plain
-        // bottom rule, inset past the frame and its gutter. The pinned panel has
-        // no page or scroll state, so its viewport key is constant and the
-        // helper retires on the painted geometry instead.
-        selection?.paint(
-          lines.length
-            ? panelChrome.textRect(width, lines.length, { inset: 2, bottom: 1 })
-            : undefined,
-        );
+        // Cost has a plain bottom rule and no scrolling viewport to key separately.
+        selection?.paint(panelChrome.textRect(width, lines.length, { inset: 2, bottom: 1 }));
         return lines;
       },
       handleMouse(event: TuiMouseEvent) {
@@ -225,11 +218,13 @@ export function createMonitorPanels(options: {
         // Consume it at the closed component boundary, not through a new panel.
         if (!current())
           return event.type === "click" && event.button === "left" ? { handled: true } : undefined;
-        if (event.type === "press" && event.button === "left") {
+        const primaryPress = event.type === "press" && event.button === "left";
+        if (primaryPress) {
           costPressed = true;
           suppressCostClick = false;
         }
-        if (costPlacement !== placement(place)) resetPointer();
+        const stale = !pointerCurrent(place, costPlacement);
+        if (stale) resetPointer();
         // Eligibility is a flag, not a gate: the control still observes the event
         // so it can cancel an in-progress gesture the panel would reject.
         const close = hover.mouse(event, !!paintedWidth && !suppressCostClick);
@@ -238,6 +233,8 @@ export function createMonitorPanels(options: {
           if (close.close) costSlot.hide();
           return { handled: true };
         }
+        // A stale press must not start Pi's fallback selection on the old frame.
+        if (stale && primaryPress) return { handled: true };
         if (event.type !== "click" || event.button !== "left") return undefined;
         costPressed = false;
         if (suppressCostClick) return undefined;
@@ -298,6 +295,9 @@ export function createMonitorPanels(options: {
     beforeHide: cancelPendingContextFocus,
     cleanup: (state) => [() => state.view.dispose()],
   });
+  const reportContext = (note: string) => {
+    if (ctx.hasUI) ctx.ui.notify(contextSummary(contextSnapshot(), note), "info");
+  };
   const showContext = (focus: boolean) => {
     if (!isCurrent() || tui.mode !== "fullscreen") return;
     const panel = contextSlot.pin((place) => {
@@ -315,7 +315,7 @@ export function createMonitorPanels(options: {
         },
         close: contextSlot.hide,
         isFocused: () => contextSlot.current?.handle?.isFocused() === true,
-        pointerCurrent: () => paintedPlacement === placement(place),
+        pointerCurrent: () => pointerCurrent(place, paintedPlacement),
         onRender: (height, progress) => {
           paintedPlacement = placement(place);
           place.measure(height);
@@ -340,54 +340,32 @@ export function createMonitorPanels(options: {
       };
     }
     contextSlot.mount();
-    if (focus && dialogHasKeyboard(tui)) {
-      // Joinery shows the pin, without the keyboard, once the dialog is answered.
+    if (!focus) return;
+    if (dialogHasKeyboard(tui)) {
       cancelPendingContextFocus();
-      if (ctx.hasUI)
-        ctx.ui.notify(
-          contextSummary(
-            contextSnapshot(),
-            "Context is pinned and shows once the open dialog is answered.",
-          ),
-          "info",
-        );
-      return;
+      return reportContext("Context is pinned and shows once the open dialog is answered.");
     }
-    if (focus) {
-      const handle = panel.handle;
-      const painted = handle?.getBounds?.()?.height;
-      const canFocus =
-        painted === undefined ? panel.member.paintBounds().room >= minContextRows() : painted > 0;
-      if (canFocus) handle?.focus();
-      if (handle?.isFocused()) cancelPendingContextFocus();
-      else {
-        // Observe input only while an explicit off-screen request is pending;
-        // passive pins never install a standing keyboard listener.
-        unsubscribeContextInput = ctx.ui.onTerminalInput?.((data) => {
-          if (data && !isKeyRelease(data)) cancelPendingContextFocus();
-          return undefined;
-        });
-        if (!unsubscribeContextInput) cancelPendingContextFocus();
-        if (ctx.hasUI)
-          ctx.ui.notify(
-            contextSummary(
-              contextSnapshot(),
-              `Context is pinned but needs at least ${minContextRows()} free rows. Close another panel or enlarge the terminal; later input cancels delayed keyboard focus.`,
-            ),
-            "info",
-          );
-      }
-    }
-  };
-  const inspect = (focus: boolean) => {
-    if (!isCurrent()) return;
-    if (tui.mode === "fullscreen") showContext(focus);
-    else if (ctx.hasUI) {
+    const handle = panel.handle;
+    const painted = handle?.getBounds?.()?.height;
+    const canFocus =
+      painted === undefined ? panel.member.paintBounds().room >= minContextRows() : painted > 0;
+    if (canFocus) handle?.focus();
+    if (handle?.isFocused()) return cancelPendingContextFocus();
+
+    // Only an explicit off-screen request needs to watch for intervening input.
+    unsubscribeContextInput = ctx.ui.onTerminalInput?.((data) => {
+      if (data && !isKeyRelease(data)) cancelPendingContextFocus();
+      return undefined;
+    });
+    if (!unsubscribeContextInput) cancelPendingContextFocus();
+    if (ctx.hasUI)
       ctx.ui.notify(
-        contextSummary(contextSnapshot(), "The pinned context panel requires fullscreen Pi."),
+        contextSummary(
+          contextSnapshot(),
+          `Context is pinned but needs at least ${minContextRows()} free rows. Close another panel or enlarge the terminal; later input cancels delayed keyboard focus.`,
+        ),
         "info",
       );
-    }
   };
   // Stack members and gesture controls remain bound to their joining renderer.
   const retirePins = () => runCleanups(contextSlot.hide, costSlot.hide);
@@ -404,36 +382,27 @@ export function createMonitorPanels(options: {
   };
 
   return {
-    inspectContext: inspect,
+    inspectContext(focus: boolean) {
+      if (!isCurrent()) return;
+      if (tui.mode === "fullscreen") showContext(focus);
+      else reportContext(SEE_PANEL);
+    },
     closeCost() {
       if (isCurrent() && costSlot.current) costSlot.hide();
     },
     inspectCost() {
       if (!isCurrent() || !ctx.hasUI) return;
+      let note = SEE_PANEL;
       if (tui.mode === "fullscreen") {
         showCost(); // Idempotent and non-capturing, including when already pinned.
         if (dialogHasKeyboard(tui))
-          ctx.ui.notify(
-            costSummary(
-              usage(),
-              "The Cost panel is pinned and shows once the open dialog is answered.",
-            ),
-            "info",
-          );
+          note = "The Cost panel is pinned and shows once the open dialog is answered.";
         else if (costVisible?.() === false)
-          ctx.ui.notify(
-            costSummary(
-              usage(),
-              "The Cost panel is pinned but needs more free rows. Close another panel or enlarge the terminal.",
-            ),
-            "info",
-          );
-      } else {
-        ctx.ui.notify(
-          costSummary(usage(), "The pinned Cost panel requires fullscreen Pi."),
-          "info",
-        );
+          note =
+            "The Cost panel is pinned but needs more free rows. Close another panel or enlarge the terminal.";
+        else return;
       }
+      ctx.ui.notify(costSummary(usage(), note), "info");
     },
     hasMountedContext: () => !!contextSlot.current?.handle,
     showsCompaction() {

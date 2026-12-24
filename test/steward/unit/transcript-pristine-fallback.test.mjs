@@ -1,25 +1,11 @@
 /** Public TranscriptContent integration, loaded from source. Custom callbacks
  * are deliberately hostile to their working copies, never to private fields. */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { isolateHome } from "./isolated-home.mjs";
 import { join } from "node:path";
 import test from "node:test";
 
-const home = mkdtempSync(join(tmpdir(), "alehouse-pristine-fallback-"));
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ...["CONFIG", "DATA", "STATE", "CACHE", "RUNTIME"].map((kind) => [
-    `XDG_${kind}_${kind === "RUNTIME" ? "DIR" : "HOME"}`,
-    join(home, "xdg", kind.toLowerCase()),
-  ]),
-]) {
-  mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+const home = await isolateHome("alehouse-pristine-fallback-");
 
 const { createJiti } = await import("jiti");
 const { getMarkdownTheme, initTheme } = await import("@earendil-works/pi-coding-agent");

@@ -3,9 +3,9 @@ import test from "node:test";
 import { stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
 import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
+import { plainTheme as theme, testTerminal } from "./terminal.mjs";
 
 const noop = () => {};
-const theme = { fg: (_role, text) => text, bold: (text) => text };
 const rootText = "VISIBLE ROOT TEXT";
 const f2 = "\x1bOQ";
 const right = "\x1b[C";
@@ -13,18 +13,7 @@ const escape = "\x1b";
 
 // Real Pi compositor, terminal-input callback and selection; no TTY or system clipboard.
 function fixture(t, { columns = 80, rows = 24 } = {}) {
-  let input;
-  const terminal = {
-    columns,
-    rows,
-    start(callback) {
-      input = callback;
-    },
-    stop: noop,
-    write: noop,
-    hideCursor: noop,
-    showCursor: noop,
-  };
+  const { terminal, key, mouse, press, release } = testTerminal(columns, rows);
   const copies = [];
   const tui = new TuiAltScreen(terminal, false, undefined, {
     copyOnSelect: false,
@@ -54,9 +43,6 @@ function fixture(t, { columns = 80, rows = 24 } = {}) {
       applyPanelAppearance(previous);
     }
   });
-  const mouse = ([x, y], button, end) => input(`\x1b[<${button};${x + 1};${y + 1}${end}`);
-  const press = (point) => mouse(point, 0, "M");
-  const release = (point) => mouse(point, 0, "m");
   return {
     tui,
     open(factory, options, panelTheme = theme) {
@@ -68,14 +54,14 @@ function fixture(t, { columns = 80, rows = 24 } = {}) {
       tui.renderNow();
       return tui.getScreenLines().map(stripTerminalSequences);
     },
-    key: (key) => input(key),
+    key,
     focusRoot: () => tui.setFocus(root),
     press,
     release,
     drag(from, to, modifiers = 0) {
-      mouse(from, modifiers, "M");
-      mouse(to, modifiers | 32, "M");
-      mouse(to, modifiers, "m");
+      mouse(from, "M", modifiers);
+      mouse(to, "M", modifiers | 32);
+      mouse(to, "m", modifiers);
     },
     copy: () => tui.copySelectionToClipboard(),
     copies,
@@ -84,23 +70,28 @@ function fixture(t, { columns = 80, rows = 24 } = {}) {
 
 function assertDockFrame(screen, lowerRows, stage) {
   const markers = screen.flatMap(
-    (line) => line.match(/\b(?:UPPER|MIDDLE|LOWER)(?: BODY)?\b|Esc close/g) ?? [],
+    (line) => line.match(/\b(?:UPPER|MIDDLE|LOWER)(?: BODY)?\b|╰─/g) ?? [],
   );
   assert.deepEqual(
     markers,
     [
       "UPPER",
       "UPPER BODY",
-      "Esc close",
+      "╰─",
       "MIDDLE",
       "MIDDLE BODY",
       "MIDDLE BODY",
-      "Esc close",
+      "╰─",
       "LOWER",
       ...Array(lowerRows).fill("LOWER BODY"),
-      "Esc close",
+      "╰─",
     ],
-    `${stage}: each dock title, body and footer is visible in stack order`,
+    `${stage}: each dock title, body and bottom edge is visible in stack order`,
+  );
+  assert.deepEqual(
+    screen.filter((line) => line.includes("Esc close")),
+    [screen[screen.findLastIndex((line) => line.includes("UPPER BODY")) + 1]],
+    `${stage}: only the dock with the keyboard says what Esc does`,
   );
 }
 
@@ -456,7 +447,7 @@ test("centered Inset resize can reach the one-body-row minimum without a footer"
   f.key(f2);
   for (let i = 0; i < 3; i++) {
     f.key("k");
-    assert.match(f.paint().join("\n"), /Resize:/);
+    assert.match(f.paint().join("\n"), /Resize ·/);
   }
   f.key("\r");
   const screen = f.paint();
@@ -497,9 +488,9 @@ for (const refocus of [false, true]) {
     const panel = f.open(openCenteredPanel, { title, width: 48, onClose: () => closes++ });
     const original = centeredWidth(f.paint(), title);
     f.key(f2);
-    assert.equal(centeredWidth(f.paint(), "Resize:"), original);
+    assert.equal(centeredWidth(f.paint(), "Resize ·"), original);
     f.key(right);
-    assert.ok(centeredWidth(f.paint(), "Resize:") > original, "Right changes the visible width");
+    assert.ok(centeredWidth(f.paint(), "Resize ·") > original, "Right changes the visible width");
 
     if (refocus) panel.focus();
     f.key(escape);

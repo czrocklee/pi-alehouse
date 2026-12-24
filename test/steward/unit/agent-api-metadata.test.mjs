@@ -132,14 +132,7 @@ test("unknown read options and foreign cursors cannot consume communication", as
   port.finish("done");
   await ended(f.controller, run);
   enabled = false;
-  const normal = await read(publisher, run, { max_chars: 1 });
-  assert.equal(normal.response_limit_reached, true);
-  assert.match(normal.delegation_off, /^Delegation is off: do the work yourself/);
-  assert.equal(normal.updates_pending, 16);
-  assert(communicationEnvelopeBytes(normal) <= 65536);
-  const { call, tool } = toolsFor(f),
-    count = f.controller.view(run.run_id).pending_updates;
-  const bit = f.controller.runs.get(run.run_id).finished_presented;
+  const { call, tool } = toolsFor(f);
   for (const detail of ["full", "summary"]) {
     assert.throws(
       () => tool("agent_read").prepareArguments({ agent: "pine", detail }),
@@ -149,14 +142,22 @@ test("unknown read options and foreign cursors cannot consume communication", as
       call("agent_read", { agent: "pine", detail }),
       errorCode("INVALID_PARAMETERS"),
     );
-    assert.deepEqual(await read(publisher, run, { detail, max_chars: 1 }), normal);
   }
   await assert.rejects(
     call("agent_read", { agent: "pine", cursor: `m1_${"A".repeat(22)}.${"0".repeat(11)}` }),
     errorCode("INVALID_CURSOR"),
   );
-  assert.equal(f.controller.view(run.run_id).pending_updates, count);
-  assert.equal(f.controller.runs.get(run.run_id).finished_presented, bit);
+  // A successful read would present the completion even when no update fits.
+  assert.equal(f.controller.view(run.run_id).pending_updates, 16);
+  assert.equal(f.controller.runs.get(run.run_id).finished_presented, false);
+  const normal = await read(publisher, run, { max_chars: 1 });
+  assert.equal(f.controller.runs.get(run.run_id).finished_presented, true);
+  assert.equal(normal.response_limit_reached, true);
+  assert.match(normal.delegation_off, /^Delegation is off: do the work yourself/);
+  assert.equal(normal.updates_pending, 16);
+  assert(communicationEnvelopeBytes(normal) <= 65536);
+  for (const detail of ["full", "summary"])
+    assert.deepEqual(await read(publisher, run, { detail, max_chars: 1 }), normal);
   assert.equal(f.controller.stats().internal_error, undefined);
 });
 
@@ -208,9 +209,6 @@ test("large rosters stay bounded without consuming finished facts", async (t) =>
     port.finish("", "error", "\0".repeat(2048));
   }
   for (const view of f.controller.listAgents()) await ended(f.controller, view);
-  const bits = f.controller
-    .listAgents()
-    .map((view) => f.controller.runs.get(view.run_id).finished_presented);
   const roster = await call("agent_list", {});
   assert(communicationEnvelopeBytes(roster) <= 65536);
   assert.equal(roster.response_limit_reached, true);
@@ -220,10 +218,17 @@ test("large rosters stay bounded without consuming finished facts", async (t) =>
   }
   for (const view of f.controller.listAgents())
     assert.deepEqual(view.runtime.context, { tokens: 50000, context_window: 100000 });
+  const first = await call("agent_wait", {});
+  const second = await call("agent_wait", {});
+  assert.equal(first.reason, "nothing_pending");
+  assert.deepEqual(first.tasks, []);
+  assert.equal(first.also_finished_pending, 8);
+  assert.equal(second.also_finished_pending, undefined);
   assert.deepEqual(
-    f.controller.listAgents().map((view) => f.controller.runs.get(view.run_id).finished_presented),
-    bits,
+    [...first.also_finished, ...second.also_finished].map((row) => row.agent).sort(),
+    Array.from({ length: 16 }, (_, n) => `pine${n}`).sort(),
   );
+  assert.equal((await call("agent_wait", {})).also_finished, undefined);
 });
 
 test("closed-owner guidance is on demand and inspection remains available", async (t) => {

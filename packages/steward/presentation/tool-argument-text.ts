@@ -7,7 +7,8 @@ export function toolArgumentText(text: string): string {
   return visibleControls(text.replace(/\\/g, "\\\\"));
 }
 
-function visibleControls(text: string): string {
+/** Shared escape spelling for metadata and literal arguments. Keep paragraph breaks. */
+export function visibleControls(text: string): string {
   return text
     .replace(/\p{Cc}/gu, (char) =>
       char === "\n" ? char : `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`,

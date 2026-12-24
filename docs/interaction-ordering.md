@@ -35,14 +35,13 @@ The task number matches the parent's even when the Agent retains an earlier
 conversation. The receipt contains no parent instruction. The update number
 is assigned at acceptance, not publication; host feedback does not advance it.
 
-An ordinary model steer that reaches the child names its task and says how
-many child updates were already queued on that task **at instruction admission**.
-For example, a count of 1 means the instruction predates Update #2 even if
-Update #2's receipt appears first in the transcript. Publishing Update #1
-does not reduce this count. The note describes acceptance order only: it is
-not an answer, approval or proof that the parent saw a report. If the steer is
-discarded, the report receipt does not deliver it in its place. There is no Owner-wide sequence or tool-schema
-sequence field.
+An ordinary model steer that reaches the child names its task and counts all
+child updates **accepted on that task before instruction admission**, including
+ones already published. For example, a count of 1 means the instruction
+predates Update #2 even if Update #2's receipt appears first in the transcript.
+The note is not an answer, approval or proof that the parent saw a report. If
+the steer is discarded, the report receipt does not deliver it in its place.
+There is no Owner-wide sequence or tool-schema sequence field.
 
 ## When reports leave the queue
 
@@ -50,6 +49,8 @@ Wait, read and all spawn/run/send/answer replies use the same bounded FIFO and
 [local publication rules](tool-contract.md#budget-and-local-publication).
 Read `action` for what happened to the instruction, and
 `updates` for the reports shown. Even a `steered` action can carry an update.
+Check its `agent` and `task`: `agent_read` can publish reports from other
+tasks of the same Agent, even when paging an old result.
 Each reply publishes the original, whole update messages that fit, in FIFO
 order within its scope. Only that displayed prefix is consumed on successful
 local publication. `updates_pending` counts what remains in scope. If a report

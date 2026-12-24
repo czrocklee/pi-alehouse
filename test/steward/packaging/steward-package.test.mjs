@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,13 @@ import {
   assertStewardTarball,
   stewardFiles,
 } from "../../../scripts/checks/steward-artifact.mjs";
+import {
+  inside,
+  packageConsumer,
+  packageEnvironment,
+  packageScratch,
+  run,
+} from "../../support/package-fixture.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 const hostPackages = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai", "typebox"];
@@ -33,26 +40,6 @@ const standalonePreviews = ["hearth", "joinery", "steward"];
 const nameOf = (preview) => `@pi-alehouse/${preview}`;
 const manifestPath = (dir) => join(dir, "package.json");
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
-
-function userEnvironment(home) {
-  return {
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-  };
-}
-
-function run(command, args, cwd, env, timeout = 30_000) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout });
-  assert.equal(
-    result.status,
-    0,
-    `${command} ${args.join(" ")}\n${result.error ?? ""}\n${result.stdout}${result.stderr}`,
-  );
-  return result.stdout;
-}
 
 async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-session"]) {
   const child = spawn(
@@ -149,11 +136,6 @@ async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-se
     clearTimeout(deadline);
     input.close();
   }
-}
-
-function inside(directory, file) {
-  const path = relative(directory, file);
-  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
 function assertNoHostPackages(directory) {
@@ -312,61 +294,22 @@ function supplyDependencies(consumer, versions, { host = false } = {}) {
 }
 
 function packageFixture(t) {
-  const temporary = mkdtempSync(join(tmpdir(), "alehouse-steward-package-"));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
-  const scratch = realpathSync(temporary);
+  const scratch = packageScratch(t, "steward");
   assert(!inside(repo, scratch), "the standalone test requires TMPDIR outside the checkout");
-  const consumer = join(scratch, "consumer");
   const host = join(scratch, "host");
-  const home = join(scratch, "home");
-  const userConfig = join(scratch, "user.npmrc");
-  const globalConfig = join(scratch, "global.npmrc");
-  const offlineEnv = {
-    PATH: process.env.PATH,
-    PI_OFFLINE: "1",
-    TMPDIR: scratch,
+  const env = {
+    ...packageEnvironment(scratch),
     npm_config_offline: "true",
     npm_config_update_notifier: "false",
     COREPACK_ENABLE_NETWORK: "0",
   };
-  const env = {
-    ...offlineEnv,
-    ...userEnvironment(home),
-    PI_CODING_AGENT_DIR: join(home, "agent"),
-  };
   mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
-  mkdirSync(consumer);
   mkdirSync(host);
-  writeFileSync(userConfig, "");
-  writeFileSync(globalConfig, "");
-  writeFileSync(manifestPath(consumer), '{"private":true,"type":"module"}\n');
-
-  const npm = process.env.npm_execpath;
-  const npmCommand = npm ? process.execPath : "npm";
-  const runNpm = (verb, args, cwd = consumer) =>
-    run(
-      npmCommand,
-      [
-        ...(npm ? [npm] : []),
-        verb,
-        "--offline",
-        "--ignore-scripts",
-        "--legacy-peer-deps",
-        "--no-update-notifier",
-        "--no-audit",
-        "--no-fund",
-        "--workspaces=false",
-        "--userconfig",
-        userConfig,
-        "--globalconfig",
-        globalConfig,
-        "--cache",
-        join(scratch, "npm-cache"),
-        ...args,
-      ],
-      cwd,
-      env,
-    );
+  const { consumer, pack, install } = packageConsumer(scratch, env, [
+    "--legacy-peer-deps",
+    "--no-audit",
+    "--no-fund",
+  ]);
   const packPreview = (preview) => {
     const stage = join(scratch, preview);
     run(
@@ -377,11 +320,7 @@ function packageFixture(t) {
       120_000,
     );
     if (preview === "steward") standaloneStewardMembers(stage);
-    const [{ filename }] = JSON.parse(
-      runNpm("pack", ["--json", "--pack-destination", scratch, stage]),
-    );
-    assert.equal(basename(filename), filename);
-    const tarball = join(scratch, filename);
+    const tarball = pack(stage);
     const listing = run("tar", ["-tzf", tarball], consumer, env);
     if (preview === "steward") assertStewardTarball(listing);
     const members = listing.trimEnd().split("\n");
@@ -406,12 +345,11 @@ function packageFixture(t) {
     { host: true },
   );
   return {
-    scratch,
     consumer,
     host,
-    home,
+    home: env.HOME,
     env,
-    runNpm,
+    install,
     packPreview,
     hostVersions,
   };
@@ -445,13 +383,13 @@ test("the stager rejects unknown products, flags and invalid arity without creat
 });
 
 test("installed Steward reports settings, restores the preset and supplies host types", async (t) => {
-  const { consumer, host, home, env, runNpm, packPreview, hostVersions } = packageFixture(t);
+  const { consumer, host, home, env, install, packPreview, hostVersions } = packageFixture(t);
   const standaloneArtifacts = standalonePreviews.map(packPreview);
   // Supply the one registry dependency from the locked dev install. npm itself
   // installs the actual product tarballs, with an empty cache and no scripts.
   const runtimeVersions = { yaml: readJson(manifestPath(repo)).dependencies.yaml };
   const seeded = supplyDependencies(consumer, runtimeVersions);
-  runNpm("install", ["--omit=dev", ...standaloneArtifacts.map(({ tarball }) => tarball)]);
+  install("--omit=dev", ...standaloneArtifacts.map(({ tarball }) => tarball));
   const { packages } = readJson(join(consumer, "package-lock.json"));
   const productPaths = standalonePreviews.map((preview) => `node_modules/${nameOf(preview)}`);
   assert.deepEqual(
@@ -761,8 +699,8 @@ async function checkContinue(pinnedPi, cwd, home, env) {
   assert.equal(entry.type, "custom");
   assert.equal(entry.customType, "pi-alehouse:steward:session-preset:v1");
   assert.deepEqual(entry.data, { sessionId: id, preset: "wide" });
-  assert.match(await run(""), /^Delegation: lead\/wide\./);
+  assert.match(await run(""), /\nmode: lead\ndefault preset: wide\n/);
   assert.equal(JSON.parse(await run("settings --json")).preset, "team");
   assert.equal(readFileSync(file, "utf8"), selected, "resume and inspection append nothing");
-  assert.match(await run("", ["--fork", file]), /^Delegation: lead\/team\./);
+  assert.match(await run("", ["--fork", file]), /\nmode: lead\ndefault preset: team\n/);
 }

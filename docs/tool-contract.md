@@ -23,8 +23,8 @@ handoff counts use UTF-16 code units, not code points, graphemes or bytes.
 `reasoning_difficulty` is the router's spawn field: Steward contributes it to
 select a preset slot, and a host with another router may contribute other
 fields or none. The
-`role` choices list only roles the router can route and the child binding
-can supply.
+`role` choices reflect the router and child binding at open. A listed role
+is not a readiness guarantee: a required tool or model can become unavailable.
 
 | Tool                       | Arguments                                                                                       |
 | -------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -147,8 +147,9 @@ question text can still be read, without an actionable token.
 ## After and handoff
 
 `after` takes 1–4 distinct other Agent names. At acceptance each binds its
-current or latest task, not future work. To depend on an answer, submit after
-`agent_answer` returns, not in the same parallel batch. Already settled
+addressed task (current, else pending question, else latest), not future work.
+To depend on an answer, confirm `agent_answer` admitted the continuation
+before submitting the dependent task, not in the same parallel batch. Already settled
 `needs_input`, `failed` or `stopped` dependencies reject with
 `DEPENDENCY_NOT_COMPLETED` (Agent and status). If one settles that way later,
 its queued successor fails with `dependency_not_completed` without waiting for
@@ -168,7 +169,7 @@ your answer, and use `agent_kill` when the researcher is no longer needed.
 
 ## Acceptance, selection and reasons
 
-Within one Owner, tool-call IDs replay recorded facts: spawn/run/answer return
+Within one Owner, replay is scoped to the tool and call ID: spawn/run/answer return
 the original task, and send replays its original disposition. The Owner keeps a
 FIFO of the last 512 distinct IDs with recorded send dispositions, including
 `input_closed` and `refused_unread_updates`. Replay does not refresh the entry; an
@@ -222,9 +223,11 @@ delegation_unavailable → question → task_issue → done → update → nothi
 concurrent pre-edge observers may report it, later waits don't repeat a reported
 edge. `question` is a selected answerable question; `task_issue` a settled failure,
 stop or reached turn budget. `done` requires a nonempty terminal selection meeting
-all/any, not an empty inbox. `update` needs a complete scoped update. No bound task
-or scoped update returns `nothing_pending` immediately. Readiness wins over the
-latched timer; otherwise the same waiter keeps its original time budget.
+all/any, not an empty inbox. `update` needs a complete scoped update. With no
+bound tasks and no scoped updates, `nothing_pending` returns immediately.
+**Still check `also_finished`**: a completion notice does not trigger a wait,
+but can accompany that reply. Readiness wins over the latched timer; otherwise
+the same waiter keeps its original time budget.
 
 ## Unified observation envelope
 
@@ -327,9 +330,10 @@ requeue anything.
 
 ### Finished presentation
 
-Every observation considers truly settled, unpresented tasks Owner-wide. Showing
-the original terminal row in `tasks` or `also_finished` marks it presented once; a
-same-name running row, update, UI, list or count never does. The optional `also_finished`
+Except on abort or timeout, an observation considers truly settled,
+unpresented tasks Owner-wide. Showing the original terminal row in `tasks`
+or `also_finished` marks it presented once; a same-name running row, update,
+UI, list or count never does. The optional `also_finished`
 array shows up to eight additional rows in oldest-settled order, excluding bound
 originals. Omitted labels do not defer presentation. Results remain readable;
 questions can repeat or reopen without resetting the presentation bit.
@@ -388,8 +392,10 @@ Agent's resident reservation and cleanup.
 Children have no parent tools or nested delegation. Every child has exactly
 two communication tools, `tell_parent({message})` and `ask_parent({question})`;
 a role does not list them.
-Each takes one nonblank string of 1–8192 units. Calls revalidate after hooks, and closed Run input fails
-`RUN_INPUT_CLOSED`. Known child input/admission errors use bounded wording
+Supply one nonblank string of 1–8192 UTF-16 units. Unlike the parent tools,
+these use Pi's schema validation first, which can coerce values (for example,
+`123` to `"123"`). Hearth rechecks the resulting arguments after hooks.
+Closed Run input fails `RUN_INPUT_CLOSED`. Known child input/admission errors use bounded wording
 (`INVALID_PARAMETERS`, `INVALID_QUESTION`, `INVALID_UPDATE`, `RUN_INPUT_CLOSED`,
 `UPDATE_TOO_LARGE`, `UPDATE_QUEUE_FULL`); other errors are not rewritten.
 
@@ -407,8 +413,8 @@ substantially and retry once, or keep it in the result).
 An accepted child report is numbered from #1 within the task, and the child
 gets `Task #T, Update #N queued. Continue working.` Host feedback does not
 advance that count. A delivered model steer names the same task and gives the
-number of child updates already queued there at instruction admission. It does
-not acknowledge or approve later updates. There is no sequence field on the tool schema.
+number of child updates accepted there by instruction admission, including
+those already published. It does not acknowledge or approve later updates. There is no sequence field on the tool schema.
 
 `ask_parent` records only the first question per task. Later valid asks leave
 that question unchanged. In either case the ask receipt tells the child to end

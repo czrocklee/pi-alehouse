@@ -197,7 +197,7 @@ test("the first row, tree branch and current-turn clock remain upright", () => {
     });
     const plain = paintRunning(current, 0, plainTheme, 100);
     const styled = paintRunning(current, 0, italicTheme, 100);
-    const clock = turn_elapsed_ms === 1_200 ? "1.2s" : "1m01s";
+    const clock = turn_elapsed_ms === 1_200 ? "1s" : "1m01s";
     const prefix = `  ⎿  ${clock} `;
     assert.equal(styled[0], plain[0], "no first-row styling change");
     assert.equal(styled[1], prefix + italic("replying: 检查 👩‍💻"));
