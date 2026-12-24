@@ -26,7 +26,7 @@ function bill(usage) {
   const raw = /** @type {RawUsage | null | undefined} */ (usage);
   const declared = raw?.alehousePartial;
   const models = raw?.alehouseModels;
-  let flags = Array.isArray(declared) ? new Set(declared) : undefined;
+  let flags = Array.isArray(declared) && declared.length ? new Set(declared) : undefined;
   if (Array.isArray(models)) {
     for (const row of models) {
       const partial = row?.partial;

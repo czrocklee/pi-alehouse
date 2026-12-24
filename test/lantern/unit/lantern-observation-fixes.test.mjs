@@ -211,7 +211,9 @@ for (const hasCount of [true, false])
   });
 
 test("Cost only indexes journal IDs when it can use them for the next read", () => {
-  let idReads = 0;
+  let fullRead = false;
+  let indexedFirst = false;
+  let leaf = "a";
   const charge = {
     type: "usage",
     provider: "fixture",
@@ -222,27 +224,44 @@ test("Cost only indexes journal IDs when it can use them for the next read", () 
     ...charge,
     parentId: null,
     get id() {
-      idReads++;
+      indexedFirst = true;
       return "a";
     },
   };
   const entries = [first];
   const manager = {
     getSessionId: () => "session",
-    getLeafId: () => (entries.length === 1 ? "a" : "b"),
-    getEntries: () => entries.slice(),
-    getEntry: (id) => (id === "b" ? entries[1] : first),
+    getLeafId: () => leaf,
+    getEntries: () => {
+      fullRead = true;
+      return entries.slice();
+    },
+    getEntry: (id) => entries.findLast((entry) => entry.id === id),
   };
   const read = usageReader();
-  const total = () => read(sessionSource({ sessionManager: manager })).total;
-  assert.deepEqual(total(), usageFor(1, 1));
-  assert.equal(idReads, 0);
+  function check(total, mode) {
+    fullRead = false;
+    indexedFirst = false;
+    const usage = read(sessionSource({ sessionManager: manager }));
+    assert.deepEqual(usage.total, usageFor(total, total));
+    assert.equal(fullRead, mode !== "suffix");
+    assert.equal(indexedFirst, mode === "reindex");
+  }
+  check(1, "scan");
   manager.getEntryCount = () => entries.length;
-  assert.deepEqual(total(), usageFor(1, 1));
-  assert.equal(idReads, 1, "the first count establishes the index");
+  check(1, "reindex");
   entries.push({ ...charge, id: "b", parentId: "a" });
-  assert.deepEqual(total(), usageFor(2, 2));
-  assert.equal(idReads, 1, "only the new suffix is read");
+  leaf = "b";
+  check(2, "suffix");
+
+  delete manager.getEntryCount;
+  entries.push({ ...charge, id: "c", parentId: "a" });
+  check(3, "scan");
+  manager.getEntryCount = () => entries.length;
+  check(3, "reindex");
+  entries.push({ ...charge, id: "d", parentId: "c" });
+  leaf = "d";
+  check(4, "suffix");
 });
 
 test("fullscreen Cost qualifies duplicate displayed model names, keeping distinct costs", () => {

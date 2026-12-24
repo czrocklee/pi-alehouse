@@ -739,6 +739,29 @@ test("a body-limited wait skips shorter serialization trials when its largest sa
   assert.deepEqual([...lengths], [prefix.length]);
 });
 
+test("byte pressure shortens the safe prefix before a pair at the remaining body limit", () => {
+  const message = "\0".repeat(8192);
+  const prefix = "r".repeat(16384 - message.length - 1);
+  const { envelope } = pack(
+    snapshot({
+      reason: "update",
+      updates: [update(message)],
+      tasks: [
+        task(row("otter", 1, "completed"), {
+          result: window(`${prefix}🚀tail`, { cursor: cursorIdentity }),
+        }),
+      ],
+    }),
+  );
+  const [entry] = envelope.tasks;
+  assert.equal(envelope.updates[0].message, message);
+  assert(entry.result.length < prefix.length);
+  assert.equal(entry.result, prefix.slice(0, entry.result.length));
+  assert.equal(bytes(envelope), 65536, "one more ASCII character would exceed the byte limit");
+  assert.equal(decodeCursor(entry.next_cursor), entry.result.length);
+  assert.equal(entry.result_truncated, undefined);
+});
+
 test("empty result windows omit result scaffolding but retain controls and real unshown-text cursors", () => {
   for (const status of ["running", "completed", "failed", "stopped", "needs_input"]) {
     const settled = status !== "running",
