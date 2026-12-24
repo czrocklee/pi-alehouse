@@ -58,12 +58,15 @@ test("script syntax inventory refuses empty trees and catches new nested errors"
 });
 
 test("the Cost panel benchmark checks all viewport and update variants without timing", () => {
-  const result = spawnSync(process.execPath, [join(scripts, "bench-cost-panel.mjs"), "--check"], {
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    process.execPath,
+    [join(scripts, "bench-cost-panel.mjs"), "--check", "--compare", resolve(scripts, "..")],
+    { encoding: "utf8" },
+  );
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.check, true);
+  assert.equal(report.paired, true);
   assert.deepEqual(report.cases.map(({ name }) => name).sort(), [
     "tight-stable",
     "tight-updating",
@@ -73,6 +76,7 @@ test("the Cost panel benchmark checks all viewport and update variants without t
   for (const sample of report.cases) {
     assert.match(sample.frameSha256, /^[0-9a-f]{64}$/);
     assert.equal(sample.ms, undefined);
+    assert.equal(sample.cpuMs, undefined);
   }
 });
 

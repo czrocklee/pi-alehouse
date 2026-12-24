@@ -49,6 +49,7 @@ any comparison checkout if supplied):
 node scripts/bench-cost-panel.mjs --check  # compare frames without timing
 node scripts/bench-cost-panel.mjs
 node scripts/bench-cost-panel.mjs /path/to/other/checkout
+node scripts/bench-cost-panel.mjs --compare /path/to/baseline
 ```
 
 The synthetic compositor measures stable and changing usage in wide and tight
@@ -56,9 +57,21 @@ viewports. It does not exercise the footer. Before timing, it compares complete
 styled rows with a fresh painter using the same layout code. This can catch
 stale rows, not a wrong figure both painters produce. Preferred width uses the
 full viewport; only the painted table loses the rows reserved by the dock.
-Each workload's `frameSha256` covers those full frames in variant order; compare hashes between revisions before comparing medians, and describe
-any intentional render change separately. Verification and hashing are not
-timed.
+Each workload's `frameSha256` covers those full frames in variant order.
+Frame comparisons and hashing are not timed.
+
+Use `--compare` for a change that should preserve output. By default it tests
+the checkout containing the script against the baseline. Pass a second path
+to test a different candidate. The script requires matching Pi TUI versions
+and frame hashes for each workload. After 1,500 warmup frames per checkout,
+it times 13 pairs of 600-frame batches, alternating which checkout goes first.
+
+`ms` is wall time per batch and `cpuMs` is main-thread CPU time per batch,
+both in milliseconds. `medianCpuSavingsPercent`
+is the median of `100 × (1 − candidate / baseline)` across CPU sample pairs,
+not the change between two medians. Use `--check --compare` to check frames
+alone. For intentional output changes, run each checkout separately and
+explain the differences; single-checkout timings use seven 2,000-frame batches.
 
 Save JSON output outside the checkout, recording revisions, commands, Node and
 SDK/TUI versions, CPU, workload sizes and cache conditions. Prefer regression

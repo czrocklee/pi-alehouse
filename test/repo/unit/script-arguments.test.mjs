@@ -36,7 +36,7 @@ test("Cost benchmark prints help and rejects invalid options and extra checkouts
   const run = cli(
     t,
     "bench-cost-panel.mjs",
-    "Usage: node scripts/bench-cost-panel.mjs [--check] [checkout]",
+    "Usage: node scripts/bench-cost-panel.mjs [--check] [--compare <baseline>] [checkout]",
     2,
   );
   run(["--help"], 0);
@@ -44,6 +44,10 @@ test("Cost benchmark prints help and rejects invalid options and extra checkouts
   run(["--check", ""]);
   run(["--check", "--check"]);
   run(["--check", "one", "two"]);
+  run(["--compare"]);
+  run(["--compare", "--check"]);
+  run(["--check", "--compare", "one", ""]);
+  run(["--compare", "one", "two", "three"]);
 });
 
 test("pack-previews rejects options and bad arity before staging", (t) => {
