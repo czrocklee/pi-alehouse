@@ -355,8 +355,10 @@ export class TranscriptContent implements TranscriptRows {
       slice: (start, count) => {
         const end = start + count,
           out = settled.slice(start, Math.min(end, settled.length));
-        if (end > settled.length)
-          out.push(...tail.slice(Math.max(0, start - settled.length), end - settled.length));
+        if (end > settled.length) {
+          const visible = tail.slice(Math.max(0, start - settled.length), end - settled.length);
+          for (const line of visible) out.push(paneRow(line, width));
+        }
         return out;
       },
       anchorAt: (row) => {
@@ -509,7 +511,9 @@ export class TranscriptContent implements TranscriptRows {
     // streaming transform catches up.
     this.inFlight ??= new AssistantMessageComponent(undefined, false, this.options.markdownTheme);
     this.inFlight.updateContent(streaming as MessageOf<"assistant">, true);
-    return this.inFlight.render(width).map((line) => paneRow(line, width));
+    // Snapshot the SDK rows for held frames. Filtering and fitting preserve row
+    // count, so only the viewport requested by slice() needs that work.
+    return this.inFlight.render(width).slice();
   }
 
   /** Revoke saved renderer callbacks before dropping the settled blocks. */

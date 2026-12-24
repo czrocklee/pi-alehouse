@@ -713,6 +713,32 @@ test("bound results use row order and a later result pages from the actual shown
   assert.equal(next.response_limit_reached, undefined);
 });
 
+test("a body-limited wait skips shorter serialization trials when its largest safe prefix fits", (t) => {
+  const first = "a".repeat(10000);
+  const prefix = "b".repeat(16384 - first.length - 1);
+  const input = snapshot({
+    reason: "done",
+    tasks: [
+      task(row("pine", 1, "completed"), {
+        result: window(first, { cursor: cursorIdentity }),
+      }),
+      task(row("otter", 1, "completed"), {
+        result: window(`${prefix}🚀tail`, { cursor: { ...cursorIdentity, run: "otter" } }),
+      }),
+    ],
+  });
+  const stringify = t.mock.method(JSON, "stringify");
+  const { envelope } = packCommunication(input);
+  stringify.mock.restore();
+  assert.equal(envelope.tasks[1].result, prefix);
+  const lengths = new Set();
+  for (const call of stringify.mock.calls) {
+    const shown = call.arguments[0]?.tasks?.[1]?.result;
+    if (shown !== undefined) lengths.add(shown.length);
+  }
+  assert.deepEqual([...lengths], [prefix.length]);
+});
+
 test("empty result windows omit result scaffolding but retain controls and real unshown-text cursors", () => {
   for (const status of ["running", "completed", "failed", "stopped", "needs_input"]) {
     const settled = status !== "running",

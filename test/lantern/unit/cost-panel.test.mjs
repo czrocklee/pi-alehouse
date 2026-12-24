@@ -94,6 +94,19 @@ test("the text report keeps the cache reads behind the share", () => {
   );
 });
 
+test("Cost paints the price it measured once, then reads it again on the next paint", () => {
+  const row = usage("a/model");
+  const table = costTable(costBill([row]), 1);
+  const painter = createCostFramePainter();
+  let reads = 0;
+  Object.defineProperty(row, "cost", { get: () => ++reads });
+  for (const price of ["$1.000", "$2.000"]) {
+    const lines = painter.paint(table, theme, 72);
+    assert.ok(lines.join("\n").includes(price));
+  }
+  assert.equal(reads, 2);
+});
+
 test("Cost shows every column at the width it asks for", () => {
   for (const [name, table] of [
     ["short names", costTable(costBill([usage("a/o3"), usage("b/gpt")]), 10)],

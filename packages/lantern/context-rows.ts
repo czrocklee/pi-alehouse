@@ -83,14 +83,26 @@ export function orderedContextItems(
   selected: ContextCategory | undefined,
   order: readonly string[],
 ): ContextItem[] {
-  const rows: ContextItem[] = snapshot.items.filter(
-    (item) =>
-      (selected ? item.category === selected : item.category !== "other") && hasContextData(item),
-  );
+  // A new snapshot usually retains almost the whole list. Restore those
+  // positions directly and rank only sources the user hasn't seen yet.
+  const rank = new Map<string, number>();
+  for (const [index, id] of order.entries()) rank.set(id, index);
+  const groups = new Array<ContextItem | ContextItem[]>(order.length + 1);
+  const include = (item: ContextItem) => {
+    const index = rank.get(item.id) ?? order.length;
+    const group = groups[index];
+    if (!group) groups[index] = item;
+    else if (Array.isArray(group)) group.push(item);
+    else groups[index] = [group, item];
+  };
+  for (const item of snapshot.items) {
+    if (selected ? item.category !== selected : item.category === "other") continue;
+    if (hasContextData(item)) include(item);
+  }
   if (!selected) {
     const other = snapshot.categories.find((category) => category.id === "other");
     if (other && hasContextData(other))
-      rows.push({
+      include({
         ...other,
         id: "category:other",
         category: "other",
@@ -104,16 +116,18 @@ export function orderedContextItems(
     if (row.rawState !== "estimate") return -1;
     return number(proportional ? row.tokens : row.rawTokens) ?? -1;
   };
-  const rank = new Map(order.map((id, index) => [id, index]));
-  rows.sort((a, b) => {
-    const ar = rank.get(a.id) ?? Infinity;
-    const br = rank.get(b.id) ?? Infinity;
-    if (ar !== br) return ar - br;
+  const compare = (a: ContextItem, b: ContextItem) => {
     // Other is an independent SDK ledger, never a raw-vs-SDK competitor.
     if (a.category === "other" || b.category === "other")
       return a.category === b.category ? 0 : a.category === "other" ? -1 : 1;
     return weight(b) - weight(a) || a.id.localeCompare(b.id);
-  });
+  };
+  const rows: ContextItem[] = [];
+  for (const group of groups) {
+    if (Array.isArray(group)) {
+      for (const item of group.sort(compare)) rows.push(item);
+    } else if (group) rows.push(group);
+  }
   return rows;
 }
 

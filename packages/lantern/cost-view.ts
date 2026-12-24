@@ -47,11 +47,11 @@ function rowLabel(key: string, qualified = false): string {
   const label = (qualified ? model : model.slice(model.indexOf("/") + 1)).trim() || "unknown model";
   const name = compact ? `Agent compact · ${label}` : label;
   // Combining marks can cost no columns, so bound code points as well.
-  const prefix = name.match(/^.{0,96}/u)![0];
+  const prefix = name.length <= 96 ? name : name.match(/^.{0,96}/u)![0];
+  const bounded = prefix.length < name.length ? `${prefix}…` : prefix;
   // Pi's fitter can insert SGR resets even for plain text; the label stays plain.
-  return stripVTControlCharacters(
-    truncateToWidth(prefix + (prefix.length < name.length ? "…" : ""), 72, "…"),
-  );
+  if (visibleWidth(bounded) <= 72) return bounded;
+  return stripVTControlCharacters(truncateToWidth(bounded, 72, "…"));
 }
 
 type CostColumn = {
@@ -84,8 +84,10 @@ const COST_COLUMNS: readonly CostColumn[] = [
 const leastKey = (table: CostTable): number =>
   Math.max(COST_MIN_KEY, visibleWidth(COST_NAMES), table.qualifiedWidth);
 
-const padEnd = (text: string, size: number): string =>
-  text + " ".repeat(Math.max(0, size - visibleWidth(text)));
+function fitName(name: string, width: number): string {
+  const used = visibleWidth(name);
+  return used <= width ? name + " ".repeat(width - used) : truncateToWidth(name, width, "…", true);
+}
 
 const padStart = (text: string, size: number): string =>
   " ".repeat(Math.max(0, size - visibleWidth(text))) + text;
@@ -179,18 +181,18 @@ export function costSummary({ rows, total }: SessionUsage, reason?: string): str
   return lines.join("\n");
 }
 
-/** Measure each column once, even when a narrow panel drops several. */
-function measureColumns(body: CostRow[]) {
-  return COST_COLUMNS.map((column) => ({
-    ...column,
-    size: body.reduce(
-      (max, row) => Math.max(max, visibleWidth(column.value(row.usage))),
-      visibleWidth(column.label),
-    ),
-  }));
+/** A paint reuses the figures it measured. A width probe need not keep them. */
+function measureColumn(body: CostRow[], column: CostColumn, values?: string[]): number {
+  let size = visibleWidth(column.label);
+  for (const row of body) {
+    const text = column.value(row.usage);
+    size = Math.max(size, visibleWidth(text));
+    values?.push(text);
+  }
+  return size;
 }
 
-const columnsWidth = (columns: ReturnType<typeof measureColumns>): number =>
+const columnsWidth = (columns: readonly { size: number }[]): number =>
   columns.reduce((sum, column) => sum + COST_GAP + column.size, 0);
 
 /** The width the table wants. The caller still clamps it to the terminal. */
@@ -200,10 +202,11 @@ export function costWidth(table: CostTable): number {
     leastKey(table),
   );
   const empty = table.body.length ? 0 : visibleWidth(COST_EMPTY);
-  return (
-    Math.max(key + columnsWidth(measureColumns(table.body)), visibleWidth(COST_TITLE) + 2, empty) +
-    4
+  const numeric = COST_COLUMNS.reduce(
+    (sum, column) => sum + COST_GAP + measureColumn(table.body, column),
+    0,
   );
+  return Math.max(key + numeric, visibleWidth(COST_TITLE) + 2, empty) + 4;
 }
 
 /** Header rows for the current chrome mode; the owner repaints these alone.
@@ -227,7 +230,11 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
   // A narrow terminal gives up the least interesting columns before it starts
   // eating model names, which are what the Cost panel is for.
   const minKey = leastKey(table);
-  let columns = measureColumns(table.body);
+  let columns = COST_COLUMNS.map((column) => {
+    const values: string[] = [];
+    const size = measureColumn(table.body, column, values);
+    return { label: column.label, drop: column.drop, size, values };
+  });
   const optional = columns.filter((column) => column.drop > 0).sort((a, b) => a.drop - b.drop);
   for (const victim of optional) {
     if (minKey + columnsWidth(columns) <= inner) break;
@@ -256,7 +263,7 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
     lines.push(
       row(
         [
-          theme.fg("muted", padEnd(truncateToWidth(COST_NAMES, keyWidth, "…"), keyWidth)),
+          theme.fg("muted", fitName(COST_NAMES, keyWidth)),
           ...columns.map(({ label, size }) =>
             theme.fg("muted", " ".repeat(COST_GAP) + padStart(label, size)),
           ),
@@ -264,19 +271,17 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
         used,
       ),
     );
-    for (const entry of table.body) {
+    for (const [index, entry] of table.body.entries()) {
       if (entry.kind === "total") lines.push(rule("divider"));
       const emphasize = (text: string): string =>
         entry.kind === "total" ? theme.bold(text) : text;
-      const key = padEnd(truncateToWidth(entry.key, keyWidth, "…"), keyWidth);
+      const key = fitName(entry.key, keyWidth);
       lines.push(
         row(
           [
             emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),
-            ...columns.map(({ value, size }) =>
-              emphasize(
-                theme.fg("text", " ".repeat(COST_GAP) + padStart(value(entry.usage), size)),
-              ),
+            ...columns.map(({ values, size }) =>
+              emphasize(theme.fg("text", " ".repeat(COST_GAP) + padStart(values[index]!, size))),
             ),
           ],
           used,

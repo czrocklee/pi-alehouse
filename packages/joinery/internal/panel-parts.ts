@@ -133,10 +133,10 @@ export function fitKeyHints<Action>(
     hint,
     role: hint.attention ? "attention" : (hint.role ?? "other"),
     form: FULL,
-    columns: [FULL, BARE].map((form) => visibleWidth(paintHint(PLAIN, hint, form))),
+    columns: visibleWidth(paintHint(PLAIN, hint, FULL)),
   }));
   let used = shown.reduce(
-    (sum, item) => sum + SEPARATOR_COLUMNS + item.columns[FULL]!,
+    (sum, item) => sum + SEPARATOR_COLUMNS + item.columns,
     -SEPARATOR_COLUMNS,
   );
   for (const group of PRIORITIES) {
@@ -147,9 +147,10 @@ export function fitKeyHints<Action>(
       for (const item of items) {
         if (used <= room) break;
         if (item.form === GONE) continue;
-        used -= item.columns[item.form]!;
-        item.form = item.columns[BARE] ? form : GONE;
-        used += item.form === GONE ? -SEPARATOR_COLUMNS : item.columns[BARE]!;
+        used -= item.columns;
+        item.columns = form === BARE ? visibleWidth(paintHint(PLAIN, item.hint, BARE)) : 0;
+        item.form = item.columns ? BARE : GONE;
+        used += item.columns || -SEPARATOR_COLUMNS;
       }
     }
   }
@@ -164,7 +165,7 @@ export function fitKeyHints<Action>(
       at += SEPARATOR_COLUMNS;
     }
     text += paintHint(theme, hint, form);
-    const end = at + columns[form]!;
+    const end = at + columns;
     if (hint.key && hint.also) {
       let from = at + (hint.attention ? 2 : 0);
       for (const { key, action } of [{ key: hint.key, action: hint.action }, hint.also]) {
@@ -301,12 +302,18 @@ export function fitPanelEdge<Action>(
   position?: PanelPosition<Action>,
 ): PanelEdge<Action> {
   const room = cells(width);
-  const least = leastHintColumns(hints);
-  const free = room - (least ? least + EDGE_GAP : 0);
-  const scrolls = position && (position.first > 1 || position.last < position.total);
-  const right = (scrolls ? [formatRange(position.first, position.last, position.total), ""] : [])
-    .map((range) => paintPosition(theme, range, position!))
-    .find((part) => part.width <= free);
+  let right: PanelPart<Action> | undefined;
+  if (position && (position.first > 1 || position.last < position.total)) {
+    const least = leastHintColumns(hints);
+    const free = room - (least ? least + EDGE_GAP : 0);
+    for (const range of [formatRange(position.first, position.last, position.total), ""]) {
+      const part = paintPosition(theme, range, position);
+      if (part.width <= free) {
+        right = part;
+        break;
+      }
+    }
+  }
   const left = fitKeyHints(theme, right?.width ? room - right.width - EDGE_GAP : room, hints);
   const offset = room - (right?.width ?? 0);
   return {

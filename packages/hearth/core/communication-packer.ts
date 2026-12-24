@@ -274,20 +274,20 @@ function withCount(
   return result;
 }
 
-/** Full text is tried separately: completing a page can remove a cursor or a
- * truncation flag, so that last candidate need not obey prefix-size monotonicity. */
+/** Try the longest body-budget prefix first. Only byte pressure needs a search,
+ * and completing a page can remove a cursor or flag, breaking size monotonicity. */
 function fitPrefix(
   text: string,
   maximum: number,
   minimum: number,
   build: (shown: string) => CommunicationEnvelope,
 ): { envelope: CommunicationEnvelope; shown: string } | undefined {
-  if (text.length <= maximum) {
-    const full = build(text);
-    if (communicationBudget(full).fits) return { envelope: full, shown: text };
-  }
+  if (maximum < Math.min(minimum, text.length)) return undefined;
+  const longest = text.length <= maximum ? text : boundedOutput(text, maximum).text;
+  const trial = build(longest);
+  if (communicationBudget(trial).fits) return { envelope: trial, shown: longest };
   let low = minimum,
-    high = Math.min(maximum, text.length - 1);
+    high = longest.length - 1;
   let best: { envelope: CommunicationEnvelope; shown: string } | undefined;
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);

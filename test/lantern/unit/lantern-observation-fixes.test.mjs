@@ -210,6 +210,41 @@ for (const hasCount of [true, false])
     assert.equal(fullReads, hasCount ? 2 : 3, "tree navigation does not change the bill");
   });
 
+test("Cost only indexes journal IDs when it can use them for the next read", () => {
+  let idReads = 0;
+  const charge = {
+    type: "usage",
+    provider: "fixture",
+    model: "model",
+    usage: usageFor(1, { total: 1 }),
+  };
+  const first = {
+    ...charge,
+    parentId: null,
+    get id() {
+      idReads++;
+      return "a";
+    },
+  };
+  const entries = [first];
+  const manager = {
+    getSessionId: () => "session",
+    getLeafId: () => (entries.length === 1 ? "a" : "b"),
+    getEntries: () => entries.slice(),
+    getEntry: (id) => (id === "b" ? entries[1] : first),
+  };
+  const read = usageReader();
+  const total = () => read(sessionSource({ sessionManager: manager })).total;
+  assert.deepEqual(total(), usageFor(1, 1));
+  assert.equal(idReads, 0);
+  manager.getEntryCount = () => entries.length;
+  assert.deepEqual(total(), usageFor(1, 1));
+  assert.equal(idReads, 1, "the first count establishes the index");
+  entries.push({ ...charge, id: "b", parentId: "a" });
+  assert.deepEqual(total(), usageFor(2, 2));
+  assert.equal(idReads, 1, "only the new suffix is read");
+});
+
 test("fullscreen Cost qualifies duplicate displayed model names, keeping distinct costs", () => {
   const rows = [
     { key: "openai/same", ...usageFor(12, 0.75) },

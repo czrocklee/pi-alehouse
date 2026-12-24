@@ -16,22 +16,25 @@ const reported = (value: unknown, partial: boolean | undefined): value is number
 
 /** One decimal below ten, whole above: `8.0k`, `42k`. */
 function scaled(count: number, unit: number, mark: string): string {
-  const tenths = (count / unit).toFixed(1);
-  return (Number(tenths) < 10 ? tenths : (count / unit).toFixed(0)) + mark;
+  const value = count / unit;
+  if (value < 10) {
+    const tenths = value.toFixed(1);
+    if (tenths !== "10.0") return tenths + mark;
+  }
+  return value.toFixed(0) + mark;
 }
 
 /** `640`, `8.0k`, `42k`, `1.2M`, and `42k+?` if a part of the count is unknown. */
 export function formatTokens(count: Figure, { partial }: PartialFigure = {}): string {
   const whole = known(count) ? Math.round(count) : count;
   if (!reported(whole, partial)) return "?";
-  const thousands = scaled(whole, 1e3, "k");
   // Rounding can reach the next unit: 999 500 is `1.0M`, not `1000k`.
   const shown =
     whole < 1e3
       ? String(whole)
-      : thousands === "1000k" || whole >= 1e6
-        ? scaled(whole, 1e6, "M")
-        : thousands;
+      : whole < 999_500
+        ? scaled(whole, 1e3, "k")
+        : scaled(whole, 1e6, "M");
   return partial ? `${shown}+?` : shown;
 }
 

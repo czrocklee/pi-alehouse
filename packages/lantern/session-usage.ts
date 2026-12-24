@@ -185,7 +185,8 @@ export function usageReader(): (source: SessionSource) => SessionUsage {
       seen.clear();
     }
     accrueEntries(byKey, total, added);
-    for (const entry of added) seen.add(entry.id);
+    // Only a full-journal revision allows the next read to use this index.
+    if (stamp?.count !== undefined) for (const entry of added) seen.add(entry.id);
     snapshot = { rows: usageRows(byKey, total), total };
     manager = source.manager;
     identity = stamp?.id;
