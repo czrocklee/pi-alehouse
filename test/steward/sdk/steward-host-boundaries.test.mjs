@@ -205,7 +205,7 @@ async function fixture(t, hooks = {}) {
       return {
         settingsManager,
         resourceLoader: await loadResources(settingsManager, childFactories(request), request),
-        tools: [], // Steward supplies the admitted communication tool.
+        tools: [], // Hearth installs both communication tools outside prepare().
       };
     },
   };
@@ -225,7 +225,7 @@ async function fixture(t, hooks = {}) {
         child: request,
       });
       state.child = child;
-      // Use Pi's actual input runner and Steward's real adapter but synthesize
+      // Use Pi's actual input runner and Hearth's adapter but synthesize
       // the terminal SDK events once the input gate admits it. No model request.
       const listeners = new Set();
       t.mock.method(child, "subscribe", (listener) => {
@@ -380,6 +380,33 @@ test("open ignores child bindings and takes no lease with no roles, Off, or inva
   f.parentSettings.setProjectTrusted(false);
   assert.equal((await f.open()).state, "open");
   assert.deepEqual(f.state.acquired, [f.parent.sessionId]);
+});
+
+test("supportedTools filters whole roles before taking a lease, not the communication tools", async (t) => {
+  const f = await fixture(t);
+  const restricted = { ...f.host, supportedTools: ["read"] };
+  const needsBoth = configured.replace("tools: []", "tools: [read, bash]");
+  await writeFile(f.userYaml, needsBoth);
+  assert.deepEqual(await f.open(restricted), { state: "no_routes" });
+  assert.deepEqual(f.state.acquired, []);
+
+  await writeFile(
+    f.userYaml,
+    needsBoth.replace(
+      "  models:\n",
+      "    reader: { description: Read, instructions: Read only., tools: [read] }\n  models:\n",
+    ),
+  );
+  const owner = await f.open(restricted);
+  const call = toolCalls(owner, f.ctx);
+  const spawnTool = owner.tools.find((tool) => tool.name === "agent_spawn");
+  assert.deepEqual(spawnTool.parameters.properties.role.enum, ["reader"]);
+  await assert.rejects(call("agent_spawn", spawn()), toolError("INVALID_ROLE"));
+  assert.deepEqual(f.state.requests, []);
+  assert.deepEqual(f.state.acquired, [f.parent.sessionId]);
+  const result = await call("agent_spawn", { ...spawn(), role: "reader", wait: true });
+  assert.equal(result.tasks[0].status, "completed");
+  assert.deepEqual(f.state.requests[0].tools.toSorted(), ["ask_parent", "read", "tell_parent"]);
 });
 
 const invalidChildHost = { name: "OrchestrationError", code: "INVALID_CHILD_HOST" };
@@ -661,6 +688,7 @@ test("the Owner keeps its YAML snapshot across Runs and holds its lease through 
   const changed = configured
     .replace(instructions, "Changed instructions for another Owner.")
     .replace("tools: []", "tools: [read]")
+    .replaceAll(`${provider}/child`, `${provider}/parent`)
     .replace("enabled: true", "enabled: false");
   await writeFile(f.userYaml, changed);
   try {
@@ -693,10 +721,10 @@ test("the Owner keeps its YAML snapshot across Runs and holds its lease through 
 
 test("Pi's model scope does not limit the models Agents route to", async (t) => {
   const f = await fixture(t);
+  // Exclude the child model before open, not just before the first spawn.
+  f.scope(f.parentModel);
   const owner = await f.open();
   const call = toolCalls(owner, f.ctx);
-  // The parent's startup and cycling models leave out the child's model.
-  f.scope(f.parentModel);
   await call("agent_spawn", spawn());
   assert.equal((await waitFor(call)).tasks[0].status, "completed");
   assert.deepEqual(
@@ -1093,7 +1121,6 @@ test("an open Hearth session gives supervision a reader, user Stop and Steer, an
     assert.equal(session.stopRun(view.run_id).already_stopping, true);
     release.resolve({ action: "handled" });
     assert.equal((await waitFor(call)).tasks[0].status, "stopped");
-    // The model-facing status is "stopped"; the core view keeps "stopped".
     assert.equal(session.reader.view(view.run_id).status, "stopped");
     assert.deepEqual(events, ["child started", "run began", "run ended: aborted"]);
   } finally {

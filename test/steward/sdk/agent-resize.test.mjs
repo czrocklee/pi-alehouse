@@ -199,8 +199,55 @@ for (const labels of [true, false]) {
       agentView: { task: 1234, description: "A long task description ".repeat(10) },
     });
     const title = h.paint().lines[labels ? 0 : 1];
-    assert.match(title, /A long task description.*… · #1234 +□.*✕/u);
+    assert.match(title, / · #1234 A long task description.*… +□.*✕/u);
   });
+
+  test(`a held close cannot discard a draft across focus loss (border labels=${labels})`, async (t) => {
+    const h = await fixture(t, labels);
+    h.paint();
+    h.input("m");
+    h.input(draft);
+    const cross = target(h.paint(), "✕");
+    h.pointer("press", cross);
+    const other = h.tui.showOverlay(
+      { render: () => ["Other"], invalidate() {} },
+      { anchor: "top-left", width: 5 },
+    );
+    assert(!h.handle.isFocused());
+    other.hide();
+    assert(h.handle.isFocused());
+    h.pointer("release", cross);
+    target(h.paint(), draft);
+  });
+
+  for (const destination of ["backdrop", "✕"])
+    test(`double-clicking resize undo over ${destination} keeps the draft (border labels=${labels})`, async (t) => {
+      const h = await fixture(t, labels);
+      // At these widths undo ends directly over the normal close glyph.
+      if (destination === "✕") h.terminal.columns = labels ? 63 : 61;
+      h.paint();
+      h.input("m");
+      h.input(draft);
+      const normal = h.paint();
+      target(normal, draft);
+      h.input(F2);
+      if (destination === "backdrop") h.input("Z");
+      const preview = h.paint();
+      const undo = target(preview, "Esc undo");
+      const point = destination === "✕" ? target(normal, "✕") : undo;
+      assert.equal(point.y, undo.y);
+      assert(point.x >= undo.x && point.x < undo.x + "Esc undo".length);
+      if (destination === "backdrop") assert(point.y < normal.box.row);
+      h.click(point);
+      const restored = h.paint();
+      assert.deepEqual(restored.box, normal.box);
+      assert.deepEqual(target(restored, "✕"), target(normal, "✕"));
+      target(restored, draft);
+      h.click(point);
+      target(h.paint(), draft);
+      assert.deepEqual(h.sent, []);
+      assert.deepEqual(h.stopped, []);
+    });
 
   test(`Agents resize moves the real frame and preserves deliberate Stop (border labels=${labels})`, async (t) => {
     const h = await fixture(t, labels);
@@ -216,18 +263,18 @@ for (const labels of [true, false]) {
 
     h.input("s");
     const armed = h.paint();
-    target(armed, "confirm stop");
+    target(armed, "Ctrl+S stop");
     const corner = bottomRight(armed);
     h.pointer("press", corner);
     const held = h.paint();
     assert.deepEqual(held.box, armed.box);
     assert.match(held.lines.at(-1), /^╘═.*═╝$/u);
     assert.match(held.lines[0], /^╭.*╖$/u);
-    target(held, "confirm stop");
+    target(held, "Ctrl+S stop");
     h.pointer("release", corner);
     const released = h.paint();
     assert.match(released.lines.at(-1), /^╰.*╯$/u);
-    target(released, "confirm stop");
+    target(released, "Ctrl+S stop");
     assert.deepEqual(h.stopped, [], "a stationary resize press keeps Stop armed without acting");
     h.input(F2);
     const editing = h.paint();
@@ -267,7 +314,7 @@ for (const labels of [true, false]) {
     const stop = target(maximized, "stop");
     assert.equal(stop.y, maximized.box.row + maximized.box.height - (labels ? 1 : 2));
     h.click(stop);
-    target(h.paint(), "confirm stop");
+    target(h.paint(), "Ctrl+S stop");
     h.input("\x13");
     assert.deepEqual(
       h.stopped,
@@ -422,6 +469,8 @@ test("Agents corner drag resizes in place, preserves the draft, and cannot outli
   h.input(F2);
   const editing = h.paint();
   target(editing, "Resize");
+  assert.doesNotMatch(editing.lines.join("\n"), /send|cancel|discard|Esc close/u);
+  assert.match(editing.lines.join("\n"), /Enter keep · Esc undo/u);
   const modalPaste = "pasted while resizing hjklz";
   h.input(`\x1b[200~${modalPaste}${ENTER}${ESC}\x1b[201~`);
   const afterPaste = h.paint();

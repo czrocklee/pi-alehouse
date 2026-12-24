@@ -31,9 +31,12 @@ const KEY = {
 };
 
 const SESSION = "stats-resize";
-const HELD = /The Stats view is unavailable while another dialog owns the UI\./u;
+const HELD = /Answer the open dialog to see the full panel\.$/u;
 
-function fixture(t, { labels = true, rows = 72, startupPrompt = false, startupApproval } = {}) {
+function fixture(
+  t,
+  { labels = true, rows = 72, startupPrompt = false, startupApprovals = [] } = {},
+) {
   const previousAppearance = panelAppearance();
   setBorderLabelsEnabled(labels);
   const terminal = { columns: 140, rows, write() {}, hideCursor() {} };
@@ -89,12 +92,8 @@ function fixture(t, { labels = true, rows = 72, startupPrompt = false, startupAp
   );
   if (startupPrompt) session.emit("ui_prompt_start");
   // As an earlier extension's session_start handler would.
-  if (startupApproval)
-    events.emit(APPROVAL_UI_EVENT, {
-      sessionId: SESSION,
-      requestId: startupApproval,
-      phase: "open",
-    });
+  for (const requestId of startupApprovals)
+    events.emit(APPROVAL_UI_EVENT, { sessionId: SESSION, requestId, phase: "open" });
   session.emit("session_start", {}, ctx);
   t.after(() => {
     session.emit("session_shutdown", {});
@@ -146,7 +145,8 @@ function fixture(t, { labels = true, rows = 72, startupPrompt = false, startupAp
       const editing = paint();
       assert.match(editing.lines.join("\n"), /Resize/u);
       assert.match(editing.lines[0], /^╔═.*╗$/u);
-      assert.match(editing.lines.at(-1), /^╚═.*═╝$/u);
+      assert.match(editing.lines.at(-1), /^╚═+╝$/u, "only the keys that work now");
+      assert.doesNotMatch(editing.lines.join("\n"), /Esc close/u);
       const tabY = labels ? 1 : 3;
       assert.match(editing.lines[tabY], /^║.*║$/u);
       assert.match(editing.lines[tabY + 1], /^╟─.*╢$/u);
@@ -231,13 +231,31 @@ test("Stats keeps approval-ui settlement separate from SDK prompt holds after re
 });
 
 test("an approval dialog that opened before Stats bound its session still holds it", async (t) => {
-  const f = fixture(t, { startupApproval: "early" });
+  const f = fixture(t, { startupApprovals: ["early"] });
   assert.match((await f.open()).join("\n"), HELD);
   assert.equal(f.visible(), false);
   f.approval("close", "early");
   assert.deepEqual(await f.open(), []);
   assert.equal(f.visible(), true);
 });
+
+for (const early of [false, true])
+  for (const overflow of [false, true])
+    test(`Stats sees 128 approvals and ${overflow ? "one more" : "a duplicate"} ${early ? "before" : "after"} binding`, async (t) => {
+      const ids = Array.from({ length: 128 }, (_, i) => `ask-${i}`);
+      const opens = [...ids, overflow ? "extra" : ids[0]];
+      const f = fixture(t, { startupApprovals: early ? opens : [] });
+      if (!early) for (const id of opens) f.approval("open", id);
+      for (const id of ids) f.approval("close", id);
+      const notices = await f.open();
+      assert.equal(f.visible(), !overflow);
+      if (overflow) {
+        assert.match(notices.join("\n"), /too many.*approval/i);
+        f.approval("close", "extra");
+        await f.open();
+        assert.equal(f.visible(), false, "a lost ID cannot be matched safely");
+      }
+    });
 
 test("an open Stats view steps aside while a dialog has the keyboard, and has it again after", async (t) => {
   const f = fixture(t);
@@ -257,6 +275,56 @@ test("an open Stats view steps aside while a dialog has the keyboard, and has it
   assert.equal(f.visible(), false, "Escape reaches the view again and closes it");
 });
 
+for (const label of ["✕", "Esc close"])
+  test(`a Stats ${label} press cannot survive a change of focus`, async (t) => {
+    let now = 1_000;
+    t.mock.method(Date, "now", () => now);
+    const f = fixture(t);
+    await f.open();
+    const box = f.paint();
+    const view = f.focused();
+    const row = box.lines.findIndex((line) => line.includes(label));
+    assert(row >= 0);
+    const x = box.col + box.lines[row].indexOf(label);
+    const y = box.row + row;
+    f.pointer(x, y, 0);
+    f.focus(f.editor);
+    f.focus(view);
+    f.pointer(x, y, 0, true);
+    assert(f.visible());
+    f.paint();
+    now += 501;
+    f.click(x, y);
+    assert(!f.visible());
+  });
+
+for (const label of ["✕", "Esc close", "Models"])
+  test(`Stats ignores ${label} under an unpainted dialog, even if it ends before release`, async (t) => {
+    let now = 1_000;
+    t.mock.method(Date, "now", () => now);
+    const f = fixture(t);
+    await f.open();
+    const box = f.paint();
+    const row = box.lines.findIndex((line) => line.includes(label));
+    assert(row >= 0);
+    const x = box.col + box.lines[row].indexOf(label);
+    const y = box.row + row;
+    const dialog = { render: () => ["Allow?"], invalidate() {}, handleInput() {} };
+    f.focus(dialog);
+    f.click(x, y);
+    assert.equal(f.focused(), dialog);
+    now += 501; // An independent press, not protected by the double-click rule.
+    f.pointer(x, y, 0);
+    f.focus(f.editor);
+    f.pointer(x, y, 0, true);
+    assert(f.visible());
+    assert.match(f.paint().lines[3], /Last main request/u);
+    now += 501;
+    f.click(x, y);
+    if (label === "Models") assert.match(f.paint().lines[3], /Model +Req/u);
+    else assert(!f.visible());
+  });
+
 function assertCentered(box, terminal) {
   assert.equal(box.row, Math.floor((terminal.rows - box.height) / 2));
   assert.equal(box.col, Math.floor((terminal.columns - box.width) / 2));
@@ -269,6 +337,34 @@ function assertFrame(box) {
 }
 
 const dimensions = ({ width, height }) => ({ width, height });
+
+for (const labels of [true, false])
+  for (const width of [40, 80])
+    test(`Stats double click on Esc back stops at the table (${width}, ${labels ? "inlaid" : "inset"})`, async (t) => {
+      let now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      const f = fixture(t, { labels, rows: 32 });
+      f.terminal.columns = width + 2;
+      await f.open();
+      const initial = f.paint();
+      f.click(initial.col + initial.width - 6, initial.row + (labels ? 0 : 1));
+      assert.equal(f.paint().width, width);
+      f.input("n");
+      const notes = f.paint();
+      const y = notes.lines.findIndex((line) => line.includes("Esc back"));
+      assert.ok(y >= 0, notes.lines.join("\n"));
+      const x = notes.lines[y].indexOf("Esc back");
+      const click = () => f.click(notes.col + x, notes.row + y);
+      click();
+      const table = f.paint();
+      assert.match(table.lines.join("\n"), /Esc close/u);
+      assert.equal(table.lines[y].slice(x, x + 5), "notes");
+      click();
+      assert.match(f.paint().lines.join("\n"), /Esc close/u, "second click must not reopen Notes");
+      now += 1_000;
+      click();
+      assert.match(f.paint().lines.join("\n"), /Esc back/u, "a fresh click opens Notes");
+    });
 
 test("centered Stats keyboard resize fills the requested height and reopens at its natural size", async (t) => {
   // Automatic width includes elapsed time. Keep the same content on both
@@ -306,7 +402,7 @@ test("centered Stats keyboard resize fills the requested height and reopens at i
   assertFrame(grown);
   f.input("3");
   const tools = f.paint();
-  assert.match(tools.lines[1], /›3 Tools‹/);
+  assert.match(tools.lines[3], /│ Tool +Calls/);
   assert.deepEqual(dimensions(tools), dimensions(grown));
   assert.match(tools.lines.at(-2), /^│ +│$/, "short tab paints padding inside the box");
 
@@ -321,6 +417,53 @@ test("centered Stats keyboard resize fills the requested height and reopens at i
   assert.equal(f.visible(), false, "Escape still closes Stats outside resize mode");
   await f.open();
   assert.deepEqual(dimensions(f.paint()), dimensions(initial), "a reopened Stats starts automatic");
+});
+
+test("an idle clock rolling over a minute does not move the centered frame", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const f = fixture(t, { labels: false, rows: 30 });
+  f.terminal.columns = 93;
+  await f.open();
+  const clock = (time, expected) => {
+    now = time;
+    const { lines, row, col, width, height } = f.paint();
+    assert.match(lines.join("\n"), expected);
+    return { row, col, width, height };
+  };
+  const before = clock(59_000, /Idle +59s/u);
+  assert.deepEqual(clock(60_000, /Idle +1m00s/u), before);
+  assert.deepEqual(clock(36_000_000, /Idle +10h00m/u), before);
+});
+
+test("Pi clamping below the automatic minimum never leaves a fragment of a tool time", async (t) => {
+  const f = fixture(t);
+  f.tools(1);
+  await f.open();
+  f.input("3");
+  for (const columns of [40, 24, 20, 17, 12, 8, 5]) {
+    f.terminal.columns = columns;
+    const { width, lines } = f.paint();
+    const text = lines.join("\n");
+    assert.equal(width, columns, `Pi clamped to ${columns}`);
+    assert.match(text, /Esc/u);
+    if (columns >= 20) assert.match(text, /tool-0 +(?:1 +)?(?:0 +)?10ms/u);
+    else assert.doesNotMatch(text, /\d/u);
+  }
+});
+
+test("short inset frames explain how to expand and keep a live Esc", async (t) => {
+  const f = fixture(t, { labels: false });
+  for (const rows of [3, 5, 7, 8, 10]) {
+    f.terminal.rows = rows;
+    await f.open();
+    const { lines, row, col } = f.paint();
+    assert.match(lines.join("\n"), /Enlarge/u, `height ${rows}`);
+    const y = lines.findIndex((line) => line.includes("Esc"));
+    assert.notEqual(y, -1, lines.join("\n"));
+    f.click(col + lines[y].indexOf("Esc"), row + y);
+    assert.equal(f.visible(), false, `click at height ${rows}`);
+  }
 });
 
 test("centered Stats corner drag, maximize/restore and inset close use live painted geometry", async (t) => {
@@ -338,7 +481,7 @@ test("centered Stats corner drag, maximize/restore and inset close use live pain
   assert.match(held.lines[0], /^╭─.*╖$/u);
   assert.match(held.lines[1], /^│.*✕.*║$/u);
   assert.match(held.lines[2], /^├─.*╢$/u);
-  assert.match(held.lines[3], /^│.*›1 Overview‹.*║$/u);
+  assert.match(held.lines[3], /^│ Overview {2}Models {2}Tools .*║$/u);
   assert.match(held.lines[4], /^├─.*╢$/u);
   assert.match(held.lines.at(-3), /^├─.*╢$/u);
   assert.match(held.lines.at(-2), /^│.*Esc.*║$/u);
@@ -389,6 +532,22 @@ for (const labels of [true, false]) {
   const titleY = labels ? 0 : 1;
   const tabY = labels ? 1 : 3;
 
+  test(`double-clicking ${placement} resize undo never dismisses Stats`, async (t) => {
+    const f = fixture(t, { labels, rows: 40 });
+    await f.open();
+    const before = f.paint();
+    f.beginResize();
+    f.input("Z");
+    const full = f.paint();
+    const undo = full.lines[titleY].indexOf("Esc undo");
+    assert(undo >= 0 && full.row + titleY < before.row);
+    const click = () => f.click(full.col + undo, full.row + titleY);
+    click();
+    assert.equal(f.paint().row, before.row);
+    click();
+    assert(f.visible());
+  });
+
   test(`narrow centered Stats keeps its ${placement} title and controls at 42 and 40 columns`, async (t) => {
     const f = fixture(t, { labels, rows: 40 });
     f.terminal.columns = 50; // The automatic 85% cap is 42 columns.
@@ -398,7 +557,10 @@ for (const labels of [true, false]) {
       assertCentered(box, f.terminal);
       assert.equal(box.width, width);
       const title = box.lines[titleY];
-      assert.equal(title.slice(3, width - 7).replace(/[ ─]+$/u, ""), "Stats · main session");
+      assert.equal(
+        title.slice(labels ? 3 : 2, width - 7).replace(/[ ─]+$/u, ""),
+        "Stats · main session",
+      );
       assert.equal(title[width - 6], "□");
       assert.equal(title[width - 4], "✕");
     };
@@ -439,7 +601,7 @@ for (const labels of [true, false]) {
     const box = f.paint();
     assertFrame(box);
     assert.equal(box.height, minimum);
-    assert.match(box.lines[tabY], /›1 Overview‹/u);
+    assert.match(box.lines[tabY], /Overview {2}Models {2}Tools/u);
     assert.match(box.lines[tabY + 1], /^├─+┤$/u);
     assert.match(box.lines[tabY + 2], /Time +Main\b/u);
     f.input(KEY.down);
@@ -468,7 +630,7 @@ test("mounted Stats adapts a five-row manual size to inset labels and restores i
   assert.equal(inset.height, 9, "inset bands still leave room for the normal tab and body rows");
   assert.equal(inset.lines[1][inset.width - 6], "□");
   assert.equal(inset.lines[1][inset.width - 4], "✕");
-  assert.match(inset.lines[3], /›1 Overview‹/u);
+  assert.match(inset.lines[3], /Overview {2}Models {2}Tools/u);
   assert.match(inset.lines[4], /^├─+┤$/u);
   assert.match(inset.lines[5], /Time +Main\b/u);
   assert.match(
@@ -492,7 +654,7 @@ test("mounted Stats adapts a five-row manual size to inset labels and restores i
   const restored = f.paint();
   assertFrame(restored);
   assert.deepEqual(dimensions(restored), dimensions(bordered), "the inset minimum is not stored");
-  assert.match(restored.lines[1], /›1 Overview‹/u);
+  assert.match(restored.lines[1], /Overview {2}Models {2}Tools/u);
   assert.match(restored.lines[3], /Time +Main\b/u);
 });
 
@@ -521,18 +683,19 @@ test("vertical Stats resize keeps the full width of a 40-column automatic frame"
 });
 
 test("Stats preserves scroll offset and uses the resized viewport for page navigation", async (t) => {
-  const f = fixture(t, { rows: 40 });
+  const f = fixture(t, { rows: 80 });
   f.tools(31);
   await f.open();
   f.input("3");
+  const body = (box) => box.lines.slice(3, -1).map((line) => line.slice(0, -2).trimEnd());
+  const all = body(f.paint()); // Every row fits at this height.
+  const total = all.length;
+  f.terminal.rows = 40;
   const initial = f.paint();
   assert.equal(initial.height, 30, "automatic height retains the 75% cap");
-  const range = (box) => {
-    const match = /(\d+)\/(\d+) lines/.exec(box.lines.at(-1));
-    assert.ok(match, "footer reports the scroll range");
-    return [Number(match[1]), Number(match[2])];
-  };
-  const [end, total] = range(initial);
+  /** How many rows of the text the last painted one is from its start. */
+  const range = (box) => [all.indexOf(body(box).at(-1)) + 1, total];
+  const [end] = range(initial);
   assert.equal(end, 26, "four rows of chrome lie outside the body");
   f.input(KEY.down);
   f.input(KEY.down);

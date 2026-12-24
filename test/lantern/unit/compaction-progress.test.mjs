@@ -233,9 +233,9 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   progress = freshProgress();
   progress.start(options);
   clock += 65_000;
-  assert.match(progress.snapshot().text, / 1m5s$/);
+  assert.match(progress.snapshot().text, / 1m05s$/);
   clock += 3_600_000;
-  assert.match(progress.snapshot().text, / 1h1m$/);
+  assert.match(progress.snapshot().text, / 1h01m$/);
   progress.finish(true, SUMMARY);
   assert.equal(progress.snapshot(), undefined);
   // Default clock is callable without requiring a session or starting a timer.

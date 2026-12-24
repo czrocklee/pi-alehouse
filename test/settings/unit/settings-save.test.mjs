@@ -24,7 +24,8 @@ test("a save changes the reviewed values and nothing else", () => {
   assert.equal(text, "# mine\nversion: 1\ndelegation:\n  mode: supervisor # usual\n");
   assert.equal(settingsLeaf(layers.user, MODE), "supervisor");
   assert.equal(seen.length, 1);
-  assert.equal(settingsLeaf(seen[0][1].user, MODE), "lead", "validate sees the files before too");
+  assert.equal(seen[0][0].user.delegation.mode, "supervisor", "validate sees the proposed edit");
+  assert.equal(seen[0][1].user.delegation.mode, "lead", "validate sees the files before too");
 });
 
 test("a missing file starts from a version line", () => {
@@ -42,11 +43,15 @@ test("a writer saves only its own values", () => {
     () => save({ changes: [{ path: ["delegation", "roles", "scout"], value: {} }] }),
     refused("delegation.roles.scout is not steward's."),
   );
+  assert.throws(
+    () => save({ changes: [{ path: ["delegation", "enabled"], value: true }] }),
+    refused("delegation.enabled is not steward's."),
+  );
   assert.throws(() => save({ changes: [] }), refused("Nothing to save."));
 });
 
 test("an edit preserves another product's settings and layout", () => {
-  const other = `${user}ui:\n  beerMugs: true\n`;
+  const other = `${user}ui:\n  footer: {left: [model], right: []} # Lantern\n`;
   assert.equal(save({ files: files(other) }).text, other.replace("mode: lead", "mode: supervisor"));
 });
 

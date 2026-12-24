@@ -7,25 +7,14 @@ import {
   mountOverlay,
   stackedOverlayOptions,
 } from "../../../packages/joinery/controls.ts";
+import { plainTheme as theme, testTerminal } from "./terminal.mjs";
 
-const theme = { fg: (_role, s) => s, bold: (s) => s };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // Pi's fullscreen renderer with its editor slot: a dialog takes the editor's
 // place and the keyboard at once, and paints with the next frame.
 function fixture(t) {
-  let input;
-  const terminal = {
-    columns: 80,
-    rows: 24,
-    start(callback) {
-      input = callback;
-    },
-    stop() {},
-    write() {},
-    hideCursor() {},
-    showCursor() {},
-  };
+  const { terminal, key } = testTerminal();
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
   tui.requestRender = () => {};
   const keys = [];
@@ -57,7 +46,7 @@ function fixture(t) {
     editor,
     keys,
     paint,
-    key: (data) => input(data),
+    key,
     /** Show a dialog in the editor's place, as Pi's confirm does. */
     dialog(title = "Allow fixture?") {
       const dialog = {
@@ -282,6 +271,7 @@ test("a panel that did not have the keyboard does not take it back after a dialo
   await tick();
   f.key("z");
   assert.deepEqual(keys, [], "the centered panel stays without the keyboard");
+  assert.deepEqual(f.keys, [["dock", "z"]], "the dock that had focus receives the key");
 });
 
 test("mountOverlay gives a custom view the same dialog priority, and its hide ends it", async (t) => {

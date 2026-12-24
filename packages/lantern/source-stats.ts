@@ -1,16 +1,20 @@
 import type { SourceStatsMessage, SourceStatsSink } from "../../src/shared/stats-protocol.mjs";
 import {
+  hasObservationGaps,
   label,
   MAX_ERROR_LENGTH,
   MAX_RECENT_ERRORS,
+  observationStatus,
   selectRecentErrors,
   SessionStats,
+  type ObservationStatus,
   type SessionErrorStats,
   type SessionHealth,
   type SessionStatsSnapshot,
 } from "./session-stats.ts";
 import {
   addBounded,
+  copyAggregates,
   finiteNonNegative,
   MAX_NUMBER,
   modelAggregate,
@@ -21,7 +25,7 @@ import {
   type SessionToolStats,
 } from "./stats-model-projection.ts";
 
-export interface SourceStatsSnapshot {
+export interface SourceStatsSnapshot extends ObservationStatus {
   /** Connections opened during this window, including ones that have since closed. */
   connections: number;
   /** Connections still supplying observations, including idle ones. */
@@ -44,7 +48,6 @@ export interface SourceStatsSnapshot {
   /** Age including permission wait. Absent when no tool runs or the oldest start is ambiguous. */
   longestActiveToolMs?: number;
   health: SessionHealth;
-  partial: boolean;
   models: SessionModelStats[];
   tools: SessionToolStats[];
   /** Newest first, including observations from closed connections. */
@@ -108,6 +111,7 @@ function mergeModel(values: Map<string, ModelAggregate>, source: SessionModelSta
   }
   value.tpsTokens = addBounded(value.tpsTokens, amount(source.timedOutputTokens));
   value.tpsMs = addBounded(value.tpsMs, amount(source.timedOutputMs));
+  value.tpsSamples = addBounded(value.tpsSamples, amount(source.tpsSamples));
   if (source.outputTokens !== undefined) {
     value.outputTokens = addBounded(value.outputTokens ?? 0, amount(source.outputTokens));
   }
@@ -138,7 +142,8 @@ function foldSnapshot(
   target.llmMs = addBounded(target.llmMs, amount(snapshot.llmMs));
   target.toolMs = addBounded(target.toolMs, amount(snapshot.toolMs));
   target.toolTrackingPartial ||= snapshot.toolTrackingPartial === true;
-  target.partial ||= recordPartial || snapshot.partial;
+  // Live tools are counted separately across connections, never archived as missing data.
+  target.partial ||= recordPartial || hasObservationGaps(snapshot);
   for (const model of snapshot.models) if (mergeModel(target.models, model)) target.partial = true;
   for (const tool of snapshot.tools) if (mergeTool(target.tools, tool)) target.partial = true;
 }
@@ -244,24 +249,13 @@ export class SourceStats {
     try {
       return this.#snapshot();
     } catch {
-      return {
-        connections: this.#connections,
-        attached: this.#attached.size,
-        activeRuns: [...this.#attached.values()].filter((record) => record.running).length,
-        busyMs: this.#archived.busyMs,
-        observedActivity: this.#archived.observedActivity,
+      // Keep connection state, but discard the entire failed fold of live timings.
+      return this.#snapshot({
+        ...this.#archived,
         busyPartial: true,
-        llmMs: this.#archived.llmMs,
-        toolMs: this.#archived.toolMs,
         toolTrackingPartial: true,
-        activeRequests: 0,
-        activeTools: 0,
-        health: this.health,
         partial: true,
-        models: projectModelRows(this.#archived.models),
-        tools: Array.from(this.#archived.tools.values(), (value) => ({ ...value })),
-        ...this.#publicErrors(),
-      };
+      });
     }
   }
 
@@ -395,15 +389,16 @@ export class SourceStats {
     if (notify) this.#notify();
   }
 
-  #snapshot(): SourceStatsSnapshot {
-    const idle = this.#attached.size === 0;
-    const totals: SourceTotals = idle
-      ? this.#archived
-      : {
-          ...this.#archived,
-          models: new Map(Array.from(this.#archived.models, ([key, value]) => [key, { ...value }])),
-          tools: new Map(Array.from(this.#archived.tools, ([key, value]) => [key, { ...value }])),
-        };
+  #snapshot(fallback?: SourceTotals): SourceStatsSnapshot {
+    const totals =
+      fallback ??
+      (this.#attached.size === 0
+        ? this.#archived
+        : {
+            ...this.#archived,
+            models: copyAggregates(this.#archived.models),
+            tools: copyAggregates(this.#archived.tools),
+          });
     let activeRequests = 0;
     let activeTools = 0;
     let longestActiveToolMs: number | undefined;
@@ -411,13 +406,16 @@ export class SourceStats {
     let running = 0;
 
     for (const record of this.#attached.values()) {
-      const snapshot = record.stats.snapshot();
-      foldSnapshot(totals, snapshot, record.partial);
-      activeRequests = addBounded(activeRequests, amount(snapshot.activeRequests));
-      activeTools = addBounded(activeTools, amount(snapshot.activeTools));
-      const longest = finiteNonNegative(snapshot.longestActiveToolMs);
-      if (longest !== undefined) longestActiveToolMs = Math.max(longestActiveToolMs ?? 0, longest);
-      else if (snapshot.activeTools > 0) unknownToolAge = true;
+      if (!fallback) {
+        const snapshot = record.stats.snapshot();
+        foldSnapshot(totals, snapshot, record.partial);
+        activeRequests = addBounded(activeRequests, amount(snapshot.activeRequests));
+        activeTools = addBounded(activeTools, amount(snapshot.activeTools));
+        const longest = finiteNonNegative(snapshot.longestActiveToolMs);
+        if (longest !== undefined)
+          longestActiveToolMs = Math.max(longestActiveToolMs ?? 0, longest);
+        else if (snapshot.activeTools > 0) unknownToolAge = true;
+      }
       if (record.running) running++;
     }
 
@@ -435,11 +433,12 @@ export class SourceStats {
       activeTools,
       ...(unknownToolAge || longestActiveToolMs === undefined ? {} : { longestActiveToolMs }),
       health: this.health,
-      partial: totals.partial,
+      ...observationStatus(totals.partial, activeTools),
       models: projectModelRows(totals.models),
-      tools: idle
-        ? Array.from(totals.tools.values(), (value) => ({ ...value }))
-        : Array.from(totals.tools.values()),
+      tools:
+        totals.tools === this.#archived.tools
+          ? Array.from(totals.tools.values(), (value) => ({ ...value }))
+          : Array.from(totals.tools.values()),
       ...this.#publicErrors(),
     };
   }

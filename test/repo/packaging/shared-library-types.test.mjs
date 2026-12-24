@@ -19,7 +19,7 @@ function mutate(pairs, fixture, name, field, from, to) {
 }
 
 for (const [root, pairs, count] of [
-  ["src/shared", sharedPairs, 8],
+  ["src/shared", sharedPairs, 7],
   ["packages/joinery/internal", panelPairs],
 ])
   test(`all JS bodies and separately resolved declarations agree in ${root}`, () => {
@@ -44,15 +44,15 @@ test("shared declaration guard rejects each independent contract and JavaScript 
       "any-return",
       "usage-attribution",
       "declaration",
-      "usageTotals(usage: unknown): UsageTotals",
-      "usageTotals(usage: unknown): any",
+      "{ totals: UsageTotals; rows: Share[]; partial: PartialUsageComponent[] }",
+      "any",
     ),
     probe(
       "optional-option",
-      "token-format",
+      "usage-figures",
       "declaration",
-      "trimKZero?: boolean;",
-      "trimKZero?: boolean; minDigits?: number;",
+      "promptPartial?: boolean;",
+      "promptPartial?: boolean; minimum?: number;",
     ),
     probe(
       "protocol-literal",
@@ -69,7 +69,13 @@ test("shared declaration guard rejects each independent contract and JavaScript 
       "export const extra = 1;\nexport const FOOTER_INDICATOR_CLICK_EVENT",
     ),
   ];
-  const body = probe("body-return", "token-format", "implementation", 'return "?";', "return 17;");
+  const body = probe(
+    "body-return",
+    "settings-files",
+    "implementation",
+    "return { text: utf8.decode(first) };",
+    "return { text: 17 };",
+  );
   const failures = checkLibraryPairs([...sharedPairs, ...contracts, body]);
   for (const { name } of contracts) {
     assert.equal(

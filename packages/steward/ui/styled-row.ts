@@ -36,9 +36,9 @@
  * 6x the input (the widest escape).
  */
 
-const BEL = 0x07;
+import { stringProtocolEnd } from "../presentation/plain-text.ts";
+
 const ESC = 0x1b;
-const BACKSLASH = 0x5c;
 const CSI_C1 = 0x9b;
 const OSC_C1 = 0x9d;
 const DCS_C1 = 0x90;
@@ -64,61 +64,23 @@ const controlEscape = (code: number): string => `\\x${code.toString(16).padStart
 
 const bidiEscape = (code: number): string => `\\u${code.toString(16).padStart(4, "0")}`;
 
-/** Normal SGR parameter bytes only: digits and the `;`/`:` separators. */
-const isSgrParams = (params: string): boolean => {
-  for (let index = 0; index < params.length; index++) {
-    const code = params.charCodeAt(index);
-    if ((code < 0x30 || code > 0x39) && code !== 0x3b && code !== 0x3a) return false;
-  }
-  return true;
-};
-
-interface CsiScan {
-  /** Where the row scan resumes: just past the final byte when the sequence
-   * completed, at the offending byte (or the row end) when it never does. */
-  readonly resume: number;
-  /** Final-byte index when the sequence completed, else -1. */
-  readonly finalIndex: number;
-}
-
-/** Scan a CSI body: parameter/intermediate bytes 0x20..0x3f, then a final
- * 0x40..0x7e. An unterminated body drops without leaking its partial
- * parameters; a malformed one resumes at the offending byte. */
-function scanCsi(text: string, bodyStart: number): CsiScan {
-  for (let index = bodyStart; index < text.length; index++) {
+/** Consume either CSI spelling, keeping only SGR with digits, `;` and `:`.
+ * Drop partial parameters, but resume at a malformed byte so it gets filtered too. */
+function consumeCsi(text: string, start: number): readonly [number, string | null] {
+  const c1 = text.charCodeAt(start) === CSI_C1;
+  let numeric = true;
+  for (let index = start + (c1 ? 1 : 2); index < text.length; index++) {
     const code = text.charCodeAt(index);
-    if (code >= 0x40 && code <= 0x7e) return { resume: index + 1, finalIndex: index };
-    if (code < 0x20 || code > 0x3f) return { resume: index, finalIndex: -1 };
+    if (code >= 0x40 && code <= 0x7e) {
+      const end = index + 1;
+      if (!numeric || code !== 0x6d) return [end, null];
+      return [end, c1 ? `\x1b[${text.slice(start + 1, end)}` : text.slice(start, end)];
+    }
+    if (code < 0x20 || code > 0x3f) return [index, null];
+    // '0' through ';' is exactly the digits followed by ':' and ';'.
+    if (code < 0x30 || code > 0x3b) numeric = false;
   }
-  return { resume: text.length, finalIndex: -1 };
-}
-
-/** Index of the byte terminating a string protocol payload, or -1 when the
- * row ends first. BEL ends OSC only; inside APC/DCS/SOS/PM it is payload. */
-function stringProtocolEnd(text: string, payloadStart: number, osc: boolean): number {
-  for (let index = payloadStart; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code === ST_C1 || (code === ESC && text.charCodeAt(index + 1) === BACKSLASH)) return index;
-    if (osc && code === BEL) return index;
-  }
-  return -1;
-}
-
-interface Osc8Link {
-  readonly params: string;
-  readonly uri: string;
-}
-
-/** `8;params;URI` with no control byte in params or URI; unknown, malformed
- * or control-carrying OSC 8 bodies are dropped whole. */
-function osc8Link(payload: string): Osc8Link | null {
-  if (!payload.startsWith("8;")) return null;
-  const rest = payload.slice(2);
-  const separator = rest.indexOf(";");
-  if (separator < 0) return null;
-  const params = rest.slice(0, separator);
-  const uri = rest.slice(separator + 1);
-  return hasControlByte(params) || hasControlByte(uri) ? null : { params, uri };
+  return [text.length, null];
 }
 
 function hasControlByte(value: string): boolean {
@@ -144,25 +106,20 @@ function consumeStringProtocol(
   const terminator = text.charCodeAt(end);
   const resume = terminator === ESC ? end + 2 : end + 1;
   if (!osc) return [resume, null];
-  const link = osc8Link(text.slice(payloadStart, end));
-  if (!link) return [resume, null];
-  if (!c1Intro && (terminator === BEL || terminator === ESC))
-    return [resume, text.slice(start, resume)];
-  return [resume, `\x1b]8;${link.params};${link.uri}\x1b\\`];
+  const payload = text.slice(payloadStart, end);
+  if (!payload.startsWith("8;") || !payload.includes(";", 2) || hasControlByte(payload))
+    return [resume, null];
+  return [
+    resume,
+    c1Intro || terminator === ST_C1 ? `\x1b]${payload}\x1b\\` : text.slice(start, resume),
+  ];
 }
 
 /** Handle one ESC-led introducer. Returns the resume index and the emitted
  * text (null when the sequence is dropped). */
 function consumeEscape(text: string, start: number): readonly [number, string | null] {
   const next = start + 1 < text.length ? text.charCodeAt(start + 1) : -1;
-  if (next === 0x5b) {
-    const scan = scanCsi(text, start + 2);
-    const sgr =
-      scan.finalIndex >= 0 &&
-      text.charCodeAt(scan.finalIndex) === 0x6d &&
-      isSgrParams(text.slice(start + 2, scan.finalIndex));
-    return [scan.resume, sgr ? text.slice(start, scan.resume) : null];
-  }
+  if (next === 0x5b) return consumeCsi(text, start);
   if (next === 0x5d || next === 0x5f || next === 0x50 || next === 0x58 || next === 0x5e)
     return consumeStringProtocol(text, start, start + 2, next === 0x5d, false);
   if (next >= 0x20 && next <= 0x2f) {
@@ -202,20 +159,10 @@ export function safeStyledRow(text: string): string {
     }
     // A byte that needs a decision: flush the ordinary run in front of it.
     out += text.slice(from, index);
-    if (code === ESC) {
-      const [resume, emitted] = consumeEscape(text, index);
+    if (code === ESC || code === CSI_C1) {
+      const [resume, emitted] = code === ESC ? consumeEscape(text, index) : consumeCsi(text, index);
       if (emitted !== null) out += emitted;
       index = resume;
-    } else if (code === CSI_C1) {
-      // C1 CSI: only normal SGR survives, canonicalized to the ESC spelling.
-      const scan = scanCsi(text, index + 1);
-      if (
-        scan.finalIndex >= 0 &&
-        text.charCodeAt(scan.finalIndex) === 0x6d &&
-        isSgrParams(text.slice(index + 1, scan.finalIndex))
-      )
-        out += `\x1b[${text.slice(index + 1, scan.finalIndex)}m`;
-      index = scan.resume;
     } else if (
       code === OSC_C1 ||
       code === DCS_C1 ||

@@ -1,45 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const fixtureFlag = "ALEHOUSE_HEARTH_PLAIN_CHILD_FIXTURE";
-if (process.env[fixtureFlag] === "1") {
-  await registerCases();
-} else {
-  test("Hearth plain child with the offline pinned SDK", (t) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "alehouse-plain-child-")));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const dir = (name) => {
-      const path = join(root, name);
-      mkdirSync(path);
-      return path;
-    };
-    const result = spawnSync(process.execPath, ["--test", import.meta.filename], {
-      cwd: dir("workspace"),
-      env: {
-        [fixtureFlag]: "1",
-        HOME: dir("home"),
-        PATH: dir("empty-path"),
-        XDG_CONFIG_HOME: dir("config"),
-        XDG_CACHE_HOME: dir("cache"),
-        XDG_DATA_HOME: dir("data"),
-        XDG_STATE_HOME: dir("state"),
-        XDG_RUNTIME_DIR: dir("runtime"),
-        TMPDIR: dir("tmp"),
-        PI_CODING_AGENT_DIR: dir("agent"),
-        PI_CODING_AGENT_SESSION_DIR: dir("sessions"),
-        PI_OFFLINE: "1",
-      },
-      encoding: "utf8",
-      timeout: 60_000,
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  });
-}
+import { offlineSdkSuite } from "../../support/offline-sdk.mjs";
+
+await offlineSdkSuite(import.meta.filename, "Hearth plain child", registerCases, 60_000);
 
 // A project extension, as Pi discovers one for every session in its directory.
 // It guards bash, supplies one tool, replaces Pi's ls and can try to take over
@@ -100,12 +66,11 @@ async function registerCases() {
   const sdk = await import("@earendil-works/pi-coding-agent");
   const ai = await import("@earendil-works/pi-ai");
   const { createJiti } = await import("jiti");
-  const { findChildExtensions, openPlainChild, plainChildTools } = await createJiti(
-    import.meta.url,
-    {
-      fsCache: false,
-    },
-  ).import("../../../packages/hearth/runtime/plain-child.ts");
+  const jiti = createJiti(import.meta.url, { fsCache: false });
+  const { findChildExtensions, openPlainChild, plainChildTools } = await jiti.import(
+    "../../../packages/hearth/runtime/plain-child.ts",
+  );
+  const { openPluginSession } = await jiti.import("../../../packages/hearth/index.ts");
   const agentDir = process.env.PI_CODING_AGENT_DIR;
   const provider = "plain-child-fixture";
   const model = "worker";
@@ -235,9 +200,9 @@ async function registerCases() {
     assert.deepEqual(extensionsResult.errors, []);
     await session.bindExtensions({});
     const ctx = session.extensionRunner.createContext();
-    // As delegation finds them when it opens, right after the parent loaded.
-    const extensions = findChildExtensions(ctx);
-    const open = (overrides, { parentOnlyPackages, ...options } = {}) =>
+    // Finish discovery before a case adds, changes or removes files.
+    const extensions = await findChildExtensions(ctx);
+    const open = async (overrides, { parentOnlyPackages, ...options } = {}) =>
       openPlainChild(
         pi,
         ctx,
@@ -260,7 +225,7 @@ async function registerCases() {
         },
         {
           extensions: parentOnlyPackages
-            ? findChildExtensions(ctx, parentOnlyPackages)
+            ? await findChildExtensions(ctx, parentOnlyPackages)
             : extensions,
           ...options,
         },
@@ -373,7 +338,7 @@ async function registerCases() {
       await assert.rejects(
         open(
           { tools: [name, "tell_parent", "ask_parent"] },
-          { extensions: findChildExtensions(ctx) },
+          { extensions: await findChildExtensions(ctx) },
         ),
         { message: `Plain child cannot get ${name} from the parent's extension` },
       );
@@ -503,18 +468,141 @@ async function registerCases() {
     assert.equal(globalThis.__hookGuard.factories, 1, "no child loaded anything");
   });
 
+  const roles = { worker: { description: "Fixture", instructions: "Fixture", tools: ["bash"] } };
+
+  async function spawnWorker(owner, ctx) {
+    const spawn = owner.tools.find(({ name }) => name === "agent_spawn");
+    const reply = await spawn.execute(
+      "spawn",
+      { agent: "finch", role: "worker", label: "Fixture", prompt: "Answer.", wait: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    return JSON.parse(reply.content[0].text).tasks[0];
+  }
+
+  test("plugin open snapshots parent-only packages before awaiting discovery", async (t) => {
+    globalThis.__plainChildDelegate = 0;
+    const cwd = project({
+      extensions: {
+        "delegate/package.json": JSON.stringify({ name: "@fixture/delegate" }),
+        "delegate/index.ts":
+          "export default function delegate() { globalThis.__plainChildDelegate++; }\n",
+      },
+    });
+    const { pi, ctx } = await fixture(t, {
+      cwd,
+      trusted: true,
+      respond: () => [{ type: "text", text: "done" }],
+    });
+    assert.equal(globalThis.__plainChildDelegate, 1);
+    const parentOnlyPackages = ["@fixture/delegate"];
+    const opening = openPluginSession(pi, ctx, { roles, parentOnlyPackages });
+    parentOnlyPackages.length = 0;
+    const owner = await opening;
+    try {
+      assert.equal((await spawnWorker(owner, ctx)).status, "completed");
+      assert.equal(globalThis.__plainChildDelegate, 1, "only the parent loads its plugin");
+    } finally {
+      assert.deepEqual(await owner.shutdown(), { closed: true });
+    }
+  });
+
+  test("only an offered role starts extension discovery", async (t) => {
+    const { pi, ctx } = await fixture(t, { cwd: project(), trusted: true });
+    const scan = t.mock.method(sdk.DefaultPackageManager.prototype, "resolve");
+    assert.deepEqual(await openPluginSession(pi, ctx, { roles: {} }), { state: "no_roles" });
+    const unavailable = { worker: { ...roles.worker, tools: ["missing"] } };
+    assert.deepEqual(await openPluginSession(pi, ctx, { roles: unavailable }), {
+      state: "no_routes",
+    });
+    assert.equal(scan.mock.callCount(), 0);
+    const owner = await openPluginSession(pi, ctx, { roles });
+    assert.equal(owner.state, "open");
+    assert.deepEqual(await owner.shutdown(), { closed: true });
+    assert.equal(scan.mock.callCount(), 1);
+  });
+
+  test("a discovery failure refuses the child, not the Owner", async (t) => {
+    const { pi, ctx } = await fixture(t, { cwd: project(), trusted: true });
+    const scan = t.mock.method(sdk.DefaultPackageManager.prototype, "resolve", async () => {
+      throw new Error("fixture discovery failure");
+    });
+    const owner = await openPluginSession(pi, ctx, { roles });
+    scan.mock.restore();
+    assert.equal(owner.state, "open");
+    try {
+      assert.equal(scan.mock.callCount(), 1);
+      assert.equal((await spawnWorker(owner, ctx)).status, "failed");
+    } finally {
+      assert.deepEqual(await owner.shutdown(), { closed: true });
+    }
+  });
+
+  test("extension discovery holds the claim but cannot publish a stale parent", async (t) => {
+    const { pi, ctx } = await fixture(t, { cwd: project(), trusted: true });
+    const entered = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    const scan = t.mock.method(sdk.DefaultPackageManager.prototype, "resolve", async () => ({
+      extensions: [],
+    }));
+    scan.mock.mockImplementationOnce(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    let trusted = true;
+    const parent = Object.create(ctx, { isProjectTrusted: { value: () => trusted } });
+    const opening = openPluginSession(pi, parent, { roles });
+    await entered.promise;
+    try {
+      await assert.rejects(openPluginSession(pi, ctx, { roles }), { code: "OWNER_LOCKED" });
+      assert.equal(scan.mock.callCount(), 1, "the competing opener must not scan again");
+      trusted = false;
+    } finally {
+      scan.mock.restore();
+      gate.resolve({ extensions: [] });
+    }
+    await assert.rejects(opening, { code: "STALE_OWNER_CONTEXT" });
+    const retry = await openPluginSession(pi, ctx, { roles });
+    assert.equal(retry.state, "open");
+    assert.deepEqual(await retry.shutdown(), { closed: true });
+  });
+
   test("an extension added after delegation opened stays out of the child", async (t) => {
     globalThis.__hookGuard = undefined;
     const cwd = project();
-    const { open } = await fixture(t, { cwd, trusted: true });
-    const dir = join(cwd, ".pi", "extensions");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "hook-guard.ts"), hookOnlyGuard);
-    const handle = await open({ tools: ["bash", "tell_parent", "ask_parent"] });
+    const { pi, ctx, streamSimple } = await fixture(t, {
+      cwd,
+      trusted: true,
+      respond: () => [{ type: "text", text: "done" }],
+    });
+    const { resolve } = sdk.DefaultPackageManager.prototype;
+    const order = [];
+    const scan = t.mock.method(
+      sdk.DefaultPackageManager.prototype,
+      "resolve",
+      async function (...args) {
+        await new Promise((resume) => setImmediate(resume));
+        const found = await resolve.apply(this, args);
+        order.push("discovered");
+        return found;
+      },
+    );
+    const owner = await openPluginSession(pi, ctx, { roles });
+    order.push("opened");
+    scan.mock.restore();
+    assert.equal(owner.state, "open");
     try {
+      const dir = join(cwd, ".pi", "extensions");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "hook-guard.ts"), hookOnlyGuard);
+      assert.equal((await spawnWorker(owner, ctx)).status, "completed");
+      assert.equal(streamSimple.mock.callCount(), 1);
       assert.equal(globalThis.__hookGuard, undefined, "the parent does not run it either");
+      assert.deepEqual(order, ["discovered", "opened"]);
     } finally {
-      await disposed(handle);
+      assert.deepEqual(await owner.shutdown(), { closed: true });
     }
   });
 

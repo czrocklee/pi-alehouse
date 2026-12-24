@@ -90,16 +90,16 @@ export function queueWait(
 export function nextQueuedIndex(
   queue: readonly string[],
   lookup: Lookup,
-  active: ReadonlyMap<string, number>,
-  limitFor: ProviderLimit,
+  providers: ProviderActivity,
   faulted: boolean,
 ): number {
   return queue.findIndex((id) => {
     const run = lookup(id);
     if (run.announcing || run.record.stop_reason) return false;
     if (faulted) return true;
-    const provider = run.record.spec.provider;
-    if ((active.get(provider) ?? 0) >= limitFor(provider)) return false;
+    // The pump snapshots every active and queued provider before it starts.
+    const { active, limit } = providers.get(run.record.spec.provider)!;
+    if (active >= limit) return false;
     return run.record.after?.every((dep) => terminal(lookup(dep).record.status)) ?? true;
   });
 }

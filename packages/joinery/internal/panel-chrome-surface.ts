@@ -4,7 +4,8 @@ import {
   panelChromeCloseHit,
   panelChromeLayout,
   panelInlay,
-  panelInlayWidth,
+  panelLabelColumn,
+  panelLabelWidth,
   panelInsetLabelRows,
   panelTextRect,
   panelTitleRows,
@@ -27,12 +28,14 @@ export type { ChromeLayout, FrameEdges };
 
 const defaultMetrics = {
   clip: (text: string, columns: number) => truncateToWidth(text, columns, "…"),
-  width: (text: string) => visibleWidth(text),
+  width: visibleWidth,
 };
 
 export type PanelLabel = string | { readonly left: string; readonly right: string };
 
 export interface PanelTitleOptions {
+  /** False paints the edge quietly: another view has the keyboard. */
+  readonly focused?: boolean | undefined;
   readonly closable?: boolean | undefined;
   readonly closeHovered?: boolean | undefined;
   readonly edges?: FrameEdges | undefined;
@@ -41,13 +44,24 @@ export interface PanelTitleOptions {
 
 export interface PanelLabelOptions extends PanelTitleOptions {
   readonly flush?: InlayFlush | undefined;
-  readonly ellipsis?: string | undefined;
 }
 
 export interface PanelRuleOptions {
+  /** False paints the edge quietly: another view has the keyboard. */
+  readonly focused?: boolean | undefined;
   readonly edges?: FrameEdges | undefined;
   readonly closable?: boolean | undefined;
   readonly closeHovered?: boolean | undefined;
+}
+
+/** An edge without the keyboard keeps its shape, in the color of the sides.
+ * Delegates instead of inheriting: a host theme may keep private state. */
+function edgeTheme(theme: ChromeTheme, focused = true): ChromeTheme {
+  if (focused) return theme;
+  return {
+    fg: (color, text) => theme.fg(color === "borderAccent" ? "borderMuted" : color, text),
+    bold: (text) => theme.bold(text),
+  };
 }
 
 function splitLabel(
@@ -60,16 +74,12 @@ function splitLabel(
   closable: boolean,
   edges?: FrameEdges,
 ): { text: string; flush?: InlayFlush } {
-  const capacity = panelInlayWidth(width, kind, closable);
-  if (!left && !right) return { text: "" };
+  const capacity = panelLabelWidth(width, kind, closable, borderLabels);
+  if (!left && !right) return { text: "", flush: { start: true, end: true } };
   const leftWidth = visibleWidth(left);
   const rightWidth = visibleWidth(right);
   const gap = Math.max(0, capacity - leftWidth - rightWidth);
-  if (!borderLabels) {
-    if (!left) return { text: " ".repeat(gap) + right };
-    if (!right) return { text: left };
-    return { text: left + " ".repeat(gap) + right };
-  }
+  if (!borderLabels) return { text: right ? left + " ".repeat(gap) + right : left };
   const stroke = kind === "top" ? frameGlyphs(edges).top : frameGlyphs(edges).bottom;
   if (!left) {
     return gap >= 1
@@ -92,7 +102,11 @@ function rule(
   theme: FrameTheme,
   width: number,
   kind: "top" | "bottom" | "divider",
-  options?: { readonly edges?: FrameEdges | undefined; readonly closable?: false | undefined },
+  options?: {
+    readonly edges?: FrameEdges | undefined;
+    readonly closable?: false | undefined;
+    readonly focused?: boolean | undefined;
+  },
 ): string;
 function rule(
   theme: ChromeTheme,
@@ -107,6 +121,8 @@ function rule(
   options?: PanelRuleOptions,
 ): string {
   const columns = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
+  // Only the close control, which needs a whole theme, uses bold.
+  theme = edgeTheme(theme as ChromeTheme, options?.focused);
   if (kind === "top" && options?.closable && panelCloseHit(columns)) {
     const { tl, top } = frameGlyphs(options.edges);
     return (
@@ -119,26 +135,16 @@ function rule(
 
 /** High-level panel frame and chrome helpers bound to Pi's terminal metrics. */
 export const panelChrome = Object.freeze({
-  layout(options?: { framed?: boolean }, borderLabels?: boolean): ChromeLayout {
-    return panelChromeLayout(options, borderLabels);
-  },
-  closeHit(
-    width: number,
-    borderLabels?: boolean,
-  ): { x: number; y: number; width: number } | undefined {
-    return panelChromeCloseHit(width, borderLabels);
-  },
-  textRect(
-    width: number,
-    height: number,
-    options?: { inset?: number; top?: number; bottom?: number },
-    borderLabels?: boolean,
-  ): { x: number; y: number; width: number; height: number } | undefined {
-    return panelTextRect(width, height, options, borderLabels);
-  },
-  labelWidth(width: number, kind: "top" | "bottom", closable = false): number {
-    return panelInlayWidth(width, kind, closable);
-  },
+  /** Pass `{ framed: true }` to measure the frame's label bands; the default is unframed. */
+  layout: panelChromeLayout,
+  closeHit: panelChromeCloseHit,
+  /** `inset` counts each side's frame and padding together. Use 2 for a
+   * one-cell gutter; the default 1 excludes only the frame. */
+  textRect: panelTextRect,
+  /** The column where an edge's label starts, for its click areas. */
+  labelColumn: panelLabelColumn,
+  /** The columns an edge's label may use. */
+  labelWidth: panelLabelWidth,
   titleRows(
     theme: ChromeTheme,
     width: number,
@@ -146,7 +152,7 @@ export const panelChrome = Object.freeze({
     options?: PanelTitleOptions,
   ): string[] {
     return panelTitleRows(
-      theme,
+      edgeTheme(theme, options?.focused),
       width,
       title,
       defaultMetrics,
@@ -154,6 +160,7 @@ export const panelChrome = Object.freeze({
       options?.closeHovered,
       options?.edges,
       options?.borderLabels,
+      options?.focused,
     );
   },
   labelRows(
@@ -164,17 +171,10 @@ export const panelChrome = Object.freeze({
     options?: PanelLabelOptions,
   ): string[] {
     const borderLabels = options?.borderLabels ?? borderLabelsEnabled();
+    theme = edgeTheme(theme, options?.focused);
     const closable = options?.closable === true;
     const closeHovered = options?.closeHovered === true;
     const edges = options?.edges;
-    const metrics =
-      options?.ellipsis === undefined
-        ? defaultMetrics
-        : {
-            clip: (text: string, columns: number) =>
-              truncateToWidth(text, columns, options.ellipsis),
-            width: (text: string) => visibleWidth(text),
-          };
     const resolved =
       typeof label === "string"
         ? { text: label, flush: options?.flush }
@@ -187,21 +187,19 @@ export const panelChrome = Object.freeze({
             width,
             resolved.text,
             kind,
-            metrics,
+            defaultMetrics,
             closable,
             closeHovered,
             flush,
             edges,
           ),
         ]
-      : panelInsetLabelRows(theme, width, resolved.text, kind, metrics, {
+      : panelInsetLabelRows(theme, width, resolved.text, kind, defaultMetrics, {
           closable,
           closeHovered,
           edges,
         });
   },
   rule,
-  side(theme: FrameTheme, edges?: FrameEdges, side: "left" | "right" = "left"): string {
-    return panelSide(theme, edges, side);
-  },
+  side: panelSide,
 });

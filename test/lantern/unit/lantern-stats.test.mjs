@@ -167,7 +167,7 @@ for (const [name, extension] of entries) {
         assert.equal(Object.hasOwn(request, "sink"), false);
         await f.open();
         const notice = f.notices.at(-1);
-        assert.match(notice, /^Stats · main session, since opening/u);
+        assert.match(notice, /^Stats · main session\n/u);
         assert.doesNotMatch(notice, sourceLabel);
       });
     }
@@ -187,14 +187,14 @@ for (const [name, extension] of entries) {
       return f.notices.at(-1);
     };
     const mainOnly = (notice) => {
-      assert.match(notice, /^Stats[^\n]*main session[^\n]*since opening/iu);
+      assert.match(notice, /^Stats · main session\n\n[●○] /u);
       assert.match(notice, /Tools[^\n]*\b125\s*ms\b/u);
       assert.doesNotMatch(notice, sourceLabel);
     };
     mainOnly(await summary());
     rejectInvalidAttachments(t, f.events);
     mainOnly(await summary());
-    assert.match(f.notices[0], /Compaction, cache warming and historical timing are not observed/u);
+    assert.match(f.notices[0], /\n\nUse fullscreen Pi to see the full panel\.$/u);
 
     const sink = requestSource(f.events);
     assert.ok(sink, "v1 handshake returned a sink synchronously");
@@ -258,8 +258,8 @@ for (const [name, extension] of entries) {
     sink.startActivity();
     const active = render("1");
     assert.match(active, /Attached sources/u);
-    assert.match(active, /Open connections\s+1\b/u);
-    assert.match(active, /Active runs\s+1\b/u);
+    assert.match(active, /Open connections\s+—\s+1\b/u);
+    assert.match(active, /Active runs\s+—\s+1\b/u);
     assert.match(f.view.render(39).join("\n"), /Stats · main \+ sources\b/u);
     sink.requestStart("synthetic-model", "synthetic-provider");
     sink.messageEnd({ role: "assistant", stopReason: "stop", usage: { output: 2 } });
@@ -269,7 +269,7 @@ for (const [name, extension] of entries) {
       const overview = render("1");
       assert.match(overview.split("\n", 1)[0], sourcesTitle);
       assert.match(overview, /Tools[^\n]*\b125\s*ms\b[^\n]*\b250\s*ms\b/u);
-      assert.ok(overview.includes(connectionNote(1)));
+      assert.ok(render("n").includes(connectionNote(1)));
       assert.match(render("2"), /Attached sources[\s\S]*synthetic-model/u);
       const tools = render("3");
       assert.match(tools, /host-tool/u);
@@ -279,8 +279,8 @@ for (const [name, extension] of entries) {
     sink.dispose();
     withSourceTotals();
     const disconnected = render("1");
-    assert.match(disconnected, /Open connections\s+0\b/u);
-    assert.match(disconnected, /Active runs\s+0\b/u);
+    assert.match(disconnected, /Open connections\s+—\s+0\b/u);
+    assert.match(disconnected, /Active runs\s+—\s+0\b/u);
     assert.equal(f.view, view);
 
     f.start("fresh-host");
@@ -295,6 +295,53 @@ for (const [name, extension] of entries) {
     assert.equal(f.widgets.size, 0);
   });
 }
+
+test("source gaps warn on Models, but a running tool alone belongs to Overview and Tools", async (t) => {
+  const f = fixture(t, { fullscreen: true });
+  statsOnly(f.pi);
+  f.start();
+  const sink = requestSource(f.events);
+  sink.beginRun();
+  sink.startActivity();
+  sink.toolStart("call", "read");
+  await f.open();
+  const render = (key) => {
+    f.view.handleInput(key);
+    return f.view.render(120).join("\n");
+  };
+  assert.match(render("1"), /! notes/u);
+  assert.match(render("3"), /! notes/u);
+  assert.doesNotMatch(render("2"), /! notes/u);
+  assert.doesNotMatch(render("n"), /running calls|observations are incomplete/u);
+  sink.requestStart("demo", "fixture");
+  sink.messageEnd({ role: "assistant", stopReason: "stop" });
+  assert.match(render("2"), /! notes/u);
+  const notes = render("n");
+  assert.match(notes, /Some observations are incomplete/u);
+  assert.doesNotMatch(notes, /running calls/u);
+});
+
+test("regular /stats distinguishes live tools from unrelated gaps in archived sources", async (t) => {
+  const f = fixture(t);
+  statsOnly(f.pi);
+  f.start();
+  const active = requestSource(f.events, "host", "active");
+  active.beginRun();
+  active.startActivity();
+  active.toolStart("call", "read");
+  const summary = async () => {
+    await f.open();
+    const text = f.notices.at(-1);
+    assert.match(text, /Tools Σ excludes running calls/u);
+    return text;
+  };
+  assert.doesNotMatch(await summary(), /Some observations are incomplete/u);
+  const other = requestSource(f.events, "host", "other");
+  other.beginRun();
+  other.endRun("aborted"); // Missing observations, but no model or tool row to mark.
+  other.dispose();
+  assert.match(await summary(), /Some observations are incomplete/u);
+});
 
 test("regular /stats distinguishes unreported source time from measured zero and mixed totals", async (t) => {
   const f = fixture(t);
@@ -320,20 +367,20 @@ test("regular /stats distinguishes unreported source time from measured zero and
   untimed.toolStart("source-call", "source-tool");
   untimed.toolEnd("source-call", false);
   untimed.endRun("success");
-  assert.match(await summary(), /Tools Σ\s+125ms\s+—(?:\s|$)/u);
+  assert.match(await summary(), /Tools Σ\s+125ms\s+\?(?:\s|$)/u);
   untimed.dispose();
-  assert.match(await summary(), /Tools Σ\s+125ms\s+—(?:\s|$)/u);
+  assert.match(await summary(), /Tools Σ\s+125ms\s+\?(?:\s|$)/u);
 
   const timed = requestSource(f.events, "new-window", "timed");
   timed.beginRun();
   timed.startActivity();
   sourceTool(timed, 0);
-  assert.match(await summary(), /Tools Σ\s+125ms\s+≥0ms(?:\s|$)/u);
+  assert.match(await summary(), /Tools Σ\s+125ms\s+\?(?:\s|$)/u);
   sourceTool(timed, 250.75);
   timed.endRun("success");
   const mixed = await summary();
   assert.match(mixed, /Tools Σ\s+125ms\s+≥250ms(?:\s|$)/u);
-  assert.match(mixed, /≥ measured lower bound/u);
+  assert.match(mixed, /≥ is a lower bound/u);
 });
 
 test("/stats qualifies tool totals after the tracking cap, even after a source disconnects", async (t) => {
@@ -363,7 +410,7 @@ test("/stats qualifies tool totals after the tracking cap, even after a source d
   sink.endRun("success");
   await f.open();
   const missing = f.notices.at(-1);
-  assert.match(missing, /Tools Σ\s+≥0ms\s+—(?:\s|$)/u);
+  assert.match(missing, /Tools Σ\s+\?\s+\?(?:\s|$)/u);
   assert.match(missing, /Some tool calls were not tracked/u);
 
   sink.beginRun();
@@ -372,10 +419,10 @@ test("/stats qualifies tool totals after the tracking cap, even after a source d
   sink.settleActivity();
   sink.endRun("success");
   await f.open();
-  assert.match(f.notices.at(-1), /Tools Σ\s+≥0ms\s+≥0ms(?:\s|$)/u);
+  assert.match(f.notices.at(-1), /Tools Σ\s+\?\s+\?(?:\s|$)/u);
   sink.dispose();
   await f.open();
-  assert.match(f.notices.at(-1), /Tools Σ\s+≥0ms\s+≥0ms(?:\s|$)/u);
+  assert.match(f.notices.at(-1), /Tools Σ\s+\?\s+\?(?:\s|$)/u);
   assert.doesNotMatch(f.notices.at(-1), /123ms/u, "never invent a matching start");
 });
 
@@ -409,12 +456,13 @@ test("fullscreen /stats averages only timed samples across attached and disconne
   call(second, "mixed", 0);
   second.toolStart("call", "mixed"); // Running calls are not yet in the sum or the mean.
   const active = tools();
-  assert.match(active, /untimed\*\s+1\s+0\s+—\s+—\s+—/u);
+  assert.match(active, /untimed !\s+1\s+0\s+\?\s+\?\s+\?/u);
   assert.match(active, /zero\s+1\s+0\s+0ms\s+0ms\s+0ms/u);
-  assert.match(active, /mixed\*\s+3\s+0\s+≥120ms\s+60ms\s+≥120ms/u);
-  assert.match(active, /Avg uses timed calls only/u);
+  assert.match(active, /mixed !\s+3\s+0\s+≥120ms\s+≈60ms\s+≥120ms/u);
+  f.view.handleInput("n");
+  assert.match(f.view.render(120).join("\n"), /Avg uses timed calls only/u);
   second.dispose(); // The cut-short sample retains its call count but no timing.
-  assert.match(tools(), /mixed\*\s+4\s+0\s+≥120ms\s+60ms\s+≥120ms/u);
+  assert.match(tools(), /mixed !\s+4\s+0\s+≥120ms\s+≈60ms\s+≥120ms/u);
 });
 
 test("/stats explains a dialog that holds the UI; a footer click stays quiet", async (t) => {
@@ -430,8 +478,8 @@ test("/stats explains a dialog that holds the UI; a footer click stays quiet", a
 
   await f.open();
   assert.equal(f.view, undefined, "the Stats view does not cover the dialog");
-  assert.match(f.notices.at(-1), /^Stats · main session, since opening/u);
-  assert.match(f.notices.at(-1), /unavailable while another dialog owns the UI/u);
+  assert.match(f.notices.at(-1), /^Stats · main session\n/u);
+  assert.match(f.notices.at(-1), /Answer the open dialog to see the full panel\.$/u);
 
   f.session.emit("ui_prompt_end", {});
   await f.open();
@@ -458,12 +506,12 @@ test("an attach request without a sourceId cannot mark an attached session parti
   f.start();
   assert.ok(requestSource(f.events));
   await f.open();
-  const status = () => f.view.render(120).find((line) => line.includes("● idle"));
-  assert.match(status(), /● idle/u);
+  const status = () => f.view.render(120).find((line) => line.includes("○ idle"));
+  assert.match(status(), /○ idle/u);
   const request = { sessionId: "host", id: "unrecognized" };
   f.events.emit(STATS_SOURCE_ATTACH, request);
   assert.equal(Object.hasOwn(request, "sink"), false);
-  assert.doesNotMatch(status(), /\*/u);
+  assert.doesNotMatch(f.view.render(120).at(-1), /! notes/u);
 });
 
 test("source handoff never runs producer traps or accessors before committing a connection", async (t) => {
@@ -567,7 +615,7 @@ test("compact Stats layout and paint do not materialize a snapshot, even with la
       return lines;
     };
     const compact = frame();
-    assert.match(compact, /Terminal too short for Stats/u);
+    assert.match(compact, /Enlarge the terminal to see Stats\./u);
     assert.doesNotMatch(compact, sourceLabel);
     assert.equal(snapshot.mock.callCount(), 0);
 
@@ -576,14 +624,14 @@ test("compact Stats layout and paint do not materialize a snapshot, even with la
     const afterGrowth = snapshot.mock.callCount();
     assert.equal(afterGrowth, 1, "once the body fits, one snapshot serves layout and paint");
     terminal.rows -= 1;
-    assert.match(frame(), /Terminal too short for Stats/u);
+    assert.match(frame(), /Enlarge the terminal to see Stats\./u);
     assert.equal(snapshot.mock.callCount(), afterGrowth);
   }
 });
 
 test("SDK abort after a final answer does not clear an idle source's failure", async (t) => {
   const f = fixture(t, { fullscreen: true });
-  f.context.ui.theme.fg = (color, value) => (value === "●" ? `${color}:${value}` : value);
+  f.context.ui.theme.fg = (color, value) => (/^[●○✗]$/u.test(value) ? `${color}:${value}` : value);
   statsOnly(f.pi);
   f.start();
   const sink = requestSource(f.events, "host", "failed-source");
@@ -618,15 +666,15 @@ test("SDK abort after a final answer does not clear an idle source's failure", a
   }
 
   const health = () => f.statuses.get(HEALTH_INDICATOR);
-  assert.equal(health(), "error:●");
+  assert.equal(health(), "error:✗");
   answerAndSettle(true); // Stop after message_end; no aborted assistant message follows it.
-  assert.equal(health(), "error:●");
+  assert.equal(health(), "error:✗");
   await f.open();
   assert.match(f.view.render(140).join("\n"), /! failed-source .+source failed/u);
 
   answerAndSettle(false);
-  assert.equal(health(), "dim:●");
-  assert.match(f.view.render(140).join("\n"), /· failed-source .+source failed/u);
+  assert.equal(health(), "dim:○");
+  assert.match(f.view.render(140).join("\n"), /│ {5}failed-source .+source failed/u);
   assert.equal(readContent.mock.callCount(), 0);
 });
 
@@ -659,7 +707,7 @@ test("factory and session subscription failures roll back preceding Stats listen
   assert.equal(f.events.listenerCount(STATS_SOURCE_ATTACH), 1);
   assert.deepEqual([...f.commands.keys()].sort(), ["alehouse", "context", "cost", "stats"]);
   await f.open();
-  assert.match(f.notices[0], /^Stats · main session, since opening/u);
+  assert.match(f.notices[0], /^Stats · main session\n/u);
   f.shutdown();
   assert.deepEqual(f.events.eventNames(), []);
   // Only the shared command registrar's runner-lifetime listeners remain.

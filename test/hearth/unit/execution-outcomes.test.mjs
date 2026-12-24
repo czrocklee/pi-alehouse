@@ -473,8 +473,11 @@ test("unexpected successful port stop reasons gain diagnostics without replacing
   const { controller: c, ports } = await fixture(t);
   for (const [reason, supplied, expected] of [
     ["content_filter", undefined, "UNEXPECTED_MODEL_STOP_REASON: content_filter"],
+    ["aborted", undefined, "UNEXPECTED_MODEL_STOP_REASON: aborted"],
+    ["error", undefined, "UNEXPECTED_MODEL_STOP_REASON: error"],
     ["length", undefined, "MODEL_OUTPUT_LIMIT"],
     ["future_reason", "provider detail", "provider detail"],
+    ["empty_detail", "", ""],
   ]) {
     const run = await c.submit(reason, task(reason));
     await until(() => ports.at(-1)?.streaming);

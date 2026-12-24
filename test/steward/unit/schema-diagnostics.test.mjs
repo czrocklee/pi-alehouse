@@ -143,6 +143,20 @@ test("type errors map known fields and bounded array indexes", () => {
   assert.equal(indexed.details.key, "values.32");
 });
 
+test("spawn field checks must finish between role validation and generic diagnostics", (t) => {
+  const late = Promise.withResolvers();
+  const check = t.mock.fn(() => true);
+  const validate = (raw) =>
+    checkParentToolArguments("agent_spawn", spawnSchema, raw, { ...stewardSpawnFields, check });
+  assert.throws(() => validate({ ...base, role: "unknown" }), { code: "INVALID_ROLE" });
+  assert.equal(check.mock.callCount(), 0);
+  assert.deepEqual(validate(base), base, "incidental synchronous return values are ignored");
+  check.mock.mockImplementation(async () => late.promise);
+  assert.throws(() => validate(base), { code: "INVALID_ROUTER" });
+  assert.throws(() => validate({ ...base, after: [] }), { code: "INVALID_ROUTER" });
+  late.reject(new Error("late field check"));
+});
+
 test("Agent names with trailing line breaks are rejected with the exact parameter", () => {
   for (const suffix of ["\n", "\r\n", "\u2028"]) {
     assert.throws(

@@ -25,6 +25,8 @@ delegation:
       instructions: Read the change and its tests. Report concrete problems with locations.
       tools: [read]
   models:
+    # Replace the example IDs with physical provider/model IDs in your Pi registry.
+    # Check that each model supports its effort; settings inspection does not do this.
     defaultPreset: local-team # Required while a role has no role preset.
     rolePresets: # User-only. Other roles use defaultPreset.
       scout: quick

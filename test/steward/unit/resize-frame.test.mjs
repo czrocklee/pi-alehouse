@@ -84,11 +84,11 @@ test("inset chrome keeps arbitrary box drawing in labels and uses separate side 
   usePlacement(t, false);
   assert.deepEqual(
     panelLabelRows(theme, 17, styledLabel, "bottom", false, false, undefined, edges),
-    [`├${"─".repeat(15)}╢`, `│  ${styledLabel}      ║`, `╘${"═".repeat(15)}╝`],
+    [`├${"─".repeat(15)}╢`, `│ ${styledLabel}       ║`, `╘${"═".repeat(15)}╝`],
   );
   assert.deepEqual(panelTitleRows(theme, 18, label, true, false, edges), [
     `╒${"═".repeat(16)}╗`,
-    `│  ${label}    ✕  ║`,
+    `│ ${label}     ✕  ║`,
     `├${"─".repeat(16)}╢`,
   ]);
   assert.deepEqual(panelTitleRows(theme, 2, label, true, false, edges), ["╒╗", "│║", "├╢"]);

@@ -3,6 +3,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
 import { readUsageAttribution } from "../../../src/shared/usage-attribution.mjs";
+import { costBill } from "../../support/cost-bill.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { SourceStatsObserver } = await jiti.import(
@@ -12,7 +13,7 @@ const { SourceStats } = await jiti.import("../../../packages/lantern/source-stat
 const { SessionStats } = await jiti.import("../../../packages/lantern/session-stats.ts");
 const { StatsView, statsSummary } = await jiti.import("../../../packages/lantern/stats-view.ts");
 const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
-const { sessionSource, usageReader, sumUsage, cacheHitRate } = await jiti.import(
+const { sessionSource, usageReader, cacheHitRate } = await jiti.import(
   "../../../packages/lantern/session-usage.ts",
 );
 const { costTable, createCostFramePainter, costSummary, formatUsageCost } = await jiti.import(
@@ -115,7 +116,8 @@ test("source Run outcomes cannot substitute for SDK activity settlement", () => 
   try {
     const frame = view.render(120);
     assert.match(busyRow(frame), /≥200ms/u);
-    assert.match(frame.join("\n"), /Source busy time is incomplete/u);
+    view.handleInput("n");
+    assert.match(view.render(120).join("\n"), /Source busy time is incomplete/u);
   } finally {
     view.dispose();
   }
@@ -131,7 +133,7 @@ test("a source Run failing before SDK activity leaves Busy unknown, including af
       emit(0, "agent_settled");
     }
     producer.endRun("error");
-    const expected = observed ? "0ms" : "—";
+    const expected = observed ? "0ms" : "?";
     const view = new StatsView({
       tui: { terminal: { rows: 60, columns: 120 }, requestRender() {} },
       theme,
@@ -165,7 +167,7 @@ test("an incomplete source interval with no measured time leaves Busy unknown", 
   advance(900);
   producer.dispose();
   assert.equal(f.sources.snapshot().busyMs, 0);
-  assert.match(busyRow(statsSummary(f.dashboard())), /\s—$/u);
+  assert.match(busyRow(statsSummary(f.dashboard())), /\s\?$/u);
 });
 
 const usageFor = (input, cost) => ({ input, cost, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -194,7 +196,7 @@ for (const hasCount of [true, false])
       },
     };
     const read = usageReader();
-    const totals = () => sumUsage(read(sessionSource({ sessionManager: manager })));
+    const totals = () => read(sessionSource({ sessionManager: manager })).total;
     assert.deepEqual(totals(), usageFor(1, 1));
 
     entries.push(entry("b", "a", 2, 2));
@@ -214,41 +216,129 @@ test("fullscreen Cost qualifies duplicate displayed model names, keeping distinc
     { key: "openai-codex/same", ...usageFor(5, 0.25) },
     { key: "openai/unique", ...usageFor(2, 0.125) },
   ];
-  const table = costTable(rows, rows.length);
+  const bill = costBill(rows);
+  const table = costTable(bill, rows.length);
   assert.deepEqual(
     table.body.map(({ key }) => key),
-    ["openai/same", "openai-codex/same", "unique", "total"],
+    ["openai/same", "openai-codex/same", "unique", "Total"],
   );
   for (const width of [35, 120]) {
     const frame = createCostFramePainter().paint(table, theme, width).join("\n");
-    assert.match(frame, /openai\/same[^\n]*0\.750/u);
-    assert.match(frame, /openai-codex\/same[^\n]*0\.250/u);
+    assert.match(frame, /openai\/same[^\n]*\$0\.750/u);
+    assert.match(frame, /openai-codex\/same[^\n]*\$0\.250/u);
     assert.doesNotMatch(frame, /openai\/unique/u);
   }
-  assert.match(costSummary(rows), /^openai\/unique:/mu);
-  const clipped = costTable(rows, 1);
+  assert.match(costSummary(bill), /^openai\/unique:/mu);
+  const clipped = costTable(bill, 1);
   assert.equal(clipped.hidden, 2);
   assert.deepEqual(
     clipped.body.map(({ key }) => key),
-    ["openai/same", "total"],
+    ["openai/same", "Total"],
   );
   assert.equal(clipped.qualifiedWidth, "openai/same".length);
   const tools = costTable(
-    [
+    costBill([
       { key: "unknown/tools", ...usageFor(1, 0.2) },
       { key: "tools", ...usageFor(1, 0.1) },
-    ],
+    ]),
     1,
   );
   assert.equal(tools.body[0].key, "unknown/tools");
 });
 
-function accountedToolRows(usage) {
+function toolBill(usage) {
   const entry = { id: "tool", type: "message", message: { role: "toolResult", usage } };
   return usageReader()({ manager: { getEntries: () => [entry] } });
 }
 
 const model = (name, input, cost) => ({ model: `fixture/${name}`, ...usageFor(input, cost) });
+
+function summaryCosts(bill) {
+  return costSummary(bill)
+    .split("\n")
+    .slice(1)
+    .map((line) => {
+      const [label, figures] = line.split(": ");
+      return [label, figures.split(" ").find((part) => part.includes("$"))];
+    });
+}
+
+test("Cost distinguishes a legacy model named Total from the total even with other rows hidden", () => {
+  for (const [key, label] of [
+    ["Total", "Model · Total"],
+    ["  Total\n", "Model · Total"],
+    ["fixture/Total", "fixture/Total"],
+  ]) {
+    const bill = toolBill({
+      ...usageFor(10, { total: 1 }),
+      alehouseModels: [{ model: key, ...usageFor(7, 0.75) }],
+    });
+    assert.deepEqual(
+      costTable(bill, 1).body.map((row) => [row.key, row.usage.cost]),
+      [
+        [label, 0.75],
+        ["Total", 1],
+      ],
+    );
+    assert.deepEqual(summaryCosts(bill), [
+      [label, "$0.750"],
+      ["tools", "$0.250"],
+      ["Total", "$1.000"],
+    ]);
+    assert.equal(bill.rows[0].key, key);
+  }
+  const single = toolBill({
+    ...usageFor(7, { total: 0.75 }),
+    alehouseModels: [{ model: "Total", ...usageFor(7, 0.75) }],
+  });
+  assert.equal(costTable(single, 1).body[0].key, "Total");
+  assert.deepEqual(summaryCosts(single), [["Total", "$0.750"]]);
+});
+
+test("a Total alias does not take another model's name, including a hidden one", () => {
+  const names = ["Total", "  Total\n", "Model · Total", "Model 2 · Total"];
+  const bill = toolBill({
+    ...usageFor(10, { total: 10 }),
+    alehouseModels: names.map((model, i) => ({ model, ...usageFor(4 - i, 4 - i) })),
+  });
+  const expected = [
+    ["Model 3 · Total", "$4.000"],
+    ["Model 4 · Total", "$3.000"],
+    ["Model · Total", "$2.000"],
+    ["Model 2 · Total", "$1.000"],
+  ];
+  for (const limit of [1, names.length])
+    assert.deepEqual(
+      costTable(bill, limit).body.map(({ key }) => key),
+      [...expected.slice(0, limit).map(([label]) => label), "Total"],
+    );
+  assert.deepEqual(summaryCosts(bill), [...expected, ["Total", "$10.000"]]);
+  assert.deepEqual(
+    bill.rows.map(({ key }) => key),
+    names,
+  );
+});
+
+test("an empty tool bill stays hidden unless it reports missing usage", () => {
+  const usage = usageFor(0, { total: 0 });
+  assert.deepEqual(toolBill(usage), { rows: [], total: usageFor(0, 0) });
+  const total = { ...usageFor(0, 0), costPartial: true };
+  assert.deepEqual(toolBill({ ...usage, alehousePartial: ["cost"] }), {
+    rows: [{ key: "tools", ...total }],
+    total,
+  });
+});
+
+test("a lone model stands in for the total when a rounding remainder is too small for a tools row", () => {
+  const bill = toolBill({
+    ...usageFor(1, { total: 1.005 }),
+    alehouseModels: [{ ...model("only", 1, 1.0049999999999997), partial: ["cost"] }],
+  });
+  assert.equal(bill.rows.length, 1);
+  assert.equal(formatUsageCost(bill.total), "≥$1.005");
+  assert.equal(formatUsageCost(costTable(bill, 1).body[0].usage), "≥$1.005");
+  assert.equal(costSummary(bill), "Cost\nfixture/only: ↑1 (0%) ↓0 ≥$1.005");
+});
 
 test("partial prompt components keep cache hits unknown across model, total and footer", () => {
   const entry = (model, usage) => ({ type: "usage", provider: "fixture", model, usage });
@@ -265,58 +355,53 @@ test("partial prompt components keep cache hits unknown across model, total and 
     return usageReader()({ manager: { getEntries: () => entries } });
   };
   for (const flag of ["input", "cache_read", "cache_write"]) {
-    const rows = read(flag);
-    const totals = sumUsage(rows);
+    const bill = read(flag);
+    const { rows, total: totals } = bill;
     assert.equal(cacheHitRate(rows[0]), null);
     assert.equal(cacheHitRate(rows[1]), 0);
     assert.equal(cacheHitRate(totals), null);
-    const cache = flag === "cache_read" ? "100+?" : "100";
-    assert.ok(
-      costSummary(rows).includes(
-        `child: prompt 100+? · output 10 · cache read ${cache} · cache hit ? · $0.250`,
-      ),
-    );
-    const panel = createCostFramePainter().paint(costTable(rows, 1), theme, 90).join("\n");
-    assert.ok(panel.replace(/\s+/gu, " ").includes(`total 110+? ${cache} ? 10 0.350`));
+    assert.match(costSummary(bill), /child: ↑100\+\? ↓10 \$0\.250/mu);
+    const panel = createCostFramePainter().paint(costTable(bill, 1), theme, 90).join("\n");
+    assert.ok(panel.replace(/\s+/gu, " ").includes("Total 110+? ? 10 $0.350"));
     const { row } = paintFooter(
       { width: 90, theme, totals, statuses: [] },
       { left: ["cost"], right: [] },
     );
-    assert.equal(row.trim(), "↑110+? (?) ↓10 $0.350");
+    assert.equal(row.trim(), "↑110+? ↓10 $0.350");
   }
   const outputOnly = read("output");
-  assert.equal(cacheHitRate(outputOnly[0]), 100);
-  assert.match(costSummary(outputOnly), /output 10\+\? · cache read 100 · cache hit 100\.0%/u);
-  assert.equal(cacheHitRate(read("cost")[0]), 100);
+  assert.equal(cacheHitRate(outputOnly.rows[0]), 100);
+  assert.match(costSummary(outputOnly), /child: ↑100 \(100%\) ↓10\+\? /u);
+  assert.equal(cacheHitRate(read("cost").rows[0]), 100);
 });
 
 test("a legacy row warning applies to every share and the tools remainder, including zero observations", () => {
-  const rows = accountedToolRows({
+  const bill = toolBill({
     ...usageFor(3, { total: 1 }),
     alehouseModels: [{ ...model("zero", 0, 0), partial: ["cache_read"] }, model("paid", 2, 0.5)],
   });
-  assert.equal(rows.length, 3);
-  for (const row of rows) {
+  assert.equal(bill.rows.length, 3);
+  for (const row of bill.rows) {
     assert.equal(cacheHitRate(row), null);
-    assert.match(costSummary([row]), /cache read \? · cache hit \?/u);
+    assert.match(costSummary({ rows: [row], total: row }), /: ↑(?:\d\+)?\? ↓/u);
   }
-  assert.match(costSummary(rows), /zero: prompt \? · output 0/u);
-  const missing = accountedToolRows({ ...usageFor(2, { total: 0 }), cacheWrite: undefined });
+  assert.match(costSummary(bill), /zero: ↑\? ↓0 /u);
+  const { rows: missing } = toolBill({ ...usageFor(2, { total: 0 }), cacheWrite: undefined });
   assert.equal(cacheHitRate(missing[0]), null);
 });
 
 test("a fully split floating-point cost has no phantom tools row, but a real tiny remainder survives", () => {
   const total = 0.1 + 0.2;
   const rows = (cost) =>
-    accountedToolRows({
+    toolBill({
       ...usageFor(0, { total: cost }),
       alehouseModels: [model("a", 0, 0.1), model("b", 0, 0.2)],
-    });
+    }).rows;
   assert.deepEqual(
     rows(total).map(({ key }) => key),
     ["fixture/b", "fixture/a"],
   );
-  assert.equal(sumUsage(rows(total)).cost, total);
+  assert.equal(costBill(rows(total)).total.cost, total);
   assert.ok(rows(total + 1e-10).some((row) => row.key === "tools" && row.cost > 0));
 });
 
@@ -326,31 +411,33 @@ test("accepted rounding excess stays within Pi's flat tool-result usage", () => 
   const usage = { ...usageFor(2, { total: rawCost }), alehouseModels: claims };
   const original = structuredClone(usage);
   assert.deepEqual(
-    readUsageAttribution(usage),
+    readUsageAttribution(usage).shares,
     claims,
     "rounding tolerance still accepts the split",
   );
-  const rows = accountedToolRows(usage);
+  const bill = toolBill(usage);
+  const { rows } = bill;
   assert.equal(rows.length, 2);
   assert.equal(rows.find(({ key }) => key === "fixture/first").cost, claims[0].cost);
-  const total = sumUsage(rows);
+  const { total } = costBill(rows);
   assert.equal(total.input, 2);
   assert.equal(total.cost, rawCost);
+  assert.deepEqual(total, bill.total);
   assert.equal(formatUsageCost(total), "<$0.001");
-  assert.match(costSummary(rows), /^Total \(all rows\): .*<\$0\.001$/mu);
+  assert.match(costSummary(bill), /^Total: .*<\$0\.001$/mu);
   assert.deepEqual(usage, original, "projection does not change the journal entry or its claims");
 });
 
 test("valid shares keep unattributed usage and real overclaims are still rejected", () => {
   const flat = usageFor(2, { total: 0.75 });
-  assert.deepEqual(accountedToolRows({ ...flat, alehouseModels: [model("known", 1, 0.5)] }), [
+  assert.deepEqual(toolBill({ ...flat, alehouseModels: [model("known", 1, 0.5)] }).rows, [
     { key: "fixture/known", ...usageFor(1, 0.5) },
     { key: "tools", ...usageFor(1, 0.25) },
   ]);
-  assert.deepEqual(accountedToolRows({ ...flat, alehouseModels: [model("invalid", 1, 1)] }), [
+  assert.deepEqual(toolBill({ ...flat, alehouseModels: [model("invalid", 1, 1)] }).rows, [
     { key: "tools", ...usageFor(2, 0.75) },
   ]);
-  const rounded = accountedToolRows({
+  const { rows: rounded } = toolBill({
     ...usageFor(0, { total: 0.3 }),
     alehouseModels: [model("one", 0, 0.1), model("two", 0, 0.2)],
   });
@@ -358,5 +445,5 @@ test("valid shares keep unattributed usage and real overclaims are still rejecte
     rounded.map(({ key }) => key),
     ["fixture/two", "fixture/one"],
   );
-  assert.equal(sumUsage(rounded).cost, 0.3);
+  assert.equal(costBill(rounded).total.cost, 0.3);
 });

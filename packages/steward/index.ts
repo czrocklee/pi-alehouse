@@ -13,6 +13,7 @@ import { bindSessionPreset, type SessionPreset } from "./runtime/session-preset.
 import { SessionRouting } from "./runtime/session-routing.ts";
 import { delegationStatusJson, readDelegationSettingsReport } from "./runtime/settings-report.ts";
 import { StewardSupervision, unfinishedWork } from "./supervision.ts";
+import { cantTurnOff } from "./ui/delegation-layout.ts";
 
 /** Alehouse's own plugins stay with the parent: a child neither delegates nor
  * draws Alehouse UI. */
@@ -23,6 +24,26 @@ const delegationUsage =
 
 const settingsUsage =
   "Usage: /alehouse-delegation settings [--json]\nInspect saved delegation settings in alehouse.yaml without starting work or checking live permissions. --json prints machine-readable status JSON.";
+
+const rolePresetsOnly =
+  "Every role in this session uses its own role preset; the default changes no route.";
+
+/** The Delegation panel's choices as text, where the panel cannot open. */
+function delegationSummary(routing: SessionRouting): string {
+  const named = (name: string) => `${name}${routing.edited(name) ? "*" : ""}`;
+  const { preset, followsDefault } = routing;
+  const choices = followsDefault ? "on, off or a preset name" : "on or off";
+  return [
+    "Delegation · this session",
+    "",
+    `mode: ${routing.enabled ? routing.mode : "off"}`,
+    ...(followsDefault && preset !== undefined ? [`default preset: ${named(preset)}`] : []),
+    `presets: ${routing.presets.map(named).join(", ")}`,
+    ...(!followsDefault ? [rolePresetsOnly] : []),
+    "",
+    `Change it with /alehouse-delegation ${choices}. Use fullscreen Pi to see the full panel.`,
+  ].join("\n");
+}
 
 /** Change this session's delegation from a command. Running Agents keep their route. */
 function chooseDelegation(
@@ -47,11 +68,7 @@ function chooseDelegation(
     }
     const count = unfinished();
     if (count) {
-      notify(
-        ctx,
-        `Delegation stays on: ${count} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, ask the parent to answer with agent_answer or release the Agent with agent_kill.`,
-        "warning",
-      );
+      notify(ctx, cantTurnOff(count).text, "warning");
       return;
     }
     routing.setEnabled(false);
@@ -66,7 +83,7 @@ function chooseDelegation(
   notify(
     ctx,
     choice === "unchanged"
-      ? "Every role in this session uses its own role preset; the default changes no route."
+      ? rolePresetsOnly
       : routing.enabled
         ? `New Agents in roles without a role preset use ${arg} for this session.`
         : `New Agents in roles without a role preset use ${arg} once delegation is on.`,
@@ -208,7 +225,11 @@ export default function steward(pi: ExtensionAPI): void {
           .map((flag) => ({ value: `settings ${flag}`, label: `settings ${flag}` }));
       }
       if (/\s/u.test(prefix)) return null;
-      const choices = ["settings", ...(current ? ["on", "off", ...current.routing.presets] : [])];
+      const choices = ["settings"];
+      if (current) {
+        choices.push("on", "off");
+        if (current.routing.followsDefault) choices.push(...current.routing.presets);
+      }
       return choices
         .filter((choice) => choice.startsWith(prefix))
         .map((value) => ({ value, label: value }));
@@ -254,11 +275,7 @@ export default function steward(pi: ExtensionAPI): void {
       }
       if (tokens.length === 0) {
         if (ctx.hasUI && supervision.openDelegation(ctx)) return;
-        notify(
-          ctx,
-          `Delegation: ${live.routing.status()}. Presets: ${live.routing.presets.join(", ")}.\n${delegationUsage}`,
-          "info",
-        );
+        notify(ctx, delegationSummary(live.routing), "info");
         return;
       }
       if (tokens.length > 1) {

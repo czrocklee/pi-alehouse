@@ -63,7 +63,7 @@ ui:
 `;
 
 function fixture(t, options = {}) {
-  const { workspace, trusted = true } = options;
+  const { user: userText = USER, workspace, trusted = true } = options;
   const scratch = mkdtempSync(join(tmpdir(), "alehouse-delegation-save-"));
   const locked = [];
   t.after(() => {
@@ -77,7 +77,7 @@ function fixture(t, options = {}) {
   mkdirSync(cwd);
   const user = join(agentDir, "alehouse.yaml");
   const project = join(cwd, ".pi", "alehouse.yaml");
-  writeFileSync(user, USER);
+  writeFileSync(user, userText);
   if (workspace !== undefined) {
     mkdirSync(join(cwd, ".pi"));
     writeFileSync(project, workspace);
@@ -291,6 +291,98 @@ test("a workspace save writes only that file, and a user plan names what the wor
   assert.equal(f.read(f.project), savedWorkspace);
 });
 
+const customModes = USER.replace(
+  "  roles:",
+  `  modes:
+    solo: { guideline: Work alone. }
+    pair: { guideline: Pair up. }
+  roles:`,
+);
+const workspaceMode = `version: 1
+delegation:
+  mode: solo
+  enabled: false
+  models:
+    presets:
+      project:
+        version: "1"
+        slots:
+          d1: { model: p/1 }
+          d2: { model: p/2 }
+          d3: { model: p/3 }
+          d4: { model: p/4 }
+          d5: { model: p/5 }
+`;
+
+test("G can repair a missing or stale user mode masked by a workspace choice", (t) => {
+  for (const [user, missing] of [
+    [customModes, "lead"],
+    [customModes.replace("  modes:", "  mode: retired\n  modes:"), "retired"],
+  ]) {
+    const f = fixture(t, { user, workspace: workspaceMode });
+    assert.equal(f.routing.mode, "solo");
+    f.routing.setMode("pair");
+    const plan = planDelegationSave(f.routing, f.location, "user");
+    assert.deepEqual(plan.lines, [{ label: "mode", from: `${missing} (not defined)`, to: "pair" }]);
+    assert.deepEqual(plan.overridden, ["mode"]);
+    assert.equal(f.read(), user, "review alone does not repair the file");
+    saveDelegation(plan, f.routing, f.location);
+    assert.equal(
+      f.read().replace("  mode: pair\n", ""),
+      customModes,
+      "only the reviewed mode changed",
+    );
+    assert.equal(f.read(f.project), workspaceMode);
+    const standalone = readDelegationSettings({ ...f.location, projectTrusted: false });
+    assert.equal(standalone.settings.mode, "pair");
+    assert.equal(readDelegationSettings(f.location).settings.mode, "solo");
+    assert.equal(f.routing.choices().mode, "pair", "the workspace still overrides the saved mode");
+  }
+});
+
+const workspaceRole = customModes
+  .replace("  modes:", "  mode: solo\n  modes:")
+  .replace("    presets:", "    rolePresets: { scout: project }\n    presets:");
+
+test("G still saves a mode when a role already depends on a workspace preset", (t) => {
+  const f = fixture(t, { user: workspaceRole, workspace: workspaceMode });
+  f.routing.setMode("pair");
+  const plan = planDelegationSave(f.routing, f.location, "user");
+  assert.deepEqual(plan.lines, [{ label: "mode", from: "solo", to: "pair" }]);
+  saveDelegation(plan, f.routing, f.location);
+  assert.equal(f.read(), workspaceRole.replace("mode: solo", "mode: pair"));
+  assert.equal(f.read(f.project), workspaceMode);
+});
+
+test("G refuses a removed mode even when the role already needs a workspace preset", (t) => {
+  const f = fixture(t, { user: workspaceRole, workspace: workspaceMode });
+  f.routing.setMode("pair");
+  const changed = workspaceRole.replace("    pair: { guideline: Pair up. }\n", "");
+  writeFileSync(f.user, changed);
+  const plan = planDelegationSave(f.routing, f.location, "user");
+  assert.throws(
+    () => saveDelegation(plan, f.routing, f.location),
+    /The saved settings would be invalid: effective: delegation\.mode: does not name a defined mode/,
+  );
+  assert.equal(f.read(), changed);
+  assert.equal(f.read(f.project), workspaceMode);
+  assert.equal(f.routing.choices().mode, "pair");
+});
+
+test("repairing a user mode cannot introduce a dependency on a workspace preset", (t) => {
+  const f = fixture(t, { user: customModes, workspace: workspaceMode });
+  f.routing.setMode("pair");
+  f.routing.usePreset("project");
+  const plan = planDelegationSave(f.routing, f.location, "user");
+  assert.throws(
+    () => saveDelegation(plan, f.routing, f.location),
+    /delegation\.models\.defaultPreset: does not name a defined preset/,
+  );
+  assert.equal(f.read(), customModes);
+  assert.equal(f.read(f.project), workspaceMode);
+  assert.equal(f.routing.choices().preset, "project");
+});
+
 test("saving workspace settings needs a trusted project and creates a missing .pi file", (t) => {
   const untrusted = fixture(t, { trusted: false });
   untrusted.routing.setMode("manual");
@@ -350,9 +442,10 @@ test("a change in the layer below a reviewed workspace save refuses the write", 
   assert.equal(f.routing.slot("team", "d3").model, "cloud/mid");
 });
 
-test("a save refuses even a comment-only edit to its target or the layer below", (t) => {
+test("a save refuses even a comment-only edit to either reviewed layer", (t) => {
   for (const [scope, layer] of [
     ["user", "user"],
+    ["user", "project"],
     ["workspace", "user"],
     ["workspace", "project"],
   ]) {
@@ -369,7 +462,7 @@ test("a save refuses even a comment-only edit to its target or the layer below",
     assert.equal(f.read(), layer === "user" ? changed : USER);
     assert.equal(f.read(f.project), layer === "project" ? changed : "version: 1\n");
     assert.equal(f.routing.choices().mode, "manual", "refusing a save does not settle the choice");
-    if (scope === "user") {
+    if (scope === "user" && layer === "user") {
       saveDelegation(planDelegationSave(f.routing, f.location, scope), f.routing, f.location);
       assert.equal(f.read().replace("  mode: manual\n", ""), changed);
       assert.match(f.read(), /^ {2}mode: manual$/mu);
@@ -433,7 +526,8 @@ test("a final user symlink cannot redirect G but still supplies the user layer t
   );
   for (const path of [host, sibling]) assert.equal(f.read(path), user);
 
-  // W must compare the admitted user text without locking through its link.
+  // The link resolves to host.yaml, not a writable Alehouse destination.
+  // W must still compare that text without taking host.yaml.lock.
   const workspacePlan = planDelegationSave(f.routing, f.location, "workspace");
   const changed = `${user}# another editor\n`;
   writeFileSync(host, changed);
@@ -537,14 +631,6 @@ test("an unwritable settings file is reported, never worked around", (t) => {
   assert.equal(f.read(), USER);
 });
 
-function panelRows(panel) {
-  return panel.render(80, 60).map((row) => {
-    if (typeof row === "string") return row;
-    if (!Array.isArray(row)) return "";
-    return row.map((span) => (typeof span === "string" ? span : span.text)).join("");
-  });
-}
-
 test("the panel's G/W affordances request review of the respective scope, not a write", (t) => {
   const f = fixture(t);
   f.routing.setMode("manual");
@@ -553,24 +639,12 @@ test("the panel's G/W affordances request review of the respective scope, not a 
     { routing: f.routing, models: () => [], unfinished: () => 0 },
     (scope) => requests.push(scope),
   );
-  const rows = panelRows(panel);
-  const row = rows.findIndex((line) => line.includes("G/W save"));
-  assert(row >= 0, "the panel advertises the save keys");
-  for (const key of ["g", "W"]) panel.handleInput(key, row);
-  assert.deepEqual(requests, [], "no review request from a clipped hint row");
+  const { length } = panel.render(80, 60);
+  const save = panel.hints().find(({ key }) => key === "G");
+  assert.deepEqual([save.label, save.also.key], ["save as default", "W"]);
   for (const key of ["g", "W"]) panel.handleInput(key);
-  const column = rows[row].indexOf("G/W save");
-  for (const offset of [0, 2])
-    for (const type of ["press", "release", "click"])
-      panel.handlePointer({
-        type,
-        button: "left",
-        shift: false,
-        alt: false,
-        ctrl: false,
-        row,
-        column: column + offset,
-      });
+  save.action(length);
+  save.also.action(length);
   assert.deepEqual(requests, ["user", "workspace", "user", "workspace"]);
   assert.equal(f.read(), USER);
   assert.equal(existsSync(f.project), false);
@@ -581,7 +655,8 @@ test("the panel offers no save where the host cannot request review", (t) => {
   const f = fixture(t);
   f.routing.setMode("manual");
   const panel = new DelegationPanel({ routing: f.routing, models: () => [], unfinished: () => 0 });
-  assert(!panelRows(panel).some((row) => row.includes("G/W")));
+  panel.render(80, 60);
+  assert(!panel.hints().some(({ key }) => key === "G"));
   for (const key of ["g", "W"]) panel.handleInput(key);
   assert.deepEqual(f.routing.choices(), { mode: "manual", slots: {} });
   assert.equal(f.read(), USER);

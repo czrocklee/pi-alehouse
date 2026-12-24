@@ -284,13 +284,15 @@ test("rejects async assertions and preserves both causes of an uncertain handoff
     },
     report: { shutdownExited: false, errors: ["host cleanup uncertain"] },
   });
-  await assert.rejects(openAgentSessionPort(spec, open, noop), (error) => {
+  const release = t.mock.fn();
+  await assert.rejects(openAgentSessionPort(spec, open, noop, { release }), (error) => {
     assert(error instanceof SessionInitializationError);
     assert.match(error.errors[0].message, /child assertion.*synchronous undefined/);
     assert.match(error.errors[1].message, /host cleanup uncertain/);
     return true;
   });
   assert.equal(state.disposals, 1);
+  assert.equal(release.mock.callCount(), 1, "a failed handoff ends observation, not ownership");
   const original = new SessionInitializationError(
     new Error("open failed"),
     new Error("host exit unknown"),
@@ -408,12 +410,14 @@ test("a throwing child observer loses its view without blocking the child", asyn
   const fail = () => {
     throw new Error("observer failure");
   };
-  const port = await openAgentSessionPort(spec, open, noop, {
-    extension: fail,
-    recordInput: fail,
-    bindToolRenderers: fail,
-  });
+  const observer = {
+    extension: t.mock.fn(fail),
+    recordInput: t.mock.fn(fail),
+    bindToolRenderers: t.mock.fn(fail),
+  };
+  const port = await openAgentSessionPort(spec, open, noop, observer);
   const facts = await port.run("task prompt", { ...callbacks, update: noop }, { task: 1 });
   assert.equal(facts.kind, "success");
   assert.deepEqual(await port.dispose(), clean);
+  for (const [name, hook] of Object.entries(observer)) assert.ok(hook.mock.callCount(), name);
 });

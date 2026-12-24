@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { createEventBus, initTheme } from "@earendil-works/pi-coding-agent";
+import { closeApproval, parentSession, showApproval } from "../../support/approval-ui.mjs";
 import {
   Container,
   stripTerminalSequences,
@@ -15,6 +17,7 @@ const { createInteractiveTuiReference } = await import(
 );
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { SubagentsWidget } = await jiti.import("../../../packages/steward/ui/subagents-widget.ts");
+const { PanelCoordinator } = await jiti.import("../../../packages/steward/ui/panel-coordinator.ts");
 
 const theme = { fg: (_color, text) => text, bold: (text) => text };
 const view = (name, enqueue_sequence) => ({
@@ -39,9 +42,15 @@ const view = (name, enqueue_sequence) => ({
   pending_updates: 0,
 });
 
-function fixture(t, { docked = false, initial = [view("amber", 2), view("bronze", 1)] } = {}) {
+function fixture(
+  t,
+  { docked = false, initial = [view("amber", 2), view("bronze", 1)], copySelection } = {},
+) {
   const terminal = { columns: 120, rows: 40, write() {}, hideCursor() {} };
-  const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+  const tui = new TuiAltScreen(terminal, false, undefined, {
+    copyOnSelect: !!copySelection,
+    copySelection,
+  });
   tui.requestViewRender = () => {};
   const ref = createInteractiveTuiReference(() => tui);
   const widgets = new Container();
@@ -87,6 +96,7 @@ function fixture(t, { docked = false, initial = [view("amber", 2), view("bronze"
     tui.afterTerminalStop({ preserveScreen: true });
   });
   return {
+    widget,
     component,
     tui,
     terminal,
@@ -155,6 +165,63 @@ for (const restoreHeight of [false, true])
     h.mouse(0, pressY, true);
     assert.deepEqual(h.opened, [restoreHeight ? "bronze" : "amber"], "a fresh click works");
   });
+
+function dialogFixture(t, options) {
+  initTheme(undefined, false);
+  const h = fixture(t, options);
+  const bus = createEventBus();
+  const panels = new PanelCoordinator({
+    pi: { events: bus, registerShortcut() {} },
+    widget: h.widget,
+    ready: () => true,
+  });
+  t.after(() => panels.dispose());
+  panels.attachHost(
+    {
+      mode: "tui",
+      ui: { theme, setWidget: (_key, factory) => factory?.(h.tui) },
+      sessionManager: parentSession,
+    },
+    bus,
+  );
+  return { ...h, bus };
+}
+
+for (const start of ["before", "during"])
+  test(`a roster press ${start} a dialog cannot open Detail after dismissal`, (t) => {
+    const h = dialogFixture(t);
+    const { bus } = h;
+    assert.match(h.paint()[1], /amber/);
+    if (start === "during") showApproval(bus, "dialog");
+    h.mouse(0, 1);
+    if (start === "before") showApproval(bus, "dialog");
+    closeApproval(bus, "dialog");
+    h.mouse(0, 1, true);
+    assert.equal(h.tui.hasOverlayEntries, false, "a stable row cannot revive the press");
+    h.mouse(0, 1);
+    h.mouse(0, 1, true);
+    assert.equal(h.tui.hasOverlayEntries, true, "a fresh click opens Detail");
+  });
+
+test("a dialog blocks roster controls without turning a drag on them into a copy", (t) => {
+  const copySelection = t.mock.fn(() => true);
+  const h = dialogFixture(t, { copySelection });
+  const row = h.paint()[1];
+  assert.match(row, /amber/);
+  showApproval(h.bus, "dialog");
+  const drag = (y, from, to) => {
+    h.mouse(from, y);
+    h.mouse(to, y, false, true);
+    h.mouse(to, y, true);
+    return h.tui.hasActiveSelection();
+  };
+  assert.equal(drag(1, 0, 18), false, "the blocked Agent row still claims the press");
+  assert.equal(drag(0, 0, 6), false, "so does the heading");
+  assert.equal(copySelection.mock.callCount(), 0);
+  assert.equal(drag(1, visibleWidth(row.trimEnd()) + 1, 0), true, "blank space allows selection");
+  assert.match(copySelection.mock.calls[0].arguments[0], /amber/);
+  closeApproval(h.bus, "dialog");
+});
 
 test("native roster rejects a selection-derived click with no painted row press", (t) => {
   const h = fixture(t);

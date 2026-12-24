@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parseSettingsDocument } from "../../support/settings-design-document.mjs";
 
@@ -23,10 +24,17 @@ test("minimal documents return only authored fields; scope is explicit and close
     assert.deepEqual(parseSettingsDocument("version: 1\n", scope), { version: 1 });
     rejects("# no document", scope, /document/);
   }
-  for (const scope of [undefined, "global", "session", "constructor", {}, null]) {
+  for (const scope of [undefined, "global", "session", "packaged", "constructor", {}, null]) {
     assert.throws(() => parseSettingsDocument("version: 1", scope), /scope.*user.*workspace/);
   }
   rejects(Buffer.from("version: 1"), "user", /expected UTF-8 YAML text/);
+});
+
+test("both published user examples pass the offline editor schema", () => {
+  for (const path of ["docs/design/settings/alehouse.example.yaml", "examples/alehouse.yaml"]) {
+    const text = readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+    parseSettingsDocument(text, "user");
+  }
 });
 
 test("YAML 1.2 allows 中文注释, block and flow styles, and quoted numeric keys", () => {

@@ -1,48 +1,13 @@
-/**
- * Unit regressions for the child tool-renderer bridge: the runtime leaf
- * `createChildToolRendererLookup(session)` and the ChildActivity
- * bind/unbind contract it feeds.
- *
- * Source-only through jiti (`fsCache: false`), never a stale dist build. The
- * SDK seam (`extensionRunner.resolveToolRenderers(name, base)` over the
- * public `getToolDefinition`) is exercised through a controlled fake session
- * reproducing the pinned SDK's resolver-chain semantics; the real-SDK bridge
- * is covered by test/steward/sdk/tool-renderer-bridge.test.mjs.
- *
- * Contract under test (agreed with the runtime owner):
- * - the lookup returns `(name) => ToolRenderers | undefined`, projecting only
- *   `renderCall`/`renderResult`/`renderShell` — never `execute`, the full
- *   definition, or the session;
- * - Hearth's `parentToolNames` are never queried or revived;
- * - missing, throwing, malformed and async definitions resolve to `undefined`,
- *   and unknown names are not negatively cached;
- * - `ChildActivity.bindToolRenderers(lookup)` returns an idempotent,
- *   identity-safe unbind; `toolRenderersRevision` is a stable object token
- *   replaced only on bind/unbind while `presentationRevision` keeps growing
- *   with stream activity;
- * - session_start (new session), session_shutdown and registry retain/clear
- *   retire the lookup without querying the (possibly disposed) session again,
- *   while retained entries/history stay readable.
- */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import test from "node:test";
-import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createJiti } from "jiti";
-
-const runNode = promisify(execFile);
-const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { ChildActivity, ChildActivityRegistry } = await jiti.import(
   "../../../packages/steward/runtime/activity-observer.ts",
 );
 const { parentToolNames } = await jiti.import("../../../packages/hearth/tools/tool-names.ts");
-// Agreed runtime-leaf module for the renderer lookup. The import fails loudly
-// while the runtime source is still landing, instead of silently testing a
-// stale dist build.
 const { createChildToolRendererLookup } = await jiti.import(
   "../../../packages/hearth/runtime/child-tool-renderers.ts",
 );
@@ -225,7 +190,7 @@ test("resolver throws and malformed resolver results fall back to undefined", ()
   assert.equal(lookup("boom"), undefined, "a throwing resolver chain resolves to undefined");
 });
 
-test("missing, malformed, async and throwing definitions fall back to undefined", () => {
+test("missing, malformed and throwing definitions fall back to undefined", () => {
   const { def } = definition();
   const { session, definitions } = fakeSession();
   const lookup = createChildToolRendererLookup(session);
@@ -240,12 +205,12 @@ test("missing, malformed, async and throwing definitions fall back to undefined"
   assert.equal(lookup("number"), undefined);
   definitions.set("empty", {});
   assert.equal(lookup("empty"), undefined, "a definition without renderers is not projected");
-  definitions.set("invalid", { renderCall: "no", renderResult: 7, renderShell: 42 });
-  assert.equal(lookup("invalid"), undefined, "malformed renderer fields are not projected");
+  for (const invalid of [{ renderCall: "no" }, { renderResult: 7 }, { renderShell: 42 }]) {
+    definitions.set("invalid", { ...def, ...invalid });
+    assert.equal(lookup("invalid"), undefined, `malformed ${Object.keys(invalid)[0]}`);
+  }
   definitions.set("partial", { renderCall: def.renderCall });
   assert.deepEqual(lookup("partial"), { renderCall: def.renderCall });
-  definitions.set("async", Promise.resolve(def));
-  assert.equal(lookup("async"), undefined, "an async definition is not treated as renderers");
   definitions.set("throwing", "throw");
   assert.equal(lookup("throwing"), undefined, "a throwing definition resolves to undefined");
 });
@@ -355,71 +320,29 @@ test("rebinding the same lookup function still invalidates the older unbind", ()
   );
 });
 
-test(
-  "async resolver results fall back to undefined without unhandled rejections",
-  { timeout: 30000 },
-  async () => {
-    // Rejection observation is process-global state: prove it in an isolated
-    // child process, so an unobserved rejection can neither be masked by this
-    // file's own handlers nor fail unrelated lanes.
-    const leafPath = join(repoRoot, "packages/hearth/runtime/child-tool-renderers.ts");
-    const jitiEntry = pathToFileURL(join(repoRoot, "node_modules", "jiti", "lib", "jiti.mjs")).href;
-    const script = `
-import { createJiti } from ${JSON.stringify(jitiEntry)};
-const unhandled = [];
-process.on("unhandledRejection", (reason) => { unhandled.push(String(reason)); });
-const jiti = createJiti(${JSON.stringify(pathToFileURL(repoRoot).href)}, { fsCache: false });
-const { createChildToolRendererLookup } = await jiti.import(${JSON.stringify(leafPath)});
-const definition = {
-  name: "read", label: "Read", description: "", parameters: {},
-  renderShell: "self", renderCall: () => "call", renderResult: () => "result",
-  execute: () => ({ content: [] }),
-};
-const session = {
-  getToolDefinition(name) {
-    if (name === "async-resolved") return Promise.resolve(definition);
-    if (name === "async-rejected")
-      return Promise.reject(new Error("synthetic definition rejection"));
-    throw new Error("unexpected query: " + name);
-  },
-  extensionRunner: {
-    resolveToolRenderers(name, base) {
-      if (name === "resolver-rejected")
-        return Promise.reject(new Error("synthetic resolver rejection"));
-      return base();
+test("async definitions and resolvers fall back silently without unhandled rejections", async (t) => {
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const { session, calls } = fakeSession({
+    defs: {
+      resolved: Promise.resolve(definition().def),
+      rejected: Promise.reject(new Error("definition failed")),
+      shadowed: Object.assign(Promise.reject(new Error("shadowed methods")), {
+        catch: undefined,
+        then: undefined,
+      }),
     },
-  },
-};
-const lookup = createChildToolRendererLookup(session);
-const report = {
-  asyncResolved: lookup("async-resolved"),
-  asyncRejected: lookup("async-rejected"),
-  resolverRejected: lookup("resolver-rejected"),
-};
-// Give the process turns to surface any unobserved rejection.
-await new Promise((resolve) => setTimeout(resolve, 100));
-console.log(JSON.stringify({ ...report, unhandled }));
-if (
-  unhandled.length ||
-  report.asyncResolved !== undefined ||
-  report.asyncRejected !== undefined ||
-  report.resolverRejected !== undefined
-)
-  process.exitCode = 1;
-`;
-    const { stdout, stderr } = await runNode(
-      process.execPath,
-      ["--input-type=module", "-e", script],
-      { cwd: repoRoot, timeout: 20000 },
-    );
-    assert.equal(stderr, "", "the isolated lookup run must not write errors");
-    const report = JSON.parse(stdout);
-    assert.equal(report.asyncResolved, undefined, "a resolved async definition is refused");
-    assert.equal(report.asyncRejected, undefined, "a rejected async definition falls back");
-    assert.equal(report.resolverRejected, undefined, "a rejected resolver result falls back");
-    assert.deepEqual(report.unhandled, [], "every rejection is observed, never unhandled");
-  },
-);
+    resolvers: [
+      (name, next) => (name === "resolver" ? Promise.reject(new Error("resolver failed")) : next()),
+    ],
+  });
+  const lookup = createChildToolRendererLookup(session);
+  const names = ["resolved", "rejected", "shadowed", "resolver"];
+  for (const name of names) assert.equal(lookup(name), undefined, name);
+  assert.deepEqual(calls.resolveToolRenderers, names);
+  assert.deepEqual(calls.getToolDefinition, ["resolved", "rejected", "shadowed"]);
+  await nextTurn(); // node:test fails this case if any rejection was unhandled.
+  assert.equal(stderr.mock.callCount(), 0);
+});
 
 test("session_start of a new session retires the bound lookup without querying it", () => {
   const { child, handlers, observation } = wiredActivity();
@@ -487,12 +410,10 @@ test("registry retain and clear retire lookups and keep retained history", () =>
   const second = registry.track("agent-2", "/synthetic");
   const secondProbe = countingLookup("second");
   second.bindToolRenderers(secondProbe.lookup);
-  assert(registry.observations.get("agent-2")?.toolRenderers?.("read"));
+  const held = registry.observations.get("agent-2");
+  assert(held.toolRenderers("read"));
   registry.clear();
-  assert.equal(
-    registry.observations.get("agent-2")?.toolRenderers?.("read"),
-    undefined,
-    "clear retires lookups",
-  );
+  assert.equal(registry.observations.get("agent-2"), undefined);
+  assert.equal(held.toolRenderers("read"), undefined, "clear also retires a held UI reference");
   assert.equal(secondProbe.queries(), 1, "the cleared lookup is queried exactly once");
 });

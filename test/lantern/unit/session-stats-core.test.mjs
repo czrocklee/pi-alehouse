@@ -355,6 +355,23 @@ test("overlapping approvals accrue union time and waiting takes precedence over 
   assert.equal(snapshot.health, "error");
 });
 
+test("only a distinct 129th approval loses coverage, without inventing wait time", () => {
+  const { c, stats } = started();
+  c.set(10);
+  for (let i = 0; i < 128; i++) stats.approvalStart(`ask-${i}`);
+  stats.approvalStart("ask-0");
+  assert.equal(stats.snapshot().partial, false);
+  stats.approvalStart("extra");
+  c.set(30);
+  for (let i = 0; i < 128; i++) stats.approvalEnd(`ask-${i}`);
+  c.set(100);
+  const snapshot = stats.snapshot();
+  assert.equal(snapshot.partial, true);
+  assert.equal(snapshot.approvalMs, 20);
+  assert.equal(snapshot.pendingApprovals, 0);
+  assert.equal(snapshot.health, "busy");
+});
+
 test("first effective output ignores starts and empty deltas; first text is separate", () => {
   const { c, stats } = started();
   c.set(10);
@@ -425,6 +442,7 @@ test("actual response model and provider own usage instead of the requested alia
     ttftSamples: 1,
     timedOutputTokens: 20,
     timedOutputMs: 200,
+    tpsSamples: 1,
     tps: 100,
     partial: false,
   });
@@ -467,6 +485,7 @@ test("TPS is a weighted reported-token rate, never an average of request ratios"
   const row = model(stats.snapshot(), "m");
   assert.equal(row.outputTokens, 20);
   assert.equal(row.llmMs, 1_000);
+  assert.equal(row.tpsSamples, 2);
   assert.equal(row.tps, 20, "20 tokens / 1.0 corresponding seconds");
   assert(Math.abs(stats.snapshot().lastTps - 10 / 0.9) < 1e-12);
 });
@@ -1022,6 +1041,7 @@ test("throwing success callback runs after panel update and leaves counters/heal
   assert.equal(row.errors, 1);
   assert.equal(row.outputTokens, 25, "failed/aborted output remains in panel totals");
   assert.equal(row.timedOutputTokens, 25);
+  assert.equal(row.tpsSamples, 5, "failed and aborted responses can report timed output");
   assert.equal(row.tps, 50);
   assert.equal(row.partial, true);
 });
@@ -1059,7 +1079,8 @@ test("model and tool aggregation are bounded with explicit overflow buckets", ()
   const snapshot = stats.snapshot();
   assert.equal(snapshot.models.length, 32);
   assert.equal(snapshot.tools.length, 32);
-  assert(model(snapshot, "(other)"));
+  const other = model(snapshot, "(other)");
+  assert.equal(other.tpsSamples, other.requests, "overflow retains every timed request");
   assert(tool(snapshot, "(other)"));
   assert.equal(
     snapshot.models.reduce((sum, row) => sum + row.requests, 0),

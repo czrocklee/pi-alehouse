@@ -17,6 +17,8 @@ import {
 } from "./panel-frame.mjs";
 
 const REGISTRY_KEY = Symbol.for("pi-alehouse:joinery:panel-appearance:v1");
+// A blank inset band must reserve no label cells for click targets.
+const MIN_INSET_LABEL_WIDTH = 7;
 
 /** @typedef {"border" | "inside" | "plain"} BorderLabelPlacement */
 /** @typedef {{ fg: (color: "borderAccent" | "borderMuted" | "muted" | "accent", text: string) => string, bold: (text: string) => string }} ChromeTheme */
@@ -138,7 +140,7 @@ function clipped(metrics, text, columns) {
  * @param {ChromeMetrics} metrics @param {string} prefix @param {string} label @param {number} capacity
  */
 function fitLabel(metrics, prefix, label, capacity) {
-  const text = clipped(metrics, label, capacity);
+  const text = clipped(metrics, typeof label === "string" ? label : "", capacity);
   const used = Math.max(0, measuredWidth(metrics, prefix + text) - measuredWidth(metrics, prefix));
   return used <= capacity
     ? { text, remaining: capacity - used }
@@ -159,11 +161,44 @@ const inlayClosable = (width, kind, closable) =>
  * @returns {number}
  */
 export function panelInlayWidth(width, kind, closable = false) {
+  return panelLabelWidth(width, kind, closable, true);
+}
+
+/**
+ * Where a label starts: past the corner, a rule cell and a space on the edge, or
+ * level with the body text inside the frame.
+ * @param {boolean} [borderLabels] Omit to follow the shared panel appearance.
+ * @returns {number}
+ */
+export function panelLabelColumn(borderLabels = borderLabelsEnabled()) {
+  return borderLabels ? 3 : 2;
+}
+
+/** @param {number} columns @param {boolean} close @param {boolean} borderLabels */
+function labelCapacity(columns, close, borderLabels) {
+  const start = panelLabelColumn(borderLabels);
+  const tail = close ? PANEL_CLOSE_COLUMNS : start;
+  return Math.max(0, columns - (start + tail));
+}
+
+/**
+ * Columns a label may use in the chosen placement. An inset label reaches as far
+ * as the body text, or up to the close control.
+ * @param {number} width
+ * @param {"top" | "bottom"} kind
+ * @param {boolean} [closable]
+ * @param {boolean} [borderLabels] Omit to follow the shared panel appearance.
+ * @returns {number}
+ */
+export function panelLabelWidth(
+  width,
+  kind,
+  closable = false,
+  borderLabels = borderLabelsEnabled(),
+) {
   const columns = normalizeWidth(width);
-  return Math.max(
-    0,
-    columns - (inlayClosable(columns, kind, closable) ? 3 + PANEL_CLOSE_COLUMNS : 6),
-  );
+  if (!borderLabels && columns < MIN_INSET_LABEL_WIDTH) return 0;
+  return labelCapacity(columns, inlayClosable(columns, kind, closable), borderLabels);
 }
 
 /**
@@ -204,18 +239,14 @@ export function panelInlay(
   if (columns < 6) return panelRule(theme, columns, kind, edges);
   const { top, bottom, tl, tr, bl, br } = frameGlyphs(edges);
   const rule = kind === "top" ? top : bottom;
-  const chrome = panelInlayWidth(columns, kind, closable);
+  const close = inlayClosable(columns, kind, closable);
+  const capacity = labelCapacity(columns, close, true);
   const options = flush ?? {};
   const prefix =
     outer(theme, (kind === "top" ? tl : bl) + rule) + (options.start ? outer(theme, rule) : " ");
-  const { text, remaining } = fitLabel(
-    metrics,
-    prefix,
-    typeof inlay === "string" ? inlay : "",
-    chrome,
-  );
+  const { text, remaining } = fitLabel(metrics, prefix, inlay, capacity);
   const left = prefix + text;
-  if (inlayClosable(columns, kind, closable)) {
+  if (close) {
     // The close tail already starts with a space. Separate a short title from
     // the rule, but don't add another pad when the inlay fills its whole width.
     const fill =
@@ -234,10 +265,10 @@ export function panelInlay(
 /**
  * The three-row inside band for a label that cannot sit on the border: a bare
  * outer rule, the label row, and a separator. The bottom band reverses the
- * order. The label starts at column 3 (`side` + two-space pad) and has the same
- * capacity as `panelInlayWidth`; a closable top row keeps the close glyph at
- * its shared `width - 4` column, with the tail's remaining cells as padding
- * rather than rule. Tiny widths degrade to rules and a blank body, never an
+ * order. The label lines up with the body text and has the capacity of
+ * `panelLabelWidth`; a closable top row keeps the close glyph at its shared
+ * `width - 4` column, with the tail's remaining cells as padding rather than
+ * rule. Tiny widths degrade to rules and a blank body, never an
  * overflow.
  * @param {ChromeTheme} theme
  * @param {number} width
@@ -274,16 +305,11 @@ function insetBodyRow(theme, width, label, top, metrics, options) {
   const left = panelSide(theme, edges);
   if (width === 1) return left;
   const right = edges?.left === edges?.right ? left : panelSide(theme, edges, "right");
-  if (width < 7) return left + " ".repeat(width - 2) + right;
+  if (width < MIN_INSET_LABEL_WIDTH) return left + " ".repeat(width - 2) + right;
   const closable = top && options.closable === true && !!panelCloseHit(width);
-  const capacity = width - (closable ? 8 : 6);
-  const prefix = left + "  ";
-  const { text, remaining } = fitLabel(
-    metrics,
-    prefix,
-    typeof label === "string" ? label : "",
-    capacity,
-  );
+  const capacity = labelCapacity(width, closable, false);
+  const prefix = left + " ";
+  const { text, remaining } = fitLabel(metrics, prefix, label, capacity);
   const padded = prefix + text + " ".repeat(remaining);
   if (closable) {
     const hovered = options.closeHovered === true;
@@ -291,7 +317,7 @@ function insetBodyRow(theme, width, label, top, metrics, options) {
     const close = theme.fg(hovered ? "accent" : "muted", glyph);
     return padded + " " + close + "  " + right;
   }
-  return padded + "  " + right;
+  return padded + " " + right;
 }
 
 /**
@@ -306,6 +332,7 @@ function insetBodyRow(theme, width, label, top, metrics, options) {
  * @param {boolean} [hovered]
  * @param {FrameEdges} [edges]
  * @param {boolean} [borderLabels] Omit to follow the shared panel appearance.
+ * @param {boolean} [focused] False leaves the title in plain bold.
  * @returns {string[]}
  */
 export function panelTitleRows(
@@ -317,15 +344,17 @@ export function panelTitleRows(
   hovered = false,
   edges,
   borderLabels = borderLabelsEnabled(),
+  focused = true,
 ) {
   const columns = normalizeWidth(width);
-  return borderLabels
-    ? [panelTitleRow(theme, columns, title, metrics, closable, hovered, edges)]
-    : panelInsetLabelRows(theme, columns, theme.fg("accent", theme.bold(title)), "top", metrics, {
-        closable,
-        closeHovered: hovered,
-        edges,
-      });
+  if (borderLabels)
+    return [panelTitleRow(theme, columns, title, metrics, closable, hovered, edges, focused)];
+  const label = focused ? theme.fg("accent", theme.bold(title)) : theme.bold(title);
+  return panelInsetLabelRows(theme, columns, label, "top", metrics, {
+    closable,
+    closeHovered: hovered,
+    edges,
+  });
 }
 
 /**

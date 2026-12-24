@@ -1,29 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isolateHome } from "./isolated-home.mjs";
 import test from "node:test";
 import { createJiti } from "jiti";
 
-const keys = [
-  "HOME",
-  "USERPROFILE",
-  "XDG_CONFIG_HOME",
-  "XDG_CACHE_HOME",
-  "XDG_DATA_HOME",
-  "XDG_STATE_HOME",
-  "PI_CODING_AGENT_DIR",
-];
-const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-const home = await mkdtemp(join(tmpdir(), "alehouse-detail-height-"));
-for (const key of keys) process.env[key] = join(home, key);
-test.after(async () => {
-  for (const key of keys) {
-    if (previous[key] === undefined) delete process.env[key];
-    else process.env[key] = previous[key];
-  }
-  await rm(home, { recursive: true, force: true });
-});
+const home = await isolateHome("alehouse-detail-height-");
 
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -220,7 +200,7 @@ for (const frame of [false, true]) {
     assert.match(h.paint().at(-1), /\. more/);
     h.state.entries.length = 0;
     const empty = h.paint();
-    assert.ok(empty.some((line) => line.includes("No agents are available to inspect.")));
+    assert.ok(empty.some((line) => line.includes("No Agents to show.")));
     assert.doesNotMatch(empty.at(-1), /\. more/);
     h.pane.handleInput(".");
     assert.deepEqual(h.paint(), empty);

@@ -240,7 +240,7 @@ if (process.argv[2] !== "--worker") {
       assistant("abandoned", "stale-abandoned-model", "stop", { thinkingLevel: "max" }),
     );
     const routed = line();
-    assert.match(routed, /auto \(high\) → gpt-5\.6-luna \(medium\)/);
+    assert.match(routed, /auto\/high → gpt-5\.6-luna\/medium/);
     assert.doesNotMatch(routed, /pre-selection-model|stale-abandoned-model/);
     const readsAfterRoute = branchReads;
     for (let frame = 0; frame < 100; frame++) assert.equal(line(), routed);
@@ -311,7 +311,7 @@ if (process.argv[2] !== "--worker") {
       { type: "context_edit", id: "omit-fail", targetId: "omitted-fail", replacement: null },
       assistant("after-omit", "gpt-5.6-sol", "toolUse", { thinkingLevel: "high" }),
     ]);
-    assert.match(line(), /auto \(high\) → gpt-5\.6-sol \(high\)/);
+    assert.match(line(), /auto\/high → gpt-5\.6-sol\/high/);
     assert.doesNotMatch(line(), /omitted-fail-model/);
 
     replaceBranch([
@@ -341,10 +341,10 @@ if (process.argv[2] !== "--worker") {
       assistant("other-leaf", "other-leaf-model", "stop", { thinkingLevel: "xhigh" }),
     ];
     replaceBranch(active);
-    assert.match(line(), /→ branch-leaf-model \(minimal\)/);
+    assert.match(line(), /→ branch-leaf-model\/minimal/);
     replaceBranch(other);
     const switched = line();
-    assert.match(switched, /→ other-leaf-model \(xhigh\)/);
+    assert.match(switched, /→ other-leaf-model\/xhigh/);
     assert.doesNotMatch(
       switched,
       /branch-leaf-model/,
@@ -357,7 +357,7 @@ if (process.argv[2] !== "--worker") {
       assistant("physical-answer", "different-physical-model", "stop", { thinkingLevel: "low" }),
     ]);
     const physical = line();
-    assert.match(physical, /gpt-5\.6 \(high\)/);
+    assert.match(physical, /gpt-5\.6\/high/);
     assert.doesNotMatch(
       physical,
       /→|different-physical-model/,

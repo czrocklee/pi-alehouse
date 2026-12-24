@@ -99,7 +99,6 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
     const hostReadPaths = [];
     const children = new Map();
     const lifecycle = [];
-    const aliased = [];
     const released = [];
     let checkedBinding;
     let open;
@@ -121,7 +120,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
               lifecycle.push({ event, data }),
             );
             // A permission plugin following pi-subagents links children by these.
-            pi.events.on(`subagents:child:${event}`, (data) => aliased.push({ event, data }));
+            const alias = `subagents:child:${event}`;
+            pi.events.on(alias, (data) => lifecycle.push({ event: alias, data }));
           }
           pi.on("session_start", async (_event, ctx) => {
             parentContext = ctx;
@@ -180,13 +180,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
       assertParentLink(binding.parentSessionId);
       assert.deepEqual(binding, checkedBinding);
       assert(!children.has(binding.sessionId), "Child shutdown must retire the fixture policy");
-      assert.equal(lifecycle.at(-1)?.event, "disposed");
-      assert.equal(lifecycle.at(-1)?.data.sessionId, binding.sessionId);
-      assert.equal(
-        aliased.at(-1)?.data,
-        lifecycle.at(-1).data,
-        "the alias carries the same notice",
-      );
+      assert.equal(lifecycle.at(-1)?.event, "subagents:child:disposed");
+      assert.equal(lifecycle.at(-1).data.sessionId, binding.sessionId);
       released.push({ ...binding });
     }
 
@@ -440,14 +435,17 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
       ]);
       assert.deepEqual(
         lifecycle.map(({ event }) => event),
-        ["session-created", "session_start", "bound"],
+        [
+          "session-created",
+          "subagents:child:session-created",
+          "session_start",
+          "bound",
+          "subagents:child:bound",
+        ],
       );
-      assert.deepEqual(
-        aliased,
-        lifecycle.filter(({ event }) => event !== "session_start"),
-        "pi-subagents' names mirror Hearth's notices",
-      );
-      const childBinding = lifecycle[1].data;
+      assert.equal(lifecycle[1].data, lifecycle[0].data);
+      assert.equal(lifecycle[4].data, lifecycle[3].data);
+      const childBinding = lifecycle[2].data;
       assert.deepEqual(checkedBinding, childBinding);
       for (const { data } of lifecycle) {
         assert.equal(data.parentSessionId, parent.sessionId);
@@ -465,11 +463,12 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
       );
       assert.equal((await callParent("agent_kill", { agent })).agent_status, "released");
       assert.deepEqual(
-        lifecycle.slice(3).map(({ event }) => event),
-        ["session_shutdown", "disposed"],
+        lifecycle.slice(5).map(({ event }) => event),
+        ["session_shutdown", "disposed", "subagents:child:disposed"],
       );
-      assert.deepEqual(lifecycle[3].data, childBinding);
-      assert.equal(lifecycle[4].data.sessionId, childBinding.sessionId);
+      assert.deepEqual(lifecycle[5].data, childBinding);
+      assert.deepEqual(lifecycle[6].data, { sessionId: childBinding.sessionId });
+      assert.equal(lifecycle[7].data, lifecycle[6].data);
       assert.deepEqual(released, [childBinding]);
       assert.equal(children.size, 0);
       await assertOwnerLocked("Agent release does not unlock its Owner");
@@ -489,11 +488,12 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: host-bound-child/c
         assert.equal((await reopened.shutdown(5_000)).closed, true);
       }
       assert.equal(requests.length, 1, "Duplicate opens and reopening must not prepare children");
-      assert.equal(lifecycle.length, 5, "Only the original child has a lifecycle");
+      assert.equal(lifecycle.length, 8, "Only the original child has a lifecycle");
     } finally {
       try {
         if (delegation?.state === "open" && !ownerClosed) await delegation.shutdown(5_000);
         await parent.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+        assert.deepEqual(errors, [], "No parent extension errors through shutdown");
       } finally {
         parent.dispose();
       }

@@ -55,9 +55,9 @@ export interface RunCallbacks {
   question(text: string): "recorded" | "already_recorded";
   /** Returns this child report's 1-based number on the current Run. */
   update(text: string): number;
-  /** Optional host-originated feedback; never registered as a child tool.
-   * Past its quota or once the Run's input gate closes it is dropped without
-   * throwing (see docs/runtime-feedback.md). */
+  /** Host only. Blank or oversized text throws even after input closes.
+   * Valid feedback is silently dropped when input is closed or quota is full;
+   * a normal return does not confirm enqueueing. */
   hostFeedback?(message: string): void;
 }
 /** Where a steered message came from, as observed by the execution port. */

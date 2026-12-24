@@ -169,6 +169,22 @@ function admitUpdate<Run extends CommunicationRun>(
   return update;
 }
 
+/** Quotas cover every Run of this Agent but never the other source's allowance. */
+function updateCounts(
+  pending: readonly PendingUpdate[],
+  run: CommunicationRun,
+  source: PendingUpdate["source"],
+) {
+  let owner = 0,
+    agent = 0;
+  for (const update of pending) {
+    if (update.source !== source) continue;
+    owner++;
+    if (update.run.record.agent_id === run.record.agent_id) agent++;
+  }
+  return { owner, agent };
+}
+
 /** SDK-free recovery guidance; hosts may add instructions for their own tools. */
 export const UPDATE_QUEUE_FULL_RESOLUTION =
   "Do not retry in a loop; keep the information in your final result and continue work you can do.";
@@ -180,18 +196,15 @@ export function enqueueUpdate<Run extends CommunicationRun>(
   message: unknown,
 ): PendingUpdate<Run> {
   const text = validUpdateText(message, "INVALID_UPDATE");
-  const childUpdates = pending.filter((update) => update.source === undefined);
-  if (childUpdates.length >= COMMUNICATION_LIMITS.owner_updates) {
+  const { owner, agent } = updateCounts(pending, run, undefined);
+  if (owner >= COMMUNICATION_LIMITS.owner_updates) {
     throw new OrchestrationError("UPDATE_QUEUE_FULL", {
       scope: "owner",
       limit: COMMUNICATION_LIMITS.owner_updates,
       resolution: UPDATE_QUEUE_FULL_RESOLUTION,
     });
   }
-  if (
-    childUpdates.filter((update) => update.run.record.agent_id === run.record.agent_id).length >=
-    COMMUNICATION_LIMITS.agent_updates
-  ) {
+  if (agent >= COMMUNICATION_LIMITS.agent_updates) {
     throw new OrchestrationError("UPDATE_QUEUE_FULL", {
       scope: "agent",
       limit: COMMUNICATION_LIMITS.agent_updates,
@@ -212,12 +225,11 @@ export function enqueueHostFeedback<Run extends CommunicationRun>(
   open: boolean,
 ): PendingUpdate<Run> | undefined {
   const text = validUpdateText(message, "INVALID_HOST_FEEDBACK");
-  const feedbackUpdates = pending.filter((update) => update.source === "host");
+  if (!open) return undefined;
+  const { owner, agent } = updateCounts(pending, run, "host");
   if (
-    !open ||
-    feedbackUpdates.length >= COMMUNICATION_LIMITS.owner_feedback_updates ||
-    feedbackUpdates.filter((update) => update.run.record.agent_id === run.record.agent_id).length >=
-      COMMUNICATION_LIMITS.agent_feedback_updates
+    owner >= COMMUNICATION_LIMITS.owner_feedback_updates ||
+    agent >= COMMUNICATION_LIMITS.agent_feedback_updates
   )
     return undefined;
   return admitUpdate(pending, { run, message: text, source: "host" });
@@ -225,16 +237,19 @@ export function enqueueHostFeedback<Run extends CommunicationRun>(
 
 /** Derived 1-based rank across ALL retained Runs for this Agent. Label and
  * current task never replace the original assignment's identity. */
-export function taskOrdinal(run: CommunicationRun, runs: readonly CommunicationRun[]): number {
-  if (!runs.includes(run)) throw new OrchestrationError("INVALID_COMMUNICATION_RUN");
-  return (
-    1 +
-    runs.filter(
-      (candidate) =>
-        candidate.record.agent_id === run.record.agent_id &&
-        candidate.record.enqueue_sequence < run.record.enqueue_sequence,
-    ).length
-  );
+export function taskOrdinal(run: CommunicationRun, runs: Iterable<CommunicationRun>): number {
+  let found = false,
+    ordinal = 1;
+  for (const candidate of runs) {
+    if (candidate === run) found = true;
+    else if (
+      candidate.record.agent_id === run.record.agent_id &&
+      candidate.record.enqueue_sequence < run.record.enqueue_sequence
+    )
+      ordinal++;
+  }
+  if (!found) throw new OrchestrationError("INVALID_COMMUNICATION_RUN");
+  return ordinal;
 }
 /** One ephemeral index per projection/validation. Keys are original objects,
  * never names/IDs supplied by a snapshot. Accept unordered structural inputs;
@@ -312,7 +327,7 @@ export function owesObservation<Run extends CommunicationRun>(options: {
   return (
     options.runs.some((run) => !isCommunicationSettled(run)) ||
     finishedCandidates(options.runs).length > 0 ||
-    scopedUpdates(options.pending, { kind: "owner" }).length > 0 ||
+    options.pending.length > 0 ||
     defaultObservationTargets(
       options.agents,
       options.runs,
@@ -414,8 +429,6 @@ const matchesRun = <Run extends CommunicationRun>(
   );
 };
 
-const originalMetadata = (run: CommunicationRun): TaskMetadata => taskMetadata(run.record);
-
 /** Missing optional projections stay compatible with structural fixtures. Any
  * supplied fact must match the original, not merely a forged snapshot/body pair. */
 function validateMetadataProvenance(
@@ -423,7 +436,7 @@ function validateMetadataProvenance(
   captured: Partial<TaskMetadata>,
   shown?: Partial<TaskMetadata>,
 ): void {
-  const original = originalMetadata(run);
+  const original = taskMetadata(run.record);
   if (captured.label !== undefined && captured.label !== original.label) invalidCommit();
   if (
     shown?.label !== undefined &&

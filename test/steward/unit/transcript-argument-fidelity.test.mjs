@@ -1,25 +1,11 @@
 /** Source-only public transcript regressions. Native definitions supply display
  * callbacks only: no command, write, execute hook, provider or network is run. */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { isolateHome } from "./isolated-home.mjs";
 import { join } from "node:path";
 import test from "node:test";
 
-const home = mkdtempSync(join(tmpdir(), "alehouse-argument-fidelity-"));
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ...["CONFIG", "DATA", "STATE", "CACHE", "RUNTIME"].map((kind) => [
-    `XDG_${kind}_${kind === "RUNTIME" ? "DIR" : "HOME"}`,
-    join(home, "xdg", kind.toLowerCase()),
-  ]),
-]) {
-  mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+const home = await isolateHome("alehouse-argument-fidelity-");
 
 const { createJiti } = await import("jiti");
 const { createBashToolDefinition, createWriteToolDefinition, getMarkdownTheme, initTheme } =
@@ -41,6 +27,8 @@ function pane(t, name, args, mode) {
   ];
   const before = structuredClone(messages);
   const seen = [];
+  const contexts = [];
+  const execute = t.mock.fn();
   const native = definitions[name];
   // Validation is observation only. In particular, it must not erase the text
   // that the transcript subsequently projects, even for extra object keys.
@@ -50,16 +38,16 @@ function pane(t, name, args, mode) {
       ? {
           renderShell: native.renderShell,
           renderCall(args, theme, context) {
-            assert.equal(context.args, args, "both callback argument views are one fresh copy");
-            assert.equal(context.argsComplete, false);
-            assert.equal(context.executionStarted, false);
+            contexts.push({
+              shared: context.args === args,
+              complete: context.argsComplete,
+              started: context.executionStarted,
+            });
             seen.push(structuredClone(args));
             return native.renderCall(args, theme, context);
           },
           renderResult: native.renderResult,
-          execute() {
-            assert.fail("transcript must not execute tools");
-          },
+          execute,
         }
       : {};
   const content = new TranscriptContent({
@@ -74,12 +62,19 @@ function pane(t, name, args, mode) {
   });
   t.after(() => {
     content.dispose();
+    assert.equal(execute.mock.callCount(), 0);
     assert.deepEqual(messages, before, "recorded argument bytes/data are never rewritten");
   });
   content.setToolsExpanded(true);
   const frame = content.frame(240);
+  // Renderer errors fall back to raw text, so assertions inside renderCall can be lost.
+  if (mode === "native") {
+    assert.ok(seen.length > 0, `expected the native ${name} renderer`);
+    for (const context of contexts)
+      assert.deepEqual(context, { shared: true, complete: false, started: false });
+  }
   // Remove SDK paint and the write renderer's OSC8 path link only, not
-  // arbitrary protocols (notably the OSC52 shell-source fixture above).
+  // arbitrary protocols (notably the OSC52 shell-source fixture).
   const text = frame
     .slice(0, frame.lineCount)
     .join("\n")
@@ -105,7 +100,6 @@ for (const mode of ["native", "raw"]) {
       assert.ok(text.includes(expected), "all ordinary shell-source text stays visible");
       assert.ok(text.includes("hidden"));
       if (mode === "native") {
-        assert.ok(seen.length > 0);
         for (const args of seen) assert.equal(args.command, expected);
       }
     });
@@ -157,7 +151,8 @@ for (const mode of ["native", "raw"]) {
     assert.ok(text.includes("NBSP\u00a0END"));
     assert.ok(text.includes("IDEO\u3000END"));
     assert.ok(text.includes(second), "combining marks and ZWJ sequences are intact");
-    assert.ok(text.indexOf("\n", text.indexOf("TAB\\x09END")) < text.indexOf(second));
+    const breakAt = text.indexOf("\n", text.indexOf("TAB\\x09END"));
+    assert.ok(breakAt >= 0 && breakAt < text.indexOf(second));
     if (mode === "native") {
       for (const received of seen) {
         assert.equal(received.content, `TAB\\x09END NBSP\u00a0END IDEO\u3000END\n${second}`);

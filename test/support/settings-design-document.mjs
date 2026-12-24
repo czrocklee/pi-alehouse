@@ -54,6 +54,8 @@ function schemaFailure(doc, error, fail) {
 }
 
 export function parseSettingsDocument(text, scope) {
+  if (scope !== "user" && scope !== "workspace")
+    throw new Error('editor schema scope: expected "user" or "workspace"');
   const { doc, fail } = parseSettingsYaml(text, scope);
   const data = doc.toJS({ maxAliasCount: 0 });
   const validate = validators[scope];

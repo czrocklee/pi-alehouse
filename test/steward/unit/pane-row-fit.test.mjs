@@ -40,8 +40,8 @@ const jiti = createJiti(import.meta.url, { fsCache: false });
 const { paneRow } = await jiti.import("../../../packages/steward/ui/format.ts");
 const { safeStyledRow } = await jiti.import("../../../packages/steward/ui/styled-row.ts");
 
-/** The unoptimized pipeline: filter, then the SDK truncator. */
-const oracle = (line, width) => truncateToWidth(safeStyledRow(line), width);
+/** The unoptimized pipeline: filter, then the SDK truncator with one `…`. */
+const oracle = (line, width) => truncateToWidth(safeStyledRow(line), width, "…");
 
 /** The core contract: paneRow keeps the unoptimized pipeline's exact bytes. */
 const assertRowMatchesOracle = (line, width) => {
@@ -49,9 +49,7 @@ const assertRowMatchesOracle = (line, width) => {
   assert.equal(
     paneRow(line, width),
     expected,
-    `paneRow must match truncateToWidth(safeStyledRow(line), width) for ${JSON.stringify(
-      line,
-    )} @ ${width}`,
+    `paneRow must match the unoptimized pipeline for ${JSON.stringify(line)} @ ${width}`,
   );
   return expected;
 };
@@ -101,7 +99,7 @@ test("overflowing ASCII rows still truncate through the SDK", () => {
   // columns and add "..." (wrapped in the SDK's own reset codes, exact bytes
   // verified against the oracle above).
   const clipped = paneRow("abcdef", 5);
-  assert.ok(clipped.startsWith("ab") && clipped.includes("..."));
+  assert.ok(clipped.startsWith("ab") && clipped.includes("…"));
 });
 
 test("SGR variants keep exact SDK bytes across fit and overflow", () => {

@@ -80,7 +80,7 @@ test("a save writes the user file in place, so it stays the same file, and leave
   assert.deepEqual(
     [after.ino, after.dev, after.uid, after.gid, after.mode],
     [before.ino, before.dev, before.uid, before.gid, before.mode],
-    "same inode: owner, group, mode and ACL stay",
+    "same inode, owner, group and mode",
   );
   assert.deepEqual(readdirSync(f.agentDir), [NAME]);
 });
@@ -240,14 +240,24 @@ test("a dangling link or a file with other hard links is refused", (t) => {
 
 test("a workspace save needs trust, creates .pi, and never follows a link", (t) => {
   const f = fixture(t);
-  assert.throws(
-    () => writeSettingsFile(f.location(false), "workspace", () => "version: 1\n"),
-    /needs a trusted project/,
+  const reviewed = settingsTarget(f.location(), "workspace");
+  const unexpected = () => assert.fail("must not update");
+  for (const review of [undefined, reviewed]) {
+    assert.throws(
+      () => writeSettingsFile(f.location(false), "workspace", unexpected, review),
+      /needs a trusted project/,
+    );
+  }
+  assert.deepEqual(readdirSync(f.cwd), [], "withheld trust must not create .pi");
+  const saved = writeSettingsFile(
+    f.location(),
+    "workspace",
+    (files) => {
+      assert.equal(files.workspace, undefined);
+      return "version: 1\n# here\n";
+    },
+    reviewed,
   );
-  const saved = writeSettingsFile(f.location(), "workspace", (files) => {
-    assert.equal(files.workspace, undefined);
-    return "version: 1\n# here\n";
-  });
   assert.equal(saved.path, f.workspace);
   assert.equal(readFileSync(f.workspace, "utf8"), "version: 1\n# here\n");
 
@@ -281,10 +291,12 @@ test("a refused update writes nothing and removes what the save created", (t) =>
   );
   assert.equal(readFileSync(f.user, "utf8"), "version: 1\n");
   assert.deepEqual(readdirSync(f.agentDir), [NAME], "no lock is left");
-  assert.throws(() =>
-    writeSettingsFile(f.location(), "workspace", () => {
-      throw refusal;
-    }),
+  assert.throws(
+    () =>
+      writeSettingsFile(f.location(), "workspace", () => {
+        throw refusal;
+      }),
+    refusal,
   );
   assert.deepEqual(readdirSync(f.cwd), [], "a .pi it created is removed");
 });
@@ -398,7 +410,7 @@ test("a new file is never written over one that appeared during the save", (t) =
   assert.deepEqual(readdirSync(f.agentDir), [NAME], "no marker or lock is left");
 });
 
-test("a save locks both layers, so a save to one waits for a save to the other", (t) => {
+test("a save refuses a held lock on either admitted layer", (t) => {
   const f = fixture(t);
   writeFileSync(f.user, "version: 1\n");
   mkdirSync(join(f.cwd, ".pi"));
@@ -1486,6 +1498,7 @@ test("a save that stopped part way blocks the next save until it is resolved", (
   const f = fixture(t);
   writeFileSync(f.user, "version: 1\n");
   writeFileSync(join(f.agentDir, `${NAME}.saving`), "version: 1\n");
+  t.mock.method(Atomics, "wait", () => "timed-out");
   assert.throws(() => writeSettingsFile(f.location(), "user", () => "version: 1\n# saved\n"), {
     message: /^Cannot read settings: could not obtain a stable snapshot/,
   });

@@ -9,17 +9,6 @@ const text = (maxLength: number, description: string) =>
 
 const CHILD_UPDATE_QUEUE_FULL_RESOLUTION = `${UPDATE_QUEUE_FULL_RESOLUTION} If you truly need a parent decision, use ask_parent and end this task.`;
 
-/** Closed set of admission failures with fixed child-facing wording. Any other
- * error keeps its original identity, so existing behavior is unchanged. */
-const CLOSED_CODES = new Set([
-  "INVALID_PARAMETERS",
-  "INVALID_QUESTION",
-  "INVALID_UPDATE",
-  "RUN_INPUT_CLOSED",
-  "UPDATE_TOO_LARGE",
-  "UPDATE_QUEUE_FULL",
-]);
-
 /** Build one projected error: fresh details, no stack/cause forwarding, and a
  * fixed message. The SDK exposes only Error.message to the model. */
 function fixedError(code: string, message: string, details: Record<string, unknown> = {}) {
@@ -31,7 +20,7 @@ function fixedError(code: string, message: string, details: Record<string, unkno
 /** Project only the closed known codes into bounded child guidance. Never copy
  * arbitrary core details, resolution IDs, stack or cause to the model. */
 function projectChildError(error: unknown, key: string): unknown {
-  if (!(error instanceof OrchestrationError) || !CLOSED_CODES.has(error.code)) return error;
+  if (!(error instanceof OrchestrationError)) return error;
   const limit = COMMUNICATION_LIMITS.child_text_units;
   switch (error.code) {
     case "INVALID_PARAMETERS":
@@ -40,15 +29,13 @@ function projectChildError(error: unknown, key: string): unknown {
         `${error.code}: Provide exactly one nonblank "${key}" string of 1-${limit} characters.`,
       );
     case "INVALID_QUESTION":
+    case "INVALID_UPDATE": {
+      const field = error.code === "INVALID_QUESTION" ? "question" : "message";
       return fixedError(
         error.code,
-        `${error.code}: Provide one nonblank question of 1-${limit} characters.`,
+        `${error.code}: Provide one nonblank ${field} of 1-${limit} characters.`,
       );
-    case "INVALID_UPDATE":
-      return fixedError(
-        error.code,
-        `${error.code}: Provide one nonblank message of 1-${limit} characters.`,
-      );
+    }
     case "RUN_INPUT_CLOSED":
       return fixedError(
         error.code,
@@ -131,35 +118,24 @@ export function createCommunicationTools(
         // Like owner tools, recheck AFTER mutable SDK tool_call hooks, before
         // callbacks can enqueue an update or record the first question.
         if (!Check(parameters, args) || args[key]!.length > COMMUNICATION_LIMITS.child_text_units)
-          throw projectChildError(
-            new OrchestrationError("INVALID_PARAMETERS", {
-              resolution: `Check the argument: 1-${COMMUNICATION_LIMITS.child_text_units} nonblank UTF-16 units.`,
-            }),
-            key,
-          );
+          throw projectChildError(new OrchestrationError("INVALID_PARAMETERS"), key);
         const active = current();
         if (!active || !gate.accepting || gate.stopped)
           throw projectChildError(new OrchestrationError("RUN_INPUT_CLOSED"), key);
         const { callbacks, task } = active;
         const value = args[key]!;
         let receipt: string;
-        if (name === "ask_parent") {
-          let accepted: "recorded" | "already_recorded";
-          try {
-            accepted = callbacks.question(value);
-          } catch (error) {
-            throw projectChildError(error, key);
-          }
-          receipt =
-            accepted === "already_recorded"
-              ? `This task already has a question; it was not replaced. ${ASK_END_TURN}`
-              : `Question recorded. ${ASK_END_TURN}`;
-        } else {
-          try {
+        try {
+          if (name === "ask_parent") {
+            receipt =
+              callbacks.question(value) === "already_recorded"
+                ? `This task already has a question; it was not replaced. ${ASK_END_TURN}`
+                : `Question recorded. ${ASK_END_TURN}`;
+          } else {
             receipt = `Task #${task}, Update #${callbacks.update(value)} queued. Continue working.`;
-          } catch (error) {
-            throw projectChildError(error, key);
           }
+        } catch (error) {
+          throw projectChildError(error, key);
         }
         return { content: [{ type: "text" as const, text: receipt }], details: undefined };
       },

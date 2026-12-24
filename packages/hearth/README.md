@@ -13,7 +13,7 @@ It has two entries; internal files are not package entry points.
   sessions for an Owner, builds the parent tools and the
   `tell_parent` and `ask_parent` communication tools, and binds them to a Pi session. It
   needs the host's Pi 1.10.0 (`@earendil-works/pi-ai`,
-  `@earendil-works/pi-coding-agent`) and `typebox`, declared as optional peers.
+  `@earendil-works/pi-coding-agent`) and `typebox` 1.3.27, declared as optional peers.
 - **`@pi-alehouse/hearth/core`** is the SDK-free Owner itself, for a host with
   its own executor. It needs none of those peers.
 
@@ -63,9 +63,13 @@ Each role has a one-line `description`, literal `instructions` and an exact
 `tools` list; no tool is implicit. A role that lists a parent tool
 (`parentToolNames`, such as `agent_spawn`) or a communication tool
 (`communicationToolNames`: `tell_parent` and `ask_parent`, which every child
-already has) is rejected with `INVALID_ROLE_DEFINITION`. A role whose tools the child binding cannot
-supply is not offered to the model, and with none left the open returns
-`{ state: "no_routes" }` and registers nothing. `capacity` and `childSkills` are optional.
+already has) is rejected with `INVALID_ROLE_DEFINITION`. An empty role map
+returns `{ state: "no_roles" }`. Hearth filters configured roles by the router
+and the tool names available at open. If none remain, it returns
+`{ state: "no_routes" }`. Neither result registers tools. An offered role is
+not proof that a child can open: for example, a parent tool from a package in
+`parentOnlyPackages` cannot be supplied by that extension in a child.
+`capacity` and `childSkills` are optional; skills are enabled by default.
 
 ### Routing and live policy
 
@@ -79,6 +83,9 @@ level. A `HearthRouter` can contribute validated `agent_spawn` fields
 (`spawnFields`) and filter roles at open with `routable(role)` (default `true`).
 Session open rejects with `INVALID_ROUTER` if `routable` returns anything
 but a boolean (even `undefined`) or the router lacks a callable `route`.
+A Promise from `spawnFields.check` rejects the spawn with `INVALID_ROUTER`
+before admission. A Promise from `spawnFields.row` omits the router's extra
+fields from `agent_list`, not the Agent itself.
 
 For each new Agent, `route(request)` returns `{ provider, model, thinking }`
 for an exact physical model, optionally with `fields`. Throw an
@@ -86,12 +93,17 @@ for an exact physical model, optionally with `fields`. Throw an
 string makes `agent_spawn` fail with `INVALID_AGENT_SPEC` before admission.
 An admitted Agent keeps its route when reused.
 
-All `policy` (`HearthPolicy`) hooks are optional:
+All `policy` (`HearthPolicy`) hooks are optional. `admission()` returns
+`{ enabled, revision }` (default enabled). Use a closure
+or a bound function: Hearth calls it without the policy object as `this`.
+Increase the nonnegative safe integer `revision` whenever `enabled` changes.
+A disabled or unreadable decision, or a revision change during admission,
+blocks new work, answers and messages with `DELEGATION_OFF`. Accepted work continues.
 
-- `admission()` returns `{ enabled, revision }` (default enabled). Increase
-  the nonnegative safe integer `revision` whenever the boolean `enabled` changes.
-  A disabled or unreadable decision, or a revision change during admission,
-  blocks new work, answers and messages with `DELEGATION_OFF`. Accepted work continues.
+The following hooks control presentation, not admission. **Only `bindAgentTools`
+keeps the group and its guidance up to date.** Registering `session.tools`
+yourself gives you the initial guideline but no visibility checks or subscription.
+
 - `offered()` returns a boolean (default `true`). `false` keeps the parent
   tools hidden across Pi registry refreshes without closing the Owner.
 - `guideline()` returns a string for `agent_spawn` or `undefined` for no guidance
@@ -114,7 +126,7 @@ cannot activate a hidden group.
 
 ### Tool group and session lifecycle
 
-The tool group executes only while all of its tools are active. Disabling some
+With `bindAgentTools`, the group executes only while all its tools are active. Disabling some
 of them withdraws the rest without stopping accepted work; enabling the whole
 set restores them. Another extension replacing one of them closes the Owner.
 Switching or forking the session with running work asks the user first, and a
@@ -122,14 +134,14 @@ declined or unanswerable prompt, or work that has not settled within 10 seconds
 of the stop, cancels the switch. If work stops but child cleanup is still
 unconfirmed, the session stays. Retry the same session action to decide whether
 to leave anyway; declining or being unable to answer keeps the session. A confirmed
-stop keeps the Owner open until `session_shutdown`. Settled child usage is
-recorded on the parent session as Pi `kind: "subagent"` usage entries at each
-tool result and turn end, and again when the binding closes the Owner, and
-`session_compact` appends one
-fixed, non-triggering reminder (`pi-alehouse:hearth:compaction-reminder:v1`)
-while an Owner-scope `agent_wait` would still present something, without
-consuming anything. Pi does not let `session_shutdown` veto `/reload` or exit:
-release Agents before leaving.
+stop keeps the Owner open until `session_shutdown`. Pi does not let
+`session_shutdown` veto `/reload` or exit: release Agents before leaving.
+
+The binding records settled child usage on the parent as Pi `kind: "subagent"`
+entries at each tool result and turn end, and again when closing the Owner.
+On `session_compact`, if an Owner-scope `agent_wait` would still present
+something, the binding queues one fixed, non-triggering reminder
+(`pi-alehouse:hearth:compaction-reminder:v1`) without consuming anything.
 
 ### Supervise an open session
 
@@ -140,41 +152,64 @@ copy of Run state. `reader` is the Owner's read-only projection (`listAgents`,
 `stopRun(runId)` is a user Stop: a cooperative stop of that Run, not
 confirmed exit. `steerRun(runId, message)` admits one bounded user message to
 that Run; admission is not delivery, and a Run that cannot take input refuses
-it. Neither notifies the parent model; a UI that wants the parent to know says
-so itself.
+it. Neither sends the parent a notification. Later tool replies can show
+`stopped_by: "user"` or `user_steered: true`, not the message text.
 
 Use the `onRunAdmitted` session option to refresh the roster from `reader`.
 Hearth notifies you after the synchronous admission step, even for queued Runs.
-The notification confirms neither execution nor delivery.
+Shutdown suppresses pending notifications. A notification confirms neither
+execution nor delivery.
 
 Pass `observeChild` in the session options to watch each actual child. Hearth
 calls it with the child's frozen identity (Agent ID, name, role, cwd and the
-role's admitted tool names) after the Agent's spec is validated and before the
-child opens. A returned observer can install a synchronous `extension` (run
-with Hearth's Run gate, before the gate's own handlers), receive each delivered
-message's input origin (`recordInput`), and bind a fresh lookup of the child's
-live tool renderers (`bindToolRenderers`), which Hearth unbinds after confirmed
-disposal. `beginRun(task)` and `endRun(kind)` bracket each Run handed to the child;
+admitted tools, including `tell_parent` and `ask_parent`) after spec validation
+and before the child opens. A returned observer can install a synchronous `extension` (run
+with Hearth's Run gate, before the gate's own handlers), and bind a fresh
+lookup of live tool renderers (`bindToolRenderers`). `recordInput` labels an
+exact SDK message object when Hearth can identify its origin. A queued message
+can still be discarded; a label is not a delivery receipt.
+
+`beginRun(task)` and `endRun(kind)` bracket each Run handed to the child;
 `task` counts admissions on that Agent from 1, including tasks that never ran.
 `kind` is the settled execution kind, and `error` includes a Run refused before
-SDK work. `release()` follows confirmed disposal or a failed open, exactly once,
-and no hook follows it. The observer never receives the session, and a throwing
-observer only loses its view. This works the same for plain, `{ sdk }` and `{ openChild }` children,
-because every host installs the Run gate.
+SDK work. After a successful handoff, Hearth unbinds renderers and calls
+`release()` only on confirmed disposal. A failed open also ends observation
+with `release()`, even if cleanup is uncertain. No later observer hook follows
+this one call. It does not certify resource release. The observer never receives
+the session, and a throwing observer only loses its view.
 
 ### Host-bound children
 
-A trusted host that binds guards or other tools to each child calls
-`openHearthSession(ctx, options, host)` with `{ sdk }` (Hearth builds each
-child with `createPiChildOpener`) or `{ openChild }` (the host builds it), and
-registers and activates the returned `tools` itself. Set `supportedTools` to
-the role tools the binding can supply; Hearth adds `tell_parent` and
-`ask_parent` to every child itself. That call first reserves the parent session
-for the host for the rest of the Pi runtime, so `openPluginSession` refuses it
-with `HOST_RESERVED` even if the host's own open fails. Hearth keeps one Owner
-per parent session ID in a runtime and rejects a second with `OWNER_LOCKED`;
-`acquireLease` adds an optional host lease. Call `shutdown()` and check
-`{ closed: true }` before replacing the session.
+`openHearthSession(ctx, options, host)` first reserves the parent ID for the
+host for the rest of this Pi runtime. `openPluginSession` then refuses with
+`HOST_RESERVED` even if the host's open fails or returns no tools. Hearth
+rejects a second configured Owner with `OWNER_LOCKED`; `acquireLease` adds an
+optional host lease. Set `supportedTools` to the role tools the host can
+supply; omitting it advertises support for any role tool.
+
+Choose exactly one child binding. In both cases, include the literal role
+instructions in the system prompt, install `request.runGate` last and bind
+any required guards on the actual child. `request.tools` already includes
+`tell_parent` and `ask_parent`.
+
+- **`{ sdk }`**: supply the parent's `modelRuntime` and a `prepare(request)`
+  that returns fresh settings, a preloaded child resource loader and concrete
+  tools not supplied by child extensions. Hearth builds the session with
+  `createPiChildOpener` and installs `request.communicationTools` itself.
+- **`{ openChild }`**: install `request.communicationTools` yourself. Resolve
+  to `{ session, assertCurrent, dispose }` with an idle, bound Pi `AgentSession`
+  and exactly the requested tools. `assertCurrent()` checks the live binding
+  and returns synchronous `undefined` or throws. Async `dispose()` confirms
+  cleanup with `{ shutdownExited: true, errors: [] }`.
+
+If `prepare` or `openChild` throws before handoff, it owns rollback. Throw
+`SessionInitializationError(original, cleanup)` if cleanup cannot be confirmed.
+
+If you publish the returned `tools` yourself, register and activate them only
+on this parent. The group, usage and session hooks above are installed by
+`bindAgentTools`, not by opening the session. Call `shutdown()` even if
+registration fails. Check `{ closed: true }` before replacing the session or
+tearing down its guards.
 
 ## Embed an Owner without Pi
 

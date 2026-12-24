@@ -71,14 +71,14 @@ function fixture(t, { width = 120, visible } = {}) {
 
 test("a painted chrome press is claimed; only the click activates", (t) => {
   const h = fixture(t);
-  const arrow = h.locate("›");
-  assert.deepEqual(h.press(arrow.x, arrow.y), { handled: true });
+  const tab = h.locate("p1");
+  assert.deepEqual(h.press(tab.x, tab.y), { handled: true });
   assert.deepEqual(h.selections, [], "press alone never navigates");
-  assert.deepEqual(h.click(arrow.x, arrow.y), { handled: true });
+  assert.deepEqual(h.click(tab.x, tab.y), { handled: true });
   assert.deepEqual(h.selections, ["p1"]);
-  // A repeated rapid click navigates again: activation is per click.
-  const fresh = h.locate("›");
-  h.click(fresh.x, fresh.y);
+  // The next click navigates again: activation is per click.
+  const next = h.locate("p2");
+  h.click(next.x, next.y);
   assert.deepEqual(h.selections, ["p1", "p2"]);
 });
 
@@ -92,24 +92,24 @@ test("presses over the body keep ordinary selection behavior", (t) => {
 
 test("stale geometry voids painted chrome hits", (t) => {
   const h = fixture(t);
-  const arrow = h.locate("›");
+  const tab = h.locate("p1");
   h.tui.terminal.columns = 100; // Resize without an intervening repaint.
-  assert.equal(h.press(arrow.x, arrow.y), undefined);
-  assert.equal(h.click(arrow.x, arrow.y), undefined);
+  assert.equal(h.press(tab.x, tab.y), undefined);
+  assert.equal(h.click(tab.x, tab.y), undefined);
   assert.deepEqual(h.selections, []);
-  const fresh = h.locate("›");
+  const fresh = h.locate("p1");
   assert.deepEqual(h.click(fresh.x, fresh.y), { handled: true });
   assert.deepEqual(h.selections, ["p1"]);
 });
 
 test("a mid-gesture page transition voids the painted chrome target", (t) => {
   const h = fixture(t);
-  const arrow = h.locate("›");
-  assert.deepEqual(h.press(arrow.x, arrow.y), { handled: true });
+  const tab = h.locate("p1");
+  assert.deepEqual(h.press(tab.x, tab.y), { handled: true });
   h.pane.handleInput("i"); // The page flips before the release.
-  assert.equal(h.click(arrow.x, arrow.y), undefined);
+  assert.equal(h.click(tab.x, tab.y), undefined);
   assert.deepEqual(h.selections, []);
-  const fresh = h.locate("›");
+  const fresh = h.locate("p1");
   assert.deepEqual(h.click(fresh.x, fresh.y), { handled: true });
   assert.deepEqual(h.selections, ["p1"]);
 });
@@ -117,13 +117,13 @@ test("a mid-gesture page transition voids the painted chrome target", (t) => {
 test("a hidden pane never claims or activates chrome", (t) => {
   let shown = true;
   const h = fixture(t, { visible: () => shown });
-  const arrow = h.locate("›");
+  const tab = h.locate("p1");
   shown = false; // Permission yield hides the mounted pane without disposing it.
-  assert.equal(h.press(arrow.x, arrow.y), undefined);
-  assert.equal(h.click(arrow.x, arrow.y), undefined);
+  assert.equal(h.press(tab.x, tab.y), undefined);
+  assert.equal(h.click(tab.x, tab.y), undefined);
   assert.deepEqual(h.selections, []);
   shown = true;
-  const fresh = h.locate("›");
+  const fresh = h.locate("p1");
   assert.deepEqual(h.click(fresh.x, fresh.y), { handled: true });
   assert.deepEqual(h.selections, ["p1"]);
 });

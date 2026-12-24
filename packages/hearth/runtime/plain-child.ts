@@ -118,7 +118,6 @@ export async function findChildExtensions(
   ctx: ExtensionContext,
   parentOnlyPackages: readonly string[] = [],
 ): Promise<ChildExtensions> {
-  const parentOnly = new Set(parentOnlyPackages);
   let where: ChildLocation;
   try {
     where = {
@@ -135,6 +134,7 @@ export async function findChildExtensions(
     };
   }
   try {
+    const parentOnly = new Set(parentOnlyPackages);
     const { cwd, agentDir, projectTrusted } = where;
     const packages = new DefaultPackageManager({
       cwd,
@@ -247,10 +247,10 @@ export async function openPlainChild(
   ctx: ExtensionContext,
   request: ChildRequest,
   {
-    extensions: found,
+    extensions: set,
     assertSessionActive,
   }: {
-    extensions: ChildExtensions | Promise<ChildExtensions>;
+    extensions: ChildExtensions;
     assertSessionActive?: () => void;
   },
 ) {
@@ -281,7 +281,6 @@ export async function openPlainChild(
     // A permission plugin links the child to this parent by these events.
     parentEvents: pi.events,
     async prepare({ cwd, projectTrusted, instructions, runGate, childSkills }) {
-      const set = await found;
       if (
         set.cwd !== cwd ||
         set.projectTrusted !== projectTrusted ||

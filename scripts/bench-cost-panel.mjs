@@ -32,6 +32,7 @@ const { createMonitorPanels } = await jiti.import(
 );
 const { createCostFramePainter, costTable, costWidth, costChromeRows } =
   await jiti.import(viewPath);
+const { usageReader } = await jiti.import(resolve(root, "packages/lantern/session-usage.ts"));
 const costFrame = (table, rowTheme, width) =>
   createCostFramePainter().paint(table, rowTheme, width);
 const { applyPanelAppearance } = await jiti.import(resolve(root, "packages/joinery/controls.ts"));
@@ -54,20 +55,27 @@ const frames = 2_000;
 const samples = 7;
 const on = () => () => {};
 function measure({ name, modelRows, columns, rows, labels, updates }) {
-  const usageVariants = Array.from({ length: updates ? 16 : 1 }, (_v, variant) =>
-    Array.from({ length: modelRows }, (_row, index) => ({
-      key:
+  // Build this checkout's native Cost input outside the timed paint loop.
+  const usageVariants = Array.from({ length: updates ? 16 : 1 }, (_v, variant) => {
+    const entries = Array.from({ length: modelRows }, (_row, index) => ({
+      type: "usage",
+      id: String(index),
+      provider: "fixture",
+      model:
         name === "wide-updating" && index === modelRows - 1
-          ? "fixture/longest-model-at-the-viewport-boundary"
-          : `fixture/${index % 2 === 0 ? "model" : "模型"}-${index}-long-identifier`,
-      input: 12753 * (index + 1) + 100 * variant,
-      output: 723 * (index + 1) + variant,
-      cacheRead: 48932 * (index + 1),
-      cacheWrite: 200 * (index + 1),
-      cost: (modelRows - index) * 0.124 + variant * 0.003,
-    })),
-  );
-  let usageRows = usageVariants[0];
+          ? "longest-model-at-the-viewport-boundary"
+          : `${index % 2 === 0 ? "model" : "模型"}-${index}-long-identifier`,
+      usage: {
+        input: 12753 * (index + 1) + 100 * variant,
+        output: 723 * (index + 1) + variant,
+        cacheRead: 48932 * (index + 1),
+        cacheWrite: 200 * (index + 1),
+        cost: { total: (modelRows - index) * 0.124 + variant * 0.003 },
+      },
+    }));
+    return usageReader()({ manager: { getEntries: () => entries } });
+  });
+  let bill = usageVariants[0];
   let overlay;
   const tui = {
     mode: "fullscreen",
@@ -84,22 +92,22 @@ function measure({ name, modelRows, columns, rows, labels, updates }) {
     ctx: { hasUI: true, ui: {} },
     tui,
     theme,
-    usage: () => usageRows,
+    usage: () => bill,
     isCurrent: () => true,
   });
   try {
     panels.toggleCost();
     const { component, options } = overlay;
     const paint = (variant) => {
-      usageRows = variant;
+      bill = variant;
       // Same visibility -> width -> render -> width sequence as Pi's compositor.
       assert(options.visible(), `${name}: panel must be visible`);
       const lines = component.render(Math.min(columns, options.width));
       void options.width;
       return lines;
     };
-    // Check every variant against a fresh SDK fit, not just the dimensions of
-    // its heading. Keep the comparison, serialization and hash out of timings.
+    // A fresh painter catches stale frames, not mistakes shared by both layouts.
+    // Keep comparison, serialization and hashing out of timings.
     const snapshots = usageVariants.map((variant, index) => {
       const budget = rows - costChromeRows();
       const width = Math.min(columns, costWidth(costTable(variant, budget)));

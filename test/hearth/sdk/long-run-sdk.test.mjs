@@ -59,6 +59,99 @@ test("real SDK: standalone and nested tool bills count once, only during their R
   assert.equal(f.session.getSessionStats().cost, 14);
 });
 
+for (const continuing of [undefined, "first", "second"]) {
+  test(`real SDK: tool batch reminder when ${continuing ?? "neither"} continues`, async (t) => {
+    const tools = [
+      { type: "text", text: "final" },
+      { ...blob.tools[0], id: "first" },
+      { ...blob.tools[0], id: "second" },
+    ];
+    const nested = t.mock.fn(async () => ({ content: [] }));
+    const f = await fixture(t, ({ index }) => (index === 1 ? { tools } : { text: "more" }), {
+      tools: ["blob", "nested"],
+      extensions: [
+        (pi) => {
+          pi.registerTool({
+            name: "nested",
+            label: "Nested",
+            description: "Does not decide the outer batch's continuation",
+            parameters: { type: "object", properties: {} },
+            execute: nested,
+          });
+        },
+      ],
+      toolExecute: async (id, _args, _signal, _update, ctx) => {
+        if (id === "second") await ctx.executeTool("nested", {});
+        return { content: [], terminate: id !== continuing };
+      },
+    });
+    // Force a terminating result to arrive before the call that settles the decision.
+    if (continuing === "second") f.session.agent.toolExecution = "sequential";
+    const boundary = t.mock.method(f.session.extensionRunner, "emitBoundary");
+    const run = await f.submit({ ...f.task(), max_turns: 1 });
+    const result = await f.end(run);
+    assert.equal(nested.mock.callCount(), 1);
+    assert.equal(result.status, "completed");
+    assert.equal(f.requests.length, continuing ? 2 : 1);
+    assert.equal(result.outcome.limit_reached, !!continuing);
+    assert.equal(f.controller.getResult(run.run_id).text, continuing ? "more" : "final");
+    if (continuing) {
+      assert.match(JSON.stringify(f.requests[1].context.messages), /Turn limit reached/);
+      assert.ok(
+        !boundary.mock.calls.some(({ arguments: [event] }) => event.type === "turn_end"),
+        "a mixed batch must not make Pi project the branch just for Hearth",
+      );
+    }
+  });
+}
+
+// Each request includes the previous turns. With default steering, the extension's
+// message already heads the queue; only "all" can deliver both on the next turn.
+for (const [kind, mode, expected] of [
+  ["explicit", "all", [[], ["Turn limit reached"]]],
+  ["queued", "all", [[], ["Follow up", "Turn limit reached"]]],
+  ["queued", "default", [[], ["Follow up"], ["Follow up", "Turn limit reached"]]],
+]) {
+  test(`real SDK: ${kind} continuation after a terminating tool (${mode} steering)`, async (t) => {
+    const f = await fixture(t, ({ index }) => (index === 1 ? blob : { text: `answer ${index}` }), {
+      extensions: [
+        (pi) => {
+          pi.on("turn_end", ({ toolResults }) => {
+            if (!toolResults.length) return;
+            if (kind === "explicit") return { continue: true };
+            pi.sendMessage({ customType: "fixture", content: "Follow up", display: false });
+          });
+        },
+      ],
+      toolExecute: async () => ({ content: [], terminate: true }),
+    });
+    if (mode === "all") f.session.agent.steeringMode = "all";
+    else assert.equal(f.session.agent.steeringMode, "one-at-a-time");
+    const run = await f.submit({ ...f.task(), max_turns: 1 });
+    const result = await f.end(run);
+    assert.equal(result.status, "completed");
+    assert.equal(result.outcome.limit_reached, true);
+    assert.deepEqual(
+      f.requests.map(
+        ({ context }) =>
+          JSON.stringify(context.messages).match(/Follow up|Turn limit reached/g) ?? [],
+      ),
+      expected,
+    );
+    assert.equal(f.controller.getResult(run.run_id).text, `answer ${expected.length}`);
+  });
+}
+
+test("real SDK: a previous tool batch does not extend an exact-budget final turn", async (t) => {
+  const f = await fixture(t, ({ index }) => (index === 1 ? blob : { text: "done" }), {
+    toolExecute: async () => ({ content: [] }),
+  });
+  const result = await f.end(await f.submit({ ...f.task(), max_turns: 2 }));
+  assert.equal(result.status, "completed");
+  assert.equal(result.outcome.limit_reached, false);
+  assert.equal(f.requests.length, 2);
+});
+
 test("real SDK: a missed standalone notification is reconciled once, even off the active branch", async (t) => {
   let starts = 0,
     liveCost;
@@ -762,7 +855,9 @@ test(
     const request = await entered.promise;
     assert.equal(f.controller.view(run.run_id).runtime?.activity, "compacting");
     f.controller.steer(run.run_id, "UNDELIVERED_OLD_STEER");
-    await new Promise((r) => setImmediate(r));
+    await until(() =>
+      f.session.getSteeringMessages().some((text) => text.includes("UNDELIVERED_OLD_STEER")),
+    );
     f.controller.stop(run.run_id);
     await new Promise((r) => setImmediate(r));
     assert.equal(request.signal.aborted, true);
@@ -775,11 +870,14 @@ test(
     assert.equal(result.status, "stopped");
     assert.equal(f.requests.filter((r) => !r.summary).length, 1);
     assert.deepEqual(result.usage.partial, allPartial);
+    assert.deepEqual(result.discarded_inputs, ["UNDELIVERED_OLD_STEER"]);
     assert.deepEqual(f.session.getSteeringMessages(), []);
     // Already-consumed steering is legitimate history; this marker was never consumed.
     const next = await f.submit({ resume: run.agent_id, prompt: "fresh task" });
-    await f.end(next);
-    assert.doesNotMatch(JSON.stringify(f.requests.at(-1).context), /UNDELIVERED_OLD_STEER/);
+    assert.equal((await f.end(next)).status, "completed");
+    const context = JSON.stringify(f.requests.at(-1).context);
+    assert.match(context, /fresh task/);
+    assert.doesNotMatch(context, /UNDELIVERED_OLD_STEER/);
   },
 );
 

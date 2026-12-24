@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -12,9 +10,16 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  inside,
+  packageConsumer,
+  packageEnvironment,
+  packageScratch,
+  run,
+} from "../../support/package-fixture.mjs";
 import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
@@ -26,18 +31,6 @@ const hostPeers = {
   "@earendil-works/pi-coding-agent": piVersion,
   typebox: JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).devDependencies.typebox,
 };
-
-function inside(directory, file) {
-  const path = relative(directory, file);
-  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-}
-
-function run(command, args, cwd, env) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 120_000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, `${command} ${args.join(" ")}\n${result.stdout}${result.stderr}`);
-  return result.stdout;
-}
 
 function inspectMembers(paths) {
   const metadata = [
@@ -68,59 +61,23 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
   const tmp = realpathSync(tmpdir());
   const prefix = inside(repo, tmp) ? realpathSync("/tmp") : tmp;
   assert(!inside(repo, prefix), "consumer must be outside the checkout");
-  const scratch = mkdtempSync(join(prefix, "alehouse-hearth-package-"));
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const scratch = packageScratch(t, "hearth", prefix);
   const stage = join(scratch, "stage");
-  const consumer = join(scratch, "consumer");
-  const env = {
-    PATH: process.env.PATH,
-    HOME: join(scratch, "home"),
-    XDG_CONFIG_HOME: join(scratch, "home", ".config"),
-    XDG_CACHE_HOME: join(scratch, "home", ".cache"),
-    XDG_DATA_HOME: join(scratch, "home", ".local", "share"),
-    XDG_STATE_HOME: join(scratch, "home", ".local", "state"),
-    PI_CODING_AGENT_DIR: join(scratch, "home", "agent"),
-    PI_OFFLINE: "1",
-    TMPDIR: scratch,
-  };
+  const env = packageEnvironment(scratch);
   mkdirSync(env.HOME);
-  mkdirSync(consumer);
-  writeFileSync(join(consumer, "package.json"), '{"private":true,"type":"module"}\n');
-  const userConfig = join(scratch, "user.npmrc");
-  const globalConfig = join(scratch, "global.npmrc");
-  writeFileSync(userConfig, "");
-  writeFileSync(globalConfig, "");
-  const npmExec = process.env.npm_execpath;
-  const npm = (...args) =>
-    run(
-      npmExec ? process.execPath : "npm",
-      [
-        ...(npmExec ? [npmExec] : []),
-        ...args,
-        "--ignore-scripts",
-        "--offline",
-        "--no-update-notifier",
-        "--workspaces=false",
-        "--no-audit",
-        "--no-fund",
-        "--userconfig",
-        userConfig,
-        "--globalconfig",
-        globalConfig,
-        "--cache",
-        join(scratch, "npm-cache"),
-      ],
-      consumer,
-      env,
-    );
+  const timeout = 120_000;
+  const { consumer, pack, install } = packageConsumer(
+    scratch,
+    env,
+    ["--no-audit", "--no-fund"],
+    timeout,
+  );
 
-  run(process.execPath, ["scripts/stage-package.mjs", "hearth", stage], repo, env);
-  const [{ filename }] = JSON.parse(npm("pack", "--json", "--pack-destination", scratch, stage));
-  assert.equal(basename(filename), filename);
-  const tarball = join(scratch, filename);
-  inspectMembers(run("tar", ["-tzf", tarball], scratch, env).trimEnd().split("\n"));
+  run(process.execPath, ["scripts/stage-package.mjs", "hearth", stage], repo, env, timeout);
+  const tarball = pack(stage);
+  inspectMembers(run("tar", ["-tzf", tarball], scratch, env, timeout).trimEnd().split("\n"));
   rmSync(stage, { recursive: true });
-  npm("install", "--no-save", "--package-lock=false", tarball);
+  install("--no-save", "--package-lock=false", tarball);
 
   const modules = join(consumer, "node_modules");
   const installDir = join(modules, packageName);
@@ -208,7 +165,13 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
     }
   }
   inspectLib(join(installDir, "lib"));
-  const inputs = run(process.execPath, [join(compiler, "bin/tsc"), "--listFiles"], consumer, env)
+  const inputs = run(
+    process.execPath,
+    [join(compiler, "bin/tsc"), "--listFiles"],
+    consumer,
+    env,
+    timeout,
+  )
     .trimEnd()
     .split("\n")
     .map((input) => realpathSync(input));
@@ -287,5 +250,6 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
     ],
     consumer,
     env,
+    timeout,
   );
 });

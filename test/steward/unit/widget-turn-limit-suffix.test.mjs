@@ -1,24 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { isolateHome } from "./isolated-home.mjs";
 
-// No SDK/source module may observe real HOME, Pi state or temporary caches.
-const home = mkdtempSync("/tmp/alehouse-turn-limit-suffix-");
-for (const [key, value] of [
-  ["HOME", home],
-  ["USERPROFILE", home],
-  ["PI_CODING_AGENT_DIR", join(home, "agent")],
-  ...["CONFIG", "DATA", "STATE", "CACHE", "RUNTIME"].map((kind) => [
-    `XDG_${kind}_${kind === "RUNTIME" ? "DIR" : "HOME"}`,
-    join(home, "xdg", kind.toLowerCase()),
-  ]),
-  ...["TMPDIR", "TMP", "TEMP"].map((key) => [key, join(home, "tmp")]),
-]) {
-  mkdirSync(value, { recursive: true });
-  process.env[key] = value;
-}
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+await isolateHome("alehouse-turn-limit-suffix-");
 const { createJiti } = await import("jiti");
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
 
@@ -109,10 +93,10 @@ test("a lone reached limit adds no attention column or hole before any roster la
         ["↻", false],
         [`${row.turns}/256`, true],
         [row.cost === 12.3 ? "$12.30" : row.cost ? "$0.27" : "$0.00", true],
-        ["12.4s", true],
+        ["12s", true],
       ])
         assert.equal(position(line, token, atEnd), position(old, token, atEnd));
-      assert.match(line, /12\.4s {2}(?:Review|复核)/, "only the ordinary two-space gap");
+      assert.match(line, /12s {2}(?:Review|复核)/, "only the ordinary two-space gap");
       assert.doesNotMatch(line, /\(\s*\)/, "no empty attention group trails a quiet row");
       if (row.limit_reached) assert(line.endsWith(`${row.description} (turn limit reached)`), line);
       else assert(line.endsWith(row.description), line);

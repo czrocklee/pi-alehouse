@@ -1,46 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const fixtureFlag = "ALEHOUSE_PI_CHILD_OPENER_FIXTURE";
-if (process.env[fixtureFlag] === "1") {
-  await registerCases();
-} else {
-  test("Steward Pi child opener with the offline pinned SDK", (t) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "alehouse-pi-child-opener-")));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const dir = (name) => {
-      const path = join(root, name);
-      mkdirSync(path);
-      return path;
-    };
-    // Explicit environment, not an overlay: no provider keys or runner settings.
-    const result = spawnSync(process.execPath, ["--test", import.meta.filename], {
-      cwd: dir("workspace"),
-      env: {
-        [fixtureFlag]: "1",
-        HOME: dir("home"),
-        XDG_CONFIG_HOME: dir("config"),
-        XDG_CACHE_HOME: dir("cache"),
-        XDG_DATA_HOME: dir("data"),
-        XDG_STATE_HOME: dir("state"),
-        XDG_RUNTIME_DIR: dir("runtime"),
-        TMPDIR: dir("tmp"),
-        PI_CODING_AGENT_DIR: dir("agent"),
-        PI_CODING_AGENT_SESSION_DIR: dir("sessions"),
-        PI_OFFLINE: "1",
-      },
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  });
-}
+import { offlineSdkSuite } from "../../support/offline-sdk.mjs";
+
+await offlineSdkSuite(import.meta.filename, "Steward Pi child opener", registerCases);
 
 async function registerCases() {
   const sdk = await import("@earendil-works/pi-coding-agent");
@@ -772,9 +738,9 @@ async function registerCases() {
       [{ parentSessionId: randomUUID() }, /parent context changed/u],
     ])
       await assert.rejects(open({ ...f.request, ...request }), pattern);
-    assert.equal(prepare.mock.callCount(), 0);
-    const wrongRuntime = f.open({ modelRuntime: await runtime([{ id: "parent" }]) });
+    const wrongRuntime = f.open({ modelRuntime: await runtime([{ id: "parent" }]), prepare });
     await assert.rejects(wrongRuntime(f.request), /runtime.*parent's selected model/u);
+    assert.equal(prepare.mock.callCount(), 0);
     assert.deepEqual(f.lifecycle, []);
   });
 

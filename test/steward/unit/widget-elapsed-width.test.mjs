@@ -9,7 +9,7 @@ const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-
 const { prepareWidgetRow, widgetColumns } = await jiti.import(
   "../../../packages/steward/ui/widget-row.ts",
 );
-const { formatMs } = await jiti.import("../../../packages/steward/ui/format.ts");
+const { formatClock, formatDuration } = await jiti.import("../../../packages/joinery/format.ts");
 const theme = { fg: (_color, text) => text, bold: (text) => text };
 const styled = {
   fg: (color, text) =>
@@ -68,15 +68,16 @@ const elapsedWidth = (runs, width = 157) => {
   return columns.metrics.find((column) => column.key === "elapsed")?.width ?? 0;
 };
 const priced = (cost, amount = cost) => ({ cost, agent_cost: { amount, partial: false } });
-const costToken = (row) => `$${row.cost.toFixed(2)}/${row.agent_cost.amount.toFixed(2)}`;
+const costToken = ({ cost, agent_cost: { amount } }) =>
+  `$${cost.toFixed(2)}` + (amount === cost ? "" : ` ($${amount.toFixed(2)} total)`);
 
 test("a lone 6m48s paints a 5-cell elapsed column with the ordinary two-space gap", () => {
   const row = run("otter", { elapsed_ms: 408_000, ...priced(1.45, 4.75) });
-  assert.equal(formatMs(row.elapsed_ms), "6m48s");
+  assert.equal(formatClock(row.elapsed_ms), "6m48s");
   assert.equal(elapsedWidth([row]), 5, "the column hugs the longest visible value");
   const line = header(frame([row]), "otter");
-  assert.equal(position(line, "6m48s") - position(line, "$1.45/4.75", true), 2);
-  assert.match(line, /\$1\.45\/4\.75 {2}6m48s/);
+  assert.equal(position(line, "6m48s") - position(line, "$1.45 ($4.75 total)", true), 2);
+  assert.match(line, /\$1\.45 \(\$4\.75 total\) {2}6m48s/);
 });
 
 test("identical 5-cell elapsed rows share the column without phantom padding", () => {
@@ -98,32 +99,41 @@ test("mixed durations set one shared width from the longest visible value", () =
   const rows = durations.map((elapsed_ms, index) =>
     run(`agent-${index}`, { elapsed_ms, ...priced(0.27, 1.25) }),
   );
-  assert.equal(elapsedWidth(rows), 7, "100m00s is the longest visible value");
+  assert.equal(elapsedWidth(rows), 6, "10m00s is the longest visible value");
   const result = frame(rows);
   const ends = rows.map((row) =>
-    position(header(result, row.agent_id), formatMs(row.elapsed_ms), true),
+    position(header(result, row.agent_id), formatDuration(row.elapsed_ms), true),
   );
   assert.equal(new Set(ends).size, 1, "numeric right ends share one column");
-  const longest = header(result, "agent-5");
-  assert.equal(position(longest, "100m00s") - position(longest, "$0.27/1.25", true), 2);
+  assert.match(header(result, "agent-5"), / 1h40m /, "hours keep to two units");
+  const longest = header(result, "agent-4");
+  assert.equal(position(longest, "10m00s") - position(longest, "$0.27 ($1.25 total)", true), 2);
   // Short values may pad; they stay right-aligned instead of forcing a fixed
   // two-space gap per row.
   const shortest = header(result, "agent-0");
-  assert.equal(position(shortest, "0.0s") - position(shortest, "$0.27/1.25", true), 2 + (7 - 4));
+  assert.equal(position(shortest, " 0ms") - position(shortest, "$0.27 ($1.25 total)", true), 4);
 });
 
 test("seconds-to-minute boundaries size the column from the actual value", () => {
-  for (const [ms, text, width] of [
-    [0, "0.0s", 4],
-    [59_900, "59.9s", 5],
-    [60_000, "1m00s", 5],
-    [599_999, "9m59s", 5],
-    [600_000, "10m00s", 6],
-  ]) {
-    assert.equal(formatMs(ms), text);
-    const row = run("otter", { elapsed_ms: ms });
-    assert.equal(elapsedWidth([row]), width, `${text} sizes its own column`);
-  }
+  for (const [ms, ended, ticking = ended] of [
+    [0, "0ms", "0s"],
+    [850, "850ms", "0s"],
+    [9_400, "9.4s", "9s"],
+    [59_900, "59s"],
+    [60_000, "1m00s"],
+    [599_999, "9m59s"],
+    [600_000, "10m00s"],
+  ])
+    for (const [status, text] of [
+      ["completed", ended],
+      ["failed", ended],
+      ["running", ticking],
+    ]) {
+      const row = run("otter", { elapsed_ms: ms, status });
+      const where = `${status} ${text}`;
+      assert.equal(elapsedWidth([row]), text.length, `${where} sizes its own column`);
+      assert(header(frame([row]), "otter").includes(` ${text} `), where);
+    }
 });
 
 test("CJK/emoji/ANSI themes do not shift the roster, the turn clock or hits", () => {

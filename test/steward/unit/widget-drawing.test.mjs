@@ -6,14 +6,13 @@ import { renderWidget } from "../../../dist/packages/steward/ui/subagents-widget
 import { identifyingToolArgs } from "../../../dist/packages/steward/presentation/tool-identity.js";
 import {
   renderActivity,
-  formatMs,
   formatTurns,
-  formatCost,
-  formatContextPercent,
   shortDisplayPath,
   SPINNER,
 } from "../../../dist/packages/steward/ui/format.js";
 import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-observer.js";
+
+const frameDefaults = { owner, theme, spinnerFrame: 0, shouldShowFinished: () => true };
 
 test("an empty, unblocked owner renders nothing at all", () => {
   const empty = { ...owner, resident: 0 };
@@ -36,14 +35,14 @@ test("the body follows input order and the tree closes exactly once", () => {
   assert.equal(lines[0], "▸ Subagents · ▹1 ◦1 ✓1");
   assert.match(lines[1], /^├─ ◦ 1 queued$/);
   assert.match(lines[2], /^├─ ⠋ worker/);
-  assert.match(lines[3], /^│ {4}⎿ {2}0\.9s thinking…$/);
+  assert.match(lines[3], /^│ {4}⎿ {2}0s thinking…$/);
   assert.match(lines[4], /^└─ ✓ done/);
   assert.equal(lines.filter((line) => line.startsWith("└─")).length, 1);
 });
 
 test("a trailing activity line hands its corner to the header above it", () => {
   const lines = render([run("r", { status: "running", name: "solo" })]);
-  assert.match(lines[1], /^└─ ⠋ solo {2}worker\/d3 {2}m\/high {2}↻3\/256 +12\.4s {2}Task$/);
+  assert.match(lines[1], /^└─ ⠋ solo {2}worker\/d3 {2}m\/high {2}↻3\/256 +12s {2}Task$/);
   assert.equal(lines[2], "   " + "  ⎿  thinking…");
   assert.equal(lines.filter((line) => line.includes("│")).length, 0);
 });
@@ -64,15 +63,9 @@ test("each lifecycle state keeps its own glyph, and finishing differs from stopp
 
 test("owner trouble is directly after the heading and survives an overflowing body", () => {
   const many = Array.from({ length: 9 }, (_, index) => run(`r${index}`, { status: "running" }));
-  const lines = renderWidget({
-    runs: many,
-    spinnerFrame: 0,
-    width: 120,
-    maxLines: 12,
-    theme,
-    shouldShowFinished: () => true,
+  const lines = render(many, {
     owner: { blocked: true, error: "PARENT_HISTORY_UNAVAILABLE", resident: 9, resident_limit: 9 },
-  }).lines;
+  });
   assert(lines.length <= 12, String(lines.length));
   assert.equal(lines[0], "▸ Subagents (full) · ▹9");
   assert.match(lines[1], /^├─ ✗ owner blocked: PARENT_HISTORY_UNAVAILABLE$/);
@@ -114,15 +107,12 @@ test("compact and expanded rosters preserve input order across lifecycle states"
     const seen = [];
     for (let page = 0, pages = 1; page < pages; page++) {
       const frame = renderWidget({
+        ...frameDefaults,
         runs: rows,
-        owner,
-        theme,
         width: 160,
         maxLines: 13,
-        spinnerFrame: 0,
         expanded,
         page,
-        shouldShowFinished: () => true,
       });
       pages = frame.pagination?.pages ?? 1;
       for (const id of frame.hits.filter(Boolean)) if (!seen.includes(id)) seen.push(id);
@@ -155,12 +145,10 @@ test("only questions and pending updates bypass terminal ageing; queued updates 
     run("queued-ordinary", { status: "queued" }),
   ];
   const frame = renderWidget({
+    ...frameDefaults,
     runs: rows,
-    owner,
-    theme,
     width: 160,
     maxLines: 13,
-    spinnerFrame: 0,
     shouldShowFinished: () => false,
   });
   assert.deepEqual(frame.hits.filter(Boolean), ["pending", "asked", "queued-update"]);
@@ -181,15 +169,7 @@ test("overflow sacrifices previews before recent identities and accounts for eve
     run("failed", { status: "failed", error: "BROKEN" }),
     run("busy-c", { status: "running" }),
   ];
-  const frame = renderWidget({
-    runs: rows,
-    owner,
-    theme,
-    width: 120,
-    maxLines: 7,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
-  });
+  const frame = renderWidget({ ...frameDefaults, runs: rows, width: 120, maxLines: 7 });
   assert.deepEqual(frame.hits.filter(Boolean), ["done", "busy-a", "question", "busy-b"]);
   assert(frame.lines.some((line) => /1 queued$/.test(line)));
   assert.match(frame.lines.at(-1), /\+2 more \(1 running, 1 failed\)$/);
@@ -210,12 +190,9 @@ test("overflow labels hidden questions, failures and attention rather than calli
       run("queued", { status: "queued" }),
       run("done", { status: "completed" }),
     ],
-    owner,
-    theme,
+    ...frameDefaults,
     width: 160,
     maxLines: 3,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
   });
   assert.deepEqual(frame.hits, [undefined, "asked-a", undefined]);
   assert.match(
@@ -227,13 +204,7 @@ test("overflow labels hidden questions, failures and attention rather than calli
 test("compact overflow reserves the most recent question and live identity within the MRU order", () => {
   const done = (id) => run(id, { status: "completed" });
   const question = (id) => run(id, { status: "needs_input", question: true });
-  const options = {
-    owner,
-    theme,
-    width: 160,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
-  };
+  const options = { ...frameDefaults, width: 160 };
   const finishes = Array.from({ length: 5 }, (_, i) => done(`done-${i}`));
   for (const disclosure of [false, true]) {
     const frame = renderWidget({
@@ -276,34 +247,21 @@ test("compact overflow reserves the most recent question and live identity withi
 });
 
 test("a cleared historical question cannot take the pending question's reserved slot", () => {
-  const frame = renderWidget({
-    runs: [
-      run("cleared", { status: "needs_input", question: true, has_question: false }),
-      run("live", { status: "running" }),
-      run("pending", { status: "needs_input", question: true }),
-    ],
-    owner,
-    theme,
-    width: 160,
-    maxLines: 3,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
-  });
+  const roster = (third) =>
+    renderWidget({
+      ...frameDefaults,
+      runs: [
+        run("cleared", { status: "needs_input", question: true, has_question: false }),
+        run("live", { status: "running" }),
+        third,
+      ],
+      width: 160,
+      maxLines: 3,
+    });
+  const frame = roster(run("pending", { status: "needs_input", question: true }));
   assert.deepEqual(frame.hits, [undefined, "pending", undefined]);
   assert.match(frame.lines.at(-1), /\+2 more \(1 needs input, 1 running\)$/);
-  const noPending = renderWidget({
-    runs: [
-      run("cleared", { status: "needs_input", question: true, has_question: false }),
-      run("live", { status: "running" }),
-      run("done", { status: "completed" }),
-    ],
-    owner,
-    theme,
-    width: 160,
-    maxLines: 3,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
-  });
+  const noPending = roster(run("done", { status: "completed" }));
   assert.deepEqual(noPending.hits, [undefined, "live", undefined]);
   assert.match(noPending.lines.at(-1), /\+2 more \(1 needs input, 1 finished\)$/);
 });
@@ -315,12 +273,9 @@ test("40-column overflow preserves every hidden attention category without ellip
       run("failed", { status: "failed" }),
       run("pending", { status: "completed", pending_updates: 1 }),
     ],
-    owner,
-    theme,
+    ...frameDefaults,
     width: 40,
     maxLines: 2,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
   });
   const overflow = stripTerminalSequences(frame.lines[1]);
   assert.match(overflow, /\+3(?: more)?/);
@@ -334,14 +289,12 @@ test("40-column overflow preserves every hidden attention category without ellip
 
 test("a single available row prioritizes the Owner warning over body or disclosure", () => {
   const frame = renderWidget({
+    ...frameDefaults,
     runs: [run("a", { status: "running" })],
     owner: { ...owner, blocked: true, error: "BROKEN" },
     maxLines: 1,
     expanded: true,
     width: 80,
-    theme,
-    spinnerFrame: 0,
-    shouldShowFinished: () => true,
   });
   assert.deepEqual(frame.lines, ["owner blocked: BROKEN"]);
   assert.deepEqual(frame.hits, [undefined]);
@@ -426,12 +379,10 @@ test("headings summarize all resident states, including aged-out terminal rows",
 
 test("default disclosure arrows and opt-in mugs advertise only usable heading inspection", () => {
   const params = {
+    ...frameDefaults,
     runs: [run("idle", { status: "completed" })],
-    owner,
     width: 120,
     maxLines: 13,
-    theme,
-    spinnerFrame: 0,
     shouldShowFinished: () => false,
   };
   for (const beerMugs of [undefined, false, true])
@@ -484,6 +435,7 @@ test("the beer-mug heading clips by terminal columns and retains capacity before
     for (const expanded of [false, true]) {
       for (const width of [1, 2, 3, 4, 5, 12, 15, 16, 17, 18, 19, 23, 24]) {
         const frame = renderWidget({
+          ...frameDefaults,
           runs,
           owner: { ...owner, resident: 12, resident_limit: 12 },
           width,
@@ -491,7 +443,6 @@ test("the beer-mug heading clips by terminal columns and retains capacity before
           expanded,
           beerMugs: true,
           maxLines: 13,
-          spinnerFrame: 0,
           shouldShowFinished: () => false,
         });
         const heading = stripTerminalSequences(frame.lines[0]);
@@ -536,14 +487,13 @@ test("disclosure preflight uses the selected glyph width without redundant total
         parenthesized = beerMugs ? 19 : 18;
       for (const width of [15, 16, 17, 18, 19]) {
         const frame = renderWidget({
+          ...frameDefaults,
           runs,
           owner: { ...owner, resident: 12, resident_limit: 12 },
           beerMugs,
           expanded,
           width,
-          theme,
           maxLines: 13,
-          spinnerFrame: 0,
           shouldShowFinished: () => false,
         });
         assert(frame.lines.every((line) => visibleWidth(line) <= width));
@@ -667,12 +617,11 @@ test("expanded rendering pages every projected Agent within the bounded budget",
   );
   const runs = [...finished, run("busy", { status: "running", name: "busy" })];
   const params = {
+    ...frameDefaults,
     runs,
     owner: { ...owner, resident: 13, resident_limit: 16 },
-    spinnerFrame: 0,
     width: 120,
     maxLines: 12,
-    theme,
     shouldShowFinished: () => false,
   };
   const compact = renderWidget(params);
@@ -699,11 +648,9 @@ test("expanded queued Agents each have their own clickable identity instead of a
     run(`queue-id-${i}`, { status: "queued", name: `queue${i}` }),
   );
   const params = {
+    ...frameDefaults,
     runs: queued,
-    owner,
-    spinnerFrame: 0,
     width: 120,
-    theme,
     shouldShowFinished: () => false,
   };
   const compact = renderWidget(params);
@@ -734,13 +681,12 @@ test("every expanded page protects owner trouble above the bounded body", () => 
   const seen = new Set();
   for (let page = 0, pages = 1; page < pages; page++) {
     const frame = renderWidget({
+      ...frameDefaults,
       runs,
       expanded: true,
       page,
       owner: { ...owner, blocked: true, error: "BROKEN" },
-      spinnerFrame: 0,
       width: 80,
-      theme,
       shouldShowFinished: () => false,
     });
     pages = frame.pagination.pages;
@@ -780,10 +726,10 @@ test("every line fits the terminal, counting CJK by the columns it occupies", ()
   }
 });
 
-test("shared turn formatting retains its full-precision detail convention", () => {
-  assert.equal(formatTurns(3, 256), "↻3≤256");
-  assert.equal(formatTurns(128, 256), "↻128≤256");
-  assert.equal(formatTurns(0, 4), "↻0≤4");
+test("turns read as used/limit, also near the limit", () => {
+  assert.equal(formatTurns(3, 256), "↻3/256");
+  assert.equal(formatTurns(128, 256), "↻128/256");
+  assert.equal(formatTurns(0, 4), "↻0/4");
 });
 
 test("the current-turn clock prefixes activity, while total duration remains in the roster", () => {
@@ -791,31 +737,22 @@ test("the current-turn clock prefixes activity, while total duration remains in 
     run("a", { status: "running", name: "solo", turn_elapsed_ms: 15600, elapsed_ms: 12400 }),
   ]);
   assert.match(live[1], /↻3\/256/);
-  assert.match(live[1], /12\.4s {2}Task$/);
-  assert.doesNotMatch(live[1], /15\.6s/);
-  assert.match(live[2], /15\.6s thinking…$/);
+  assert.match(live[1], /12s {2}Task$/);
+  assert.doesNotMatch(live[1], /15s/);
+  assert.match(live[2], /15s thinking…$/);
   assert.doesNotMatch(live.join("\n"), /\bturn /);
   // A settled Run has no current turn, so only the total remains.
   const done = render([
     run("a", { status: "completed", name: "solo", turn_elapsed_ms: 15600, elapsed_ms: 12400 }),
   ]);
   assert.match(done[1], /↻3\/256/);
-  assert.match(done[1], /12\.4s {2}Task$/);
-  assert.doesNotMatch(done.join("\n"), /15\.6s|turn /);
+  assert.match(done[1], /12s {2}Task$/);
+  assert.doesNotMatch(done.join("\n"), /15s|turn /);
   const queued = render([
     run("a", { status: "queued", name: "solo" }),
     run("b", { status: "running" }),
   ])[1];
   assert.match(queued, /1 queued$/);
-});
-
-test("durations stay short below a minute and readable above it", () => {
-  assert.equal(formatMs(0), "0.0s");
-  assert.equal(formatMs(-5), "0.0s");
-  assert.equal(formatMs(12400), "12.4s");
-  assert.equal(formatMs(59949), "59.9s");
-  assert.equal(formatMs(61500), "1m01s");
-  assert.equal(formatMs(3_723_000), "62m03s");
 });
 
 test("production activity rendering prefers live tools, then the explicit output channel", () => {
@@ -985,11 +922,11 @@ test("pending updates and recorded warnings are surfaced per Agent", () => {
 test("an Agent without a nickname is named by its role, never labelled twice", () => {
   assert.match(
     render([run("a", { status: "completed" })])[1],
-    /^└─ ✓ worker {2}d3 {2}m\/high {2}↻3\/256 +12\.4s {2}Task$/,
+    /^└─ ✓ worker {2}d3 {2}m\/high {2}↻3\/256 +12s {2}Task$/,
   );
   assert.match(
     render([run("a", { status: "completed", name: "scout" })])[1],
-    /^└─ ✓ scout {2}worker\/d3 {2}m\/high {2}↻3\/256 +12\.4s {2}Task$/,
+    /^└─ ✓ scout {2}worker\/d3 {2}m\/high {2}↻3\/256 +12s {2}Task$/,
   );
   assert.match(
     render([run("a", { status: "completed", name: "editor" })])[1],
@@ -1067,14 +1004,7 @@ test("crowded 40/56-column warning rows keep a name prefix, complete tag and cou
             error: "SDK broke: 失败说明".repeat(20),
           });
           const before = structuredClone(row);
-          const frame = renderWidget({
-            runs: [row],
-            width,
-            theme: th,
-            owner,
-            spinnerFrame: 0,
-            shouldShowFinished: () => true,
-          });
+          const frame = renderWidget({ ...frameDefaults, runs: [row], width, theme: th });
           const text = stripTerminalSequences(frame.lines[1]);
           assert(text.includes(name === "otter" ? "ott" : "复"), text);
           assert(text.includes("(worker/d3)"), text);
@@ -1129,11 +1059,8 @@ test("crowded attention retains lifecycle facts, with turn limits trailing the t
             pending_updates: 1,
           }),
         ],
+        ...frameDefaults,
         width,
-        theme,
-        owner,
-        spinnerFrame: 0,
-        shouldShowFinished: () => true,
       });
       const text = stripTerminalSequences(frame.lines[1]);
       assert.match(text, /ot(?:t|…)/);
@@ -1185,7 +1112,7 @@ test("wide attention retains full wording and failed explanation in the task col
     assert.match(line, /^└─ [✗✓] otter {2}worker\/d3 {2}m\/high {2}/);
     const group = `run warning · 1 pending${state}`;
     assert(line.includes(`Task (${group})`), line);
-    assert.match(line, /↻3\/256 +12\.4s/);
+    assert.match(line, /↻3\/256 +12s/);
     assert.match(line, /Task \([^()]*\)$/);
     assert.doesNotMatch(line, /▸\d/);
   }
@@ -1216,13 +1143,12 @@ test("120-column failure rows retain the wrapped SDK cause before optional metad
         pending_updates: flagged ? 2 : 0,
       });
       const frame = renderWidget({
+        ...frameDefaults,
         runs: [row],
         owner: { ...owner, resident: 0 },
         theme: palette,
         width,
         maxLines: 6,
-        spinnerFrame: 0,
-        shouldShowFinished: () => true,
       });
       const text = stripTerminalSequences(frame.lines[1]);
       assert.match(text, /failed: Error: SESSION_UNAVAILABLE \(sdk_error\): Error: SDK broke/);
@@ -1293,14 +1219,11 @@ test("a fixed nickname points to the current task, which can use more than forty
   const description = "Review GTK direct-entry safety after Windows foundation changes";
   for (const status of ["running", "completed"]) {
     const frame = renderWidget({
+      ...frameDefaults,
       runs: [run("orca-id", { name: "orca", status, description })],
-      owner,
-      spinnerFrame: 0,
       width: 180,
-      theme,
-      shouldShowFinished: () => true,
     });
-    assert.match(frame.lines[1], /^└─ . orca {2}worker\/d3 {2}m\/high {2}↻3\/256 +12\.4s {2}/);
+    assert.match(frame.lines[1], /^└─ . orca {2}worker\/d3 {2}m\/high {2}↻3\/256 +12s {2}/);
     assert(frame.lines[1].endsWith(description), frame.lines[1]);
     assert.doesNotMatch(frame.lines[1], /▸\d/);
     assert.equal(
@@ -1414,7 +1337,14 @@ test("a long task yields to warnings and compact metrics at 120 and 160 columns"
   });
   for (const width of [120, 160]) {
     const lines = render([row], { width });
-    for (const text of ["reviewer", "run warning", "3 pending", "ctx 85%", "$0.50/1.25", "12.4s"]) {
+    for (const text of [
+      "reviewer",
+      "run warning",
+      "3 pending",
+      "ctx 85%",
+      "$0.50 ($1.25 total)",
+      "12s",
+    ]) {
       assert.ok(lines[1].includes(text), `${width}: missing ${text}: ${lines[1]}`);
     }
     assert.equal(lines[1].includes("gpt-5.6-sol/high"), width === 160, `${width}: ${lines[1]}`);
@@ -1450,11 +1380,9 @@ test("long identities and diagnostics cannot hide warnings or pending updates", 
               error: "SDK broke: ".repeat(40),
             }),
           ],
+          ...frameDefaults,
           width,
-          owner,
-          spinnerFrame: 0,
           theme: th,
-          shouldShowFinished: () => true,
         });
         assert.match(frame.lines[1], /run warning|warn|!/);
         assert.match(frame.lines[1], /3 pending|3pend/);
@@ -1477,20 +1405,20 @@ test("long identities and diagnostics cannot hide warnings or pending updates", 
 
 test("widget cost pairs use cents while preserving missing, zero and partial observations", () => {
   for (const [cost, cost_partial, agent_cost, expected] of [
-    [0.396, false, { amount: 1.25, partial: false }, "$0.40/1.25"],
-    [0.396, false, { amount: 1.25, partial: true }, "$0.40/≥1.25"],
-    [0.27, false, undefined, "$0.27/?"],
-    [undefined, undefined, { amount: 0.5, partial: true }, "?/≥$0.50"],
-    [0, false, { amount: 0, partial: false }, "$0.00/0.00"],
-    [0.0042, false, { amount: 0.0042, partial: false }, "<$0.01/<0.01"],
-    [0.279, true, { amount: 1.259, partial: true }, "≥$0.27/1.25"],
+    [0.396, false, { amount: 1.25, partial: false }, "$0.40 ($1.25 total)"],
+    [0.396, false, { amount: 1.25, partial: true }, "$0.40 (≥$1.25 total)"],
+    [0.27, false, undefined, "$0.27 ($? total)"],
+    [undefined, undefined, { amount: 0.5, partial: true }, "$? (≥$0.50 total)"],
+    [0, false, { amount: 0, partial: false }, "$0.00"],
+    [0.0042, false, { amount: 0.0042, partial: false }, "<$0.01"],
+    [0.279, true, { amount: 1.259, partial: true }, "≥$0.27 (≥$1.25 total)"],
   ]) {
     const line = render([run("a", { status: "running", cost, cost_partial, agent_cost })])[1];
     assert(line.includes(`  ${expected}  `), line);
     assert.doesNotMatch(line, /\$\d+\.\d{3}/);
   }
   const unpriced = render([run("b", { status: "running" })])[1];
-  assert.doesNotMatch(unpriced, /\$|\?\/\?|—/, "a wholly unknown cost needs no column");
+  assert.doesNotMatch(unpriced, /\$|—/, "a wholly unknown cost needs no column");
 });
 
 test("wide roster columns align by terminal cells across variable, CJK and ANSI rows", () => {
@@ -1548,15 +1476,7 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
   for (const width of [160, 200]) {
     let plain;
     for (const th of [theme, styled]) {
-      const frame = renderWidget({
-        runs: rows,
-        owner,
-        theme: th,
-        width,
-        maxLines: 13,
-        spinnerFrame: 0,
-        shouldShowFinished: () => true,
-      });
+      const frame = renderWidget({ ...frameDefaults, runs: rows, theme: th, width, maxLines: 13 });
       const body = frame.lines.slice(1).map(stripTerminalSequences);
       if (plain) assert.deepEqual(body, plain, "trusted ANSI cannot affect column allocation");
       else plain = body;
@@ -1608,8 +1528,8 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
         );
       }
       const metrics = [
-        ["$0.27/1.25", "$12.30/18.10", "$0.00/0.00"],
-        ["12.4s", "62m03s", "1.0s"],
+        ["$0.27 ($1.25 total)", "$12.30 ($18.10 total)", "$0.00"],
+        ["12s", "1h02m", "1.0s"],
       ];
       for (const tokens of metrics)
         assert.equal(
@@ -1630,7 +1550,7 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
           "natural trailing task width leaves unused terminal columns at the far right",
         );
         assert.doesNotMatch(line, /▸\d/);
-        assert.doesNotMatch(line, /[()[\]→]| · /, line);
+        assert.doesNotMatch(line.replace(/ \(\$[\d.]+ total\)/, ""), /[()[\]→]| · /, line);
         const fields = [...columns.slice(0, 2), ...painted, ...metrics, columns[2]].map(
           (tokens) => tokens[i],
         );
@@ -1667,13 +1587,11 @@ test("83-column mixed attention rows choose grid or fallback for the whole roste
     },
   ]) {
     const frame = renderWidget({
+      ...frameDefaults,
       runs: rows,
-      owner,
       theme: th,
       width: 83,
       maxLines: 13,
-      spinnerFrame: 0,
-      shouldShowFinished: () => true,
     });
     const headers = ["attention", "active", "ordinary"].map((id) =>
       stripTerminalSequences(frame.lines[frame.hits.indexOf(id)]),
@@ -1715,14 +1633,12 @@ test("pagination and missing observations preserve roster-wide column anchors wi
     seen = [];
   for (let page = 0, pages = 1; page < pages; page++) {
     const frame = renderWidget({
+      ...frameDefaults,
       runs: rows,
-      owner,
-      theme,
       width: 160,
       maxLines: 5,
       expanded: true,
       page,
-      spinnerFrame: 0,
       shouldShowFinished: () => false,
     });
     pages = frame.pagination.pages;
@@ -1740,7 +1656,7 @@ test("pagination and missing observations preserve roster-wide column anchors wi
         assert.doesNotMatch(line, /\$|ctx/, "missing observations are not measured zeroes");
         assert.match(line, /—/);
       }
-      if (id === "page-1") assert.match(line, /\$0\.00\/0\.00/);
+      if (id === "page-1") assert.match(line, / \$0\.00 /);
       seen.push(id);
     }
   }
@@ -1768,19 +1684,12 @@ test("responsive columns shed model and context before useful trailing task spac
     max_turns: 256,
     tool_uses: 77,
     cost: 12.3,
-    agent_cost: { amount: 12.3, partial: false },
+    agent_cost: { amount: 15.3, partial: false },
     elapsed_ms: 3723000,
     runtime: { activity: "idle", context: { tokens: 1000, context_window: 1000 } },
   });
-  for (const width of [160, 100, 83, 80, 56, 40, 20]) {
-    const frame = renderWidget({
-      runs: [row],
-      owner,
-      theme,
-      width,
-      spinnerFrame: 0,
-      shouldShowFinished: () => true,
-    });
+  for (const width of [160, 120, 100, 83, 80, 75, 56, 40, 20]) {
+    const frame = renderWidget({ ...frameDefaults, runs: [row], width });
     const line = stripTerminalSequences(frame.lines[1]);
     assert.equal(frame.hits[1], "responsive");
     assert(frame.lines.every((line) => visibleWidth(line) <= width));
@@ -1788,10 +1697,14 @@ test("responsive columns shed model and context before useful trailing task spac
       assert.match(line, /long-review-name {2}worker\/d3/);
       assert.match(line, /Review/);
       assert.match(line, /↻3\/256/);
-      assert.match(line, /\$12\.30\/12\.30/);
-      assert.equal(line.includes("62m03s"), width > 83, "elapsed yields before the cost pair");
-      assert.doesNotMatch(line, /[()[\]→]/);
+      assert.match(line, / \$12\.30 /);
+      assert.match(line, / 1h02m /);
       assert.equal(line.includes("fixture-long-model/xhigh"), width === 160);
+      assert.equal(
+        line.includes(" ($15.30 total)"),
+        width >= 120,
+        "the Agent's total yields after the model and before any whole figure",
+      );
       assert.doesNotMatch(line, /▸77/);
       assert.equal(line.includes("ctx 100%"), width > 83);
     } else if (width >= 40) {
@@ -1800,6 +1713,8 @@ test("responsive columns shed model and context before useful trailing task spac
         /\(worker\/d3\)/,
         "tight fallback retains the complete role/difficulty tag",
       );
+      assert.equal(line.includes("1h02m"), width === 80, "elapsed yields before the cost");
+      assert.equal(line.includes("$12.30"), width >= 75);
     }
   }
 });
@@ -1824,30 +1739,24 @@ test("60-column rows retain a recognizable task and omit whole optional metrics 
         elapsed_ms: 12400,
         runtime: { activity: "generating", context: { tokens, context_window: 1000 } },
       });
-      const frame = renderWidget({
-        runs: [row],
-        owner,
-        theme,
-        width: 60,
-        spinnerFrame: 0,
-        shouldShowFinished: () => true,
-      });
+      const frame = renderWidget({ ...frameDefaults, runs: [row], width: 60 });
       const line = stripTerminalSequences(frame.lines[1]);
       assert.match(line, /orca/);
       assert.match(line, /\(worker\/d3\)/);
       assert.match(line, /Review GTK/, line);
-      if (line.includes(".4s")) assert.match(line, /12\.4s.*Review GTK/, line);
+      if (line.includes("12s")) assert.match(line, /12s.*Review GTK/, line);
       if (line.includes("↻")) assert(line.includes(`↻${turns}/256`), line);
       assert.doesNotMatch(line, /▸777/);
       if (line.includes("ctx")) assert(line.includes(`ctx ${tokens / 10}%`), line);
-      if (turns === 3) assert.match(line, /\$0\.27\/1\.25(?= |$)/, line);
-      else assert.doesNotMatch(line, /\$/, "the whole cost pair yields to elevated metrics");
+      assert.doesNotMatch(line, /total/, "the Agent's total yields first");
+      if (turns === 3) assert.match(line, / \$0\.27 /, line);
+      else assert.doesNotMatch(line, /\$/, "the whole cost yields to elevated metrics");
       assert.doesNotMatch(line, /(?:↻\d*\/?\d*|▸\d*|ctx \d*%?|\$[\d./?≥<]*)…/);
       assert.equal(frame.hits[1], "tight-task");
       assert(frame.lines.every((text) => visibleWidth(text) <= 60));
       const tiny = render([row], { width: 20, disclosure: false });
       assert.match(tiny[1], /or(?:ca|…)/);
-      assert.doesNotMatch(tiny[1], /\$/, "tiny rows omit the entire pair");
+      assert.doesNotMatch(tiny[1], /\$/, "tiny rows omit the cost");
       assert(tiny.every((text) => visibleWidth(text) <= 20));
     }
 });
@@ -1858,7 +1767,7 @@ test("widget metric severity uses observed thresholds, and rounding never crosse
     [700, 80, "warning", "warning", 70],
     [899, 99, "warning", "warning", 89],
     [900, 100, "error", "warning", 90],
-    [996, 100, "error", "warning", 100],
+    [996, 100, "error", "warning", ">99"],
   ]) {
     const paints = [];
     const th = {
@@ -1890,10 +1799,8 @@ test("widget metric severity uses observed thresholds, and rounding never crosse
   }
 });
 
-test("widget rounding does not change shared detail and accounting formatters", () => {
-  assert.equal(formatTurns(3, 256), "↻3≤256");
-  assert.equal(formatCost(0.27), "$0.270");
-  assert.equal(formatContextPercent({ tokens: 267, context_window: 1000 }), "26.7%");
+test("a roster row rounds its context and names one cost", () => {
+  assert.equal(formatTurns(3, 256), "↻3/256");
   const line = render([
     run("rounded", {
       status: "running",
@@ -1903,7 +1810,7 @@ test("widget rounding does not change shared detail and accounting formatters", 
   ])[1];
   assert.match(line, /↻3\/256/);
   assert.match(line, /ctx 27%/);
-  assert.match(line, /\$0\.27\/\?/);
+  assert.match(line, /\$0\.27 \(\$\? total\)/);
 });
 
 test("headings omit cost while each row keeps its own Run and Agent prices", () => {
@@ -1927,23 +1834,20 @@ test("headings omit cost while each row keeps its own Run and Agent prices", () 
   ];
   for (const expanded of [false, true]) {
     const frame = renderWidget({
+      ...frameDefaults,
       runs: rows,
-      owner,
-      theme,
       width: 180,
       maxLines: 13,
       expanded,
-      spinnerFrame: 0,
-      shouldShowFinished: () => true,
     });
     assert.doesNotMatch(frame.lines[0], /latest|Σ|\$|lifetime/);
     assert.match(frame.lines[0], /▹1 ✓4/);
     for (const [id, price] of [
-      ["a", "$0.12/0.68"],
-      ["b", "$0.15/3.15"],
-      ["released", "$99.00/99.00"],
-      ["partial", "≥$0.27/0.27"],
-      ["zero", "$0.00/0.00"],
+      ["a", "$0.12 ($0.68 total)"],
+      ["b", "$0.15 ($3.15 total)"],
+      ["released", "$99.00  "],
+      ["partial", "≥$0.27  "],
+      ["zero", "$0.00  "],
     ]) {
       assert(frame.lines[frame.hits.indexOf(id)].includes(price), id);
     }
@@ -1957,7 +1861,7 @@ test("headings omit cost while each row keeps its own Run and Agent prices", () 
 
 test("turn clocks identify turn time before tool or thinking previews and warn at one minute", () => {
   for (const [turn_elapsed_ms, expected, warning] of [
-    [59900, "59.9s ", false],
+    [59900, "59s ", false],
     [60000, "1m00s ", true],
     [61500, "1m01s ", true],
   ]) {
@@ -1980,7 +1884,7 @@ test("turn clocks identify turn time before tool or thinking previews and warn a
       assert.doesNotMatch(lines.join("\n"), /\bturn /);
       assert.match(lines[2], / (?:reading src\/a\.ts|thinking: considering lifecycle)$/);
       assert.doesNotMatch(lines[2], / · /, "the compact activity gap is one plain space");
-      assert.doesNotMatch(lines[1], /turn |59\.9s|1m00s|1m01s/);
+      assert.doesNotMatch(lines[1], /turn |59s|1m00s|1m01s/);
       assert.equal(
         paints.some(([color, text]) => color === "warning" && text.includes(expected.trim())),
         warning,
@@ -2036,13 +1940,11 @@ test("fixed metadata precedes trailing labels without stretching to ultrawide te
   for (const width of [160, 240, 400])
     for (const palette of palettes) {
       const frame = renderWidget({
+        ...frameDefaults,
         runs: rows,
-        owner,
         theme: palette,
         width,
         maxLines: 13,
-        spinnerFrame: 0,
-        shouldShowFinished: () => true,
       });
       const body = frame.lines.slice(1).map(stripTerminalSequences);
       if (baseline)
@@ -2061,8 +1963,8 @@ test("fixed metadata precedes trailing labels without stretching to ultrawide te
                 "120/1024",
                 "ctx",
                 "90%",
-                "≥$1.15/2.09",
-                "12.4s",
+                "≥$1.15 (≥$2.09 total)",
+                "12s",
                 "核对任务",
               ]
             : [
@@ -2073,8 +1975,8 @@ test("fixed metadata precedes trailing labels without stretching to ultrawide te
                 "0/8",
                 "ctx",
                 "0%",
-                "$0.00/5.00",
-                "12.4s",
+                "$0.00 ($5.00 total)",
+                "12s",
                 "Review",
               ];
         let after = 0;
@@ -2086,7 +1988,7 @@ test("fixed metadata precedes trailing labels without stretching to ultrawide te
         assert(line.endsWith(rows[index].description), line);
         assert(visibleWidth(line) < 120, "short labels leave surplus width at the far right");
         assert.doesNotMatch(line, /▸\d/);
-        assert.match(line, /12\.4s {2}(?:核对任务|Review)$/, "no flex-width hole before the label");
+        assert.match(line, /12s {2}(?:核对任务|Review)$/, "no flex-width hole before the label");
       }
       const taskStarts = body.map((line, index) =>
         visibleWidth(line.slice(0, line.indexOf(rows[index].description))),
@@ -2110,18 +2012,11 @@ test("long trailing labels use remaining width without an arbitrary label cap in
       cost_partial: true,
       agent_cost: { amount: 1.279, partial: true },
     });
-    const frame = renderWidget({
-      runs: [row],
-      owner,
-      theme,
-      width,
-      spinnerFrame: 0,
-      shouldShowFinished: () => true,
-    });
+    const frame = renderWidget({ ...frameDefaults, runs: [row], width });
     const header = stripTerminalSequences(frame.lines[1]);
     assert.match(header, /Review.*…$/);
     const start = header.indexOf("Review");
-    for (const token of ["worker/d3", "m/high", "↻", "$", "12.4s"])
+    for (const token of ["worker/d3", "m/high", "↻", "$", "12s"])
       if (header.includes(token)) assert(header.indexOf(token) < start, header);
     if (width === 240) assert(visibleWidth(header.slice(start)) > 72);
     assert(frame.lines.every((line) => visibleWidth(line) <= width));
@@ -2142,15 +2037,7 @@ test("merged task attention keeps the shared trailing task start without a quiet
     }),
   ];
   for (const width of [83, 120, 200]) {
-    const frame = renderWidget({
-      runs: rows,
-      owner,
-      theme,
-      width,
-      maxLines: 6,
-      spinnerFrame: 0,
-      shouldShowFinished: () => true,
-    });
+    const frame = renderWidget({ ...frameDefaults, runs: rows, width, maxLines: 6 });
     const headers = rows.map((row) =>
       stripTerminalSequences(frame.lines[frame.hits.indexOf(row.agent_id)]),
     );
@@ -2227,5 +2114,5 @@ test("widget distinguishes compaction/retry from stale prose and shows incomplet
     }).lines;
   assert.match(lines({ ...current, runtime: { activity: "compacting" } })[2], /compacting context/);
   assert.match(lines({ ...current, runtime: { activity: "retrying" } })[2], /retrying provider/);
-  assert.match(lines(current)[1], /(?:^| )≥\$0\.25\/1\.25(?= |$)/);
+  assert.match(lines(current)[1], / ≥\$0\.25 \(≥\$1\.25 total\) /);
 });

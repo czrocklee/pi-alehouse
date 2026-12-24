@@ -53,9 +53,9 @@ test("the compact gap between clock and activity is exactly one ASCII space", ()
     [run({ active_tools: [{ name: "grep", detail: "gap|pattern" }] }), "searching gap|pattern"],
   ]) {
     const line = activity(current);
-    assert.equal(stripTerminalSequences(line), `  ⎿  1.2s ${tail}`);
+    assert.equal(stripTerminalSequences(line), `  ⎿  1s ${tail}`);
     // Exact equality pins precisely one space; this only documents the intent.
-    assert.ok(line.includes(`1.2s ${tail}`), JSON.stringify(line));
+    assert.ok(line.includes(`1s ${tail}`), JSON.stringify(line));
     assert.doesNotMatch(line, / · /, "no dot separator");
   }
 });
@@ -80,7 +80,7 @@ test("without a current turn the subline has neither clock nor stray gap", () =>
 
 test("the clock stays upright and warning-tinted at one minute while the activity italicizes", () => {
   for (const [turn_elapsed_ms, clock, color] of [
-    [1_200, "1.2s", "dim"],
+    [1_200, "1s", "dim"],
     [61_000, "1m01s", "warning"],
   ]) {
     const paints = [];
@@ -126,7 +126,7 @@ test("CJK, emoji and dirty text clip after the gap without overrunning the width
       assert.ok(visibleWidth(styled) <= width, `${width}: styled overrun`);
     }
     const full = stripTerminalSequences(activity(run(state), plainTheme, 200));
-    assert.match(full, /^ {2}⎿ {2}1\.2s /);
+    assert.match(full, /^ {2}⎿ {2}1s /);
     assert.ok(full.includes(state.active_tools ? "\\x1b[31m检查\\x1b[0m 👩‍💻" : "检查 👩‍💻"), full);
   }
 });

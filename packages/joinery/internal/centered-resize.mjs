@@ -1,4 +1,12 @@
-import { borderLabelsEnabled, panelInlayWidth, panelTitleRows } from "./panel-chrome.mjs";
+import {
+  borderLabelsEnabled,
+  panelInlay,
+  panelInlayWidth,
+  panelLabelColumn,
+  panelLabelWidth,
+  panelInsetLabelRows,
+} from "./panel-chrome.mjs";
+import { createResizeClicks } from "./centered-dismiss.mjs";
 import { watchPanelCapture } from "./panel-close-hover.mjs";
 import { paintedButtonTarget, sameButtonTarget } from "./tui-renderer-identity.mjs";
 import { frameGlyphs, PANEL_CLOSE_COLUMNS } from "./panel-frame.mjs";
@@ -16,6 +24,7 @@ export function centeredPanelTitleWidth(width) {
  * @typedef {object} ResizeMouse
  * @property {string} type
  * @property {string} [button]
+ * @property {number} [clickCount]
  * @property {number} [x]
  * @property {number} [y]
  * @property {number} [screenX]
@@ -50,15 +59,22 @@ export function centeredPanelTitleWidth(width) {
  *   reset: () => void,
  * }} CenteredResize
  */
-/** @typedef {{ host?: object, theme: import("./panel-chrome.mjs").ChromeTheme, terminal: () => { columns: number, rows: number }, minWidth: number, minHeight: number, borderLabels?: boolean, independentAxes?: boolean, changed: () => void, requestRender: () => void }} CenteredPanelLayout */
-/** @typedef {"f2" | "left" | "right" | "up" | "down" | "h" | "j" | "k" | "l" | "z" | "return" | "escape"} ResizeKey */
+/** @typedef {{ host?: object, backdrop?: ReturnType<typeof import('./centered-dismiss.mjs').createBackdropDismiss>, theme: import("./panel-chrome.mjs").ChromeTheme, terminal: () => { columns: number, rows: number }, minWidth: number, minHeight: number, borderLabels?: boolean, independentAxes?: boolean, changed: () => void, requestRender: () => void }} CenteredPanelLayout */
+/** @typedef {"zoom" | "keep" | "undo"} ResizeAction */
+/**
+ * @typedef {object} ResizeHints
+ * @property {(width: number, x: number, y: number, actions: Record<ResizeAction, () => void>) => string} label
+ * @property {(x: number, y: number) => boolean} press
+ * @property {(x: number, y: number, clickCount?: number) => (() => void) | undefined} click
+ */
 /**
  * @typedef {object} ResizeToolkit
- * @property {(data: string, key: ResizeKey) => boolean} matchesKey
+ * @property {(data: string, modal: boolean) => ResizeAction | "f2" | "left" | "right" | "up" | "down" | undefined} resizeKey
  * @property {(text: string) => number} visibleWidth
  * @property {(text: string) => string} stripTerminalSequences
  * @property {(text: string, start: number, length: number) => string} sliceByColumn
  * @property {(text: string, width: number, ellipsis: string, pad: boolean) => string} truncateToWidth
+ * @property {ResizeHints} hints
  */
 /** @typedef {{ width?: number, height?: number }} RequestedSize */
 /** @typedef {{ normal: RequestedSize, maximized: boolean }} SizeSnapshot */
@@ -67,6 +83,7 @@ export function centeredPanelTitleWidth(width) {
 /** @typedef {{ side: -1 | 0 | 1, edge: -1 | 0 | 1 }} ResizeAxes */
 /**
  * @typedef {{ kind: "button", owner: import('./tui-renderer-identity.mjs').ButtonTarget } |
+ *   { kind: "hint", owner: import('./tui-renderer-identity.mjs').ButtonTarget } |
  *   ({ kind: "drag", box: PaintedBox, edges: FrameEdges, screenX: number, screenY: number } & ResizeAxes & SizeSnapshot)} ResizeGesture
  */
 
@@ -83,12 +100,13 @@ const isCell = (value) => typeof value === "number" && Number.isInteger(value);
  */
 export function createCenteredResize(
   options,
-  { matchesKey, truncateToWidth, sliceByColumn, stripTerminalSequences, visibleWidth },
+  { resizeKey, truncateToWidth, sliceByColumn, stripTerminalSequences, visibleWidth, hints },
   repaintFrame = () => options.requestRender(),
 ) {
   /** @type {RequestedSize} */
   let normal = {};
   let maximized = false;
+  const resizeClicks = options.backdrop?.resizeClicks ?? createResizeClicks();
   /** @type {SizeSnapshot | undefined} */
   let beforeEdit;
   /** @type {PaintedBox | undefined} */
@@ -142,7 +160,9 @@ export function createCenteredResize(
     beforeEdit = undefined;
     changed();
   }
-  /** @param {PaintedBox | undefined} box @returns {box is PaintedBox} */
+  const actions = { zoom: toggleMaximized, keep: () => leave(false), undo: () => leave(true) };
+  /** @template {Pick<PaintedBox, "rows" | "columns" | "titleY">} Box
+   * @param {Box | undefined} box @returns {box is Box} */
   function current(box) {
     const { rows, columns } = options.terminal();
     return (
@@ -191,6 +211,20 @@ export function createCenteredResize(
     maximized = false;
     changed();
   }
+  /** After unzoom, step from the last visible (possibly clipped) size.
+   * For repeated keys before paint, use the new size of each changed axis.
+   * @param {"left" | "right" | "up" | "down"} key */
+  function step(key) {
+    const base = current(lastNormal) ? lastNormal : undefined;
+    const w =
+      !maximized && base && base.normal.width === normal.width ? base.w : (width() ?? base?.w);
+    const h =
+      !maximized && base && base.normal.height === normal.height ? base.h : (height() ?? base?.h);
+    if (w === undefined || h === undefined) return;
+    const dx = key === "right" ? 1 : key === "left" ? -1 : 0;
+    const dy = key === "down" ? 1 : key === "up" ? -1 : 0;
+    adjust(w, h, dx, dy);
+  }
   function edges() {
     if (beforeEdit) {
       const { rows, columns } = options.terminal();
@@ -209,6 +243,7 @@ export function createCenteredResize(
     if (redraw) repaintFrame(); // Appearance only: don't retire valid body hits.
   }
   function reset() {
+    resizeClicks.clear();
     cancelGesture();
     painted = undefined;
     fresh = false;
@@ -244,7 +279,7 @@ export function createCenteredResize(
    * @param {PressPoint} point @param {PaintedBox} box @returns {ResizeAxes | undefined}
    */
   function border({ x, y }, { w, h, lines, glyphs: g, titleEnd }) {
-    if (beforeEdit || !isCell(x) || !isCell(y) || x < 0 || x >= w || y < 0 || y >= h) return;
+    if (x < 0 || x >= w || y < 0 || y >= h) return;
     const side = x === 0 ? -1 : x === w - 1 ? 1 : 0;
     const edge = y === 0 ? -1 : y === h - 1 ? 1 : 0;
     const line = lines[y];
@@ -262,22 +297,24 @@ export function createCenteredResize(
    * a child component. Only events actually delivered to *that capture* can
    * resize. Terminal focus-out drops the native target without blurring the
    * panel; an unmatched release delivered to the panel itself is harmless.
-   * @param {ResizeGesture} start @param {PaintedBox} box @param {PressPoint} point
+   * Pass no gesture for a repeat or a blank cell in resize mode. Even if Pi
+   * never sends a click, no later selection's release goes to this target.
+   * @param {ResizeMouse} event @param {ResizeGesture} [start]
    * @returns {ResizeMouseDispatchResult}
    */
-  function capture(start, box, { x, y, screenX, screenY }) {
+  function capture(event, start) {
+    const { x = 0, y = 0, screenX = x, screenY = y } = event;
     gesture = start;
     /** @type {ResizeMouseDispatchTarget["component"]} */
     const component = {
       render: () => [],
       invalidate() {},
       handleMouse(next) {
-        if (gesture !== start) return handled;
+        if (!start || gesture !== start) return handled;
         if (watch && !watch.current()) {
           cancelGesture(false); // Old capture behind a replaced stable TUI reference.
           return handled;
         }
-        if (next.type === "release") cancelGesture();
         if (
           next.ctrl ||
           next.alt ||
@@ -287,14 +324,32 @@ export function createCenteredResize(
           cancelGesture();
           return handled;
         }
+        if (start.kind === "hint") {
+          const same =
+            next.x === x &&
+            next.y === y &&
+            pointerBox(next) &&
+            sameButtonTarget(start.owner, paintedButtonTarget(options.host, next));
+          if (same && next.type === "release") return handled; // Wait for Pi's click.
+          cancelGesture();
+          const run = same && next.type === "click" && hints.click(x, y, next.clickCount);
+          if (run) {
+            resizeClicks.record(next);
+            run();
+          }
+          return handled;
+        }
+        if (next.type === "release") cancelGesture();
         if (start.kind === "button") {
           const box = pointerBox(next);
           if (!box || !hitsMaximize(next, box) || next.type === "press") cancelGesture();
           else if (
             next.type === "release" &&
             sameButtonTarget(start.owner, paintedButtonTarget(options.host, next))
-          )
+          ) {
+            resizeClicks.record(next);
             toggleMaximized();
+          }
         } else if (next.type === "drag" || next.type === "release") {
           if (!current(start.box) || !isCell(next.screenX) || !isCell(next.screenY))
             cancelGesture();
@@ -307,7 +362,7 @@ export function createCenteredResize(
         return handled;
       },
     };
-    if (start.kind === "drag") {
+    if (start?.kind === "drag") {
       watch = watchPanelCapture(options.host, component, cancelGesture);
       deliveringPress = true; // Pi sets native capture after our press handler returns.
       try {
@@ -323,8 +378,8 @@ export function createCenteredResize(
         component,
         originX: screenX - x,
         originY: screenY - y,
-        width: box.w,
-        height: box.h,
+        width: event.width ?? painted?.w ?? 1,
+        height: event.height ?? painted?.h ?? 1,
       },
     };
   }
@@ -382,7 +437,7 @@ export function createCenteredResize(
         lines: out,
         glyphs: frameGlyphs(active),
       };
-      if (gesture?.kind === "button" && !sameBox(painted, box)) cancelGesture();
+      if (gesture && gesture.kind !== "drag" && !sameBox(painted, box)) cancelGesture();
       // A live, still-automatic frame can reflow while the mouse is held. Base
       // the first delta on the latest paint so the untouched axis doesn't jump.
       if (gesture?.kind === "drag" && normal === gesture.normal && maximized === gesture.maximized)
@@ -391,21 +446,16 @@ export function createCenteredResize(
       if (!maximized) lastNormal = { w, h, rows, columns, titleY, normal };
       fresh = true;
       if (beforeEdit) {
-        const hint =
-          w >= 58
-            ? "Resize: hjkl/arrows · z zoom · Enter keep · Esc undo"
-            : "Resize: hjkl z Enter/Esc";
-        const title = panelTitleRows(
-          options.theme,
-          w,
-          hint,
-          metrics,
-          false,
-          false,
-          active,
-          borderLabels,
+        const { theme } = options;
+        const label = hints.label(
+          panelLabelWidth(w, "top", false, borderLabels),
+          panelLabelColumn(borderLabels),
+          titleY,
+          actions,
         );
-        out[titleY] = title[titleY] ?? originalTitle;
+        out[titleY] = borderLabels
+          ? panelInlay(theme, w, label, "top", metrics, false, false, {}, active)
+          : panelInsetLabelRows(theme, w, label, "top", metrics, { edges: active })[titleY];
       } else {
         // Reserve only the two cells for maximize; leave the existing close tail intact.
         const tail = w - PANEL_CLOSE_COLUMNS;
@@ -417,87 +467,72 @@ export function createCenteredResize(
       return out;
     },
     input(data) {
-      /** @param {ResizeKey} name */
-      const key = (name) => matchesKey(data, name);
+      resizeClicks.clear();
+      const key = resizeKey(data, !!beforeEdit);
       if (!beforeEdit) {
-        if (!key("f2") || !current(painted)) return false;
-        cancelGesture(); // Retire a captured mouse press before taking keyboard ownership.
+        if (key !== "f2" || !current(painted)) return false;
+        cancelGesture();
         beforeEdit = { normal, maximized };
         changed();
-      } else if (key("escape") || key("f2")) leave(true);
-      else if (key("return")) leave(false);
-      else if (current(painted)) {
-        if (key("z")) toggleMaximized();
-        else {
-          const dx = key("right") || key("l") ? 1 : key("left") || key("h") ? -1 : 0;
-          const dy = key("down") || key("j") ? 1 : key("up") || key("k") ? -1 : 0;
-          const base =
-            lastNormal &&
-            lastNormal.columns === painted.columns &&
-            lastNormal.rows === painted.rows &&
-            lastNormal.titleY === painted.titleY
-              ? lastNormal
-              : undefined;
-          // Use the visible normal size even immediately after unzoom. Once a
-          // key changes an axis, subsequent keys before paint use its new size.
-          const w =
-            !maximized && base && base.normal.width === normal.width
-              ? base.w
-              : (width() ?? base?.w);
-          const h =
-            !maximized && base && base.normal.height === normal.height
-              ? base.h
-              : (height() ?? base?.h);
-          if ((dx || dy) && w !== undefined && h !== undefined) adjust(w, h, dx, dy);
-        }
+        return true;
       }
-      return true; // Resizing must not type into a draft/search or activate the panel below.
+      cancelGesture();
+      if (key === "undo" || key === "f2") actions.undo();
+      else if (key === "keep") actions.keep();
+      else if (key && current(painted)) {
+        if (key === "zoom") actions.zoom();
+        else step(key);
+      }
+      return true;
     },
     mouse(event, allowBorder = true) {
       const { type, button, x, y, screenX, screenY } = event;
-      const plain = !event.ctrl && !event.alt && !event.shift;
-      if (type === "press") {
-        cancelGesture();
-        if (
-          button === "left" &&
-          plain &&
-          isCell(screenX) &&
-          isCell(screenY) &&
-          x !== undefined &&
-          y !== undefined
-        ) {
-          const box = pointerBox(event);
-          if (box) {
-            const point = { x, y, screenX, screenY };
-            if (hitsMaximize(point, box)) {
-              const owner = paintedButtonTarget(options.host, event);
-              return owner ? capture({ kind: "button", owner }, box, point) : handled;
-            }
-            const axes = allowBorder ? border(point, box) : undefined;
-            if (axes)
-              return capture(
-                {
-                  kind: "drag",
-                  box,
-                  screenX,
-                  screenY,
-                  ...axes,
-                  normal,
-                  maximized,
-                  edges: {
-                    left: axes.side < 0,
-                    right: axes.side > 0,
-                    top: axes.edge < 0,
-                    bottom: axes.edge > 0,
-                  },
-                },
-                box,
-                point,
-              );
-          }
-        }
+      if (type !== "press") {
+        if (!beforeEdit || type === "release" || type === "drag") return;
+        if (type === "wheel") cancelGesture();
+        return handled;
       }
-      return beforeEdit ? handled : undefined;
+      cancelGesture();
+      if (resizeClicks.repeats(event)) return capture(event);
+      const box = pointerBox(event);
+      if (
+        !box ||
+        button !== "left" ||
+        event.ctrl ||
+        event.alt ||
+        event.shift ||
+        !isCell(x) ||
+        !isCell(y)
+      )
+        return beforeEdit ? capture(event) : undefined;
+      if (beforeEdit) {
+        const owner = hints.press(x, y) && paintedButtonTarget(options.host, event);
+        return capture(event, owner ? { kind: "hint", owner } : undefined);
+      }
+      if (!isCell(screenX) || !isCell(screenY)) return;
+      const point = { x, y, screenX, screenY };
+      if (hitsMaximize(point, box)) {
+        const owner = paintedButtonTarget(options.host, event);
+        return owner ? capture(event, { kind: "button", owner }) : handled;
+      }
+      const axes = allowBorder && border(point, box);
+      if (!axes) return;
+      const edges = {
+        left: axes.side < 0,
+        right: axes.side > 0,
+        top: axes.edge < 0,
+        bottom: axes.edge > 0,
+      };
+      return capture(event, {
+        kind: "drag",
+        box,
+        screenX,
+        screenY,
+        ...axes,
+        normal,
+        maximized,
+        edges,
+      });
     },
   };
 }

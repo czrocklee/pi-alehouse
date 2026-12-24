@@ -7,6 +7,7 @@ import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
 import { panelHost } from "../../support/panel-host.mjs";
+import { costBill } from "../../support/cost-bill.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { createMonitorPanels } = await jiti.import("../../../packages/lantern/monitor-panels.ts");
@@ -40,8 +41,7 @@ const model = (name) => ({
   cacheWrite: 0,
   cost: 0.25,
 });
-const titles = { Cost: "cost by model", Context: "Context", Delegation: "Delegation" };
-const names = Object.keys(titles);
+const names = ["Cost", "Context", "Delegation"];
 const wide = { rows: 80, columns: 140 };
 
 function column(t, borderLabels) {
@@ -72,7 +72,7 @@ function column(t, borderLabels) {
     ctx: { ...f.ctx, hasUI: true },
     tui,
     theme: f.ctx.ui.theme,
-    usage: () => usage,
+    usage: () => costBill(usage),
     contextSnapshot: () => context,
     compaction: () => undefined,
     isCurrent: () => true,
@@ -100,7 +100,7 @@ function column(t, borderLabels) {
       assert.equal(col + width, terminal.columns);
       const lines = screen.slice(row, row + height).map((line) => sliceByColumn(line, col, width));
       assert(
-        lines.some((line) => line.includes(titles[name])),
+        lines.slice(0, 2).some((line) => line.match(/^(?:╭─|│) (\w+) /u)?.[1] === name),
         `${name} title missing`,
       );
       assert.match(lines[0], /^╭.*╮$/u);
@@ -182,13 +182,13 @@ for (const borderLabels of [true, false]) {
         const table = short.screen.join("\n");
         assert.match(table, first === "Cost" ? /\+1 more/ : /\+3 more/);
         assert.doesNotMatch(table, /last-/);
-        assert.match(table, /total .*3\.500/);
+        assert.match(table, /Total .*\$3\.500/);
         f.terminal.rows = wide.rows;
         for (const columns of [61, 62, 36]) {
           f.terminal.columns = columns;
           const frame = await f.settle();
           assert.equal(stacked(frame, order, f.terminal), columns);
-          const split = frame.screen.some((line) => /PRESETS +│ SLOTS/.test(line));
+          const split = frame.screen.some((line) => /Presets +│ Slots/.test(line));
           assert.equal(split, columns >= 62, "Delegation splits at 58 body cells");
         }
         f.terminal.columns = wide.columns;
@@ -202,7 +202,7 @@ for (const borderLabels of [true, false]) {
 
   for (const [owner, key, expected] of [
     ["Delegation", "\x1b[C", /● Supervisor/],
-    ["Context", "n", /Estimation note/],
+    ["Context", "n", /│ Notes +│/],
   ]) {
     test(`${appearance}: all three panels return together with focus on ${owner}`, async (t) => {
       const f = column(t, borderLabels);

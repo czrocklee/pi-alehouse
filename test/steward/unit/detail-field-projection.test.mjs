@@ -57,23 +57,23 @@ test("Info, attention and tab hits project the same unanswered Run without consu
     });
   const wide = footer(32);
   // The peer's admitted steer is informational. Only the selected tab is marked.
-  assert.equal(wide.text, "‹ ? 艾 ?!  ✓ b ›");
-  assert.deepEqual(wide.tabs[1], { agent_id: "a", from: 4, to: 13 });
+  assert.equal(wide.text, "? 艾 !  ✓ b ────────── Esc close");
+  assert.deepEqual(wide.tabs[0], { agent_id: "a", from: 3, to: 10 });
   assert.equal(wide.action, undefined);
-  const tiny = footer(4);
-  assert.equal(tiny.text, "!2 ?");
-  assert.deepEqual(tiny.tabs, [{ agent_id: "a", from: 6, to: 7 }]);
+  const tiny = footer(9);
+  assert.equal(tiny.text, "? ! ─ Esc");
+  assert.deepEqual(tiny.tabs, [{ agent_id: "a", from: 3, to: 7 }]);
   assert.deepEqual(entries, before);
   assert.deepEqual(getDetailAttentionNotes(input), notes);
 });
 
 test("compose paints the caller's draft once in the remaining cells, even after input closes", () => {
   for (const [sendable, room, hint] of [
-    [true, 20, "Enter send · Esc cancel"],
-    [false, 29, "no input · Esc"],
+    [true, 19, "Enter send · Esc discard"],
+    [false, 19, "! no input · Esc discard"],
   ]) {
     const calls = [];
-    const row = renderComposeFooter({
+    const { text: row } = renderComposeFooter({
       width: 48,
       hiddenNotes: 2,
       sendable,

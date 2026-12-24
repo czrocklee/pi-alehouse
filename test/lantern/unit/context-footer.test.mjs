@@ -877,7 +877,7 @@ if (process.argv[2] !== "--worker") {
 
       // Successful native compaction: 9000 / 240s = 37.5 effective output TPS.
       await emit("session_before_compact", { preparation: { tokensBefore: 357421 } });
-      assert.match(paintFooter(42), /^⣿ 0s ↑/, "without an estimate, keep the clock when it fits");
+      assert.match(paintFooter(40), /^⣿ 0s ↑/, "without an estimate, keep the clock when it fits");
       clock += 240000;
       await emit("session_compact", reportedSummary());
       assert.equal(timers.size, 0);
@@ -915,9 +915,9 @@ if (process.argv[2] !== "--worker") {
 
       await emit("session_before_compact", previousSummary);
       const estimateStartedAt = clock;
-      // The intact cost/status group takes 37 columns plus a one-cell gutter.
-      assert.match(paintFooter(42), /^≈0% {2}↑/, "prefer the bare estimate over a clock that fits");
-      assert.match(paintFooter(39), /^⣿ ↑/, "retain the frame if neither estimate nor clock fits");
+      // The intact cost/status group takes 35 columns plus a one-cell gutter.
+      assert.match(paintFooter(40), /^≈0% {2}↑/, "prefer the bare estimate over a clock that fits");
+      assert.match(paintFooter(37), /^⣿ ↑/, "retain the frame if neither estimate nor clock fits");
       clock += 138000;
       assert.match(paintFooter(), /≈50% 2m18s/, "10350 estimated output / observed TPS = 276s");
       assert.match(
@@ -940,11 +940,11 @@ if (process.argv[2] !== "--worker") {
         [345_000, "⣿ ≈125% 5m45s", "⣿ ≈125%", "≈125%"],
       ]) {
         clock = estimateStartedAt + elapsed;
-        if (bare) assert.equal(paintFooter(43).split("↑", 1)[0].trimEnd(), bare);
+        if (bare) assert.equal(paintFooter(41).split("↑", 1)[0].trimEnd(), bare);
         if (elapsed === 276_000)
-          assert.match(paintFooter(45), /^⣿ ≈100% ↑/, "keep the frame once the pair fits");
+          assert.match(paintFooter(43), /^⣿ ≈100% ↑/, "keep the frame once the pair fits");
         if (fitted) {
-          tui.terminal.columns = 50; // Twelve context columns: 99% fits, 100% must compact.
+          tui.terminal.columns = 48; // Twelve context columns: 99% fits, 100% must compact.
           const narrow = paintFooter(tui.terminal.columns);
           assert(narrow.split("↑", 1)[0].trimEnd().endsWith(fitted), narrow);
           assert.match(narrow, / · manual · ●$/);
@@ -958,8 +958,8 @@ if (process.argv[2] !== "--worker") {
               "the compact percent's last cell toggles context",
             );
 
-            tui.terminal.columns = 44;
-            const bareRow = paintFooter(44);
+            tui.terminal.columns = 42;
+            const bareRow = paintFooter(42);
             assert.match(bareRow, /^≈100% {2}↑/);
             clickProgressEnd(bareRow, bare);
             contextPanel = live().find((item) => item !== costPanel);
@@ -1232,7 +1232,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(timers.size, 1, "main observations create no extra compaction/Stats timers");
       assert.match(paintFooter(), /≈53% 1m51s/, "active207s estimate is frozen despite main100TPS");
       clock += 248500; // total native compaction time:360000ms, output9000=>25TPS
-      assert.match(paintFooter(), /⣿ ≈173% 6m0s/, "the frozen estimate continues past 100%");
+      assert.match(paintFooter(), /⣿ ≈173% 6m00s/, "the frozen estimate continues past 100%");
       await emit("session_compact", reportedSummary());
       assert.equal(timers.size, 0);
       // The native completion is kept apart from ordinary turns and takes over:

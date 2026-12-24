@@ -14,12 +14,12 @@ const routing = Object.freeze({
 const view = Object.freeze({
   routing,
   focus: "models",
+  keyboard: true,
   row: 0,
   slotRow: 0,
   current: "lead",
   stops: ["off", "lead"],
   blocking: 0,
-  save: true,
   filter: "",
   models: [{ ref: "local/new" }],
   modelCount: 1,
@@ -54,10 +54,9 @@ test("a blocked Off preview changes the guideline, not the mode or painted targe
   const before = text(initial);
   const during = text(preview);
   assert.match(before, /Lead the work\./);
-  assert.doesNotMatch(before, /Can't turn off/);
-  assert.match(during, /Can't turn off: 1 unfinished/);
+  assert.doesNotMatch(before, /Cannot turn off/);
+  assert.match(during, /Cannot turn off: 1 unfinished/);
   assert.doesNotMatch(during, /Lead the work\./);
-  assert.match(during, /O off/);
   assert.deepEqual(preview.paint, initial.paint);
   assert.equal(preview.paint.mode, "lead");
   assert.equal(preview.paint.rows.length, preview.rows.length);

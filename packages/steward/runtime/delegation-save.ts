@@ -15,6 +15,7 @@ import {
 } from "../../../src/settings/save.ts";
 import {
   DELEGATION_SLOTS,
+  resolveDelegationLayers,
   resolveDelegationSettings,
   type DelegationModels,
 } from "../settings/delegation.ts";
@@ -119,9 +120,10 @@ function presetLines(
 /** What saving this session's mode, default preset and changed presets to
  * `scope`'s file, among `layers`, would change. */
 function plan(routing: SessionRouting, layers: SettingsLayers, scope: SettingsScope): SavePlan {
-  // What a fresh session gets from this file and those below it.
-  const view: SettingsLayers = scope === "user" ? { user: layers.user } : layers;
-  const before = resolveDelegationSettings(view, packagedModes());
+  const packaged = packagedModes();
+  const { user, effective } = resolveDelegationLayers(layers, packaged);
+  const mode = scope === "user" ? (user.mode ?? packaged.mode) : effective.mode;
+  const models = scope === "user" ? user.models : effective.models;
   const changes: SettingsChange[] = [];
   const lines: SaveLine[] = [];
   const overridden: string[] = [];
@@ -135,21 +137,20 @@ function plan(routing: SessionRouting, layers: SettingsLayers, scope: SettingsSc
     if (!decides) overridden.push(label);
     return decides;
   };
-  if (routing.mode !== before.mode)
-    settled.mode = add(MODE, routing.mode, "mode", [
-      { label: "mode", from: before.mode, to: routing.mode },
-    ]);
+  if (routing.mode !== mode) {
+    const from = Object.hasOwn(effective.modes, mode) ? mode : `${mode} (not defined)`;
+    settled.mode = add(MODE, routing.mode, "mode", [{ label: "mode", from, to: routing.mode }]);
+  }
   const preset = routing.preset;
-  if (preset !== undefined && preset !== before.models.defaultPreset)
+  if (preset !== undefined && preset !== models?.defaultPreset)
     settled.defaultPreset = add(DEFAULT_PRESET, preset, "default preset", [
-      { label: "default preset", from: before.models.defaultPreset ?? "none", to: preset },
+      { label: "default preset", from: models?.defaultPreset ?? "none", to: preset },
     ]);
   const session = routing.models();
   for (const name of routing.presets) {
     if (!routing.edited(name)) continue;
-    const old = Object.hasOwn(before.models.presets, name)
-      ? before.models.presets[name]
-      : undefined;
+    const old =
+      models?.presets && Object.hasOwn(models.presets, name) ? models.presets[name] : undefined;
     const next = definition(session.presets[name]!, old);
     const whole = settingsLeaf(layers[scope], presetPath(name)) === undefined;
     const more = presetLines(name, next, old, whole);
@@ -215,14 +216,18 @@ export function saveDelegation(
         files,
         changes: save.changes,
         validate(next, current) {
-          delegationFromLayers(next);
-          // A user file must still work where no workspace file sets anything,
-          // unless it did not before this save either.
+          const { settings } = delegationFromLayers(next);
           if (scope !== "user" || !next.workspace) return;
           try {
             delegationFromLayers({ user: current.user });
           } catch {
-            return;
+            // Preserve an existing dependency on workspace presets, but don't
+            // let a missing mode exempt its repair from standalone validation.
+            const mode = settingsLeaf(current.user, MODE) ?? packagedModes().mode;
+            if (typeof mode === "string" && Object.hasOwn(settings.modes, mode)) {
+              resolveDelegationSettings({ user: next.user }, packagedModes());
+              return;
+            }
           }
           delegationFromLayers({ user: next.user });
         },

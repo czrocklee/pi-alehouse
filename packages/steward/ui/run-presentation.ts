@@ -1,19 +1,16 @@
-import type { RunView } from "../../hearth/core/index.ts";
+import { terminal, type RunView } from "../../hearth/core/index.ts";
+import { formatClock, formatModel } from "../../joinery/format.ts";
 import { validDifficulty } from "../difficulty.ts";
-import { formatDrain, GLYPHS, SPINNER } from "./format.ts";
+import { formatDrain, formatElapsed, GLYPHS, SPINNER } from "./format.ts";
 import { singleLineText } from "./text.ts";
 
-export const CONTEXT_WARNING_PERCENT = 70;
-export const CONTEXT_ERROR_PERCENT = 90;
+export const active = (run: Pick<RunView, "status">): boolean => !terminal(run.status);
 
-export const contextTint = (percent: number | undefined): "dim" | "warning" | "error" =>
-  percent === undefined
-    ? "dim"
-    : percent >= CONTEXT_ERROR_PERCENT
-      ? "error"
-      : percent >= CONTEXT_WARNING_PERCENT
-        ? "warning"
-        : "dim";
+export const runElapsed = (run: Pick<RunView, "elapsed_ms" | "status">): string =>
+  formatElapsed(run.elapsed_ms, terminal(run.status));
+
+export const runModel = (model: string, effort: string): string =>
+  formatModel(singleLineText(model), singleLineText(effort));
 
 export const turnsElevated = (turns: number, maxTurns: number): boolean =>
   maxTurns > 0 && turns / maxTurns >= 0.8;
@@ -21,14 +18,7 @@ export const turnsElevated = (turns: number, maxTurns: number): boolean =>
 export const turnsTint = (turns: number, maxTurns: number): "warning" | "dim" =>
   turnsElevated(turns, maxTurns) ? "warning" : "dim";
 
-export const formatModelEffort = (model: string | undefined, effort: string | undefined): string =>
-  [model, effort]
-    .filter((part): part is string => Boolean(part))
-    .map(singleLineText)
-    .filter(Boolean)
-    .join("/");
-
-export const needsInputWording = (question: boolean): { label: string; compact: string } =>
+const needsInputWording = (question: boolean): { label: string; compact: string } =>
   question
     ? { label: "needs answer", compact: "answer?" }
     : { label: "needs input", compact: "input?" };
@@ -49,10 +39,24 @@ export function agentIdentity(
 
 export interface ActivityState {
   status: RunView["status"];
+  /** Execution exited but the Run has not settled. */
   finishing: boolean;
   execution_exited?: boolean;
+  turn_elapsed_ms?: number;
   drain?: RunView["drain"];
   runtime?: RunView["runtime"];
+}
+
+/** A turn can still be timed during maintenance, when its preview is hidden. */
+export const hasLiveTurn = (run: ActivityState): boolean =>
+  run.status === "running" && !run.finishing && !run.execution_exited;
+
+export function turnClock(run: ActivityState): { text: string; color: string } | undefined {
+  if (!hasLiveTurn(run) || run.turn_elapsed_ms === undefined) return;
+  return {
+    text: formatClock(run.turn_elapsed_ms),
+    color: run.turn_elapsed_ms >= 60_000 ? "warning" : "dim",
+  };
 }
 
 /** Shared by widget and details: lifecycle/maintenance hides only generated
@@ -73,7 +77,7 @@ export function activityPresentation(state: ActivityState): {
             ? "retrying provider request…"
             : undefined;
   return {
-    showGeneration: state.status === "running" && !state.execution_exited && system === undefined,
+    showGeneration: hasLiveTurn(state) && system === undefined,
     system,
   };
 }
@@ -102,10 +106,16 @@ export function runPresentation(
   status: RunView["status"],
   spinnerFrame = 0,
   finishing = false,
+  question?: boolean,
 ): RunPresentation {
   const state = STATES[status === "running" && finishing ? "finishing" : status];
   const frame = Number.isFinite(spinnerFrame)
     ? Math.max(0, Math.floor(spinnerFrame)) % SPINNER.length
     : 0;
-  return { ...state, glyph: state.glyph ?? SPINNER[frame]! };
+  const result = { ...state, glyph: state.glyph ?? SPINNER[frame]! };
+  // Tabs and roster counts know only the status. A row with an outcome can
+  // distinguish a question from another request for input.
+  if (status === "needs_input" && question !== undefined)
+    return { ...result, ...needsInputWording(question) };
+  return result;
 }

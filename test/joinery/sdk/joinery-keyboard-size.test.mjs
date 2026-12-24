@@ -2,23 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { TuiAltScreen } from "@earendil-works/pi-tui";
 import { openCenteredPanel } from "../../../packages/joinery/index.ts";
+import { plainTheme as theme, testTerminal } from "./terminal.mjs";
 
 const F2 = "\x1bOQ";
-const theme = { fg: (_role, text) => text, bold: (text) => text };
 
 function fixture(t) {
-  let input;
-  const terminal = {
-    columns: 80,
-    rows: 24,
-    start(callback) {
-      input = callback;
-    },
-    stop() {},
-    write() {},
-    hideCursor() {},
-    showCursor() {},
-  };
+  const { terminal, key: input } = testTerminal();
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
   // Stands in for Pi's editor, which has the keyboard by default.
   const root = { render: () => [], invalidate() {}, getText: () => "", setText() {} };

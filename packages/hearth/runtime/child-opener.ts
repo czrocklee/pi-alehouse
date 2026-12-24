@@ -31,7 +31,8 @@ export interface ChildSpec {
   provider: string;
   model: string;
   thinking: string;
-  /** The role's tools. Hearth adds `tell_parent` and `ask_parent` itself. */
+  /** Role tools before assembly; in a ChildRequest the list also includes
+   * the names of both communication tools. */
   tools: readonly string[];
   childSkills: boolean;
 }
@@ -39,7 +40,8 @@ export interface ChildSpec {
 export type ChildRequest = ChildSpec & {
   /** Install last on the actual child and bind extensions before returning. */
   runGate: ExtensionFactory;
-  /** Always `tell_parent` and `ask_parent`, whose names also end `tools`. */
+  /** Install these definitions in a custom `openChild`. With `sdk`, Hearth
+   * installs them: do not return them from `prepare` or register them again. */
   communicationTools: readonly ToolDefinition[];
 };
 
@@ -64,7 +66,7 @@ export interface HearthChildObserver {
   /** Installed with Hearth's Run gate on the actual child, before the gate's
    * own handlers, so the gate stays the last word on each event. Synchronous. */
   readonly extension?: ExtensionFactory;
-  /** Which side supplied each message delivered to the child. */
+  /** Best-effort origin by SDK message identity. Queued input can still be discarded. */
   readonly recordInput?: (message: object, origin: InputOrigin) => void;
   /** A fresh lookup of the child's live tool renderers, bound after handoff.
    * Return an unbind; Hearth calls it when the child is disposed. */
@@ -75,8 +77,8 @@ export interface HearthChildObserver {
   readonly beginRun?: (task: number) => void;
   /** That Run's execution settled. `error` includes a Run refused before SDK work. */
   readonly endRun?: (kind: ExecutionFacts["kind"]) => void;
-  /** The child's disposal was confirmed, or its handoff failed. No later hook
-   * follows. An Agent whose cleanup is uncertain is never released. */
+  /** Ends observation after confirmed disposal or a failed handoff. A failed
+   * handoff can still leave cleanup uncertain; this is not a release receipt. */
   readonly release?: () => void;
 }
 

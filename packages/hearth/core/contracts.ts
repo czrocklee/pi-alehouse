@@ -180,7 +180,8 @@ export interface ResultPage<Extra extends object = object> {
   total_chars: number;
   /** True only at the end of a settled result without retention truncation. */
   complete: boolean;
-  /** More retained text follows this page, or the result itself is truncated. */
+  /** More retained text follows or retention is incomplete. A live preview
+   * may also withhold a trailing high surrogate until the next delta. */
   truncated: boolean;
   /** Only for stable results with more retained text; use this to paginate. */
   next_cursor?: string;
@@ -212,6 +213,15 @@ export const normalizeRuntime = (value: unknown): RunTelemetry | undefined => {
   if (raw.usage !== undefined && !usage) return undefined;
   return { activity: raw.activity, ...(context ? { context } : {}), ...(usage ? { usage } : {}) };
 };
+
+/** Only these final model messages can support success. A terminating tool
+ * batch can end execution without another assistant response. */
+export function modelStopError(reason: ModelStopReason, supplied?: string): string | undefined {
+  if (reason === "stop" || reason === "toolUse") return undefined;
+  if (supplied !== undefined) return supplied;
+  return reason === "length" ? "MODEL_OUTPUT_LIMIT" : `UNEXPECTED_MODEL_STOP_REASON: ${reason}`;
+}
+
 export const normalizeFacts = (
   value: unknown,
   fallback: Output,
@@ -221,34 +231,33 @@ export const normalizeFacts = (
     !f ||
     !["success", "error", "aborted"].includes(f.kind) ||
     !validOutput(f.output) ||
-    (f.error !== undefined && typeof f.error !== "string")
+    (f.error !== undefined && typeof f.error !== "string") ||
+    (f.model_stop_reason !== undefined &&
+      (typeof f.model_stop_reason !== "string" ||
+        !f.model_stop_reason ||
+        f.model_stop_reason.length > 128))
   ) {
     return {
       invalid: true,
       facts: { kind: "error", output: fallback, error: "INVALID_EXECUTION_FACTS" },
     };
   }
-  if (
-    f.model_stop_reason !== undefined &&
-    (typeof f.model_stop_reason !== "string" ||
-      !f.model_stop_reason ||
-      f.model_stop_reason.length > 128)
-  ) {
-    return {
-      invalid: true,
-      facts: { kind: "error", output: fallback, error: "INVALID_EXECUTION_FACTS" },
-    };
-  }
-  return {
-    invalid: false,
-    facts: {
-      kind: f.kind,
-      output: f.output,
-      model_stop_reason: f.model_stop_reason,
-      error: f.error?.slice(0, 2048),
-      usage: normalizeLedger(f.usage),
-    },
+  const facts = {
+    kind: f.kind,
+    output: f.output,
+    model_stop_reason: f.model_stop_reason,
+    error: f.error?.slice(0, 2048),
+    usage: normalizeLedger(f.usage),
   };
+  // Non-SDK ports can omit a reason, but a supplied one must agree with success.
+  if (facts.kind === "success" && facts.model_stop_reason) {
+    const error = modelStopError(facts.model_stop_reason, facts.error);
+    if (error !== undefined) {
+      facts.kind = "error";
+      facts.error = error;
+    }
+  }
+  return { invalid: false, facts };
 };
 export const terminal = (status: RunStatus): boolean =>
   !["queued", "running", "stopping"].includes(status);

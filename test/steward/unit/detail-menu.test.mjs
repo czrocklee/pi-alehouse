@@ -1,50 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { isolateHome } from "./isolated-home.mjs";
 
-// Direct source import: this regression must not depend on a build.
-//
-// The pane's actions menu is a painted overlay, so every assertion here reads
-// pixels through `stripTerminalSequences` and clicks the exact cells of a
-// painted label. No private field is inspected: a behaviour that cannot be
-// observed through render/handleInput/handleMouse is not part of this contract.
-//
-// HOME and the XDG dirs are owned temp paths set before the SDK and source
-// imports: pi-tui reads user configuration while its module initializes. The
-// fixture uses a controlled view and an in-memory transcript only -- no model,
-// credentials, network or real session.
-const isolatedKeys = [
-  "HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_CACHE_HOME",
-  "XDG_DATA_HOME",
-  "XDG_STATE_HOME",
-  "PI_CODING_AGENT_DIR",
-];
-const previousEnv = Object.fromEntries(isolatedKeys.map((key) => [key, process.env[key]]));
-const home = await mkdtemp(join(tmpdir(), "alehouse-detail-menu-home-"));
-process.env.HOME = home;
-process.env.XDG_CONFIG_HOME = join(home, ".config");
-process.env.XDG_CACHE_HOME = join(home, ".cache");
-process.env.XDG_DATA_HOME = join(home, ".local", "share");
-process.env.XDG_STATE_HOME = join(home, ".local", "state");
-process.env.PI_CODING_AGENT_DIR = join(home, "agent");
-test.after(async () => {
-  for (const key of isolatedKeys) {
-    const value = previousEnv[key];
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  await rm(home, { recursive: true, force: true });
-});
+await isolateHome("alehouse-detail-menu-home-");
 
 const { getOsc8LinkAtColumn, stripTerminalSequences, visibleWidth } =
   await import("@earendil-works/pi-tui");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { applyPanelAppearance, panelAppearance } = await jiti.import(
+  "../../../packages/joinery/controls.ts",
+);
 
 const ENTER = "\r";
 const ESC = "\x1b";
@@ -57,7 +25,6 @@ const END = "\x1b[F";
 const PAGE_UP = "\x1b[5~";
 const PAGE_DOWN = "\x1b[6~";
 const TAB = "\t";
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const config = {
   provider: "fixture",
   model: "controlled",
@@ -69,30 +36,13 @@ const config = {
 const live = { active_tools: [], tool_uses: 0, preview: "" };
 /** A settled Run keeps the painted glyphs static, so whole-paint comparisons
  * describe layout rather than the spinner's 120 ms animation. */
-const view = (agent_id = "amber", extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id,
-  run_id: `run-${agent_id}`,
-  name: agent_id,
-  task: 1,
-  description: "Menu fixture",
-  spec: config,
-  status: "completed",
-  phase: "done",
-  execution_exited: true,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 1000,
-  turns: 1,
-  max_turns: 80,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...extra,
-});
+const view = (agent_id = "amber", extra) =>
+  detailView(agent_id, {
+    description: "Menu fixture",
+    spec: config,
+    owner_blocked: false,
+    ...extra,
+  });
 const running = (agent_id = "amber", extra = {}) =>
   view(agent_id, { status: "running", phase: "executing", execution_exited: false, ...extra });
 
@@ -184,13 +134,16 @@ function paneFixture(t, options = {}) {
   };
 }
 
-/** The menu's tools row is the one label that never appears anywhere else. */
+// These transcripts contain none of the menu's full or shortened tool labels.
 const menuPainted = (lines) =>
-  lines.some((line) => line.includes("Expand tools") || line.includes("Collapse tools"));
+  lines.some((line) => /\b(?:Expand tools|Collapse tools|Tools)\b/.test(line));
 const assertMenu = (lines, message = "expected the actions menu") =>
   assert.ok(menuPainted(lines), `${message}: ${lines.join("\n")}`);
 const assertNoMenu = (lines, message = "expected no actions menu") =>
   assert.ok(!menuPainted(lines), `${message}: ${lines.join("\n")}`);
+
+/** The footer's menu hint, whole or as its key alone. */
+const menuControl = /(?:^|\s)\.(?: more)?(?: ·|$)/;
 
 /** The only escapes a controlled transcript row emits: SGR and OSC 8. */
 const escapeAt = (line, index) => {
@@ -349,6 +302,7 @@ test("Up/Down/Tab move the selection, and Enter waits for that row's paint", (t)
   h.pane.handleInput(ENTER);
   const stillOpen = h.paint();
   assertMenu(stillOpen);
+  h.locate("▸ Expand tools", stillOpen);
   assert.equal(h.modes.at(-1), false, "an unpainted selection never toggles tools");
   h.pane.handleInput(ENTER);
   const expanded = h.paint();
@@ -378,7 +332,7 @@ test("Up/Down/Tab move the selection, and Enter waits for that row's paint", (t)
   );
 });
 
-test("Esc closes the menu before the Info page, the draft and the pane", (t) => {
+test("Esc leaves a menu or draft over Info before leaving Info and closing the pane", (t) => {
   const h = paneFixture(t, { current: running(), onSteer() {} });
   h.paint();
   h.pane.handleInput(".");
@@ -398,13 +352,6 @@ test("Esc closes the menu before the Info page, the draft and the pane", (t) => 
     page.some((line) => line.includes("fixed at creation")),
     "the Info page is still open",
   );
-  h.pane.handleInput(ESC);
-  assert.ok(
-    !h.paint().some((line) => line.includes("fixed at creation")),
-    "the next Esc left Info",
-  );
-  assert.equal(h.pane.isOpen(), true);
-
   h.pane.handleInput("m");
   for (const char of "menu.draft") h.pane.handleInput(char);
   const draft = h.paint();
@@ -413,8 +360,11 @@ test("Esc closes the menu before the Info page, the draft and the pane", (t) => 
     "the draft is open",
   );
   h.pane.handleInput(ESC);
-  assert.ok(!h.paint().some((line) => line.includes("menu.draft")), "Esc discarded the draft");
-  assert.equal(h.pane.isOpen(), true);
+  const restored = h.paint();
+  assert.ok(!restored.some((line) => line.includes("menu.draft")), "Esc discarded the draft");
+  assert.match(restored[1], /← Transcript/, "Info stays open after discard");
+  h.pane.handleInput(ESC);
+  assert.match(h.paint()[1], /^ROW\d+$/, "the next Esc restored the transcript");
   h.pane.handleInput(ESC);
   assert.equal(h.pane.isOpen(), false);
   assert.equal(h.done.length, 1);
@@ -438,11 +388,11 @@ test("the footer omits the menu while composing or while Stop is armed", (t) => 
   h.paint();
   h.pane.handleInput("s");
   const armed = h.paint();
-  assert.match(armed.at(-1), /confirm stop/);
+  assert.match(armed.at(-1), /Ctrl\+S stop/);
   assert.ok(!armed.at(-1).includes(". more"), "a confirmation owns the row");
   h.pane.handleInput(".");
   assertNoMenu(h.paint());
-  assert.match(h.paint().at(-1), /confirm stop/, "no menu over a confirmation");
+  assert.match(h.paint().at(-1), /Ctrl\+S stop/, "no menu over a confirmation");
   h.pane.handleInput(ESC);
   assert.ok(h.paint().at(-1).includes(". more"));
 });
@@ -459,7 +409,9 @@ test("the menu overlays the last viewport rows without changing height or scroll
   const bottom = opened.findIndex((line) => line.includes("╰"));
   assert.ok(top > 0 && bottom - top + 1 === 4, `a rounded four-row menu: ${opened.join("\n")}`);
   assert.deepEqual(opened.slice(0, top), before.slice(0, top), "rows above the menu stay put");
-  assert.deepEqual(opened.slice(bottom + 1), before.slice(bottom + 1), "rows below stay put");
+  assert.deepEqual(opened.slice(bottom + 1, -1), before.slice(bottom + 1, -1), "so does the dock");
+  assert.match(before.at(-1), /· Esc close$/);
+  assert.match(opened.at(-1), /· Esc back$/, "Esc leaves the menu, not the pane");
   assert.notDeepEqual(opened.slice(top, bottom + 1), before.slice(top, bottom + 1));
   h.pane.handleInput(ESC);
   assert.deepEqual(h.paint(), before, "closing restores the same window and scroll offset");
@@ -480,8 +432,8 @@ test("the menu overlays only its own columns and keeps the transcript on the lef
     h.pane.handleInput(".");
     const opened = h.paint();
     assertMenu(opened);
-    const page = h.locate("Info", opened);
-    const tools = h.locate("Expand tools", opened);
+    const page = h.locate("▸ Info", opened);
+    const tools = h.locate("  Expand tools", opened);
     const edge = boxed ? h.locate("╭", opened).y : Math.min(page.y, tools.y);
     const from = boxed ? opened[edge].indexOf("╭") : Math.min(page.x, tools.x);
     assert.ok(from > 0, `rows=${rows}: the popup leaves transcript columns visible`);
@@ -624,7 +576,7 @@ test("an Agent change, permission hiding, invalidation and disposal close the me
   assertMenu(h.paint());
   h.pane.activate("birch");
   assertNoMenu(h.paint(), "an Agent selection closes the menu");
-  assert.ok(h.paint().some((line) => line.includes("birch")));
+  assert.match(h.paint()[0], /birch/);
 
   h.pane.handleInput(".");
   assertMenu(h.paint());
@@ -652,7 +604,15 @@ test("a replaced session target closes the menu", (t) => {
   h.pane.handleInput(".");
   assertMenu(h.paint());
   h.state.current.run_id = "run-replaced";
-  assertNoMenu(h.paint(), "a stale menu target is retired");
+  const lines = h.paint();
+  assertNoMenu(lines, "a stale menu target is retired");
+  assert.match(lines.at(-1), /Esc close$/, "and the same paint says what Esc does now");
+  h.pane.handleInput(".");
+  assertMenu(h.paint());
+  h.state.current.run_id = "run-replaced-again";
+  h.pane.handleInput(ESC);
+  assert.equal(h.pane.isOpen(), true, "Esc left the menu on screen");
+  assertNoMenu(h.paint());
 });
 
 test("an outside press closes the menu and claims its paired click", (t) => {
@@ -665,7 +625,7 @@ test("an outside press closes the menu and claims its paired click", (t) => {
   assertNoMenu(h.paint(), "the press closed the menu");
   assert.deepEqual(h.click(stop), { handled: true });
   const after = h.paint();
-  assert.doesNotMatch(after.at(-1), /confirm stop/, "the paired click never reached Stop");
+  assert.doesNotMatch(after.at(-1), /Ctrl\+S stop/, "the paired click never reached Stop");
   assert.deepEqual(h.stops, []);
 
   h.pane.handleInput(".");
@@ -673,15 +633,12 @@ test("an outside press closes the menu and claims its paired click", (t) => {
   const tab = h.locate("birch", again);
   assert.deepEqual(h.press(tab), { handled: true });
   assert.deepEqual(h.click(tab), { handled: true });
-  assert.ok(
-    h.paint().some((line) => line.includes("amber")),
-    "the paired click never selected the other Agent",
-  );
+  assert.match(h.paint()[0], /amber/, "the paired click never selected the other Agent");
 
   h.paint();
   const fresh = h.locate("stop", h.paint());
   assert.deepEqual(h.click(fresh), { handled: true });
-  assert.match(h.paint().at(-1), /confirm stop/, "a fresh gesture still arms Stop");
+  assert.match(h.paint().at(-1), /Ctrl\+S stop/, "a fresh gesture still arms Stop");
 });
 
 test("a double click while the menu is open never arms or confirms Stop", (t) => {
@@ -692,11 +649,11 @@ test("a double click while the menu is open never arms or confirms Stop", (t) =>
   const stop = h.locate("stop", h.paint());
   assert.deepEqual(h.press(stop), { handled: true });
   assert.deepEqual(h.click(stop, 2), { handled: true });
-  assert.doesNotMatch(h.paint().at(-1), /confirm stop/);
+  assert.doesNotMatch(h.paint().at(-1), /Ctrl\+S stop/);
   h.paint();
   const fresh = h.locate("stop", h.paint());
   assert.deepEqual(h.click(fresh, 2), { handled: true });
-  assert.doesNotMatch(h.paint().at(-1), /confirm stop/, "a multi-click gesture never arms");
+  assert.doesNotMatch(h.paint().at(-1), /Ctrl\+S stop/, "a multi-click gesture never arms");
   assert.deepEqual(h.stops, []);
 });
 
@@ -712,12 +669,12 @@ test("after the menu closes, arming Stop changes only the footer row", (t) => {
     before.slice(0, -2),
     "closing the menu changes no body or separator row",
   );
-  assert.doesNotMatch(closed.at(-1), /confirm stop/, "closing the menu never arms Stop");
+  assert.doesNotMatch(closed.at(-1), /Ctrl\+S stop/, "closing the menu never arms Stop");
   h.pane.handleInput("s");
   const armed = h.paint();
   assert.equal(armed.length, closed.length, "arming does not resize the pane");
-  assert.deepEqual(armed.slice(0, -2), closed.slice(0, -2), "only the footer row changes");
-  assert.match(armed.at(-1), /confirm stop/);
+  assert.deepEqual(armed.slice(0, -1), closed.slice(0, -1), "only the footer row changes");
+  assert.match(armed.at(-1), /Ctrl\+S stop/);
   assert.doesNotMatch(armed.at(-1), /\. more/);
 });
 
@@ -749,7 +706,7 @@ test("I, T and the host's tools key keep working while the menu is open", (t) =>
 
 test("a narrow, short pane keeps a borderless two-row menu", (t) => {
   const h = paneFixture(t, { width: 16, rows: 8 });
-  assert.ok(h.paint().at(-1).includes(". more"), h.paint().at(-1));
+  assert.match(h.paint().at(-1), menuControl);
   h.pane.handleInput(".");
   const opened = h.paint();
   assertMenu(opened);
@@ -779,8 +736,6 @@ test("the menu closes inherited SGR and OSC 8 at both of its edges", (t) => {
   // italic and a hyperlink open across it. The overlay must close all four
   // before its own cells and before the pane's right gutter/frame/scrollbar,
   // while leaving the transcript's own styling intact on the left.
-  // The styled row must reach past the (now narrower) menu edge so the
-  // preserved-prefix comparison covers painted transcript, not row padding.
   const row = (index) => `${link}\x1b[41;1;3mROW${index} ${"-".repeat(120)}`;
   for (const [frame, rows, boxed] of [
     [false, 40, true],
@@ -796,8 +751,8 @@ test("the menu closes inherited SGR and OSC 8 at both of its edges", (t) => {
     const opened = raw.map(stripTerminalSequences);
     assertMenu(opened, `${where}: expected the actions menu`);
     assert.equal(opened.length, before.length, `${where}: the menu costs no pane row`);
-    const info = h.locate("Info", opened);
-    const tools = h.locate("Expand tools", opened);
+    const info = h.locate("▸ Info", opened);
+    const tools = h.locate("  Expand tools", opened);
     const isBoxed = (opened[info.y - 1] ?? "").includes("╭");
     assert.equal(isBoxed, boxed, `${where}: the menu form`);
     const menuTop = isBoxed ? info.y - 1 : info.y;
@@ -923,17 +878,13 @@ test("a narrow menu keeps an attention count whole, never clipped", (t) => {
   // so it is shown whole; the helper test covers a count that must drop.
   const cleanup_errors = Array.from({ length: 10_000 }, (_, index) => `e${index}`);
   const h = paneFixture(t, { width: 16, rows: 40, current: view("amber", { cleanup_errors }) });
-  h.paint();
+  const before = h.paint();
+  const pinned = h.locate("+9998", before);
   h.pane.handleInput(".");
   const lines = h.paint();
   const info = h.locate("Info", lines);
-  const label = lines[info.y].slice(info.x);
-  assert.ok(label.startsWith("Info +9998"), label);
-  assert.ok(!label.includes("+999 "), `the count is whole, not clipped: ${label}`);
-  assert.ok(
-    lines.some((line) => line.includes("+9998")),
-    "the pinned rows still count what they hide",
-  );
+  assert.match(lines[info.y], /Info \+9998\b/);
+  assert.equal(lines[pinned.y], before[pinned.y], "the pinned count survives the menu");
 });
 
 test("the Info page's menu return carries no overflow count", (t) => {
@@ -957,10 +908,8 @@ test("the Info page's menu return carries no overflow count", (t) => {
   );
 });
 
-test("every body scroll intent dismisses the menu, while Up/Down select", (t) => {
+test("every body scroll intent dismisses the menu, while Up/Down and j/k select", (t) => {
   for (const [name, key] of [
-    ["j", "j"],
-    ["k", "k"],
     ["shift+up", SHIFT_UP],
     ["shift+down", SHIFT_DOWN],
     ["home", HOME],
@@ -984,11 +933,15 @@ test("every body scroll intent dismisses the menu, while Up/Down select", (t) =>
     handled: true,
   });
   assertNoMenu(wheel.paint(), "the wheel dismissed the menu");
+  wheel.pane.handleInput(ESC);
+  assert.equal(wheel.pane.isOpen(), false, "after repaint Esc closes the pane");
 
-  // Ordinary Up/Down stay menu selection; only the shifted pair scrolls.
+  // The menu is a list, so Up/Down and j/k select; only the shifted pair scrolls.
   for (const [name, key] of [
     ["Up", UP],
     ["Down", DOWN],
+    ["k", "k"],
+    ["j", "j"],
   ]) {
     const select = paneFixture(t);
     select.paint();
@@ -1002,34 +955,95 @@ test("every body scroll intent dismisses the menu, while Up/Down select", (t) =>
   }
 });
 
+test("before repaint after a wheel scroll, the painted menu consumes exactly one Esc", (t) => {
+  const h = paneFixture(t);
+  h.paint();
+  h.pane.handleInput(".");
+  assertMenu(h.paint());
+  h.pane.handleMouse({ type: "wheel", wheelDelta: -1, x: 5, y: 5 });
+  h.pane.handleInput(ESC);
+  assert.equal(h.pane.isOpen(), true);
+  h.pane.handleInput(ESC);
+  assert.equal(h.pane.isOpen(), false);
+});
+
+test("before repaint after a scroll key, Esc leaves Info under the painted menu", (t) => {
+  const h = paneFixture(t);
+  h.paint();
+  h.pane.handleInput("i");
+  assert.match(h.paint()[1], /← Transcript/);
+  h.pane.handleInput(".");
+  assertMenu(h.paint());
+  h.pane.handleInput(HOME);
+  h.pane.handleInput(ESC);
+  const page = h.paint();
+  assertNoMenu(page);
+  assert.match(page[1], /← Transcript/);
+});
+
+test("an unpainted, explicitly dismissed or replaced menu never delays Esc", (t) => {
+  for (const key of [PAGE_UP, ESC, "t"]) {
+    const h = paneFixture(t);
+    h.paint();
+    h.pane.handleInput(".");
+    if (key !== PAGE_UP) assertMenu(h.paint());
+    h.pane.handleInput(key);
+    h.pane.handleInput(ESC);
+    assert.equal(h.pane.isOpen(), false, `Esc after ${JSON.stringify(key)} closes the pane`);
+  }
+});
+
+test("the menu and its hint share the same content width in both label placements", (t) => {
+  const previous = panelAppearance();
+  t.after(() => applyPanelAppearance(previous));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    for (const width of [18, 19, 20]) {
+      const h = paneFixture(t, { frame: true, width });
+      const hint = h.paint().at(borderLabels ? -1 : -2);
+      assert.equal(menuControl.test(hint), width >= 20, hint);
+      h.pane.handleInput(".");
+      assert.equal(
+        h.paint().some((line) => line.includes("Tools")),
+        width >= 20,
+        hint,
+      );
+    }
+  }
+});
+
 test("no menu control is painted where the menu could not be painted", (t) => {
   // The baseline: the same fixture at a supported geometry paints it, so the
   // absences below are the availability guard, not a blanket omission.
   const supported = paneFixture(t);
-  assert.ok(supported.paint().at(-1).includes(". more"), "a supported geometry paints it");
+  assert.match(supported.paint().at(-1), menuControl, "a supported geometry paints it");
 
   // A docked pane below the menu's 16-column floor.
   const narrow = paneFixture(t, { width: 15 });
-  assert.ok(!narrow.paint().at(-1).includes(". more"), "no inert control below the floor");
+  assert.doesNotMatch(narrow.paint().at(-1), menuControl, "no inert control below the floor");
   narrow.pane.handleInput(".");
   assertNoMenu(narrow.paint());
 
   // A viewport that cannot fit the pane's own rows.
   const short = paneFixture(t, { rows: 7 });
-  assert.ok(!short.paint().at(-1).includes(". more"), "no control without a fitting viewport");
+  assert.doesNotMatch(short.paint().at(-1), menuControl, "no control without a fitting viewport");
   short.pane.handleInput(".");
   assertNoMenu(short.paint());
 
   // A paint wider than the terminal it claims.
   const wide = paneFixture(t);
-  assert.ok(!wide.paint(121).at(-1).includes(". more"), "no control past the terminal's columns");
+  assert.doesNotMatch(
+    wide.paint(121).at(-1),
+    menuControl,
+    "no control past the terminal's columns",
+  );
   wide.pane.handleInput(".");
   assertNoMenu(wide.paint(121));
 
   // Non-finite terminal geometry cannot own a painted control.
   const invalid = paneFixture(t);
   invalid.terminal.columns = Number.NaN;
-  assert.ok(!invalid.paint(120).at(-1).includes(". more"), "no control for invalid geometry");
+  assert.doesNotMatch(invalid.paint(120).at(-1), menuControl, "no control for invalid geometry");
   invalid.pane.handleInput(".");
   assertNoMenu(invalid.paint(120));
 });

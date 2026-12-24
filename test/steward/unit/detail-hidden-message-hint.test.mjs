@@ -86,10 +86,10 @@ function fixture(t, { rows = 40 } = {}) {
   const initial = paint();
   assert.doesNotMatch(
     initial.at(-1),
-    /\bmessage\b|\bmsg\b/,
+    /\bmessage\b|\bM\b/,
     "the hint is omitted, not an unavailable geometry",
   );
-  assert.match(initial.at(-1), /\bstop$/);
+  assert.match(initial.at(-1), /\. more · stop · Esc close$/);
   return {
     pane,
     views,
@@ -165,7 +165,7 @@ test("Esc unwinds confirmation, draft, Info and pane as separate layers", (t) =>
   assert.deepEqual(f.pane.handleMouse({ type: "click", button: "left", x, y, clickCount: 1 }), {
     handled: true,
   });
-  assert.match(f.paint().at(-1), /confirm stop$/);
+  assert.match(f.paint().at(-1), /Ctrl\+S stop · Esc cancel$/);
   f.pane.handleInput("\x1b");
   assert.match(f.paint().at(-2), /› Held draft/);
   assert(f.pane.isOpen());
@@ -204,7 +204,7 @@ test("the Info tail cue counts the current page, without changing transcript fol
   const shown = end - back;
   const total = renderDetailInfo(entries(f.views)[0].input, theme, 60).length;
   assert(total > shown, "the page really overflows its window");
-  assert.match(info.at(-1), new RegExp(`↓ ${total - shown} more`));
+  assert.match(info.at(-1), new RegExp(`↓${total - shown} `));
   f.pane.handleInput("\x1b[F");
   assert.doesNotMatch(f.paint().at(-1), /↓/);
   f.pane.handleInput("\x1b");

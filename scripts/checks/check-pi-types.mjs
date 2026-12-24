@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Check the shared and Joinery JS/declaration pairs and standalone plugin
-// TypeScript entries without emitting anything or filtering diagnostics.
+// Check shared and Joinery JS/declaration pairs, then Lantern's TypeScript.
+// The root build already compiles Hearth, Steward and Joinery.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";

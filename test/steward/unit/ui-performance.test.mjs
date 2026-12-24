@@ -134,7 +134,7 @@ test("animation ticks avoid roster/stats/clones while clocks and independent act
   assert.equal(h.counts().stats, held.stats);
   assert.equal(snapshots.mock.callCount(), 1, "spinner ticks do not resample unchanged activity");
   assert(h.counts().renders > held.renders, "visible animation has not been slowed or dropped");
-  assert.match(h.paint().join("\n"), /2\.6s/);
+  assert.match(h.paint().join("\n"), / 2s /);
   const message = { role: "assistant", content: [{ type: "text", text: "INDEPENDENT_PREVIEW" }] };
   handlers.get("message_update")({
     message,
@@ -559,13 +559,13 @@ test("Stop bypasses presentation caches, and expiry is checked and repainted on 
   pane.handleInput("s");
   assert.doesNotMatch(
     pane.render(120).at(-1),
-    /confirm stop/,
+    /Ctrl\+S stop/,
     "stale running presentation is not authority",
   );
   assert.equal(freshReads, 1);
   fresh = view();
   pane.handleInput("s");
-  assert.match(pane.render(120).at(-1), /confirm stop/);
+  assert.match(pane.render(120).at(-1), /Ctrl\+S stop/);
   const held = renders;
   time.advance(10000);
   pane.handleInput("\x13");

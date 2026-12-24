@@ -1,5 +1,6 @@
 import { getSupportedThinkingLevels, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRuntime, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { discardNativePromise } from "../core/discard-async-result.ts";
 
 /** Model transport only. The caller pins the child session to this route and
  * its admitted thinking level; this runtime is not a parent session or a tool executor. */
@@ -12,7 +13,7 @@ export async function createPlainModelRuntime(
   function checkParent() {
     const result: unknown = assertParentCurrent();
     if (result === undefined) return;
-    if (result instanceof Promise) result.catch(() => undefined);
+    discardNativePromise(result);
     throw new Error("Plain child parent assertion must be synchronous");
   }
 

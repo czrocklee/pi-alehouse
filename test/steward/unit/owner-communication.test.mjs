@@ -95,10 +95,7 @@ const hasCode =
     for (const [key, value] of Object.entries(details)) assert.equal(error.details[key], value);
     return true;
   };
-const orchestrationFailure = (error) => {
-  assert(error instanceof OrchestrationError);
-  return true;
-};
+const staleAnswer = hasCode("STALE_ANSWER");
 const context = (validate = () => {}, signal) => ({ validate, ...(signal ? { signal } : {}) });
 const body = (result) => {
   assert.deepEqual(Object.keys(result).sort(), ["content", "details"]);
@@ -590,6 +587,9 @@ test("trusted host feedback wakes scoped observations through Off without spendi
   const a = await started(c, ports, "watched", "otter"),
     b = await started(c, ports, "peer", "orca");
   enabled = false;
+  a.port.callbacks.hostFeedback("Scoped notice.");
+  assert.equal((await wait(publisher, [b.run.agent_id])).reason, "timeout");
+  assert.equal((await read(publisher, a.run)).updates[0].message, "Scoped notice.");
   const watching = wait(publisher, [a.run.agent_id], 3000);
   a.port.callbacks.hostFeedback("Host notice: assess whether to steer.");
   const wake = await watching;
@@ -598,14 +598,10 @@ test("trusted host feedback wakes scoped observations through Off without spendi
   assert.equal(wake.updates[0].source, "host");
   assert.equal(wake.updates[0].task, 1);
   assert.match(wake.updates[0].message, /assess whether to steer/);
-  assert.equal(
-    (await wait(publisher, [b.run.agent_id])).reason,
-    "timeout",
-    "other Agent scope cannot receive this update",
-  );
-  for (let index = 0; index < 15; index++) a.port.callbacks.update(`child-${index}`);
+  for (let index = 0; index < 15; index++)
+    assert.equal(a.port.callbacks.update(`child-${index}`), index + 1);
   a.port.callbacks.hostFeedback("Second host notice.");
-  a.port.callbacks.update(wake.updates[0].message);
+  assert.equal(a.port.callbacks.update(wake.updates[0].message), 16);
   assert.equal(c.view(a.run.run_id).pending_updates, 17);
   assert.throws(
     () => a.port.callbacks.update("seventeenth child"),
@@ -614,7 +610,6 @@ test("trusted host feedback wakes scoped observations through Off without spendi
   const old = a.port.callbacks;
   a.port.finish("old result");
   await settled(c, a.run);
-  assert.equal(old.hostFeedback("After finish."), undefined, "a closed Run drops host feedback");
   assert.equal(c.view(a.run.run_id).pending_updates, 17);
   enabled = true;
   const next = await c.submit("managed-reuse", { resume: a.run.agent_id, prompt: "next" });
@@ -639,9 +634,15 @@ test("trusted host feedback wakes scoped observations through Off without spendi
   assert.equal(all.updates[16].source, undefined);
   assert(all.updates.every((entry) => entry.task === 1));
   assert.equal(Object.hasOwn(all, "updates_pending"), false);
+  // With the host slot free, only the old Run's closed gate can drop this notice.
+  old.hostFeedback("After finish.");
+  assert.equal(c.view(a.run.run_id).pending_updates, 0);
+  assert.equal(c.view(next.run_id).pending_updates, 0);
   c.stop(next.run_id);
   // A host hook racing a stop must not throw into the child's extension runner.
   assert.equal(a.port.callbacks.hostFeedback("After stop."), undefined);
+  assert.throws(() => a.port.callbacks.hostFeedback(" "), hasCode("INVALID_HOST_FEEDBACK"));
+  assert.throws(() => a.port.callbacks.hostFeedback("x".repeat(8193)), hasCode("UPDATE_TOO_LARGE"));
   assert.equal(c.view(next.run_id).pending_updates, 0);
   assert.throws(() => a.port.callbacks.update("After stop."), hasCode("RUN_INPUT_CLOSED"));
   assert.equal(a.port.calls.length, 2, "feedback never admits another child input or task");
@@ -668,7 +669,7 @@ test("real FIFO enforces Agent 16 across reused Runs, no eviction, and lifecycle
   );
   assert.equal(c.view(old.run_id).pending_updates, 10);
   assert.equal(c.view(next.run_id).pending_updates, 6);
-  assert.throws(() => oldCallbacks.update("stale callback cannot succeed"), orchestrationFailure);
+  assert.throws(() => oldCallbacks.update("stale callback"), hasCode("RUN_INPUT_CLOSED"));
   port.autoStop = true;
   assert.equal((await c.kill(next.agent_id, 1000)).state, "released");
   await settled(c, next);
@@ -731,19 +732,22 @@ test("invalid/closed child communication never reports acceptance or mutates alr
     { run, port } = await started(c, ports, "validation", "otter");
   port.callbacks.update("accepted");
   assert.equal(port.callbacks.question("first?"), "recorded");
-  for (const invalid of [null, "", " \t\n", "x".repeat(8193)]) {
-    assert.throws(() => port.callbacks.update(invalid), orchestrationFailure);
+  for (const invalid of [null, "", " \t\n"]) {
+    assert.throws(() => port.callbacks.update(invalid), hasCode("INVALID_UPDATE"));
     assert.throws(() => port.callbacks.question(invalid), hasCode("INVALID_QUESTION"));
   }
+  const oversized = "x".repeat(8193);
+  assert.throws(() => port.callbacks.update(oversized), hasCode("UPDATE_TOO_LARGE"));
+  assert.throws(() => port.callbacks.question(oversized), hasCode("INVALID_QUESTION"));
   assert.equal(port.callbacks.question("first?"), "already_recorded");
   assert.equal(port.callbacks.question("different valid question?"), "already_recorded");
   const saved = port.callbacks;
   c.stop(run.run_id);
-  assert.throws(() => saved.update("after stop"), orchestrationFailure);
-  assert.throws(() => saved.question("after stop?"), orchestrationFailure);
+  assert.throws(() => saved.update("after stop"), hasCode("RUN_INPUT_CLOSED"));
+  assert.throws(() => saved.question("after stop?"), hasCode("RUN_INPUT_CLOSED"));
   port.finish("stopped", "aborted");
   await settled(c, run);
-  assert.throws(() => saved.update("after exit"), orchestrationFailure);
+  assert.throws(() => saved.update("after exit"), hasCode("RUN_INPUT_CLOSED"));
   const historical = await read(publisher, run);
   assert.equal(historical.tasks[0].question, "first?");
   assert.equal(historical.tasks[0].question_id, undefined);
@@ -1153,23 +1157,17 @@ test("atomic question reference: pre-settlement/foreign/stale answers do not all
   const earlyToken = questionId(c.identity.owner_id, c.identity.generation, run.run_id),
     before = c.stats().runs;
   assert.equal(c.view(run.run_id).question_id, undefined);
-  await assert.rejects(
-    c.answer("too-early", run.agent_id, earlyToken, "yes"),
-    orchestrationFailure,
-  );
+  await assert.rejects(c.answer("too-early", run.agent_id, earlyToken, "yes"), staleAnswer);
   assert.equal(c.stats().runs, before);
   assert.equal(port.streaming, true);
   port.finish("Q1 waiting");
   await settled(c, run);
   const token = c.view(run.run_id).question_id,
     other = await question(c, ports, "q2", "orca");
-  await assert.rejects(
-    c.answer("wrong-agent", other.run.agent_id, token, "yes"),
-    orchestrationFailure,
-  );
+  await assert.rejects(c.answer("wrong-agent", other.run.agent_id, token, "yes"), staleAnswer);
   await assert.rejects(
     c.answer("wrong-id", run.agent_id, "q_" + "0".repeat(32), "yes"),
-    orchestrationFailure,
+    staleAnswer,
   );
   assert.equal(c.stats().runs, before + 1);
   const notDelivered = await c.send("send-not-answer", run.agent_id, "answer-looking text");
@@ -1215,7 +1213,7 @@ test("answer identity replays exactly once, conflicts reject, and two new reques
   const [one, two] = await Promise.allSettled([accepted, competing]);
   assert.equal(one.status, "fulfilled");
   assert.equal(two.status, "rejected");
-  orchestrationFailure(two.reason);
+  staleAnswer(two.reason);
   const continuation = one.value;
   assert.equal(prepared, 1);
   assert.equal(c.stats().runs, 2);
@@ -1240,7 +1238,7 @@ test("answer identity replays exactly once, conflicts reject, and two new reques
   await settled(c, continuation);
   await assert.rejects(
     c.answer("stale-after-input", asking.run.agent_id, asking.token, "again"),
-    orchestrationFailure,
+    staleAnswer,
   );
   assert.equal(c.stats().runs, 2);
   assert.equal(c.view(asking.run.run_id).has_question, false);
@@ -1349,7 +1347,7 @@ test("inputEntered-before/after boundary: a pre-input stop restores the original
   assert.equal((await wait(publisher, undefined)).reason, "nothing_pending");
   await assert.rejects(
     c.answer("cannot-reopen", asking.run.agent_id, asking.token, "again"),
-    orchestrationFailure,
+    staleAnswer,
   );
 });
 
@@ -1396,16 +1394,13 @@ test("same name/task in another Owner generation cannot accept the prior questio
   assert.equal(second.c.view(q2.run.run_id).task, 1);
   await assert.rejects(
     second.c.answer("cross-generation", q2.run.agent_id, q1.token, "yes"),
-    orchestrationFailure,
+    staleAnswer,
   );
   assert.equal(second.c.stats().runs, 1);
   assert.equal(second.c.view(q2.run.run_id).question_id, q2.token);
   await second.c.kill(q2.run.agent_id, 1000);
   assert.equal(second.c.view(q2.run.run_id).question_id, undefined);
-  await assert.rejects(
-    second.c.answer("killed", q2.run.agent_id, q2.token, "yes"),
-    orchestrationFailure,
-  );
+  await assert.rejects(second.c.answer("killed", q2.run.agent_id, q2.token, "yes"), staleAnswer);
 });
 
 for (const effect of [

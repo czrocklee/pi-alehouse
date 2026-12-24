@@ -175,12 +175,9 @@ test("settings inspection can show delegation behavior even when admission rejec
     { mode: "manual", models: { defaultPreset: "team", presets: { team: definition() } } },
     { capacity: { maxQueuedRuns: 5 } },
   );
-  for (const resolveCapacity of [resolveCapacitySettings, resolveDelegationSettings]) {
-    assert.throws(
-      () => resolveCapacity(pair),
-      /workspace settings: delegation\.capacity: field is user-only/,
-    );
-  }
+  const refusal = /workspace settings: delegation\.capacity: field is user-only/;
+  assert.throws(() => resolveCapacitySettings(pair), refusal);
+  assert.throws(() => resolveDelegationSettings(pair, packagedModes()), refusal);
   const { mode, models } = resolveDelegationBehavior(pair, packagedModes());
   assert.equal(mode, "manual");
   assert.equal(selectFreshPreset(models), "team");
@@ -612,7 +609,9 @@ test("modes are user-only and closed, with bounded one-line guidelines", () => {
     assert.throws(() => resolve({ mode }), {
       message: "user settings: delegation.mode: invalid or reserved mode name",
     });
-  const longest = "x".repeat(1024);
+  const longest = "🍺".repeat(512);
+  const tooLong = { lead: { guideline: `${longest}x` } };
+  assert.throws(() => resolve({ modes: tooLong }), { message: line });
   const sixteen = Object.fromEntries(
     Array.from({ length: 16 }, (_, n) => [`m${n}`, { guideline: longest }]),
   );

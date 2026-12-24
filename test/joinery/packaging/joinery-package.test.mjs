@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  inside,
+  packageConsumer,
+  packageEnvironment,
+  packageScratch,
+  run,
+} from "../../support/package-fixture.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 const packageName = "@pi-alehouse/joinery";
@@ -21,21 +25,6 @@ const tuiName = "@earendil-works/pi-tui";
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const manifestPath = (dir) => join(dir, "package.json");
 const compilationTimeout = 120_000;
-
-function run(command, args, cwd, env, timeout = 30_000) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout });
-  assert.equal(
-    result.status,
-    0,
-    `${command} ${args.join(" ")}\n${result.error ?? ""}\n${result.stdout}${result.stderr}`,
-  );
-  return result.stdout;
-}
-
-function inside(directory, file) {
-  const path = relative(directory, file);
-  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-}
 
 const checkedInternals = [
   "centered-dismiss",
@@ -62,8 +51,11 @@ function inspectMembers(paths) {
       "controls",
       "dialog-guard",
       "dock-focus",
+      "format",
       "internal/centered-panel",
+      "internal/click-targets",
       "internal/panel-chrome-surface",
+      "internal/panel-parts",
     ].flatMap((name) => [`package/lib/${name}.js`, `package/lib/${name}.d.ts`]),
     ...checkedInternals.map((name) => `package/lib/internal/${name}`),
   ];
@@ -87,7 +79,7 @@ function inspectManifest(manifest, tuiVersion) {
     assert.equal(Object.hasOwn(manifest, key), false, `unexpected manifest field ${key}`);
   assert.deepEqual(manifest.peerDependencies, { [tuiName]: tuiVersion });
   assert.deepEqual(manifest.peerDependenciesMeta, { [tuiName]: { optional: true } });
-  assert.deepEqual(Object.keys(manifest.exports).sort(), [".", "./controls"]);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), [".", "./controls", "./format"]);
   for (const entry of Object.values(manifest.exports))
     assert.deepEqual(Object.keys(entry).sort(), ["import", "types"]);
   return manifest.exports;
@@ -115,31 +107,11 @@ function supplyHost(consumer, tuiVersion) {
 }
 
 test("the private Joinery tarball is a standalone typed ESM library for pinned Pi TUI", async (t) => {
-  const temporary = mkdtempSync(join(tmpdir(), "alehouse-joinery-package-"));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
-  const scratch = realpathSync(temporary);
+  const scratch = packageScratch(t, "joinery");
   const stage = join(scratch, "stage");
-  const consumer = join(scratch, "consumer");
-  const home = join(scratch, "home");
-  const userConfig = join(scratch, "user.npmrc");
-  const globalConfig = join(scratch, "global.npmrc");
-  const env = {
-    PATH: process.env.PATH,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-    PI_CODING_AGENT_DIR: join(home, "agent"),
-    PI_OFFLINE: "1",
-    TMPDIR: scratch,
-    npm_config_offline: "true",
-  };
+  const env = { ...packageEnvironment(scratch), npm_config_offline: "true" };
   mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
-  mkdirSync(consumer);
-  writeFileSync(userConfig, "");
-  writeFileSync(globalConfig, "");
-  writeFileSync(manifestPath(consumer), '{"private":true,"type":"module"}\n');
+  const { consumer, pack, install } = packageConsumer(scratch, env);
 
   run(
     process.execPath,
@@ -148,37 +120,11 @@ test("the private Joinery tarball is a standalone typed ESM library for pinned P
     env,
     compilationTimeout,
   );
-  const npm = process.env.npm_execpath;
-  const runNpm = (command, args) =>
-    run(
-      npm ? process.execPath : "npm",
-      [
-        ...(npm ? [npm] : []),
-        command,
-        "--ignore-scripts",
-        "--offline",
-        "--no-update-notifier",
-        "--workspaces=false",
-        "--userconfig",
-        userConfig,
-        "--globalconfig",
-        globalConfig,
-        "--cache",
-        join(scratch, "npm-cache"),
-        ...args,
-      ],
-      consumer,
-      env,
-    );
-  const [{ filename }] = JSON.parse(
-    runNpm("pack", ["--json", "--pack-destination", scratch, stage]),
-  );
-  assert.equal(basename(filename), filename);
-  const tarball = join(scratch, filename);
+  const tarball = pack(stage);
   const paths = run("tar", ["-tzf", tarball], scratch, env).trimEnd().split("\n");
   inspectMembers(paths);
 
-  runNpm("install", ["--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", tarball]);
+  install("--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", tarball);
   const secondConsumer = join(consumer, "other");
   const secondInstall = join(secondConsumer, "node_modules", packageName);
   mkdirSync(secondInstall, { recursive: true });

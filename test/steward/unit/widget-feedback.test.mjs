@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { renderWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
-import { formatMs } from "../../../dist/packages/steward/ui/format.js";
+import { formatClock } from "../../../dist/packages/joinery/format.js";
 import { headingClick, mounted, owner, run, theme, viewOf } from "../../support/widget-fixture.mjs";
 
 const frame = (runs, options = {}) =>
@@ -182,7 +182,7 @@ test("four running Agents in six lines retain each turn clock exactly once after
     const plain = result.lines.map(stripTerminalSequences),
       all = plain.join("\n");
     for (const [index, row] of rows.entries()) {
-      const clock = formatMs(row.turn_elapsed_ms);
+      const clock = formatClock(row.turn_elapsed_ms);
       assert.equal(all.split(clock).length - 1, 1, `${width}: ${all}`);
       const header = plain[result.hits.indexOf(row.agent_id)];
       assert(header.includes(row.name));
@@ -215,7 +215,7 @@ test("tiny expanded pages put clocks on headers and retain roster-wide anchors a
   for (let page = 0; page < rows.length; page++) {
     const result = frame(rows, { expanded: true, maxLines: 3, page }),
       line = result.lines[1],
-      clock = formatMs(rows[page].turn_elapsed_ms);
+      clock = formatClock(rows[page].turn_elapsed_ms);
     assert.equal(result.pagination.pages, rows.length);
     assert.deepEqual(result.hits, [undefined, rows[page].agent_id, undefined]);
     assert.equal(result.lines.join("\n").split(clock).length - 1, 1);
@@ -358,10 +358,10 @@ test("overflow-only metadata cannot add compact columns, while expanded pages sh
       if (line.includes("⎿")) continue;
       seen.add(id);
       starts.add(visibleWidth(line.slice(0, line.indexOf("Review task"))));
-      const cost = line.match(/(?:\?\/≥\$0\.29|—)(?= +12\.4s +Review task$)/);
+      const cost = line.match(/(?:\$\? \(≥\$0\.29 total\)|—)(?= +12s +Review task$)/);
       assert(cost, line);
       costEnds.add(visibleWidth(line.slice(0, cost.index + cost[0].length)));
-      if (id === "hidden") assert.equal(cost[0], "?/≥$0.29");
+      if (id === "hidden") assert.equal(cost[0], "$? (≥$0.29 total)");
     }
     assert(result.lines.every((line) => visibleWidth(line) <= 180));
   }

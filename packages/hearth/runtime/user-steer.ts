@@ -5,8 +5,8 @@ import { userSteerLead } from "../presentation/user-steer-text.ts";
 export { USER_STEER_MAX_UNITS, userSteerLead } from "../presentation/user-steer-text.ts";
 
 /** Host input adapter, not a lifecycle owner. Admission commits in core and is
- * not delivery. Unlike a user Stop, nothing is published to the parent session:
- * the Run only carries the bounded `user_steered` marker. */
+ * not delivery. Parent tools can show `user_steered` but do not publish the
+ * text of the user's message. */
 export function requestUserSteer(
   owner: Pick<OwnerController, "steer">,
   run_id: string,

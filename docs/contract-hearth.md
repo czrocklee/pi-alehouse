@@ -36,9 +36,11 @@ any trusted host without Pi.
   display-only observers. `onRunAdmitted` notifies the UI in a microtask after
   each new or resumed Run is admitted, including queued work. Steering, stopping
   and refused requests do not notify. Shutdown suppresses pending callbacks;
-  observer failures cannot undo admission. A child observer (`observeChild`) receives the task ordinal when
-  a Run starts and the execution kind when it settles. Hearth releases the observer
-  once, after confirmed disposal or a failed open, never on uncertain cleanup.
+  observer failures cannot undo admission. A child observer (`observeChild`)
+  receives the task ordinal when the child takes a Run and the execution kind
+  when it settles. After handoff, Hearth releases the observer once and only
+  after confirmed disposal. A failed open also releases the observer once,
+  even if provisional cleanup is uncertain. This is not an Agent release.
 - **[Routing and live policy](../packages/hearth/README.md#routing-and-live-policy).**
   The caller supplies roles (ID, description, literal instructions, exact tool
   list). An optional `HearthRouter` can filter roles, contribute validated
@@ -77,7 +79,11 @@ any trusted host without Pi.
   plugin delegation refuses with `HOST_RESERVED` even if the host's own open
   fails. Plugin delegation that finds a previous plugin Owner still draining (for
   example after `/reload`) waits for its release and then opens.
-- **Tool group.** `bindAgentTools` registers the parent tools in Pi's
+- **Tool group.** Opening a session returns tool definitions, not a Pi
+  registration. Hosts that publish the definitions directly do not get the
+  group checks, live presentation updates, usage delivery, compaction reminder
+  or session lifecycle hooks below. They own publication and shutdown.
+  `bindAgentTools` registers the parent tools in Pi's
   `resources_discover`, after every `session_start` handler, and executes them
   only while the whole group is registered by it and active. Its opener
   returns a handle created by the same Hearth runtime. Use a spread of that
@@ -85,7 +91,7 @@ any trusted host without Pi.
   members withdraws the rest and refuses calls without closing the Owner;
   re-enabling the whole set restores them. A member replaced by another
   extension closes the Owner.
-- **Child usage.** Hearth uses Pi's `appendUsage` to record one `kind: "subagent"`
+- **Child usage.** `bindAgentTools` uses Pi's `appendUsage` to record one `kind: "subagent"`
   entry per settled [ledger row](architecture.md#accounting) on the parent session.
   Rows cover responses, standalone usage, child compactions and tool results
   (`unknown/tools` for the unattributed part). An attempted Run without usage
@@ -102,11 +108,12 @@ any trusted host without Pi.
 - **Compaction.** When Pi compacts the parent session while communication is still owed,
   `bindAgentTools` queues one fixed, non-triggering
   `pi-alehouse:hearth:compaction-reminder:v1` reminder without consuming any
-  updates or completion notices.
+  updates or completion notices. A failed check or queue attempt is not an
+  Owner fault.
 - **Leaving a session.** With no running, queued or finalizing work and no
   child session whose closing is unconfirmed, session switch or fork has no
-  side effect here; `session_shutdown` closes the Owner. With running work,
-  Hearth asks the user before stopping it. A declined or unanswerable prompt,
+  side effect here; `session_shutdown` closes the Owner. With running, queued
+  or finalizing work, Hearth asks the user before stopping it. A declined or unanswerable prompt,
   or work that has not settled within 10 seconds of the stop, cancels the
   switch or fork. If the work stops but child cleanup is still unconfirmed,
   Hearth cancels the replacement without a second prompt. Retry the same session

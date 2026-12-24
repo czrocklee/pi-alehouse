@@ -213,6 +213,7 @@ test("same model merges by provider with sample-weighted TTFT and raw timed TPS"
   assert.equal(row.ttftMs, 120, "TTFT means are weighted by their sample counts");
   assert.equal(row.timedOutputTokens, 20);
   assert.equal(row.timedOutputMs, 1_000);
+  assert.equal(row.tpsSamples, 2, "only the two positive durations with output contribute");
   assert.equal(row.tps, 20, "missing and zero-duration reports do not dilute timed TPS");
   assert.equal(row.partial, true);
   assert.equal(model(snapshot, "m", "other-provider").requests, 1);
@@ -255,6 +256,7 @@ test("source model rows preserve explicit zero, omit unknowns, and detach snapsh
       ttftSamples: 1,
       timedOutputTokens: 0,
       timedOutputMs: 10,
+      tpsSamples: 1,
       tps: 0,
       partial: false,
     },
@@ -267,6 +269,7 @@ test("source model rows preserve explicit zero, omit unknowns, and detach snapsh
       ttftSamples: 0,
       timedOutputTokens: 0,
       timedOutputMs: 0,
+      tpsSamples: 0,
       partial: true,
     },
   ];

@@ -2,8 +2,8 @@ import { parseSettingsEnvelope, type SettingsEnvelope } from "./document.ts";
 
 export type SettingsLayers = Readonly<{ user?: SettingsEnvelope; workspace?: SettingsEnvelope }>;
 
-/** Parse both admitted texts before exposing any consumer. File access and the
- * workspace trust decision belong to readSettingsFiles(), not this layer. */
+/** Return neither layer if either envelope is invalid. The caller supplies
+ * Pi's trust decision to readSettingsFiles() before parsing. */
 export function parseSettingsLayers(files: {
   user: string | undefined;
   workspace: string | undefined;

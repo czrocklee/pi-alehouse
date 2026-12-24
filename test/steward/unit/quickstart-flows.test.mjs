@@ -27,9 +27,10 @@ for (const [flowIndex, steps] of quickstartFlows.entries())
     });
     let questionId,
       cursor,
-      firstPage,
       waits = 0;
     const oldResult = "retained first-task evidence ".repeat(20);
+    const checkReport = "synthetic assigned check report; no real parser check executed";
+    const collected = {};
     for (const [stepIndex, step] of steps.entries()) {
       const args = structuredClone(step.arguments);
       if (args.question_id === "<INVALID_QUESTION_ID>") {
@@ -108,7 +109,7 @@ for (const [flowIndex, steps] of quickstartFlows.entries())
             "the prompt is the whole brief",
           );
           assert.equal(viewOf(f, "alpha").spec.cwd, "/tmp");
-          f.ports[0].finish("synthetic assigned check report; no real parser check executed");
+          f.ports[0].finish(checkReport);
           await settle(f, "alpha");
         }
       }
@@ -117,12 +118,17 @@ for (const [flowIndex, steps] of quickstartFlows.entries())
         assert.equal(args.max_turns, 32, "the documented follow-up demonstrates a per-task cap");
         assert.equal(viewOf(f, args.agent).max_turns, args.max_turns);
       }
-      if (flowIndex === 0 && step.tool === "agent_read") {
-        assert.equal(reply.tasks[0].status, "completed");
-        assert.equal(
-          reply.tasks[0].result,
-          args.agent === "alpha" ? "parser findings" : "documentation findings",
-        );
+      if (step.tool === "agent_read") {
+        assert.equal(reply.tasks.length, 1);
+        assert.equal(reply.tasks[0].agent, args.agent);
+      }
+      const finalWait = flowIndex === 1 && step.tool === "agent_wait" && waits === 2;
+      if (step.tool === "agent_read" || finalWait) {
+        for (const { agent, task, status, result } of reply.tasks) {
+          assert.equal(status, "completed");
+          const key = `${agent}#${task}`;
+          collected[key] = (collected[key] ?? "") + result;
+        }
       }
       if (flowIndex === 1 && step.tool === "agent_wait" && waits === 1) {
         assert.equal(reply.tasks[0].status, "needs_input");
@@ -132,16 +138,17 @@ for (const [flowIndex, steps] of quickstartFlows.entries())
       if (flowIndex === 1 && step.tool === "agent_answer") assert.equal(reply.action.task, 2);
       if (flowIndex === 1 && step.tool === "agent_spawn" && args.after)
         assert.equal(reply.tasks[0].status, "queued");
-      if (flowIndex === 2 && step.tool === "agent_read" && args.task) {
-        assert.equal(reply.tasks[0].task, 1);
-        firstPage = reply.tasks[0].result;
-        cursor = reply.tasks[0].next_cursor;
-      } else if (flowIndex === 2 && step.tool === "agent_read") {
-        assert.equal(reply.tasks[0].task, 1);
-        assert.equal(firstPage + reply.tasks[0].result, oldResult);
-        assert.equal(reply.tasks[0].next_cursor, undefined);
+      if (flowIndex === 2 && step.tool === "agent_read") {
+        assert.equal(viewOf(f, "alpha").task, 2, "the Agent has already been reused");
+        if (args.task) cursor = reply.tasks[0].next_cursor;
+        else assert.equal(reply.tasks[0].next_cursor, undefined);
       }
-      if (flowIndex === 3 && step.tool === "agent_read")
-        assert.equal(reply.tasks[0].status, "completed");
     }
+    const expected = [
+      { "alpha#1": "parser findings", "beta#1": "documentation findings" },
+      { "alpha#2": "compatible parser change", "beta#1": "review findings" },
+      { "alpha#1": oldResult },
+      { "alpha#1": checkReport },
+    ];
+    assert.deepEqual(collected, expected[flowIndex]);
   });

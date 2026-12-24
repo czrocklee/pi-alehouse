@@ -71,12 +71,10 @@ export function panelLabelRows(
   flush: { start?: boolean; end?: boolean } = {},
   edges?: FrameEdges,
 ): string[] {
-  // Inlays use the SDK's default three-cell ellipsis; titles use the single-cell variant above.
   return panelChrome.labelRows(theme, width, styledLabel, kind, {
     closable,
     closeHovered,
     flush,
     edges,
-    ellipsis: "...",
   });
 }

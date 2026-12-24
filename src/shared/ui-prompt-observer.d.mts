@@ -1,10 +1,13 @@
 export const APPROVAL_UI_EVENT: "pi-alehouse:shared:approval-ui:v1";
-/** The approval dialogs open on each session, from the moment it is created.
- * Create it when the plugin loads, so that a view binding to its session later
- * still learns of a dialog that opened first. */
+export const MAX_OPEN_APPROVALS: 128;
+export interface ApprovalSnapshot {
+  ids: string[];
+  /** At least one open ID could not be retained. An empty list no longer proves idle. */
+  saturated: boolean;
+}
+/** Create at plugin load. Seed a session's own watch from this bounded history at bind time. */
 export interface ApprovalLedger {
-  /** The dialogs open on `sessionId` now, by request ID. */
-  open(sessionId: string | undefined): string[];
+  snapshot(sessionId: string | undefined): ApprovalSnapshot;
   dispose(this: void): void;
 }
 export function approvalLedger(bus: {

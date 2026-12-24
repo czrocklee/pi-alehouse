@@ -1,3 +1,4 @@
+import { watchTerminalFocusLoss } from "./panel-close-hover.mjs";
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
 /** Fullscreen Pi 1.10.0 sends pointer events to a component only inside its
@@ -14,6 +15,11 @@ const noop = () => {};
  * width: number, height: number, alt?: boolean, ctrl?: boolean, shift?: boolean }} Mouse */
 /** @typedef {(event: Mouse) => object | undefined} HitTest */
 /** @typedef {{ tests: Set<HitTest>, restore(): void }} Bridge */
+
+/** @param {Partial<Mouse>} event */
+function plainLeft(event) {
+  return event.button === "left" && !event.alt && !event.ctrl && !event.shift;
+}
 
 /** Share one optional dispatch hook across independently bundled panels.
  * @param {object} host @returns {Bridge | undefined} */
@@ -36,15 +42,7 @@ function bridgeFor(host) {
   /** @this {object} @param {Mouse} event */
   function dispatch(event) {
     const native = Reflect.apply(original, this, [event]);
-    if (
-      native?.hit !== false ||
-      event.type !== "press" ||
-      event.button !== "left" ||
-      event.alt ||
-      event.ctrl ||
-      event.shift
-    )
-      return native;
+    if (native?.hit !== false || event.type !== "press" || !plainLeft(event)) return native;
     for (const test of bridge.tests) {
       try {
         const result = test(event);
@@ -81,6 +79,40 @@ function covers(box, x, y) {
   return x >= box.col && x < box.col + box.width && y >= box.row && y < box.row + box.height;
 }
 
+/** Pi counts clicks per component, but a resize can expose a different component
+ * at the same screen cell. Match its 500 ms window at press time, before a
+ * newly exposed close button can act on release. */
+export function createResizeClicks() {
+  /** @type {{ x: number, y: number, time: number } | undefined} */
+  let last;
+  return {
+    clear() {
+      last = undefined;
+    },
+    /** @param {{screenX?: number, screenY?: number}} event */
+    record({ screenX: x, screenY: y }) {
+      if (x !== undefined && y !== undefined) last = { x, y, time: Date.now() };
+    },
+    /** @param {import('./centered-resize.mjs').ResizeMouse} press */
+    repeats(press) {
+      if (!last) return false;
+      const now = Date.now();
+      if (
+        plainLeft(press) &&
+        press.screenX === last.x &&
+        press.screenY === last.y &&
+        now >= last.time &&
+        now - last.time <= 500
+      ) {
+        last.time = now;
+        return true;
+      }
+      last = undefined;
+      return false;
+    },
+  };
+}
+
 /** One tracker per panel. Forward Pi's public Focusable.focused setter to it:
  * a press belongs to one uninterrupted period of focus, even if the same panel
  * regains focus before release. Dispose the registration before hiding in place
@@ -88,24 +120,30 @@ function covers(box, x, y) {
 export function createBackdropDismiss() {
   let focused = false;
   let revision = 0;
+  const resizeClicks = createResizeClicks();
   return {
+    resizeClicks,
     get focused() {
       return focused;
     },
     set focused(value) {
-      if (focused && !value) revision++;
+      if (focused && !value) {
+        revision++;
+        resizeClicks.clear();
+      }
       focused = value;
     },
     /** @param {object} host @param {Handle} handle @param {() => void} dismiss */
     attach(host, handle, dismiss) {
-      return register(host, handle, dismiss, () => (focused ? revision : undefined));
+      return register(host, handle, dismiss, () => (focused ? revision : undefined), resizeClicks);
     },
   };
 }
 
 /** @param {object} host @param {Handle} handle @param {() => void} dismiss
- * @param {() => number | undefined} focusRevision @returns {() => void} */
-function register(host, handle, dismiss, focusRevision) {
+ * @param {() => number | undefined} focusRevision
+ * @param {ReturnType<typeof createResizeClicks>} resizeClicks @returns {() => void} */
+function register(host, handle, dismiss, focusRevision, resizeClicks) {
   if (
     Reflect.get(host, "mode") !== "fullscreen" ||
     typeof handle?.isFocused !== "function" ||
@@ -158,7 +196,7 @@ function register(host, handle, dismiss, focusRevision) {
         return false;
       }
     };
-    let eligible = true;
+    let eligible = !resizeClicks.repeats(press);
     const component = {
       /** @param {Mouse} event */
       handleMouse(event) {
@@ -184,8 +222,11 @@ function register(host, handle, dismiss, focusRevision) {
     return { handled: true, target: { component, originX: 0, originY: 0, width, height } };
   };
   bridge.tests.add(test);
+  const focus = watchTerminalFocusLoss(renderer, resizeClicks.clear);
   return () => {
     mounted = false;
+    focus?.dispose();
+    resizeClicks.clear();
     if (bridge.tests.delete(test) && !bridge.tests.size) bridge.restore();
   };
 }

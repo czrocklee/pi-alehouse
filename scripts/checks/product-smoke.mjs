@@ -12,6 +12,8 @@ const { OwnerController } = await import("@pi-alehouse/hearth/core");
 const { openHearthSession, bindAgentTools } = await import("@pi-alehouse/hearth");
 const { openCenteredPanel, openDockedPanel } = await import("@pi-alehouse/joinery");
 const { mountOverlay, panelChrome, shortcutHint } = await import("@pi-alehouse/joinery/controls");
+const { formatCost } = await import("@pi-alehouse/joinery/format");
+assert.equal(formatCost(1.005, { digits: 3, partial: true }), "≥$1.005");
 for (const value of [
   OwnerController,
   openHearthSession,
@@ -80,6 +82,7 @@ delegation:
       tools: [read]
   models:
     defaultPreset: team
+    rolePresets: { scout: team }
     presets:
       team:
         version: "1"
@@ -221,13 +224,14 @@ const roles = ["reader", "scout"];
 async function reports(notify) {
   const menu = await menuFor(notify, ["context", "cost", "delegation", "stats"]);
   const delegation = await notify("/alehouse-delegation settings --json");
-  // The slots name an unknown provider. This is a settings projection, not a
-  // model availability or authority check.
+  // Even an explicit route equal to the default must survive inspection.
+  // The unknown provider and the unavailable scout tool do not filter saved roles.
   assert.deepEqual(JSON.parse(delegation), {
     state: "configured",
     enabled: true,
     roles,
     preset: "team",
+    rolePresets: { scout: "team" },
   });
   assert.equal(await notify("/alehouse delegation settings --json"), delegation);
   const footer = await notify("/stats footer");
@@ -251,7 +255,9 @@ const first = await inspectInPi(plugins, async (notify) => {
   assert(!existsSync(yamlPath), "Empty settings inspection must not seed settings");
 
   // Fresh settings inspection must see user-authored settings in the same already-open Pi.
-  const off = yaml.replace("enabled: true", "enabled: false");
+  const off = yaml
+    .replace("enabled: true", "enabled: false")
+    .replace("    rolePresets: { scout: team }\n", "");
   writeFileSync(yamlPath, off, { flag: "wx" });
   assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
     state: "configured",
@@ -271,7 +277,13 @@ const first = await inspectInPi(plugins, async (notify) => {
   });
   assert.equal(readFileSync(yamlPath, "utf8"), invalid);
   writeFileSync(yamlPath, yaml);
-  return reports(notify);
+  const saved = await reports(notify);
+  assert.match(
+    await notify("/alehouse delegation"),
+    /Delegation is not open/,
+    "Fresh inspection must not open an Owner in the no-roles session",
+  );
+  return saved;
 });
 // New RPC processes, same installation and saved settings. This time a configured
 // session must return the very same menu and reports, with Lantern owning the root.
@@ -334,12 +346,14 @@ const { session } = await createAgentSession({
   sessionManager: SessionManager.inMemory(cwd),
   tools: ["read", "agent_*"],
 });
+const extensionErrors = [];
 try {
   await session.bindExtensions({
     mode: "rpc",
     uiContext: { notify() {} },
-    onError: (error) => assert.fail(JSON.stringify(error)),
+    onError: (error) => extensionErrors.push(error),
   });
+  assert.deepEqual(extensionErrors, []);
   const pluginTools = session
     .getAllTools()
     .filter(({ sourceInfo }) => sourceInfo?.source !== "builtin");
@@ -363,6 +377,7 @@ try {
   await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   session.dispose();
 }
+assert.deepEqual(extensionErrors, [], "No extension errors during shutdown");
 console.log(
   "Installed libraries and Pi manifests passed; both plugin orders, command collisions and configured parent tool publication (no Run in this check)",
 );

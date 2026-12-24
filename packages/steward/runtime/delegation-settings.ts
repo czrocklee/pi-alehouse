@@ -15,12 +15,12 @@ import { resolveRoleSettings } from "../settings/roles.ts";
 import { readSettingsFiles } from "../../../src/shared/settings-files.mjs";
 import { packagedModes } from "./packaged-modes.ts";
 
-/** Pi's agent directory and this parent's cwd, read only with Pi's trust. */
+/** Only the workspace layer requires Pi project trust. */
 export function settingsLocation(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">) {
   return { agentDir: resolve(getAgentDir()), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() };
 }
 
-/** One read of each eligible file; the status command and the host admit the same snapshot. */
+/** Status and Owner startup validate delegation alike, each on its own snapshot. */
 export function readDelegationSettings(location: Parameters<typeof readSettingsFiles>[0]) {
   return delegationFromLayers(parseSettingsLayers(readSettingsFiles(location)));
 }
@@ -31,14 +31,15 @@ export function delegationFromLayers(layers: SettingsLayers) {
   const settings = resolveDelegationSettings(layers, packagedModes());
   const preset = selectFreshPreset(settings.models);
   // Validate only: a role without its own preset or a default is invalid.
-  selectRolePresets(settings.models, Object.keys(roles));
-  const state = Object.keys(roles).length ? "configured" : "no_roles";
+  const names = Object.keys(roles);
+  selectRolePresets(settings.models, names);
+  const state = names.length ? "configured" : "no_roles";
   return { state, roles, preset, settings } as const;
 }
 
 /** Steward's display choices from the same snapshot. Each is independent of
  * delegation and of the other; an invalid one is left out, so its current
- * value stays. /alehouse-delegation settings shows why. */
+ * value stays. */
 export type StewardPresentation = {
   appearance?: PanelAppearanceSettings;
   beerMugs?: boolean;

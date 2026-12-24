@@ -5,6 +5,7 @@ import { stripVTControlCharacters as plain } from "node:util";
 import { createJiti } from "jiti";
 import { TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { joinDock, stackedOverlayOptions } from "../../../packages/joinery/controls.ts";
+import { costBill } from "../../support/cost-bill.mjs";
 
 // Source-loaded views: no generated runtime, sessions, providers or approval IO.
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
@@ -129,7 +130,7 @@ function mount(kind, { supported = true, owner = false } = {}) {
       ctx: { hasUI: true, ui: {} },
       tui,
       theme,
-      usage: () => [],
+      usage: () => costBill([]),
       contextSnapshot: () => data,
       compaction: () => undefined,
       isCurrent: () => true,
@@ -180,6 +181,31 @@ function mount(kind, { supported = true, owner = false } = {}) {
     },
   };
 }
+
+for (const [kind, tab] of [
+  ["Context", "System"],
+  ["Stats", "Models"],
+])
+  test(`${kind}: a click rejected during a dialog cannot start a repeat on a tab`, (t) => {
+    const h = mount(kind, { owner: true });
+    t.after(() => h.dispose());
+    const before = h.paint();
+    const y = before.findIndex((row) => plain(row).includes(tab));
+    assert(y >= 0, before.map(plain).join("\n"));
+    const x = plain(before[y]).indexOf(tab);
+    const click = (clickCount) => {
+      for (const type of ["press", "release", "click"])
+        h.tui.handleViewportInput({ type, x, y, button: "left", clickCount });
+    };
+    h.dialog(true);
+    click(1);
+    h.dialog(false);
+    assert.deepEqual(h.paint(), before);
+    click(2);
+    assert.deepEqual(h.paint(), before, "no tab was available on the first press");
+    click(1);
+    assert.notDeepEqual(h.paint(), before, "a fresh click selects the tab");
+  });
 
 for (const kind of ["Context", "Stats", "Cost"]) {
   test(`${kind}: close hover changes only chrome, coalesces moves and clears within-panel leave`, (t) => {
@@ -267,7 +293,7 @@ test("Context: readonly width/height/unavailable fallbacks have no hover geometr
     for (const key of ["\x1b[B", "\t", "\r", "n"]) h.view.handleInput(key);
     assert.equal(h.view.detail, undefined);
     assert.equal(h.view.selected, undefined);
-    assert.equal(h.view.showingNote, false, "readonly fallback cannot activate unseen content");
+    assert.equal(h.view.showingNote, false, "the one-line fallback cannot activate unseen content");
     assert.deepEqual(h.paint(), lines);
   }
 });
@@ -454,7 +480,7 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
       ctx,
       tui,
       theme,
-      usage: () => usageRows,
+      usage: () => costBill(usageRows),
       contextSnapshot: () => data,
       compaction: () => undefined,
       isCurrent: () => true,
@@ -511,9 +537,7 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
   };
   const header = () => {
     const screen = paint();
-    const y = screen.findIndex((line) =>
-      plain(line).includes(kind === "Cost" ? "cost by model" : kind),
-    );
+    const y = screen.findIndex((line) => plain(line).includes(`─ ${kind} `));
     assert(y >= 0, `missing ${kind} header`);
     const text = plain(screen[y]);
     const index = text.lastIndexOf("✕");
@@ -634,6 +658,34 @@ for (const kind of ["Context", "Cost"]) {
       });
     }
   }
+
+  test(`native ${kind}: a dialog interrupts close before its first paint`, (t) => {
+    const h = nativeFixture(t, kind);
+    const at = h.header();
+    h.pointer("press", at.x, at.y);
+    const dialog = dialogRoot();
+    h.tui.setFocus(dialog); // Pi can deliver the release against the last painted frame.
+    h.pointer("release", at.x, at.y);
+    assert.equal(h.closed(), false, "the interrupted release keeps the pin");
+    assert.equal(h.tui.getFocusedComponent(), dialog);
+    h.paint();
+    h.dialog(false);
+    const fresh = h.header();
+    h.pointer("press", fresh.x, fresh.y);
+    h.pointer("release", fresh.x, fresh.y);
+    assert.equal(h.closed(), true, "a fresh click closes the returning pin");
+  });
+
+  test(`native ${kind}: a press during dialog startup cannot select the old close control`, (t) => {
+    const h = nativeFixture(t, kind);
+    const at = h.header();
+    h.tui.setFocus(dialogRoot());
+    h.pointer("press", at.x, at.y);
+    h.drag(at.x - 7, at.y);
+    h.pointer("release", at.x - 7, at.y);
+    assert.equal(h.tui.hasActiveSelection(), false);
+    assert.equal(h.closed(), false);
+  });
 
   test(`native ${kind}: pending close press cannot activate after hide and repaint`, (t) => {
     const h = nativeFixture(t, kind, { below: true });

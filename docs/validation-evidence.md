@@ -38,16 +38,19 @@ Use a real temporary directory outside the checkout without a surrounding
 they do not authenticate an untrusted publisher.
 
 `npm run check:products -- "$previews"` installs those exact bytes offline and
-checks the public Hearth and Joinery entries. Fresh Pi RPC processes load
+checks the public Hearth and Joinery entries, including Joinery's `/format`.
+Fresh Pi RPC processes load
 Steward and Lantern from their manifests in both orders. The first plugin
 must own the single `/alehouse` menu. `/alehouse delegation settings --json`
 and `/alehouse stats footer` must match the respective direct commands
 without starting work, changing the session or appending history. Separate
 sessions check that a host keeps `/alehouse` and that duplicate `/stats`
 commands remain callable by their Pi suffixes but absent from the menu.
-The delegation report covers no roles, saved Off, invalid settings and a
-named route. `state: "configured"` describes saved settings, **not** a
-successful Run or an authority binding.
+The delegation report covers no roles, saved Off, invalid settings and an
+explicit role preset equal to the default. Saving settings outside Pi and
+inspecting them in an already-open session does not open an Owner.
+`state: "configured"` describes saved settings, **not** a successful Run or
+an authority binding.
 
 The same gate separately runs an installed `@pi-alehouse/steward/host`
 consumer. Its scripted model and synthetic guards exercise a real SDK child,

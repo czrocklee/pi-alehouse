@@ -24,6 +24,15 @@ export function sanitizeSingleLine(value: unknown): string {
     : "";
 }
 
+/** Display metadata only: bound code points without splitting surrogate pairs. */
+export function label(value: unknown, fallback = "(unknown)", max = 160): string {
+  const clean = sanitizeSingleLine(value);
+  if (!clean) return fallback;
+  if (clean.length <= max) return clean;
+  const points = Array.from(clean);
+  return points.length <= max ? clean : `${points.slice(0, max - 1).join("")}…`;
+}
+
 export interface SessionToolStats {
   /** Tool name, or `(other)` for the bounded overflow bucket. */
   tool: string;
@@ -38,7 +47,7 @@ export interface SessionToolStats {
   partial: boolean;
 }
 
-export interface SessionModelStats {
+interface ModelCounters {
   /** Provider-reported identity. Omitted for the explicit overflow bucket. */
   provider?: string;
   /** Actual response model when the provider reports one, otherwise the requested model. */
@@ -52,32 +61,28 @@ export interface SessionModelStats {
   cost?: number;
   /** SDK-turn end-to-end time from turn_start, including preflight and live time. */
   llmMs: number;
+  ttftSamples: number;
+  /** Requests contributing to both timed totals, including reported zero output. */
+  tpsSamples: number;
+  /** At least one request is unfinished, aborted, missing usage, or overflowed. */
+  partial: boolean;
+}
+
+export interface SessionModelStats extends ModelCounters {
   /** Mean time to first non-empty effective output over observed samples. */
   ttftMs?: number;
-  ttftSamples: number;
   /** Output tokens from reports with a positive corresponding request duration. */
   timedOutputTokens: number;
   /** Positive request durations corresponding exactly to timedOutputTokens. */
   timedOutputMs: number;
   /** Reported timed output tokens / their corresponding end-to-end request time. */
   tps?: number;
-  /** At least one request is unfinished, aborted, missing usage, or overflowed. */
-  partial: boolean;
 }
 
-export interface ModelAggregate {
-  provider?: string;
-  model: string;
-  requests: number;
-  errors: number;
-  outputTokens?: number;
-  cost?: number;
-  llmMs: number;
+export interface ModelAggregate extends ModelCounters {
   ttftTotalMs: number;
-  ttftSamples: number;
   tpsTokens: number;
   tpsMs: number;
-  partial: boolean;
 }
 
 function modelKey(provider: string | undefined, model: string): string {
@@ -93,29 +98,16 @@ export function modelAggregate(
   const found = values.get(key);
   if (found) return { value: found, overflow: found.model === OVERFLOW && !found.provider };
 
-  const explicitOverflow = model === OVERFLOW && provider === undefined;
-  if (!explicitOverflow && values.size < MAX_AGGREGATE_ROWS - 1) {
-    const created: ModelAggregate = {
-      ...(provider ? { provider } : {}),
-      model,
-      requests: 0,
-      errors: 0,
-      llmMs: 0,
-      ttftTotalMs: 0,
-      ttftSamples: 0,
-      tpsTokens: 0,
-      tpsMs: 0,
-      partial: false,
-    };
-    values.set(key, created);
-    return { value: created, overflow: false };
+  const overflow =
+    (model === OVERFLOW && provider === undefined) || values.size >= MAX_AGGREGATE_ROWS - 1;
+  const target = overflow ? modelKey(undefined, OVERFLOW) : key;
+  if (overflow) {
+    const other = values.get(target);
+    if (other) return { value: other, overflow };
   }
-
-  const overflowKey = modelKey(undefined, OVERFLOW);
-  const foundOverflow = values.get(overflowKey);
-  if (foundOverflow) return { value: foundOverflow, overflow: true };
   const created: ModelAggregate = {
-    model: OVERFLOW,
+    ...(!overflow && provider ? { provider } : {}),
+    model: overflow ? OVERFLOW : model,
     requests: 0,
     errors: 0,
     llmMs: 0,
@@ -123,10 +115,11 @@ export function modelAggregate(
     ttftSamples: 0,
     tpsTokens: 0,
     tpsMs: 0,
-    partial: true,
+    tpsSamples: 0,
+    partial: overflow,
   };
-  values.set(overflowKey, created);
-  return { value: created, overflow: true };
+  values.set(target, created);
+  return { value: created, overflow };
 }
 
 export function toolAggregate(
@@ -135,32 +128,31 @@ export function toolAggregate(
 ): { value: SessionToolStats; overflow: boolean } {
   const found = values.get(tool);
   if (found) return { value: found, overflow: found.tool === OVERFLOW };
-  if (tool !== OVERFLOW && values.size < MAX_AGGREGATE_ROWS - 1) {
-    const created: SessionToolStats = {
-      tool,
-      calls: 0,
-      errors: 0,
-      timedCalls: 0,
-      totalMs: 0,
-      maxMs: 0,
-      partial: false,
-    };
-    values.set(tool, created);
-    return { value: created, overflow: false };
+  const overflow = tool === OVERFLOW || values.size >= MAX_AGGREGATE_ROWS - 1;
+  if (overflow) {
+    const other = values.get(OVERFLOW);
+    if (other) return { value: other, overflow };
   }
-  const foundOverflow = values.get(OVERFLOW);
-  if (foundOverflow) return { value: foundOverflow, overflow: true };
   const created: SessionToolStats = {
-    tool: OVERFLOW,
+    tool: overflow ? OVERFLOW : tool,
     calls: 0,
     errors: 0,
     timedCalls: 0,
     totalMs: 0,
     maxMs: 0,
-    partial: true,
+    partial: overflow,
   };
-  values.set(OVERFLOW, created);
-  return { value: created, overflow: true };
+  values.set(created.tool, created);
+  return { value: created, overflow };
+}
+
+/** Live observations are folded into a copy, never into the settled counters. */
+export function copyAggregates<T extends ModelAggregate | SessionToolStats>(
+  rows: ReadonlyMap<string, T>,
+): Map<string, T> {
+  const copy = new Map<string, T>();
+  for (const [key, row] of rows) copy.set(key, { ...row });
+  return copy;
 }
 
 /** Project detached snapshot rows in aggregate insertion order. */
@@ -179,6 +171,7 @@ export function projectModelRows(
     ttftSamples: value.ttftSamples,
     timedOutputTokens: value.tpsTokens,
     timedOutputMs: value.tpsMs,
+    tpsSamples: value.tpsSamples,
     ...(value.tpsMs > 0 ? { tps: value.tpsTokens / (value.tpsMs / 1_000) } : {}),
     partial: value.partial,
   }));

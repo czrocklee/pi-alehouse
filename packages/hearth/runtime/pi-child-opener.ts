@@ -18,6 +18,7 @@ import {
 import { SessionInitializationError } from "../core/ports.ts";
 import { checkSync } from "./callbacks.ts";
 import type { ChildHandle, ChildOpener, ChildRequest } from "./child-opener.ts";
+import { physicalModel } from "./child-spec.ts";
 
 export interface PiChildIdentity {
   readonly parentSessionId: string;
@@ -127,12 +128,8 @@ export function capturePiParentRoute(ctx: ExtensionContext) {
         request.projectTrusted !== projectTrusted
       )
         throw new Error("Pi child parent context changed");
-      const matches = registry
-        .getAll()
-        .filter(({ provider, id }) => provider === request.provider && id === request.model);
-      const model = matches.length === 1 ? matches[0] : undefined;
-      if (!model || model.api === "pi-virtual")
-        throw new Error("Pi child physical model unavailable");
+      const model = physicalModel(registry.getAll(), request.provider, request.model);
+      if (!model) throw new Error("Pi child physical model unavailable");
       const thinking = getSupportedThinkingLevels(model).find(
         (level) => level === request.thinking,
       );
@@ -201,7 +198,7 @@ function withPreparedLoader<T>(
 
 function toolBindings(
   request: ChildRequest,
-  extensions: ReturnType<ResourceLoader["getExtensions"]>["extensions"],
+  extensions: Loaded["extensions"],
   provided: readonly ToolDefinition[],
 ) {
   const requested = new Set(request.tools);
@@ -301,6 +298,10 @@ async function bindPiChild(
       throw new Error("Child input queue is not empty");
   };
 
+  const assertIdleAndEmpty = () => {
+    assertIdle();
+    assertEmpty();
+  };
   const assertCurrent = () => {
     assertHealthy();
     assertResources();
@@ -340,8 +341,7 @@ async function bindPiChild(
         // dispose() invalidates the current runner and cleans the current SDK
         // session ID. Never tear down a replacement or an aliased parent.
         assertOriginalRunner();
-        assertIdle();
-        assertEmpty();
+        assertIdleAndEmpty();
         checkSync(session.dispose(), "Pi child dispose");
         // A failed event never skips the other name.
         for (const announce of announceDisposed) {
@@ -384,8 +384,7 @@ async function bindPiChild(
     if (!Array.isArray(loadErrors)) throw new Error("Child extension load diagnostics missing");
     if (loadErrors.length)
       throw new Error(`Child extension load failed: ${diagnostic(loadErrors[0]?.error)}`);
-    assertIdle();
-    assertEmpty();
+    assertIdleAndEmpty();
 
     assertResources();
     if (lifecycle?.beforeBind) {
@@ -395,8 +394,7 @@ async function bindPiChild(
         throw new Error("Child beforeBind must complete without a value");
       assertHealthy();
       assertResources();
-      assertIdle();
-      assertEmpty();
+      assertIdleAndEmpty();
     }
 
     // Listeners may publish a registration before a subsequent emit failure.
@@ -413,18 +411,15 @@ async function bindPiChild(
     }
     // No suspension between synchronous creation notification and invoking Pi.
     assertHealthy();
-    assertIdle();
-    assertEmpty();
+    assertIdleAndEmpty();
     bindStarted = true;
     await session.bindExtensions({});
     assertHealthy();
-    assertIdle();
-    assertEmpty();
+    assertIdleAndEmpty();
     if (emit)
       for (const name of CHILD_EVENTS.bound) checkSync(emit(name, binding), "Child bound event");
     assertCurrent();
-    assertIdle();
-    assertEmpty();
+    assertIdleAndEmpty();
     return { session, assertCurrent, dispose };
   } catch (original) {
     const { shutdownExited, errors } = await dispose();

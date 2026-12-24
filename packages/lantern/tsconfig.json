@@ -16,7 +16,8 @@
     "rewriteRelativeImportExtensions": true,
     "rootDir": "../..",
     "paths": {
-      "@pi-alehouse/joinery/controls": ["../joinery/controls.ts"]
+      "@pi-alehouse/joinery/controls": ["../joinery/controls.ts"],
+      "@pi-alehouse/joinery/format": ["../joinery/format.ts"]
     }
   },
   "include": [],

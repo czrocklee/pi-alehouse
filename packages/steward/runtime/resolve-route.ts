@@ -1,18 +1,15 @@
 import {
   DELEGATION_SLOTS,
+  THINKING_LEVELS,
   selectRolePreset,
   slotEffort,
   type DelegationModels,
-  type DelegationSlot,
+  type ThinkingLevel,
 } from "../settings/delegation.ts";
 import { OrchestrationError } from "../../hearth/index.ts";
-import { invalidDifficultyResolution, validDifficulty, type Difficulty } from "../difficulty.ts";
+import { invalidDifficultyResolution, validDifficulty } from "../difficulty.ts";
 
-export const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type ThinkingLevel = (typeof thinkingLevels)[number];
-export type Effort = ThinkingLevel | "inherit";
-
-export interface ResolvedModelRoute {
+interface ResolvedModelRoute {
   provider: string;
   model: string;
   /** Actual child thinking passed to Pi. */
@@ -26,13 +23,13 @@ const virtualModelResolution =
   "Ask the user to configure a physical model for this slot of the role's preset. Virtual models route each request and cannot be pinned to an Agent. Do not change reasoning_difficulty to bypass settings errors.";
 
 /** Chat-catalogue identity only. Classifier and image catalogues cannot serve Agents. */
-export type ModelRef = { provider: string; id: string; api?: string };
+type ModelRef = { provider: string; id: string; api?: string };
 
 /** Exact provider/id match that can be pinned to an Agent.
  * A unique virtual catalogue entry is unavailable even when its thinking levels
  * would otherwise match: Pi routes it per request. Missing and ambiguous matches
  * keep the existing unavailable error and are not reclassified as virtual. */
-export function selectPhysicalModel<M extends ModelRef>(models: readonly M[], exact: string): M {
+function selectPhysicalModel<M extends ModelRef>(models: readonly M[], exact: string): M {
   const matches = models.filter((model) => `${model.provider}/${model.id}` === exact);
   if (matches.length !== 1)
     throw new OrchestrationError("PRESET_MODEL_UNAVAILABLE", {
@@ -46,36 +43,6 @@ export function selectPhysicalModel<M extends ModelRef>(models: readonly M[], ex
   });
 }
 
-/** Map the task rating to one slot and annotate slot resolution errors. */
-export function resolveAtDifficulty<T>(
-  difficulty: number,
-  resolve: (slot: DelegationSlot, difficulty: Difficulty) => T,
-): T {
-  if (!validDifficulty(difficulty))
-    throw new OrchestrationError("INVALID_DIFFICULTY", {
-      key: "difficulty",
-      resolution: invalidDifficultyResolution,
-    });
-  try {
-    return resolve(DELEGATION_SLOTS[difficulty - 1]!, difficulty);
-  } catch (error) {
-    if (
-      error instanceof OrchestrationError &&
-      ["PRESET_MODEL_UNAVAILABLE", "THINKING_INCOMPATIBLE"].includes(error.code)
-    )
-      throw new OrchestrationError(error.code, { ...error.details, difficulty });
-    throw error;
-  }
-}
-
-interface ModelRouteInput<M extends ModelRef> {
-  exact: string;
-  effort: Effort;
-  parentThinking: string | undefined;
-  models: readonly M[];
-  supportedThinking: (model: M) => readonly string[];
-}
-
 /** Shared by routing and the panel's preview. Preserve exact support, else
  * round up to an enabled level, capped at the highest. Never cross Off. */
 export function inheritedThinking(
@@ -84,55 +51,43 @@ export function inheritedThinking(
 ): ThinkingLevel | undefined {
   if (supported.includes(parent)) return parent;
   if (parent === "off") return;
-  const rank = thinkingLevels.indexOf(parent);
-  const enabled = thinkingLevels.filter((level) => level !== "off" && supported.includes(level));
-  return enabled.find((level) => thinkingLevels.indexOf(level) > rank) ?? enabled.at(-1);
+  const rank = THINKING_LEVELS.indexOf(parent);
+  const enabled = THINKING_LEVELS.filter((level) => level !== "off" && supported.includes(level));
+  return enabled.find((level) => THINKING_LEVELS.indexOf(level) > rank) ?? enabled.at(-1);
 }
 
-/** Resolve one configured model and effort, without selecting or storing a preset.
- * Inherit uses the versioned automatic policy only when identity is unsupported;
- * fixed effort never maps or falls back. */
-export function resolveModelRoute<M extends ModelRef>(
-  input: ModelRouteInput<M>,
-): ResolvedModelRoute {
-  const { effort, parentThinking } = input;
-  const parentValid =
-    typeof parentThinking === "string" && thinkingLevels.includes(parentThinking as ThinkingLevel);
-  if (effort === "inherit" && !parentValid)
-    throw new OrchestrationError("PARENT_THINKING_UNAVAILABLE", {
-      error: "Pi did not provide a valid parent thinking level.",
-      resolution:
-        "Ask the user to check Pi's thinking setting or restart Pi. Do not change reasoning_difficulty to bypass settings errors.",
-    });
-  // Thinking support is not consulted for a virtual slot, including one that
-  // advertises the level.
-  const model = selectPhysicalModel(input.models, input.exact);
-  const supported = [...input.supportedThinking(model)];
-  if (effort !== "inherit") {
-    if (!supported.includes(effort))
+/** Only `inherit` can map an unsupported parent level to a supported one;
+ * a fixed effort must match exactly. */
+function resolveThinking(
+  level: ThinkingLevel,
+  inherit: boolean,
+  supported: readonly string[],
+): ThinkingLevel {
+  if (!inherit) {
+    if (!supported.includes(level))
       throw new OrchestrationError("THINKING_INCOMPATIBLE", {
         reason: "fixed_effort_unsupported",
         resolution:
           "Ask the user to change the slot's effort setting to a level supported by its model. Do not change reasoning_difficulty to bypass settings errors.",
       });
-    return { provider: model.provider, model: model.id, thinking: effort };
+    return level;
   }
-  const thinking = inheritedThinking(parentThinking as ThinkingLevel, supported);
-  if (thinking !== undefined) return { provider: model.provider, model: model.id, thinking };
+  const thinking = inheritedThinking(level, supported);
+  if (thinking !== undefined) return thinking;
 
   const resolution = supported.includes("off")
     ? "Ask the user to set this slot's fixed effort to \"off\", or change the parent Pi thinking level or the role's preset."
     : "Ask the user to change the parent Pi thinking level or the role's preset.";
   throw new OrchestrationError("THINKING_INCOMPATIBLE", {
     key: "parent_thinking",
-    reason: parentThinking === "off" ? "off_unsupported" : "no_supported_thinking_level",
-    parent_thinking: String(parentThinking).slice(0, 512),
+    reason: level === "off" ? "off_unsupported" : "no_supported_thinking_level",
+    parent_thinking: level,
     resolution: `${resolution} Do not change reasoning_difficulty to bypass settings errors.`,
   });
 }
 
-/** Resolve only the role's fresh YAML preset and requested slot in an admitted
- * catalogue. The caller owns reading settings and obtaining model metadata. */
+/** Resolve just the requested slot. The caller supplies the Owner's presets
+ * with any session choices already applied, and the current Pi catalogue. */
 export function resolveYamlRoute<M extends ModelRef>(
   models: DelegationModels,
   role: string,
@@ -143,13 +98,32 @@ export function resolveYamlRoute<M extends ModelRef>(
 ): ResolvedModelRoute {
   const name = selectRolePreset(models, role);
   const preset = models.presets[name]!;
-  return resolveAtDifficulty(difficulty, (slot) =>
-    resolveModelRoute({
-      exact: preset.slots[slot].model,
-      effort: slotEffort(models, name, slot),
-      parentThinking,
-      models: modelCatalogue,
-      supportedThinking,
-    }),
-  );
+  if (!validDifficulty(difficulty))
+    throw new OrchestrationError("INVALID_DIFFICULTY", {
+      key: "difficulty",
+      resolution: invalidDifficultyResolution,
+    });
+  const slot = DELEGATION_SLOTS[difficulty - 1]!;
+  try {
+    const exact = preset.slots[slot].model;
+    const effort = slotEffort(models, name, slot);
+    const level =
+      effort === "inherit" ? THINKING_LEVELS.find((item) => item === parentThinking) : effort;
+    if (level === undefined)
+      throw new OrchestrationError("PARENT_THINKING_UNAVAILABLE", {
+        error: "Pi did not provide a valid parent thinking level.",
+        resolution:
+          "Ask the user to check Pi's thinking setting or restart Pi. Do not change reasoning_difficulty to bypass settings errors.",
+      });
+    const model = selectPhysicalModel(modelCatalogue, exact);
+    const thinking = resolveThinking(level, effort === "inherit", [...supportedThinking(model)]);
+    return { provider: model.provider, model: model.id, thinking };
+  } catch (error) {
+    if (
+      error instanceof OrchestrationError &&
+      ["PRESET_MODEL_UNAVAILABLE", "THINKING_INCOMPATIBLE"].includes(error.code)
+    )
+      throw new OrchestrationError(error.code, { ...error.details, difficulty });
+    throw error;
+  }
 }

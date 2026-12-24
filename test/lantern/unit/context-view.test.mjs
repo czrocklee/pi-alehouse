@@ -14,7 +14,8 @@ import {
   TuiAltScreen,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { formatTokenCount } from "../../../src/shared/token-format.mjs";
+import { formatPercent, formatTokens } from "../../../packages/joinery/format.ts";
+import { selectedTab } from "../../support/panel-rules.mjs";
 
 const root = join(import.meta.dirname, "../../..");
 const ESC = String.fromCharCode(27);
@@ -29,17 +30,15 @@ const { collectContextSnapshot } = await jiti.import(
   join(root, "packages/lantern/context-stats.ts"),
 );
 const { buildSessionProjection } = await import("@earendil-works/pi-coding-agent");
-// Import just the public Theme implementation, not an SDK session/runtime.
-const { Theme } = await import(
-  join(
-    dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))),
-    "modes/interactive/theme/theme.js",
-  )
-);
 const sdk = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
+const { Theme } = await import(join(sdk, "modes/interactive/theme/theme.js"));
 const { CustomEditor } = await import(join(sdk, "modes/interactive/components/custom-editor.js"));
 const { KeybindingsManager } = await import(join(sdk, "core/keybindings.js"));
-const theme = { fg: (_tone, text) => text, bold: (text) => text };
+const theme = {
+  fg: (_tone, text) => text,
+  bold: (text) => text,
+  underline: (text) => `${ESC}[4m${text}${ESC}[24m`,
+};
 const ids = ["system", "summary", "messages", "tools", "other"];
 const labels = ["System", "Summary", "Messages", "Tools", "Other"];
 
@@ -142,6 +141,7 @@ function paint(mounted, width = 96) {
   return lines.map(plain);
 }
 const text = (mounted, width = 96) => paint(mounted, width).join("\n");
+const selected = (mounted, width = 96) => selectedTab(mounted.view.render(width));
 const click = (mounted, x, y, width = 96) =>
   mounted.view.handleMouse({ type: "click", button: "left", x, y, width, height: 9 });
 function tab(mounted, label, width = 96) {
@@ -177,6 +177,8 @@ function realTheme(appearance, mode = "truecolor") {
     borderAccent: "#777777",
     borderMuted: "#777777",
     thinkingXhigh: "#888888",
+    warning: "#c08000",
+    error: "#c03030",
   };
   const bg = {
     userMessageBg: appearance === "dark" ? "#101010" : "#ffffff",
@@ -189,11 +191,11 @@ test("compact fixed-height frame, title/tabs in top edge; preferred width never 
   const m = mount();
   const lines = paint(m);
   assert.equal(lines.length, 9);
-  assert.match(lines[0], /^╭─ Context {2}System {2}Summary {2}Messages {2}Tools /);
-  assert.doesNotMatch(lines[0], /All|Other/);
-  assert.match(lines.at(-1), /≈ proportional estimates/);
-  assert.match(lines[2], /Source +Kind +≈tok +%used/);
-  assert.match(lines[1], /5\.0k\/10k · 50\.0%/);
+  assert.match(lines[0], /^╭─ Context · All {2}System {2}Summary {2}Messages {2}Tools /);
+  assert.doesNotMatch(lines[0], /Other/);
+  assert.match(lines.at(-1), /^╰─+╯$/u, "without focus or a problem the edge has nothing to say");
+  assert.match(lines[2], /Source +Kind +≈Tokens +Share/);
+  assert.match(lines[1], /5\.0k\/10k 50% │$/);
   assert.match(lines.join("\n"), /Other \(unattributed\)/);
   assert.equal(m.view.preferredWidth(500), 96);
   m.data = snapshot({ items: [{ ...snapshot().items[0], label: "path/".repeat(1000) }] });
@@ -205,7 +207,7 @@ test("bar cells use the remaining width and fixed SDK figures take priority", ()
   const m = mount();
   const counts = [64, 80, 96, 125].map((width) => {
     const line = paint(m, width)[1];
-    assert.match(line, /5\.0k\/10k · 50\.0%/);
+    assert.match(line, /5\.0k\/10k 50% │$/);
     return (line.match(/[█░]/g) ?? []).length;
   });
   assert.deepEqual(
@@ -213,7 +215,7 @@ test("bar cells use the remaining width and fixed SDK figures take priority", ()
     [16, 16, 29],
   );
   const compact = mount({ compaction: () => "auto compact" });
-  assert.match(paint(compact)[1], /auto compact/);
+  assert.match(paint(compact)[1], /5\.0k\/10k 50% · auto compact │$/);
   assert.equal(paint(compact).length, 9);
   tab(compact, "Tools");
   assert.match(
@@ -248,7 +250,7 @@ test("selection changes only bar styling and item list, not segment lengths or t
     segments,
   );
   assert(styles[0].bold && !styles[1].bold);
-  assert.match(text(m), /System source +metadata +1\.0k +20\.0%/);
+  assert.match(text(m), /System source +metadata +1\.0k +20%/);
   assert.doesNotMatch(text(m), /Tools source/);
 });
 
@@ -345,7 +347,7 @@ test("every selected category reaches full alpha, System selection dims peers ab
           );
         }
       }
-      tab(m, "Context");
+      tab(m, "All");
       seen.length = 0;
       m.view.render(96);
       assert.deepEqual(
@@ -356,37 +358,17 @@ test("every selected category reaches full alpha, System selection dims peers ab
     }
 });
 
-test("overview compares raw estimates with SDK-scaled totals without a new row or clipped figures", () => {
+test("the notes compare raw estimates with the SDK total whole, at every width", () => {
   const data = snapshot({
     rawTokens: 185000,
     usage: { tokens: 202000, contextWindow: 404000, percent: 50 },
   });
-  const m = mount({ data });
-  let lines = paint(m);
-  assert.equal(lines.length, 9);
-  assert.match(lines.at(-1), /≈ proportional estimates · raw 185k → SDK 202k/);
-  const paged = mount({ data: { ...data, items: many().items } });
-  lines = paint(paged);
-  click(paged, lines.at(-1).indexOf("Next"), 8);
-  lines = paint(paged);
-  assert.match(lines.at(-1), /Prev.*Next.*≈ proportional estimates · raw 185k → SDK 202k/);
-  for (const width of [28, 32, 48, 64, 80]) {
-    const footer = paint(paged, width).at(-1);
-    assert.match(footer, /≈(?:scaled| scaled estimates| proportional estimates)/);
-    if (footer.includes("raw"))
-      assert.match(
-        footer,
-        /raw 185k → SDK 202k/,
-        "the numeric comparison is included whole or omitted whole",
-      );
-    else assert.doesNotMatch(footer, /185|202/);
+  for (const width of [28, 32, 48, 64, 80, 96]) {
+    const m = mount({ data, focused: true });
+    assert.doesNotMatch(text(m, width), /185k/, "the list leaves the comparison to the notes");
+    m.view.handleInput("n");
+    assert.match(allTextPages(m, width), /Raw estimates 185k · SDK total 202k · scaled to match/);
   }
-  const narrowFooter = paint(paged, 28).at(-1);
-  assert.match(narrowFooter, /‹.*›.*≈scaled/);
-  click(paged, narrowFooter.indexOf("›"), 8, 28);
-  assert.match(paint(paged, 28).at(-1), /11-15\/21.*≈scaled/);
-  tab(m, "System");
-  assert.doesNotMatch(paint(m).at(-1), /raw 185k/);
 });
 
 test("missing concrete theme colors fall back to semantic used colors, never dim free", () => {
@@ -409,15 +391,16 @@ test("missing concrete theme colors fall back to semantic used colors, never dim
 test("zero tabs hide; System first; selected category becoming zero returns to overview", () => {
   const m = mount();
   tab(m, "Summary");
-  assert.match(paint(m)[0], /›Summary‹/);
+  assert.equal(selected(m), "Summary");
   m.data = snapshot({
     categories: [...snapshot().categories]
       .reverse()
       .map((c) => (c.id === "summary" ? { ...c, rawTokens: 0, tokens: 0, count: 0 } : c)),
   });
   const lines = paint(m);
-  assert.match(lines[0], /Context {2}System {2}Messages {2}Tools/);
-  assert.doesNotMatch(lines[0], /Summary|›|All|Other/);
+  assert.match(lines[0], /Context · All {2}System {2}Messages {2}Tools/);
+  assert.doesNotMatch(lines[0], /Summary|Other/);
+  assert.equal(selected(m), "All");
   // Counted metadata is not hidden merely because its raw text is zero.
   m.data = snapshot({
     categories: snapshot().categories.map((c) => (c.id === "summary" ? { ...c, rawTokens: 0 } : c)),
@@ -425,7 +408,7 @@ test("zero tabs hide; System first; selected category becoming zero returns to o
   assert.match(paint(m)[0], /Summary/);
 });
 
-test("whole padded tabs click; hover does not select; title returns to overview", () => {
+test("whole padded tabs click; hover does not select; All returns to the overview", () => {
   for (const padding of [-1, "Tools".length]) {
     const m = mount();
     const top = paint(m)[0],
@@ -434,11 +417,13 @@ test("whole padded tabs click; hover does not select; title returns to overview"
       m.view.handleMouse({ type: "move", x: at, y: 0, width: 96, height: 9 }),
       undefined,
     );
-    assert.doesNotMatch(paint(m)[0], /›/);
+    assert.equal(selected(m), "All");
     click(m, at + padding, 0);
-    assert.match(paint(m)[0], /›Tools‹/);
-    click(m, paint(m)[0].indexOf("Context"), 0);
-    assert.doesNotMatch(paint(m)[0], /›/);
+    assert.equal(selected(m), "Tools");
+    assert.equal(click(m, paint(m)[0].indexOf("Context"), 0), undefined, "the title is no tab");
+    assert.equal(selected(m), "Tools");
+    tab(m, "All");
+    assert.equal(selected(m), "All");
     assert.match(text(m), /Other \(unattributed\)/);
   }
 });
@@ -449,7 +434,7 @@ test("initial token sorting, stable numeric refresh order/scroll anchor, tab cha
   let lines = paint(m);
   assert(lines[3].includes("source-00") && lines[4].includes("source-01"));
   let bottom = lines.at(-1);
-  click(m, bottom.indexOf("Next"), lines.length - 1);
+  click(m, bottom.indexOf("›"), lines.length - 1);
   lines = paint(m);
   assert.match(lines[3], /source-05/);
   m.data = { ...m.data, items: m.data.items.map((row, i) => ({ ...row, tokens: i * 10000 })) };
@@ -460,30 +445,101 @@ test("initial token sorting, stable numeric refresh order/scroll anchor, tab cha
   tab(m, "System");
   assert.match(paint(m)[3], /source-19/, "changing category allows fresh descending token order");
   bottom = paint(m).at(-1);
-  assert.match(bottom, /1-5\/19/);
+  assert.match(bottom, /1–5 of 19 ›/);
 });
 
-test("Prev/Next page only visible ranges; keyboard/wheel navigate and clamp", () => {
+function secondPage(t, focused = false) {
+  const m = mount({ data: { ...many(), attribution: "partial" }, focused });
+  t.after(() => m.view.dispose());
+  tab(m, "System");
+  click(m, paint(m).at(-1).indexOf("›"), 8);
+  assert.match(paint(m)[3], /▸ source-05/);
+  return m;
+}
+
+test("the current Context tab returns to the clicked source across a refresh without taking focus", (t) => {
+  const m = secondPage(t);
+  click(m, 5, 5);
+  const detail = paint(m);
+  assert.match(detail[2], /source-07/);
+  // Remove an earlier source and change weights so a fresh sort would reverse the list.
+  m.data = {
+    ...m.data,
+    items: m.data.items.slice(1).map((row, index) => ({ ...row, tokens: index + 1 })),
+  };
+  assert.equal(click(m, detail[0].indexOf("System"), 0), undefined, "wait for the new paint");
+  assert.match(paint(m)[2], /source-07/);
+  tab(m, "System");
+  const list = paint(m);
+  assert.match(list[3], /source-05/);
+  assert.match(list[5], /▸ source-07/);
+  assert.doesNotMatch(list.at(-1), /Esc|Enter|Tab|↑↓/);
+  click(m, 5, 5);
+  tab(m, "All");
+  assert.match(paint(m)[3], /▸ Other/);
+  assert.match(paint(m)[4], /source-19/, "a different tab still starts in fresh token order");
+});
+
+test("a held Context tab return does nothing if its detail disappears before release", (t) => {
+  const m = secondPage(t);
+  click(m, 5, 5);
+  const x = paint(m)[0].indexOf("System");
+  const send = (type) =>
+    m.view.handleMouse({ type, button: "left", x, y: 0, width: 96, height: 9, clickCount: 1 });
+  send("press");
+  m.data = { ...m.data, items: m.data.items.filter((row) => row.id !== "row-7") };
+  const list = paint(m);
+  assert.match(list[3], /source-05/);
+  send("release");
+  send("click");
+  assert.equal(m.closes, 0);
+  assert.deepEqual(paint(m), list);
+});
+
+test("the current All tab returns from Notes without resetting the list", (t) => {
+  const m = mount({ data: { ...many(), attribution: "partial" } });
+  t.after(() => m.view.dispose());
+  click(m, paint(m).at(-1).indexOf("›"), 8);
+  const list = paint(m);
+  assert.match(list.at(-1), /6–10 of/);
+  click(m, list.at(-1).indexOf("notes"), 8);
+  assert.match(paint(m)[2], /Notes/);
+  tab(m, "All");
+  assert.deepEqual(paint(m), list);
+});
+
+test("Esc returns to the clicked Context source and Enter reopens it", (t) => {
+  const m = secondPage(t, true);
+  click(m, 5, 5);
+  assert.match(paint(m)[2], /source-07/);
+  m.view.handleInput("\x1b");
+  const list = paint(m);
+  assert.match(list[3], /source-05/);
+  assert.match(list[5], /▸ source-07/);
+  m.view.handleInput("\r");
+  assert.match(paint(m)[2], /source-07/);
+});
+
+test("the arrows page only where there is more; keyboard/wheel navigate and clamp", () => {
   const m = mount({ data: many() });
   tab(m, "System");
   let lines = paint(m);
-  assert.match(lines.at(-1), /1-5\/20.*Next/);
-  assert.doesNotMatch(lines.at(-1), /Prev/);
-  click(m, lines.at(-1).indexOf("Next") - 1, lines.length - 1);
+  const bottom = lines.length - 1;
+  assert.match(lines.at(-1), /─ 1–5 of 20 › ─╯$/);
+  assert.equal(click(m, lines.at(-1).indexOf("of"), bottom), undefined, "the figures do nothing");
+  click(m, lines.at(-1).indexOf("›") - 1, bottom);
   lines = paint(m);
-  assert.match(lines.at(-1), /6-10\/20.*Prev.*Next/);
-  click(m, lines.at(-1).indexOf("Prev") + 4, lines.length - 1);
-  assert.match(paint(m).at(-1), /1-5\/20/);
+  assert.match(lines.at(-1), /─ ‹ 6–10 of 20 › ─╯$/);
+  click(m, lines.at(-1).indexOf("‹") + 1, bottom);
+  assert.match(paint(m).at(-1), /─ 1–5 of 20 ›/);
   m.view.handleInput("\x1b[6~");
-  assert.match(paint(m).at(-1), /6-10\/20/);
+  assert.match(paint(m).at(-1), /6–10 of 20/);
   m.view.handleInput("\x1b[5~");
-  assert.match(paint(m).at(-1), /1-5\/20/);
+  assert.match(paint(m).at(-1), /1–5 of 20/);
   m.view.handleMouse({ type: "wheel", wheelDelta: 999, x: 3, y: 4, width: 96, height: 9 });
-  lines = paint(m);
-  assert.match(lines.at(-1), /16-20\/20.*Prev/);
-  assert.doesNotMatch(lines.at(-1), /Next/);
+  assert.match(paint(m).at(-1), /─ ‹ 16–20 of 20 ─╯$/);
   m.view.handleInput("\x1b[A");
-  assert.match(paint(m).at(-1), /16-20\/20/);
+  assert.match(paint(m).at(-1), /16–20 of 20/);
 });
 
 test("item metadata details replace the body without growing height, Esc returns then closes", () => {
@@ -495,11 +551,13 @@ test("item metadata details replace the body without growing height, Esc returns
   assert.equal(lines.length, before.length);
   assert.match(lines[2], /source-00/);
   assert.match(lines.join("\n"), /not provider token accounting/);
-  assert.match(lines.at(-1), /Next.*Esc back/);
-  click(m, lines.at(-1).indexOf("Next"), lines.length - 1);
+  assert.match(lines.at(-1), /↑↓ scroll · notes · Esc back ─+╯$/);
+  assert.match(lines[3], /┃$/, "a text says where it is beside its rows");
+  m.view.handleInput("\x1b[6~");
   lines = paint(m);
   assert.equal(lines.length, before.length);
   assert.match(lines.join("\n"), /safe detail/);
+  assert.match(lines[3], /│$/);
   m.view.handleInput("\x1b");
   assert.match(paint(m)[2], /Source +Kind/);
   assert.equal(m.closes, 0);
@@ -511,11 +569,11 @@ test("focused keyboard categories/selection/details and printable input never di
   const m = mount({ data: many(), focused: true });
   paint(m);
   m.view.handleInput("\t");
-  assert.match(paint(m)[0], /›System‹/);
+  assert.equal(selected(m), "System");
   m.view.handleInput("\x1b[C");
-  assert.match(paint(m)[0], /›Summary‹/);
+  assert.equal(selected(m), "Summary");
   m.view.handleInput("\x1b[D");
-  assert.match(paint(m)[0], /›System‹/);
+  assert.equal(selected(m), "System");
   m.view.handleInput("\x1b[B");
   paint(m);
   m.view.handleInput("\r");
@@ -525,7 +583,76 @@ test("focused keyboard categories/selection/details and printable input never di
   m.view.handleInput("\x1b");
   paint(m);
   m.view.handleInput("\x1b[Z");
-  assert.doesNotMatch(paint(m)[0], /›/);
+  assert.equal(selected(m), "All");
+});
+
+test("letters and jumps move as the arrows do, whatever the letter's case", () => {
+  const m = mount({ data: many(), focused: true });
+  const press = (key) => {
+    m.view.handleInput(key);
+    return paint(m);
+  };
+  paint(m);
+  for (const [next, previous] of [
+    ["l", "h"],
+    ["L", "H"],
+  ]) {
+    press(next);
+    assert.equal(selected(m), "System");
+    press(previous);
+    assert.equal(selected(m), "All");
+  }
+  press("l");
+  for (const key of ["j", "J"]) press(key);
+  assert.equal(m.view.cursor, 2);
+  for (const key of ["k", "K"]) press(key);
+  assert.equal(m.view.cursor, 0);
+  assert.match(press("\x1b[F").at(-1), /‹ 16–20 of 20 ─╯$/);
+  assert.equal(m.view.cursor, 19);
+  assert.match(press("\x1b[H").at(-1), / 1–5 of 20 › ─╯$/);
+  assert.equal(m.view.cursor, 0);
+  press("N");
+  assert(m.view.showingNote, "an action letter works in either case too");
+  const end = press("\x1b[F");
+  assert.doesNotMatch(end.at(-1), /›/, "End reaches the last line of a text page");
+  press("\x1b[H");
+  assert.equal(m.view.detailOffset, 0);
+});
+
+test("a click on a hint does what its key does", () => {
+  const at = (m, label) => paint(m).at(-1).indexOf(label);
+  const open = () => mount({ data: many(), focused: true });
+  let m = open();
+  click(m, at(m, "Enter open"), 8);
+  assert.equal(m.view.detail?.id, "category:other", "the selected row opens");
+  click(m, at(m, "Esc back"), 8);
+  assert.equal(m.view.detail, undefined);
+  click(m, at(m, "Tab view"), 8);
+  assert.equal(selected(m), "System");
+  click(m, at(m, "notes"), 8);
+  assert(m.view.showingNote);
+  click(m, at(m, "Esc back"), 8);
+  assert.equal(m.closes, 0);
+  click(m, at(m, "Esc close"), 8);
+  assert.equal(m.closes, 1);
+  m = open();
+  assert.equal(click(m, at(m, "↑↓"), 8), undefined, "moving has no single click");
+  assert.equal(click(m, at(m, " · "), 8), undefined, "a separator is no target");
+});
+
+test("a share that needs a look keeps its figure and takes the level's color", () => {
+  const tinted = (percent) => {
+    const calls = [];
+    const m = mount({
+      data: snapshot({ usage: { tokens: 5000, contextWindow: 10000, percent } }),
+      paintTheme: { ...theme, fg: (tone, value) => (calls.push([tone, value]), value) },
+    });
+    const bar = paint(m)[1];
+    return [bar.match(/(\S+) │$/)[1], calls.find(([tone]) => /warning|error/.test(tone))];
+  };
+  assert.deepEqual(tinted(69.9), ["69%", undefined]);
+  assert.deepEqual(tinted(70), ["70%", ["warning", "70%"]]);
+  assert.deepEqual(tinted(93), ["93%", ["error", "93%"]]);
 });
 
 test("tab changes retire unpainted row activation until repaint; Esc and painted navigation still work", () => {
@@ -544,7 +671,7 @@ test("tab changes retire unpainted row activation until repaint; Esc and painted
     );
     assert.equal(click(m, 5, 3), undefined, "previously painted row targets are retired too");
     const summary = paint(m);
-    assert.match(summary[0], /›Summary‹/);
+    assert.equal(selected(m), "Summary");
     assert.match(summary[2], /Source +Kind/);
     m.view.handleInput("\r");
     assert.match(paint(m)[2], /Summary source/, "a fresh paint restores row activation");
@@ -605,17 +732,25 @@ test("overview lists safe source items, filters the same table by tab and opens 
 test("narrow tab labels retain every live category and every padding cell stays clickable", () => {
   const m = mount();
   const top = paint(m, 28)[0];
-  assert.match(top, / S {2}Σ {2}M {2}T /);
-  click(m, top.indexOf(" T ") + 2, 0, 28);
-  assert.match(paint(m, 28)[0], /›T‹/);
+  assert.match(top, / · A S Σ M T/);
+  for (const [label, beside] of [
+    ["S", 0],
+    ["S", 1],
+    ["T", 0],
+    ["T", 1],
+  ]) {
+    click(m, top.indexOf(` ${label}`, 11) + 1 + beside, 0, 28);
+    assert.equal(selected(m, 28), label);
+  }
   assert.match(text(m, 28), /Tools source/);
 });
 
-test("resize, invalidation, empty paint and tiny readonly modes retire every old target", () => {
+test("resize, invalidation, empty paint and compact modes retire every old target", () => {
   const m = mount({ data: many() });
   tab(m, "System");
   const before = paint(m),
-    oldNext = before.at(-1).indexOf("Next");
+    oldNext = before.at(-1).indexOf("›");
+  assert(oldNext > 0, "there is a target to retire");
   m.rows = 3;
   paint(m);
   const renders = m.renders;
@@ -646,7 +781,7 @@ test("resize, invalidation, empty paint and tiny readonly modes retire every old
 test("a 9-to-6-row terminal or stack-budget shrink keeps the cursor painted and Enter actionable", () => {
   for (const page of [0, 1]) {
     const paintTheme = realTheme("dark");
-    const m = mount({ rows: 9, data: many(), paintTheme });
+    const m = mount({ rows: 9, data: many(), paintTheme, focused: true });
     tab(m, "System");
     paint(m);
     if (page) {
@@ -699,7 +834,7 @@ test("a 9-to-6-row terminal or stack-budget shrink keeps the cursor painted and 
   }
 });
 
-test("all narrow/short sizes are bounded, meaningful readonly fallback has no phantom actions", () => {
+test("all narrow/short sizes are bounded, the compact fallback has no phantom actions", () => {
   const m = mount({ paintTheme: realTheme("dark"), data: many() });
   for (const width of [0, 1, 2, 3, 4, 8, 9, 12, 20, 27, 28, 32, 50, 96])
     for (const rows of [0, 1, 2, 3, 4, 5, 6, 8, 9, 20]) {
@@ -712,16 +847,116 @@ test("all narrow/short sizes are bounded, meaningful readonly fallback has no ph
     }
 });
 
-test("five available rows are readonly; six rows restore visible interactive body and controls", () => {
+test("a source arriving under a held button never clicks what moved there", () => {
+  let moved = 0;
+  for (let width = 50; width <= 80; width++)
+    for (let cell = 0; cell < 5; cell++) {
+      const m = mount({ data: many("system", 4), rows: 11, focused: true });
+      const edge = paint(m, width).at(-1);
+      if (!edge.includes("notes")) continue; // Only its key had room.
+      const x = edge.indexOf("notes") + cell;
+      const send = (type) =>
+        m.view.handleMouse({ type, button: "left", x, y: 8, width, height: 9, clickCount: 1 });
+      send("press");
+      m.data = many("system", 5); // With the unattributed row, one more than fits.
+      const after = paint(m, width);
+      send("release");
+      send("click");
+      const same = after.at(-1).slice(x - cell, x - cell + 5) === "notes";
+      if (!same) moved++;
+      assert.equal(m.closes, 0, after.at(-1));
+      assert.equal(/ Notes /.test(text(m, width)), same, after.at(-1));
+    }
+  assert(moved > 0, "some width moves the hints");
+});
+
+test("Enter open, held while the list changes, opens the source it was pressed for or none", () => {
+  const data = many("system", 4);
+  const send = (m, type, x) =>
+    m.view.handleMouse({ type, button: "left", x, y: 8, width: 96, height: 9, clickCount: 1 });
+  for (const [items, opened] of [
+    [data.items.toReversed(), /source-00/],
+    [data.items.slice(1), undefined],
+  ]) {
+    const m = mount({ data, rows: 11, focused: true });
+    paint(m);
+    m.view.handleInput("\x1b[B"); // Past the unattributed row.
+    const x = paint(m).at(-1).indexOf("open");
+    assert.match(text(m), /▸ source-00/);
+    send(m, "press", x);
+    m.data = { ...data, items };
+    assert.equal(paint(m).at(-1).indexOf("open"), x);
+    send(m, "release", x);
+    send(m, "click", x);
+    if (opened) assert.match(paint(m)[2], opened);
+    assert.equal(/Esc back/.test(text(m)), !!opened, "a source that is gone opens no other");
+  }
+});
+
+test("a key ends a press, and click-only hosts stop at the list after a double click on back", () => {
+  const data = many("system", 3);
+  data.items[0].detail = [];
+  const m = mount({ data, focused: true });
+  const at = (label) => paint(m).at(-1).indexOf(label);
+  const send = (type, x, clickCount = 1) =>
+    m.view.handleMouse({ type, button: "left", x, y: 8, width: 96, height: 9, clickCount });
+  const x = at("notes");
+  send("press", x);
+  m.view.handleInput("\t");
+  assert.equal(at("notes"), x);
+  send("click", x);
+  assert.doesNotMatch(text(m), / Notes /);
+  m.view.handleInput("\r");
+  const back = at("back");
+  assert.ok(back >= 0);
+  send("click", back, 1);
+  assert.equal(at("Enter open"), back);
+  send("click", back, 2);
+  assert.equal(m.closes, 0);
+  assert.match(text(m), /Esc close/);
+});
+
+test("a small panel shows whole figures or none, and Esc still names and leaves its layer", () => {
+  const data = snapshot({ usage: { tokens: 52_000, contextWindow: 200_000, percent: 26 } });
+  for (const focused of [false, true])
+    for (const rows of [2, 5])
+      for (let width = 1; width < 28; width++) {
+        const lines = text(mount({ data, rows, focused }), width);
+        const figures = lines.replace(/[^\d./k%]/gu, " ").trim();
+        assert.match(figures, /^(?:52k\/200k(?: 26%)?)?$/, `${width}: ${lines}`);
+      }
+  const m = mount({ data, rows: 9, focused: true });
+  paint(m);
+  m.view.handleInput("n");
+  assert.match(text(m), /Esc back/);
+  m.rows = 5;
+  for (const [label, closes] of [
+    ["Esc back", 0],
+    ["Esc close", 1],
+  ]) {
+    const line = paint(m)[1];
+    assert(line.includes(label), line);
+    click(m, line.indexOf("Esc"), 1);
+    assert.equal(m.closes, closes);
+  }
+});
+
+test("five available rows show one line; six rows restore visible interactive body and controls", () => {
   const m = mount({ rows: 5 });
   const fallback = paint(m);
   assert.equal(fallback.length, 3);
-  assert.match(fallback.join("\n"), /readonly/);
+  assert.match(fallback[1], /^│ Context · 5\.0k\/10k 50% +│$/);
+  m.focused = true;
+  assert.match(paint(m)[1], /^│ Context · 5\.0k\/10k 50% +Esc close │$/);
+  for (let width = 9; width <= 96; width++)
+    assert.match(paint(m, width)[1], /Esc/, "a focused panel always says how to leave");
+  paint(m);
   assert.equal(click(m, 15, 0), undefined);
+  m.focused = false;
   m.rows = 6;
   const full = paint(m);
   assert.equal(full.length, 6);
-  assert.doesNotMatch(full.join("\n"), /readonly/);
+  assert.match(full[2], /Source/);
   tab(m, "System");
   paint(m);
   m.view.handleInput("\r");
@@ -746,7 +981,7 @@ test("optional table columns yield before digits; labels and metadata are termin
   assert.doesNotMatch(text(m), /SECRET BODY|https:\/\//);
   assert(!text(m).includes(ESC));
   const tight = text(m, 28);
-  assert.doesNotMatch(tight, /Kind|%used/);
+  assert.doesNotMatch(tight, /Kind|Share/);
   assert.match(tight, /123M/);
   click(m, 4, 3, 28);
   assert.match(text(m, 96), /safe-meta next/);
@@ -761,10 +996,10 @@ test("unknown totals remain unknown, with no fabricated 0% or free-window bar", 
   data.items = data.items.map((item) => ({ ...item, tokens: null }));
   const m = mount({ data });
   const lines = paint(m);
-  assert.match(lines[1], /Usage unknown.*\?\/10k · \?/);
-  assert.doesNotMatch(lines.join("\n"), /0\.0%|░|█/);
-  assert.match(lines[2], /≈raw/);
-  assert.doesNotMatch(lines[2], /%used|SDK tok/);
+  assert.match(lines[1], /Usage unknown +\?\/10k │$/);
+  assert.doesNotMatch(lines.join("\n"), /%|░|█/);
+  assert.match(lines[2], /≈Raw/);
+  assert.doesNotMatch(lines[2], /Share|SDK tokens/);
   tab(m, "System");
   assert.match(paint(m)[3], /2\.0k/);
 });
@@ -781,17 +1016,32 @@ test("zero context window is unknown, never a displayed zero capacity or fabrica
       });
       const lines = paint(m),
         rendered = lines.join("\n");
-      assert.match(rendered, tokens === null ? /\?\/\? · \?/ : /5\.0k\/\? · \?/);
-      assert.doesNotMatch(rendered, /\/0(?:\D|$)|(?:^|[^\d])0\.0%|█|░/);
+      assert.match(rendered, tokens === null ? /\?\/\? +│/ : /5\.0k\/\? +│/);
+      assert.doesNotMatch(rendered, /\/0(?:\D|$)|(?:^|[^\d])0%|█|░/);
       if (rows >= 6) {
         assert.match(lines[1], /Usage unknown/);
         tab(m, "Tools");
-        assert.match(paint(m)[1], tokens === null ? /\?\/\? · \?/ : /5\.0k\/\? · \?/);
+        assert.match(paint(m)[1], tokens === null ? /\?\/\? │$/ : /5\.0k\/\? │$/);
       }
     }
 });
 
-test("unattributed occupied usage remains used when all raw weights are absent", () => {
+test("widening a paged Context list never displaces its clickable warning", (t) => {
+  const data = snapshot({ attribution: "partial" });
+  const item = data.items[0];
+  data.items = Array.from({ length: 12 }, (_, i) => ({ ...item, id: `source:${i}` }));
+  const m = mount({ data, focused: true, rows: 6 });
+  t.after(() => m.view.dispose());
+  for (let width = 28; width <= 40; width++) {
+    const edge = paint(m, width).at(-1);
+    assert.match(edge, /! (?:N|notes) · Esc/u, `${width}: ${edge}`);
+    click(m, edge.indexOf("!"), 5, width);
+    assert.match(paint(m, width)[2], /Notes/);
+    m.view.handleInput(ESC);
+  }
+});
+
+test("unattributed usage stays occupied and an empty passive list can return from notes", (t) => {
   const m = mount({
     data: snapshot({
       categories: [],
@@ -799,11 +1049,20 @@ test("unattributed occupied usage remains used when all raw weights are absent",
       allocation: "unattributed",
       attribution: "partial",
     }),
+    focused: true,
   });
+  t.after(() => m.view.dispose());
   const lines = paint(m);
   assert.match(lines[1], /█+░+/);
-  assert.match(lines[3], /No attributed context metadata/);
-  assert.doesNotMatch(lines.at(-1), /Enter|↑↓|Tab/);
+  assert.match(lines[3], /No sources yet\./);
+  assert.match(lines[0], /^╭─ Context ─/u, "without a category there is no tab to choose");
+  assert.match(lines.at(-1), /^╰─ ! notes · Esc close ─/u, "only the keys that work are shown");
+  m.focused = false;
+  const narrow = paint(m, 28);
+  click(m, narrow.at(-1).indexOf("notes"), 8, 28);
+  assert.match(paint(m, 28)[2], /Notes/);
+  tab(m, "All", 28);
+  assert.deepEqual(paint(m, 28), narrow);
 });
 
 // Real compositor/input routing with an unstarted terminal. Explicit paints
@@ -840,7 +1099,7 @@ test("passive native overlay never steals focus or advertises keys, including de
   handle = tui.showOverlay(m.view, { width: 96, nonCapturing: true });
   overlays(tui);
   assert.equal(tui.getFocusedComponent(), editor);
-  assert.doesNotMatch(text(m), /↑↓|Enter|Tab|Esc|\bnote\b/);
+  assert.doesNotMatch(text(m), /↑↓|Enter|Tab|Esc|\bnotes\b/);
   tui.handleTerminalInput("\x1b");
   editor.setText("synthetic draft");
   tui.handleTerminalInput("\r");
@@ -873,7 +1132,7 @@ test("passive native overlay never steals focus or advertises keys, including de
   tui.handleTerminalInput("\x1b");
   overlays(tui);
   assert.equal(m.view.detail, undefined);
-  assert.match(text(m), /↑↓.*Enter.*Tab.*\bnote\b.*Esc/);
+  assert.match(text(m), /↑↓ choose · Enter open · Tab view · notes · Esc close/);
   handle.hide();
   m.view.dispose();
 });
@@ -1013,94 +1272,59 @@ function stateSnapshot(allocation, attribution, replay) {
   return data;
 }
 
-test("structured allocation/completeness and full sanitized notes remain accessible at fixed height, including 28 columns", () => {
+test("the headers name the basis, partial data points at the notes, and the notes are whole at 28 columns", () => {
   for (const allocation of ["proportional", "unattributed", "raw"])
-    for (const attribution of ["complete", "partial"]) {
+    for (const attribution of ["complete", "partial"])
       for (const replay of ["selected", "observed", "unknown"])
         for (const width of [28, 48, 96])
           for (const rows of [6, 9]) {
             const m = mount({ data: stateSnapshot(allocation, attribution, replay), rows });
-            const qualifier =
-              allocation === "proportional"
-                ? /scaled|proportional/
-                : allocation === "raw"
-                  ? /raw/
-                  : /unattr/;
+            const partial = attribution === "partial";
             for (const surface of ["overview", "category", "detail"]) {
               if (surface === "category") {
                 const top = paint(m, width)[0];
-                click(
-                  m,
-                  top.indexOf(width === 28 ? " S " : width === 48 ? "Sys" : "System") + 1,
-                  0,
-                  width,
-                );
+                const label = { 28: " S ", 48: " Sys ", 96: " System " }[width];
+                click(m, top.indexOf(label) + 1, 0, width);
               }
               if (surface === "detail") {
                 paint(m, width);
                 click(m, 5, 3, width);
               }
-              const lines = paint(m, width),
-                body = lines.join("\n");
-              assert.match(lines.at(-1), qualifier);
-              if (attribution === "partial") assert.match(lines.at(-1), /partial/);
+              const lines = paint(m, width);
+              if (surface !== "detail")
+                assert.match(lines[2], allocation === "proportional" ? /≈Tokens/ : /≈Raw/);
               if (allocation !== "proportional")
-                assert.doesNotMatch(body, /scaled|proportional|→ SDK/);
+                assert.doesNotMatch(lines.join("\n"), /scaled|proportional/);
+              if (partial) assert.match(lines.at(-1), /─ ! notes ─/);
+              else assert.doesNotMatch(lines.at(-1), /notes/);
               assert.doesNotMatch(lines.at(-1), /Esc|Enter|Tab|↑↓/);
             }
-            const overview = paint(m, width),
-              bottom = overview.at(-1);
-            click(m, bottom.indexOf("≈"), overview.length - 1, width);
-            let lines = paint(m, width);
-            assert.match(lines[2], /Estimation note/);
-            const collected = new Map();
-            for (let page = 0; page < 100; page++) {
-              lines
-                .slice(3, -1)
-                .forEach((line, index) =>
-                  collected.set(m.view.detailOffset + index, line.slice(2, -2).trim()),
-                );
-              const old = m.view.detailOffset;
-              m.view.handleInput("\x1b[6~");
-              lines = paint(m, width);
-              if (old === m.view.detailOffset) break;
-              assert(page < 99, "bounded note paging reaches its end");
-            }
-            const all = [...collected]
-              .sort(([a], [b]) => a - b)
-              .map(([, line]) => line)
-              .join(" ");
-            const comparison =
-              allocation === "proportional"
-                ? ""
-                : `Available raw subtotal 10k | SDK total ${allocation === "raw" ? "?" : "5.0k"} (not normalized) `;
-            const expected = `Allocation: ${allocation} · attribution: ${attribution} · replay: ${replay} ${comparison}${m.data.note}`;
+            // Without focus only a problem is worth a click; keys open the rest.
+            if (partial) click(m, paint(m, width).at(-1).indexOf("notes"), rows - 1, width);
+            else m.view.handleInput("n");
+            assert.match(paint(m, width)[2], /^│ Notes +│$/);
+            const expected = [
+              `Allocation: ${allocation} · attribution: ${attribution} · replay: ${replay}`,
+              `Raw estimates 10k · SDK total ${allocation === "raw" ? "?" : "5.0k"}`,
+              allocation === "proportional" ? "· scaled to match" : "· not scaled",
+              m.data.note,
+            ].join(" ");
             assert.equal(
-              all.replace(/\s+/gu, ""),
+              allTextPages(m, width).replace(/\s+/gu, ""),
               expected.replace(/\s+/gu, ""),
               "the entire note, not just its first/last fragments, is accessible",
             );
-            assert.match(all, new RegExp(`Allocation: ${allocation}`));
-            assert.match(all, new RegExp(`attribution: ${attribution}`));
-            assert.match(all, new RegExp(`replay: ${replay}`));
-            assert.match(all, /Full synthetic note:/);
-            assert.match(all, /END-NOTE/);
             assert.doesNotMatch(text(m, width), /Esc back/);
-            const title = paint(m, width)[0];
-            click(m, title.indexOf("Context"), 0, width);
+            m.view.handleInput("\x1b");
             assert.equal(m.view.showingNote, false);
-            assert.equal(m.view.selected, undefined);
-            assert.match(paint(m, width)[2], /Source/);
+            assert.equal(m.closes, 0, "leaving the notes keeps the panel open");
             m.rows = 5;
-            for (const readonlyWidth of [27, width]) {
-              const readonly = text(m, readonlyWidth);
-              assert.match(readonly, qualifier);
-              if (attribution === "partial") assert.match(readonly, /partial/);
-              if (allocation !== "proportional")
-                assert.doesNotMatch(readonly, /scaled|proportional/);
-            }
+            for (const compactWidth of [27, width])
+              assert.match(
+                text(m, compactWidth),
+                allocation === "raw" ? /Context · \?\/10k/ : /Context · 5\.0k\/10k/,
+              );
           }
-    }
 });
 
 test("unattributed known raw sources remain visible, while only Other paints the occupied SDK total", () => {
@@ -1113,7 +1337,7 @@ test("unattributed known raw sources remain visible, while only Other paints the
   };
   const m = mount({ data: stateSnapshot("unattributed", "partial", "unknown"), paintTheme: t });
   const lines = paint(m);
-  assert.match(lines[2], /≈raw +SDK tok/);
+  assert.match(lines[2], /≈Raw +SDK tokens/);
   assert.match(lines[3], /Other \(unattributed\).*— +5\.0k/);
   assert.equal(seen.length, 1);
   assert.deepEqual(
@@ -1125,7 +1349,7 @@ test("unattributed known raw sources remain visible, while only Other paints the
   click(m, 5, 3);
   assert.match(text(m), /Raw estimate 2\.0k/);
   assert.match(text(m), /SDK allocation \? tokens/);
-  assert.doesNotMatch(text(m), /(?:^|[^\d])0\.0%|proportional|scaled/);
+  assert.doesNotMatch(text(m), /(?:^|[^\d])0%|proportional/);
 });
 
 test("note state is structured, not guessed from prose; note controls are safe and focused hints track focus", () => {
@@ -1138,7 +1362,7 @@ test("note state is structured, not guessed from prose; note controls are safe a
     }),
     focused: true,
   });
-  assert.match(paint(m).at(-1), /raw estimates · partial/);
+  assert.match(paint(m).at(-1), / ! notes · Esc close /);
   m.view.handleInput("n");
   m.view.handleInput("\r");
   assert.equal(m.view.detail, undefined);
@@ -1167,7 +1391,7 @@ test("5040 and null share the footer's compact formatter and unknown token/perce
       });
       // Footer uses precision:compact with no trimKZero. Compare the same sample,
       // not independently sampled SDK usage or a separate accounting calculation.
-      const expected = `${formatTokenCount(tokens, { precision: "compact" })}/${contextWindow ? formatTokenCount(contextWindow, { precision: "compact" }) : "?"} · ${contextWindow && tokens !== null ? "50.4%" : "?"}`;
+      const expected = `${formatTokens(tokens)}/${contextWindow ? formatTokens(contextWindow) : "?"}${contextWindow && tokens !== null ? " 50%" : ""}`;
       assert(paint(m)[1].includes(expected));
       m.rows = 5;
       assert(text(m).includes(expected));
@@ -1229,11 +1453,12 @@ test("stable 4000-row animation frames reuse ordering and metrics and format onl
   data.categories = data.categories.map((row) =>
     row.id === "other" ? { ...row, rawTokens: 0, tokens: 0, count: 0 } : row,
   );
-  const m = mount({ data, paintTheme: realTheme("dark") });
+  const m = mount({ data, paintTheme: realTheme("dark"), focused: true });
   const labels = countItemReads(data.items, "label");
   const kinds = countItemReads(data.items, "kind");
   paint(m);
   const categories = countItemReads(data.items, "category");
+  const estimates = countItemReads(data.items, "rawState");
   assert.equal(labels(), 5);
   assert.ok(kinds() <= 4000 + 5, "measure each item once and draw only the viewport");
   const measured = kinds();
@@ -1253,6 +1478,7 @@ test("stable 4000-row animation frames reuse ordering and metrics and format onl
   m.view.handleInput("\x1b[6~");
   paint(m);
   assert.ok(categories() <= 13 * m.view.viewport, "navigation and resize must not rescan sources");
+  assert.ok(estimates() <= 13 * m.view.viewport, "cache missing weights across paints");
   const anchor = m.view.rows[m.view.offset].id;
   m.data = {
     ...m.data,
@@ -1405,8 +1631,8 @@ function assertVisibleBasis(m, width) {
   const lines = paint(m, width),
     header = lines[2];
   const proportional = m.data.allocation === "proportional";
-  assert.match(header, proportional ? /≈tok/ : /≈raw/);
-  if (!proportional) assert.doesNotMatch(header, /%used/);
+  assert.match(header, proportional ? /≈Tokens/ : /≈Raw/);
+  if (!proportional) assert.doesNotMatch(header, /Share/);
   for (
     let index = m.view.offset;
     index < Math.min(m.view.rows.length, m.view.offset + m.view.viewport);
@@ -1416,24 +1642,27 @@ function assertVisibleBasis(m, width) {
       line = lines[3 + index - m.view.offset];
     const raw =
       row.rawState === "estimate"
-        ? formatTokenCount(row.rawTokens, { precision: "compact" })
+        ? formatTokens(row.rawTokens)
         : row.rawState === "not-applicable"
           ? "—"
           : "?";
-    const sdk = formatTokenCount(row.tokens, { precision: "compact" });
+    const tokens = row.rawState === "unknown" ? null : row.tokens;
+    const sdk = formatTokens(tokens);
     const primary = proportional ? sdk : raw;
     const secondary = proportional
-      ? row.tokens !== null && m.data.usage.tokens
-        ? `${((row.tokens / m.data.usage.tokens) * 100).toFixed(1)}%`
+      ? tokens !== null && m.data.usage.tokens
+        ? formatPercent((tokens / m.data.usage.tokens) * 100)
         : "?"
       : sdk;
     const tail =
-      header.includes("%used") || header.includes("SDK tok") ? `${primary} ${secondary}` : primary;
+      header.includes("Share") || header.includes("SDK tokens")
+        ? `${primary} ${secondary}`
+        : primary;
     assert(
       line.slice(2, -2).trimEnd().replace(/ +/g, " ").endsWith(tail),
       `${m.data.allocation}/${width}: ${line} expected ${tail}`,
     );
-    if (width === 28 && !proportional) assert.doesNotMatch(header, /SDK tok/);
+    if (width === 28 && !proportional) assert.doesNotMatch(header, /SDK tokens/);
   }
   return lines;
 }
@@ -1529,26 +1758,88 @@ test("regular and fullscreen Context separate raw estimates from SDK occupancy",
   }
 
   const { summary, overview } = compare(raw, "?/200k");
-  assert.match(overview[2], /≈raw/);
-  assert.doesNotMatch(overview[2], /SDK tok|%used/);
+  assert.match(overview[2], /≈Raw/);
+  assert.doesNotMatch(overview[2], /SDK tokens|Share/);
   for (const row of raw.categories.filter((row) => row.rawTokens > 0)) {
-    const tokens = formatTokenCount(row.rawTokens, { precision: "compact" });
+    const partial = raw.items.some(
+      (item) => item.category === row.id && item.rawState === "unknown",
+    );
+    const tokens = formatTokens(row.rawTokens, { partial });
     assert(summary.includes(`${row.label}: ≈${tokens} raw tokens`), summary);
   }
-  assert.match(summary, /Messages: .* raw tokens \(partial\)/);
+  assert.match(summary, /Messages: ≈\S+\+\? raw tokens/);
   assert.doesNotMatch(summary, /≈\?|Other:/);
 
-  const unattributed = compare(main, "52k/200k");
-  assert.match(unattributed.overview[2], /≈raw/);
+  const unattributed = compare(main, "52k/200k 26%");
+  assert.match(unattributed.overview[2], /≈Raw/);
   assert.match(unattributed.overview[3], /Other \(unattributed\).*— +52k/);
   assert.match(unattributed.summary, /Other: 52k SDK tokens \(unattributed\)/);
   assert.match(unattributed.summary, /System: ≈[\d.]+k? raw tokens/);
 
-  const scaled = compare(baseline, "52k/200k");
-  assert.match(scaled.overview[2], /≈tok +%used/);
+  const scaled = compare(baseline, "52k/200k 26%");
+  assert.match(scaled.overview[2], /≈Tokens +Share/);
   const system = baseline.categories.find((row) => row.id === "system");
-  const tokens = formatTokenCount(system.tokens, { precision: "compact" });
+  const tokens = formatTokens(system.tokens);
   assert(scaled.summary.includes(`System: ≈${tokens}\n`));
+});
+
+test("unknown proportional sources do not report zero, even when the estimator did not throw", (t) => {
+  const invalid = { type: "text", text: { length: NaN } };
+  const throws = {
+    type: "text",
+    get text() {
+      throw Error("Synthetic estimator failure");
+    },
+  };
+  const result = (toolName, block) => ({
+    role: "toolResult",
+    toolCallId: toolName,
+    toolName,
+    content: [block],
+    timestamp: 0,
+    isError: false,
+  });
+  for (const block of [invalid, throws]) {
+    const messages = [
+      { role: "user", content: "available", timestamp: 0 },
+      result("missing", block),
+      result("empty", { type: "text", text: "" }),
+    ];
+    const data = collectContextSnapshot(
+      {
+        model: { provider: "test", api: "test", id: "test" },
+        getSystemPrompt: () => "",
+        sessionManager: { buildSessionProjection: () => ({ entries: [{ messages }] }) },
+      },
+      { usage: { tokens: 100, contextWindow: 1000, percent: 10 } },
+    );
+    assert.equal(data.attribution, block === invalid ? "complete" : "partial");
+    assert.equal(data.allocation, "proportional");
+    const before = structuredClone(data);
+    const m = mount({ data });
+    t.after(() => m.view.dispose());
+    assertVisibleBasis(m, 28);
+    const lines = paint(m);
+    assert.match(lines[1], /100\/1\.0k 10%/);
+    assert.match(lines.join("\n"), /User message +user +100 +100%/);
+    assert.match(lines.join("\n"), /empty +tool-result +0 +0%/);
+    const missing = lines.findIndex((line) => line.includes("missing"));
+    assert.match(lines[missing], /missing +tool-result +\? +\?/);
+    assert.match(lines.at(-1), /! notes/);
+    click(m, 5, missing);
+    assert.match(text(m), /SDK allocation \? tokens · ≈ proportional estimates, partial/);
+    assert.match(text(m), /Raw estimate \? · unknown/);
+    click(m, paint(m).at(-1).indexOf("notes"), 8);
+    const notes = allTextPages(m, 96);
+    assert.match(notes, /attribution: partial/);
+    assert.match(notes, /Raw estimates 3\+\? · SDK total 100/);
+    const summary = contextSummary(data, "Regular mode");
+    assert.match(summary, /Messages: ≈100\nTools: \?\n/);
+    for (const output of [notes, summary]) assert.match(output, /source estimates are unknown/i);
+    assert.deepEqual(data, before, "the displayed question marks do not change the ledger");
+    tab(m, "Messages");
+    assert.match(paint(m).at(-1), /! notes/, "missing weights affect every category's share");
+  }
 });
 
 test("successful raw zero, estimator failure, unknown reasoning and Other have distinct visible semantics", () => {
@@ -1599,7 +1890,7 @@ test("successful raw zero, estimator failure, unknown reasoning and Other have d
   assert.equal(success.items[0].rawState, "estimate");
   assert.equal(failure.items[0].rawState, "unknown");
   assert.match(contextSummary(success, "Regular mode"), /Tools: ≈0 raw tokens/);
-  assert.match(contextSummary(failure, "Regular mode"), /Tools: raw estimate unknown/);
+  assert.match(contextSummary(failure, "Regular mode"), /Tools: \? raw tokens/);
   for (const [data, value, detail] of [
     [success, "0", /Raw estimate 0 tokens/],
     [failure, "?", /Raw estimate \? · unknown/],
@@ -1709,7 +2000,7 @@ test("4000-row basis/mode refresh rebuilds metrics once without reshuffling old 
 
 test("snapshot failures redact errors; only the close glyph cell closes once; dispose is inert", () => {
   const failed = mount({ failSnapshot: true });
-  assert.match(text(failed), /Context unavailable/);
+  assert.match(text(failed), /Context is unavailable\./);
   assert.doesNotMatch(text(failed), /SECRET ERROR/);
   const m = mount();
   paint(m);

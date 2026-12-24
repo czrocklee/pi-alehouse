@@ -26,10 +26,9 @@ import {
   presentationMemo,
   sessionSource,
   usageReader,
-  sumUsage,
   type ContextSource,
-  type ModelUsage,
   type SessionSource,
+  type SessionUsage,
   type UsageSum,
 } from "./session-usage.ts";
 
@@ -59,7 +58,7 @@ export interface SessionReader {
   dispose(): void;
   contextSnapshot(ctx: ExtensionContext): ContextSnapshot;
   reconcileIdleCompaction(ctx: ExtensionContext): boolean;
-  usage(ctx: ExtensionContext): ModelUsage[];
+  usage(ctx: ExtensionContext): SessionUsage;
   frame(ctx: ExtensionContext, fields: FrameFields): SessionFrame;
   compactionPainted(ctx: ExtensionContext): void;
   progress(): CompactionProgressSnapshot | undefined;
@@ -415,7 +414,7 @@ export function createSessionReader(
       // Only configured parts read the session. Share the same stamp when multiple
       // parts need it; a statuses-only row never opens the accounting ledger.
       const source = fields.context || fields.model ? captureSource(ctx) : undefined;
-      const totals = fields.cost ? sumUsage(readUsage(source ?? sessionSource(ctx))) : undefined;
+      const totals = fields.cost ? readUsage(source ?? sessionSource(ctx)).total : undefined;
       const context =
         fields.context && source ? (compactionUsage ?? currentUsage(ctx, source)) : undefined;
       const route =

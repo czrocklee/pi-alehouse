@@ -1,50 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ProcessTerminal, stripTerminalSequences, TuiAltScreen } from "@earendil-works/pi-tui";
+import { ProcessTerminal, ScrollView, TuiAltScreen } from "@earendil-works/pi-tui";
 import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
-import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
+import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
+import { plainTheme as theme, startPanelScreen, testTerminal } from "./terminal.mjs";
 
-const theme = { fg: (_role, s) => s, bold: (s) => s };
-
-// Pi's native terminal input and compositor, without a TTY.
 function fixture(t, { processTerminal = false, observeCapture = true } = {}) {
-  let input;
-  const terminal = {
-    columns: 80,
-    rows: 24,
-    start(callback) {
-      input = callback;
-    },
-    stop() {},
-    write() {},
-    hideCursor() {},
-    showCursor() {},
-  };
+  const { terminal, key, mouse, press, release, click } = testTerminal();
   // Advertise Pi's stdout resize source while keeping all terminal I/O stubbed.
   if (processTerminal) Object.setPrototypeOf(terminal, ProcessTerminal.prototype);
-  const previous = panelAppearance();
-  applyPanelAppearance({ borderLabels: true });
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
   if (!observeCapture)
     Object.defineProperty(tui, "handleViewportInput", { value: tui.handleViewportInput });
-  // The layout root stands in for Pi's editor, which has the keyboard by default.
-  const root = {
-    render: () => Array(terminal.rows).fill(".".repeat(terminal.columns)),
-    invalidate() {},
-    getText: () => "",
-    setText() {},
-  };
-  tui.setLayoutRoot(root);
-  tui.setFocus(root);
-  tui.start();
-  t.after(() => {
-    tui.stop({ preserveScreen: true });
-    applyPanelAppearance(previous);
-  });
-  const paint = () => {
-    tui.renderNow();
-    return tui.getScreenLines().map(stripTerminalSequences);
-  };
+  const { root, paint } = startPanelScreen(t, tui, terminal);
   /** The screen cell of `text`'s first character. */
   const at = (text) => {
     const rows = paint();
@@ -52,22 +20,16 @@ function fixture(t, { processTerminal = false, observeCapture = true } = {}) {
     assert(y >= 0, `${text} is on screen`);
     return [rows[y].indexOf(text), y];
   };
-  const mouse = ([x, y], action, button = 0) => input(`\x1b[<${button};${x + 1};${y + 1}${action}`);
-  const press = (point) => mouse(point, "M");
-  const release = (point) => mouse(point, "m");
   return {
     tui,
     terminal,
     root,
     paint,
     at,
-    key: (data) => input(data),
+    key,
     press,
     release,
-    click(point) {
-      press(point);
-      release(point);
-    },
+    click,
     drag: (point) => mouse(point, "M", 32),
     wheel: (point, down = true) => mouse(point, "M", down ? 65 : 64),
   };
@@ -143,10 +105,20 @@ test("an unclaimed press selects text and the rest of its gesture stays native",
 
 test("the wheel over the body is reported, and claimed only when the body says so", (t) => {
   const f = fixture(t);
-  const { events } = open(t, f, { claim: (event) => event.type === "wheel" });
+  const transcript = new ScrollView(
+    { render: () => Array(100).fill("transcript"), invalidate() {} },
+    { primary: true },
+  );
+  f.tui.setLayoutRoot(transcript);
+  const { events } = open(t, f, { claim: (event) => event.wheelDelta > 0 });
+  transcript.scrollTo(20);
   const point = f.at("charlie");
+  const before = transcript.scrollTop;
+  assert.equal(before, 20, "the transcript has room to scroll either way");
   f.wheel(point);
+  assert.equal(transcript.scrollTop, before, "a claimed wheel stays with the panel");
   f.wheel(point, false);
+  assert.equal(transcript.scrollTop, before - 1, "Pi scrolls on an unclaimed wheel");
   assert.deepEqual(events, ["wheel 2,0 1", "wheel 2,0 -1"]);
 });
 
@@ -154,9 +126,10 @@ test("chrome, dividers' frame edges and unpainted rows are not body cells", (t) 
   const f = fixture(t);
   const { events } = open(t, f, { rows: ["alpha row", { divider: true }, "bravo row"] });
   const [x, y] = f.at("alpha");
+  const [hint, bottom] = f.at("Esc close");
   for (const point of [
     f.at("Pointer"), // the title
-    f.at("Esc close"), // the footer
+    [hint + "Esc close ─".length, bottom], // the bottom edge
     [x - 2, y], // the left edge
     [x - 1, y], // the gutter
   ]) {
@@ -387,8 +360,7 @@ for (const docked of [true, false]) {
     f.key("\x1b[O"); // Pi drops its mouse capture; the release may never come.
     f.drag([point[0] + 1, point[1]]);
     f.release([point[0] + 1, point[1]]);
-    assert.deepEqual(events.slice(0, 2), ["press 1,0", "cancel"]);
-    assert(!events.includes("click 1,0") && !events.includes("release 1,1"));
+    assert.deepEqual(events, ["press 1,0", "cancel"], "no drag, release or click after cancel");
   });
 }
 
@@ -648,6 +620,33 @@ for (const trigger of ["key after resize", "press after lost capture", "wheel"])
     assert.deepEqual(received, ["y"]);
   });
 }
+
+test("a stable pointer revision keeps a drag preview, not a changed target or frame", (t) => {
+  const f = fixture(t);
+  const rows = ["slider 1"];
+  let revision = 1;
+  const { events } = open(t, f, { rows, pointerRevision: () => revision });
+  const point = f.at("slider 1");
+  f.press(point);
+  const next = [point[0] + 1, point[1]];
+  f.drag(next);
+  rows[0] = "slider 2";
+  assert.deepEqual(f.at("slider 2"), point);
+  f.release(next);
+  assert.deepEqual(events.splice(0), ["press 0,0", "drag 0,1", "release 0,1"]);
+
+  f.press(point);
+  revision++; // A different slider with the same visible label.
+  f.paint();
+  f.release(point);
+  assert.deepEqual(events.splice(0), ["press 0,0", "cancel"]);
+
+  f.press(point);
+  rows.push("more");
+  assert.notDeepEqual(f.at("slider 2"), point, "the dock grew and the slider moved");
+  f.release(point);
+  assert.deepEqual(events, ["press 0,0", "cancel"]);
+});
 
 test("a layout change during pointer revision retires the whole paint", (t) => {
   const f = fixture(t);

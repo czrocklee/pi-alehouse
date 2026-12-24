@@ -210,7 +210,7 @@ for (const frame of [false, true])
     // appends to the draft and leaves no armed confirmation.
     f.pane.handleInput("s");
     assert(f.paint().at(-2).includes("check alpha betas"));
-    assert(!f.paint().at(-1).includes("confirm stop"));
+    assert(!f.paint().at(-1).includes("Ctrl+S stop"));
     f.pane.handleInput("\x7f");
     assert(f.paint().at(-2).includes("check alpha beta"));
     assert(composing.at(-3).includes("Enter send"));
@@ -220,7 +220,7 @@ for (const frame of [false, true])
     assert(f.paint().at(-2).includes("check alpha beta"));
     f.pane.handleInput("\r");
     assert.deepEqual(f.sent, [["run-amber", "check alpha beta"]]);
-    assert(f.paint().some((line) => line.includes("Steer accepted · delivery unconfirmed")));
+    assert(f.paint().some((line) => line.includes("Steer accepted, delivery unconfirmed")));
     assert.deepEqual(f.stops, []);
   });
 
@@ -232,7 +232,7 @@ test("Stop confirmation in a composer never consumes or submits its draft", (t) 
   let lines = f.paint();
   assert.deepEqual(click(f.pane, lines, "stop"), { handled: true });
   lines = f.paint();
-  assert(lines.at(-1).includes("confirm stop"));
+  assert(lines.at(-1).includes("Ctrl+S stop"));
   assert(lines.at(-2).includes("keep draft"));
   f.pane.handleInput(ESC);
   assert(f.paint().at(-2).includes("keep draft"));
@@ -251,9 +251,9 @@ test("compaction cannot silently retire Stop confirmation over an open draft", (
   f.pane.handleInput("m");
   f.pane.handleInput("draft");
   click(f.pane, f.paint(), "stop");
-  assert(f.paint().at(-1).includes("confirm stop"));
+  assert(f.paint().at(-1).includes("Ctrl+S stop"));
   f.source.count = 1;
-  assert(f.paint().at(-1).includes("confirm stop"));
+  assert(f.paint().at(-1).includes("Ctrl+S stop"));
   f.pane.handleInput("\x13");
   assert.deepEqual(f.stops, ["run-amber"]);
   assert.deepEqual(f.sent, []);
@@ -280,7 +280,7 @@ test("paste chunks remain data even if the pointer arms Stop between chunks", (t
   f.pane.handleInput("m");
   f.pane.handleInput("\x1b[200~");
   click(f.pane, f.paint(), "stop");
-  assert(f.paint().at(-1).includes("confirm stop"));
+  assert(f.paint().at(-1).includes("Ctrl+S stop"));
   for (const chunk of ["\x13", "\x1b", "\r"]) f.pane.handleInput(chunk);
   assert.deepEqual(f.stops, []);
   assert.deepEqual(f.sent, []);
@@ -288,7 +288,7 @@ test("paste chunks remain data even if the pointer arms Stop between chunks", (t
   assert(f.paint().at(-2).includes("\\x13"), "control bytes were sanitized into draft text");
   assert.deepEqual(f.stops, []);
   assert.deepEqual(f.sent, []);
-  assert(!f.paint().at(-1).includes("confirm stop"));
+  assert(!f.paint().at(-1).includes("Ctrl+S stop"));
 });
 
 test("the host tools-expand key aliases T, including a custom binding", (t) => {

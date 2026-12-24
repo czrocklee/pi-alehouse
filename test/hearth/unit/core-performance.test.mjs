@@ -427,6 +427,40 @@ test("old Run delta callbacks ignore late payloads before inspection during sett
   assert.equal(c.getResult(next.run_id).text, "new prefix");
 });
 
+test("a roster counts the shared update FIFO once and only for each latest Run", async (t) => {
+  const { controller: c, ports } = await fixture(t, { controller: { concurrency: 6 } });
+  const old = await c.submit("first", task("first"));
+  await until(() => ports[0]?.streaming);
+  ports[0].callbacks.update("previous task");
+  ports[0].callbacks.update("also from previous task");
+  ports[0].finish();
+  await ended(c, old);
+  await c.submit("resume", { resume: old.agent_id, prompt: "continue" });
+  for (let i = 1; i < 6; i++) await c.submit(`peer-${i}`, task(`peer ${i}`));
+  await until(() => ports.length === 6 && ports.every((port) => port.streaming));
+  ports[0].callbacks.hostFeedback("current task");
+  ports[2].callbacks.update("first report");
+  ports[2].callbacks.update("second report");
+  const queue = c.updates;
+  let reads = 0;
+  c.updates = new Proxy(queue, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  try {
+    assert.deepEqual(
+      c.listAgents().map((row) => row.pending_updates),
+      [1, 0, 2, 0, 0, 0],
+    );
+    assert(reads <= queue.length, `${reads} FIFO entries read for ${queue.length} updates`);
+  } finally {
+    c.updates = queue;
+  }
+  assert.equal(c.view(old.run_id).pending_updates, 2);
+});
+
 test("batch ordinals scan ordered retained Runs once and preserve foreign-object rejection", () => {
   let sequences = 0;
   const runs = Array.from({ length: 512 }, (_, index) => ({

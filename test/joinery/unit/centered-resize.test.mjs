@@ -1,35 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  sliceByColumn,
-  stripTerminalSequences,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
-import { createCenteredResize } from "../../../packages/joinery/internal/centered-resize.mjs";
+import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { frameGlyphs } from "../../../packages/joinery/internal/panel-frame.mjs";
-import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
+import { applyPanelAppearance, createCenteredPanel } from "../../../packages/joinery/controls.ts";
+
+const F2 = "\x1bOQ";
+const ESC = "\x1b";
+const ENTER = "\r";
 
 function panel({ independentAxes = false } = {}) {
   const terminal = { columns: 90, rows: 32 };
-  const control = createCenteredResize(
-    {
-      terminal: () => terminal,
-      minWidth: 30,
-      minHeight: 8,
-      independentAxes,
-      theme: { fg: (_role, text) => text, bold: (text) => text },
-      requestRender() {},
-      changed() {},
-    },
-    {
-      matchesKey: (a, b) => a === b,
-      stripTerminalSequences,
-      sliceByColumn,
-      truncateToWidth,
-      visibleWidth,
-    },
-  );
+  const control = createCenteredPanel({
+    terminal: () => terminal,
+    minWidth: 30,
+    minHeight: 8,
+    independentAxes,
+    theme: { fg: (_role, text) => text, bold: (text) => text },
+    requestRender() {},
+    changed() {},
+  });
   function paint(w = control.width ?? 42, h = control.height ?? 14) {
     const edge = (a, fill, b) => a + fill.repeat(w - 2) + b;
     const g = frameGlyphs(control.edges);
@@ -117,10 +106,10 @@ test("changing height leaves a terminal-wide automatic frame at its painted widt
   const f = panel();
   f.terminal.columns = 40;
   f.paint(40);
-  f.control.input("f2");
+  f.control.input(F2);
   f.control.input("j");
   assert.deepEqual(f.size(), [40, 16]);
-  f.control.input("return");
+  f.control.input(ENTER);
   f.paint();
   f.mouse("press", 39, 2);
   f.mouse("release", 42, 2);
@@ -145,15 +134,15 @@ test("manual size survives maximize and terminal resize; blur rolls back a keybo
   f.mouse("release", 45, 15);
   assert.deepEqual(f.size(), [50, 18]);
   f.paint();
-  assert.equal(f.control.input("f2"), true);
+  assert.equal(f.control.input(F2), true);
   assert.equal(f.control.input("z"), true);
   assert.equal(f.control.modal, true);
   assert.deepEqual(f.size(), [88, 30]);
-  assert.equal(f.control.input("return"), true);
+  assert.equal(f.control.input(ENTER), true);
   assert.equal(f.control.modal, false);
   f.paint();
-  f.control.input("f2");
-  f.control.input("left");
+  f.control.input(F2);
+  f.control.input("\x1b[D");
   assert.deepEqual(f.size(), [86, 30]);
   f.control.reset();
   assert.equal(f.control.modal, false);
@@ -198,12 +187,12 @@ test("F2 enters resize directly, and Esc or F2 restores automatic sizing", () =>
   for (const key of ["h", "j", "k", "l", "z"]) {
     assert.equal(f.control.input(key), false, `idle ${key} belongs to the panel`);
   }
-  for (const finish of ["escape", "f2"]) {
-    assert.equal(f.control.input("f2"), true);
+  for (const finish of [ESC, F2]) {
+    assert.equal(f.control.input(F2), true);
     assert.equal(f.control.modal, true);
     assert.deepEqual(f.control.edges, { top: true, bottom: true, left: true, right: true });
     assert.match(stripTerminalSequences(f.paint()[0]), /\bResize\b/u);
-    assert.equal(f.control.input("right"), true);
+    assert.equal(f.control.input("\x1b[C"), true);
     assert.deepEqual(f.size(), [44, 14]);
     assert.equal(f.control.input("z"), true);
     assert.equal(f.control.modal, true);
@@ -216,31 +205,70 @@ test("F2 enters resize directly, and Esc or F2 restores automatic sizing", () =>
   }
 });
 
+test("resize hints require a matching, unmodified press and click on the current frame", () => {
+  const f = panel();
+  f.paint();
+  f.control.input(F2);
+  const x = stripTerminalSequences(f.paint()[0]).indexOf(" Z ") + 1;
+  assert(x > 0);
+  const hit = (type, extra) => f.mouse(type, x, 0, extra);
+  hit("click");
+  assert.deepEqual(f.size(), [undefined, undefined], "no click-only fallback");
+  for (const cancel of [
+    () => hit("drag"),
+    () => hit("wheel"),
+    () => hit("release", { shift: true }),
+    () => hit("release", { x: x + 1 }),
+    () => f.control.input("x"),
+    () => {
+      f.paint(42, 15);
+      f.paint();
+    },
+    () => {
+      f.terminal.rows++;
+      hit("release");
+      f.terminal.rows--;
+    },
+  ]) {
+    hit("press");
+    cancel();
+    hit("click");
+    assert.deepEqual(f.size(), [undefined, undefined]);
+  }
+  hit("press");
+  f.control.reset();
+  f.paint();
+  assert(hit("release")?.handled && hit("click")?.handled, "nothing reaches the panel underneath");
+  assert.deepEqual(f.size(), [undefined, undefined]);
+  assert.equal(f.control.modal, false);
+  assert(f.mouse("press", 0, 0)?.capture, "fresh border presses still work");
+});
+
 test("a resize step immediately after unzoom uses the restored automatic dimensions", () => {
   const f = panel();
   f.paint();
-  f.control.input("f2");
+  f.control.input(F2);
   f.control.input("z");
   f.paint();
   f.control.input("z");
   f.control.input("l");
   assert.deepEqual(f.size(), [44, 14]);
-  f.control.input("escape");
+  f.control.input(ESC);
   assert.deepEqual(f.size(), [undefined, undefined]);
 });
 
 test("keys before repaint after unzoom step from the last clipped normal frame", () => {
   const f = panel();
   f.paint();
-  for (const key of ["f2", "l", "return"]) f.control.input(key);
+  for (const key of [F2, "l", ENTER]) f.control.input(key);
   assert.deepEqual(f.size(), [44, 14]);
   Object.assign(f.terminal, { columns: 44, rows: 14 });
   f.paint(42, 12); // The host fits the saved size into a one-cell margin.
-  for (const key of ["f2", "z"]) f.control.input(key);
+  for (const key of [F2, "z"]) f.control.input(key);
   f.paint();
   for (const key of ["z", "h", "k", "h"]) f.control.input(key);
   assert.deepEqual(f.size(), [38, 10]);
-  f.control.input("escape");
+  f.control.input(ESC);
   Object.assign(f.terminal, { columns: 90, rows: 32 });
   assert.deepEqual(f.size(), [44, 14]);
 });
@@ -248,10 +276,10 @@ test("keys before repaint after unzoom step from the last clipped normal frame",
 test("without a host margin the first keyboard step may start at the terminal edge", () => {
   const f = panel();
   f.paint();
-  for (const key of ["f2", "l", "return"]) f.control.input(key);
+  for (const key of [F2, "l", ENTER]) f.control.input(key);
   f.terminal.columns = 44;
   f.paint();
-  for (const key of ["f2", "h"]) f.control.input(key);
+  for (const key of [F2, "h"]) f.control.input(key);
   assert.deepEqual(f.size(), [42, 14]);
   f.control.input("h");
   assert.deepEqual(f.size(), [40, 14]);
@@ -260,18 +288,18 @@ test("without a host margin the first keyboard step may start at the terminal ed
 test("independent axes unzoom to the latest partially automatic frame, even before repaint", () => {
   const f = panel({ independentAxes: true });
   f.paint();
-  f.control.input("f2");
+  f.control.input(F2);
   f.control.input("l");
-  f.control.input("return");
+  f.control.input(ENTER);
   assert.deepEqual(f.size(), [44, undefined]);
   f.paint(44, 23); // More content arrived at the new width.
-  f.control.input("f2");
+  f.control.input(F2);
   f.control.input("z");
   f.paint();
   f.control.input("z");
   f.control.input("j");
   assert.deepEqual(f.size(), [44, 25]);
-  f.control.input("escape");
+  f.control.input(ESC);
   assert.deepEqual(f.size(), [44, undefined]);
 });
 
@@ -291,9 +319,9 @@ test("a maximize press captured before F2 and Esc cannot resize on release", () 
   const f = panel();
   f.paint();
   assert.ok(f.mouse("press", 36, 0)?.capture);
-  f.control.input("f2");
+  f.control.input(F2);
   f.paint();
-  f.control.input("escape");
+  f.control.input(ESC);
   f.paint();
   assert.ok(f.mouse("release", 36, 0)?.handled);
   assert.equal(f.control.modal, false);
@@ -311,7 +339,7 @@ test("compact terminals do not advertise an unusable maximize destination", () =
   ]) {
     Object.assign(f.terminal, { columns, rows });
     assert.doesNotMatch(f.paint(width, height)[0], /[□▣]/u);
-    assert.equal(f.control.input("f2"), false);
+    assert.equal(f.control.input(F2), false);
   }
 });
 

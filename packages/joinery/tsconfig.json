@@ -18,5 +18,5 @@
     "rootDir": "."
   },
   "include": [],
-  "files": ["index.ts", "controls.ts"]
+  "files": ["index.ts", "controls.ts", "format.ts"]
 }

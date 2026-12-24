@@ -1,6 +1,15 @@
 # One Alehouse settings file
 
-At interactive session start, Lantern uses the [user-only `ui.footer` recipe](../../joinery-footer.md) and applies `ui.borderLabels` from the user and trusted workspace layers to the panel appearance that every Joinery panel shares; `/stats footer` inspects those saved values on demand. In Pi, Steward's explicit [`/alehouse-delegation settings`](../../commands.md#alehouse-delegation) reads fresh YAML to print a text settings report, and `--json` reports the configuration state, sorted role names, the effective default preset and any explicit role presets, not role instructions or readiness. Independently, [plugin delegation](../../contract-steward.md#plugin-installation-target) and the [explicit host integration](../../contract-steward.md#explicit-host-integration) (`@pi-alehouse/steward/host`) each apply one YAML snapshot on Owner open, including user-only [`delegation.capacity`](#owner-capacity), user-only [`delegation.roles`](#agent-roles), the modes, `childSkills` and each role's model route; with a UI, the plugin also applies `ui.borderLabels` and `ui.beerMugs` from that snapshot. The [example](alehouse.example.yaml) and [offline editor schema](alehouse.schema.json) describe the complete format. Users can edit the files directly, and only the Steward plugin offers a [gated save](#gated-writer-source). Nothing watches the files or applies changes to a live Owner. For current behavior see [routing](../../routing.md), [footer](../../joinery-footer.md), and [interface](../../interface.md).
+Edit `<Pi agent directory>/alehouse.yaml` (normally `~/.pi/agent/alehouse.yaml`, or under `PI_CODING_AGENT_DIR`). `version: 1` is a complete minimal file. For a [footer only](../../../examples/alehouse.yaml), add `ui.footer`. For [delegation](../../routing.md), start with the [annotated user example](alehouse.example.yaml): replace the example model IDs and check the effort choices against your Pi registry. Every role needs a preset, even when delegation starts Off.
+
+**Check the [workspace overlay](#workspace-overlay) before relying on user defaults.** Pi 1.10.0 can report a directory trusted without prompting. Its `.pi/alehouse.yaml` can turn delegation on or replace a preset, even one selected by a user-only role preset. Use `pi --no-approve` to withhold workspace settings for a session.
+
+Inspect saved values in Pi with the plugin that owns them. Neither command applies edits or writes YAML:
+
+- **Steward:** [`/alehouse-delegation settings`](../../commands.md#alehouse-delegation) shows the saved values and their sources. Add `--json` for `configured` or `no_roles`, `enabled`, sorted roles, the default preset if set and any explicit role presets. If the read fails or delegation settings are invalid, JSON reports only `{"state":"invalid_settings"}`. It never includes role instructions. `configured` does not mean the models or tools are available. [Plugin delegation](../../contract-steward.md#plugin-installation-target) and the [explicit host entry](../../contract-steward.md#explicit-host-integration) each take one snapshot per Owner; only the plugin offers a [gated save](#gated-writer-source).
+- **Lantern:** `/stats footer` shows the saved [footer recipe](../../joinery-footer.md) and panel label placement. Edits take effect at the next interactive session start.
+
+Nothing watches the files or applies edits to a live Owner. See the [offline editor schema](alehouse.schema.json) for document shape and the [interface guide](../../interface.md) for session controls.
 
 Hearth itself reads no YAML. Steward translates admitted settings into Hearth's session options: roles, capacity, router and policy (admission, whether the parent tools are offered, and the mode's guideline).
 
@@ -8,29 +17,27 @@ Steward also ships its own read-only `defaults.yaml` (in the installed package a
 
 ## User file and settings
 
-`<Pi agent directory>/alehouse.yaml`, normally `~/.pi/agent/alehouse.yaml` (or under `PI_CODING_AGENT_DIR`). `version: 1` is a complete minimal document. No include tree, alternate extension, module list, or project-root search. A Lantern user can add just `ui.footer`; settings never install an extension or enable a feature that is not loaded. Joinery receives presentation choices from its host and does not read a config path.
-
-The host owns permission policy.
+No include tree, alternate extension, module list or project-root search. Settings never install an extension or enable a feature that is not loaded. Joinery receives presentation choices from its host and reads no YAML. The host owns permission policy.
 
 **`delegation`** (plugin delegation and the explicit host helper apply `capacity`, `roles`, `mode`, `modes`, `models` and `childSkills` from one snapshot per Owner)
 
 - `mode`: the mode a session starts in, a name from the effective `modes`. Default `lead`, from Steward's packaged defaults; set it when your `modes` have no `lead`. A workspace may pick any effective mode. Plugin delegation and the explicit host helper give the parent that mode's guideline; in the plugin, the session's current choice replaces it. No mode disables delegation.
 - `modes`: user-only map from a mode name to `{ guideline }`, 1 to 16 entries, in the order the Delegation panel cycles them. It replaces the packaged `manual`, `lead` and `supervisor` whole; it never merges with them. A name is a lowercase letter and up to 23 lowercase letters, digits or hyphens. `on`, `off`, `constructor` and `prototype` are reserved. The guideline is one nonblank printable line of up to 1024 UTF-16 units: work guidance for the parent model, never a permission. See [delegation mode](../../routing.md#delegation-mode).
-- `childSkills`: boolean, default `true`. Plugin delegation and the explicit host helper pass the value from their startup snapshot.
+- `childSkills`: boolean, default `true`. Set `false` to suppress skill discovery in new child sessions. Plugin delegation and the explicit host helper pass the value from their startup snapshot. Discovery is not permission to read files.
 - `models` and `capacity`: a YAML catalogue and limits for one Owner, described below. Neither changes the parent Pi model.
 - `roles`: user-authored Agent role requests. `/alehouse-delegation settings` inspects role names on demand; plugin delegation and the explicit host helper read them at Owner open.
 
 **`ui`**
 
-- `beerMugs`: boolean, default `false` (arrows). Applied by Steward's plugin to its Agents widget when it opens an Owner.
+- `beerMugs`: boolean, default `false` (arrows). Applied by Steward's plugin to its Subagents widget when it opens an Owner.
 - `borderLabels`: boolean, default `true` (Inlaid); `false` means Inset. Applied to every Joinery panel in the process by Lantern at interactive session start and by Steward's plugin when it opens an Owner. An invalid value leaves the current one.
 - `footer`: `false`, or an ordered recipe with `left` and `right` lists. User-only; uses the [existing parts and fitting rules](../../joinery-footer.md#compose-a-row). If omitted or `false`, Lantern leaves Pi's footer alone.
 
 ### YAML settings for delegated models
 
-`/alehouse-delegation settings` inspects the saved settings. Plugin delegation and the explicit host helper use one delegation snapshot per Owner for new Agents. In the plugin, the [Delegation panel](../../interface.md#delegation-panel) can change this session's mode, default preset and slots from that snapshot. Only the default preset name is recorded for resume. Choices carry to a new session only through [Steward's session handoff](../../contract-steward.md#session-handoff).
+`/alehouse-delegation settings` inspects the saved settings. Plugin delegation and the explicit host helper use one delegation snapshot per Owner for new Agents. In the plugin, the [Delegation panel](../../interface.md#delegation-panel) can change this session's mode and slots. It can change the default preset only if an offered role uses it. Only the default preset name is recorded for resume. Choices carry to a new session only through [Steward's session handoff](../../contract-steward.md#session-handoff).
 
-- `delegation.enabled`: boolean, default `false`. Whether a session starts with delegation on. Plugin delegation opens the Owner either way, with the parent tools hidden while Off, and the session can turn it on or off; the host helper opens no Owner while it is `false`. A workspace may set it either way. See [Off](../../routing.md#off).
+- `delegation.enabled`: boolean, default `false`. Whether a session starts with delegation on. With a runnable role, plugin delegation can open the Owner either way, with the parent tools hidden while Off. The session can turn it on or off; the host helper opens no Owner while it is `false`. A workspace may set it either way. See [Off](../../routing.md#off).
 - `delegation.models.defaultPreset`: a name from the effective catalogue, unset by default. Roles without a role preset use it, so it is required unless every role has one. `on`, `off` and `settings` are not preset names.
 - `delegation.models.rolePresets`: user-only map from a role ID in `delegation.roles` to a preset name, empty by default. Each key must name a defined role and each name a defined preset; a workspace `rolePresets` key (even `{}`) is invalid. Plugin delegation and the host helper open no Owner when there are no roles. See [role presets](../../routing.md#role-presets).
 - `delegation.models.presets`: named definitions, empty by default. Each has a string `version` and exactly `slots.d1` through `slots.d5`, each with a physical `model: provider/model` and optional `effort`: `inherit` (the default, following the parent's thinking), `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Defining `local-team` without selecting it is valid. Selecting an unresolved name for a fresh session is not.
@@ -56,16 +63,15 @@ Capacity is read once per Owner open and stays fixed for its lifetime. File edit
 
 Define roles by editing `delegation.roles` in your user `alehouse.yaml`. If the map is missing or empty, plugin delegation and the explicit host helper open no Owner. There is no shipped catalogue, seed or fallback role. The status command reports authored role names without spawning Agents. Plugin startup and the explicit host helper use the same YAML instructions and tool requests to build children in the parent's environment or request host-bound children, respectively. There is no second role definition or automatic principal.
 
+For example, add this entry under `delegation.roles` in the [annotated user file](alehouse.example.yaml). It uses that file's `local-team` default. Without a default, also set `delegation.models.rolePresets.notes-review` to a defined preset.
+
 ```yaml
-version: 1
-delegation:
-  roles:
-    notes-review:
-      description: Review the supplied notes for gaps
-      instructions: |
-        Check the supplied notes against the task.
-        Separate observed gaps from open questions.
-      tools: [read]
+notes-review:
+  description: Review the supplied notes for gaps
+  instructions: |
+    Check the supplied notes against the task.
+    Separate observed gaps from open questions.
+  tools: [read]
 ```
 
 - Define at most 16 roles. Names have 1–24 ASCII characters, starting with a lowercase letter and followed by lowercase letters, digits or hyphens. Prototype keys and YAML merge keys are reserved. Quote names such as `true` that would otherwise parse as nonstrings.
@@ -73,7 +79,9 @@ delegation:
 - List each requested tool at most once, up to 64. Name any tool the parent session has: Pi's own (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) or one an installed extension registers, such as `web_search`. A name has 1–64 letters, digits, underscores or hyphens. `tools: []` is valid. Every child also has `tell_parent` and `ask_parent`; listing either, or a parent tool such as `agent_spawn`, is an error.
 - Unknown fields are errors, including permissions, model selections, file references, plugins and privilege flags. A role configures instructions and tool exposure, not permissions. Routing, project trust and the matched authority still apply.
 
-A valid tool list is a request, not a promise that a backend can support it. Plugin delegation offers a role only when the parent has each of its tools active and a child can get it: from Pi, or from the child's own copy of the extension that registered it (not MCP or an extension passed with `-e`). Every child also has the communication tools. With the explicit host entry, the host binds the requested tool set and any guards it requires. Both paths fix the role map for the Owner's lifetime. Editing the file or reloading presets does not update roles or change an existing Agent. Close the Owner before starting a fresh one to read changes. Nothing in Alehouse writes roles. The editor schema checks code-point lengths and basic controls; Steward's role reader enforces UTF-16 lengths and also rejects Unicode format controls.
+A valid tool list is a request. At startup, plugin delegation checks that each tool is active in the parent and comes from an eligible source (not MCP or an extension passed with `-e`). An offered role can still fail to start: the child must get each tool from Pi or its own copy of the same extension, matching the parent. Every child also has the communication tools. With the explicit host entry, the host binds the requested tool set and any guards it requires.
+
+Both paths fix the role map for the Owner's lifetime. Editing the file or choosing another preset does not update roles or change an existing Agent. Close the Owner before starting a fresh one to read changes. Nothing in Alehouse writes roles. The editor schema checks code-point lengths and basic controls; Steward's role reader enforces UTF-16 lengths and also rejects Unicode format controls.
 
 ## Workspace overlay
 
@@ -91,13 +99,15 @@ From the repository root:
 node --test test/settings/unit/settings-design-*.test.mjs
 ```
 
-These design fixtures apply the offline editor schema to the whole document. They share the bounded YAML decoder but have a separate overlay model with an injected text reader, agent directory, cwd, and trust decision. If the two lexical paths coincide, the fixture refuses both before reading, even without workspace trust. It does not resolve filesystem aliases, discover project trust, test filesystem protections, or load or save an installation's settings.
+The document and role fixtures check whole documents against the offline schema, including both user examples. The overlay fixture instead uses the production YAML decoder and settings projections with an injected text reader, agent directory, cwd and trust decision. If the two lexical paths coincide, the fixture refuses both before reading, even without workspace trust. It does not resolve filesystem aliases, discover project trust, test filesystem protections, or load or save an installation's settings.
 
 ### Reading the source text
 
 [`readSettingsFiles()`](../../../src/shared/settings-files.mjs) takes the Pi agent directory, the current cwd (both absolute), and an explicit `projectTrusted` boolean. It returns the original UTF-8 text for each admitted file, preserving BOM and line endings; `undefined` means absent or a workspace withheld for lack of trust. An empty file is present. It does not parse settings, search ancestors, read JSON, or create files. Run `node --test test/settings/unit/settings-files.test.mjs` for the filesystem tests.
 
-The reader checks regular files against a 1 MiB limit per file and verifies the opened descriptors and metadata on Linux using `/proc/self/fd`. The operator's user file may be a symlink; dangling links and ambiguous parent traversal are errors. The trusted workspace path must be symlink-free, including the cwd. If both files exist, they cannot name the same inode. Without workspace trust, the reader does not look up the workspace file, even for an identity check: it rejects a user path that resolves through the named workspace file and refuses multiply-linked user files rather than guessing their provenance. These are per-read checks, not a filesystem sandbox or a transaction across the two files.
+The reader checks regular files against a 1 MiB limit per file and verifies the opened descriptors and metadata on Linux using `/proc/self/fd`. The operator's user file may be a symlink; dangling links and ambiguous parent traversal are errors. The trusted workspace path must be symlink-free, including the cwd. If both files exist, they cannot name the same inode. Without workspace trust, the reader does not look up the workspace file, even for an identity check: it rejects a user path that resolves through the named workspace file and refuses multiply-linked user files rather than guessing their provenance. These checks are not a filesystem sandbox or a transaction across the two files.
+
+The reader retries an unstable snapshot or a save in progress, then refuses both layers if it cannot get a stable read. A leftover `alehouse.yaml.saving` marker can block reads even if the file is missing. [Confirm no save is active and check the file and marker before cleanup](../../limitations.md#release-position); a marker need not contain a complete backup.
 
 ### Resolving settings for a consumer
 
@@ -117,17 +127,17 @@ Shared envelope and appearance validation and the escaping and layer-source help
 
 `/alehouse-delegation settings` inspects capacity separately from delegation behavior (`resolveDelegationBehavior`) and resolves `ui.beerMugs` separately so one invalid field does not hide unrelated valid settings. An invalid beer-mug value does not hide the panel appearance that Lantern and Steward apply from `resolvePanelAppearance(layers)`.
 
-Unknown fields in a consumer's mapping are errors, not silently ignored options. A malformed `ui` mapping affects its UI projections, not routing. A bad footer value does not invalidate unrelated appearance fields or routing. The capacity and role projections reject their own fields in the workspace; a standalone footer does not interpret either field. A higher layer cannot hide an invalid value from its owning consumer. None of these functions writes files, migrates JSON or installs extensions. Of the four standalone previews, Lantern and Steward need the YAML parser. Run `node --test test/settings/unit/settings-{document,delegation,capacity,roles,consumers}.test.mjs` for the production parser and consumer tests.
+Unknown fields in a consumer's mapping are errors, not silently ignored options. A malformed `ui` mapping affects its UI projections, not routing. A bad footer value does not invalidate unrelated appearance fields or routing. The capacity and role projections reject their own fields in the workspace; a standalone footer does not interpret either field. A workspace override cannot mask a malformed field in user YAML. For `mode` and `defaultPreset`, however, Steward checks whether the selected name exists only after choosing the winning value. None of these functions writes files, migrates JSON or installs extensions. Of the four standalone previews, Lantern and Steward need the YAML parser. Run `node --test test/settings/unit/settings-{document,delegation,capacity,roles,consumers}.test.mjs` for the production parser and consumer tests.
 
 ### Gated writer source
 
-Only Steward's plugin reaches this write path: in the Delegation panel, `G` requests a user save review and `W` a trusted workspace save review. The explicit host entry, Lantern, settings reports and the session handoff have no save path. See the [Steward contract](../../contract-steward.md#settings-changes) for the review, invalidation and write rules.
+Only Steward's plugin in fullscreen Pi 1.10.0 reaches this write path: in the Delegation panel, `G` requests a user save review and `W` a trusted workspace save review. The explicit host entry, Lantern, settings reports and the session handoff have no save path. See the [Steward contract](../../contract-steward.md#settings-changes) for the review, invalidation and write rules.
 
 | Source                                                                                                | Where the gate is applied                                                                                                                                                                                                                                                                       |
 | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Save planner and commit](../../../packages/steward/runtime/delegation-save.ts)                       | Derives the write plan from the session choices and admitted layers, including workspace overrides. Checks choices again at confirmation.                                                                                                                                                       |
 | [Fullscreen review](../../../packages/steward/ui/delegation-save-review.ts)                           | Requires the pinned Pi renderer's composed screen to contain the complete review and the selected **Save** state. Uses Joinery to observe terminal focus loss before Pi consumes the report.                                                                                                    |
-| [Save logic](../../../src/settings/save.ts) and [source editor](../../../src/settings/source-edit.ts) | Limit edits to Steward's routing fields, preserve comments and unrelated YAML, and validate the result. On/Off remains editable only in YAML.                                                                                                                                                   |
+| [Save logic](../../../src/settings/save.ts) and [source editor](../../../src/settings/source-edit.ts) | Limit edits to Steward's routing fields, preserve comments and unrelated YAML, and validate the result. Change startup On/Off only in YAML.                                                                                                                                                     |
 | [File writer](../../../src/shared/settings-write.mjs)                                                 | Rechecks admitted paths, current trust, destination identity and exact reviewed text. Refuses final symlinks, hard-linked files and read-only destinations. A final user symlink can still supply the read layer. The checks are not an OS sandbox or protection from hostile concurrent edits. |
 
 Cooperating saves lock writable layers in user-first order. If the user file is a final link to another `alehouse.yaml`, a workspace save locks the admitted physical source beside that file, not the link. A changed source requires a new review. A link to a differently named file does not make a neighboring `alehouse.yaml` part of the save. These locks do not coordinate with external editors.
@@ -137,7 +147,7 @@ See [validation scope for the fullscreen save review](../../validation-evidence.
 ## Session behavior
 
 - **New Owners:** plugin delegation and the explicit host helper read one snapshot when an Owner opens. A later Owner, for example after `/new`, resume, fork or clone, reads the files again; it does not inherit Agents, capacity, roles or preset definitions from an earlier Owner. History does not revive work or grant permissions.
-- **Invocation and separate features:** `--no-skills` suppresses child discovery without modifying saved settings; discovery is not file access. Request-tier tables and site permission assembly stay outside `alehouse.yaml` and outside this repository.
+- **Invocation and separate features:** Pi's `--no-skills` disables automatic skill discovery for that invocation, not `delegation.childSkills`. With `childSkills: true`, a plain child can still receive skills the parent explicitly loaded with `--skill`. Request-tier tables and site permission assembly stay outside `alehouse.yaml` and outside this repository.
 
 ## Integration boundaries
 

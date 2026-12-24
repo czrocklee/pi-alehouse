@@ -58,4 +58,5 @@ export function panelTitleRow(
   closable?: boolean,
   closeHovered?: boolean,
   edges?: FrameEdges,
+  focused?: boolean,
 ): string;

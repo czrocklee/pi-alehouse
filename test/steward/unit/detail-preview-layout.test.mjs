@@ -5,31 +5,10 @@ import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
 import { renderDetailFields } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-observer.js";
 import { spec } from "../../support/controller-fixture.mjs";
+import { plainTheme as theme } from "../../support/detail-fixture.mjs";
+import { actionView } from "../detail-action-view.mjs";
 
-const theme = { fg: (_color, text) => text, bold: (text) => text };
-const view = (extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id: "a",
-  run_id: "run-a",
-  name: "a",
-  description: "Preview fixture",
-  spec: spec,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 0,
-  turns: 1,
-  max_turns: 8,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...extra,
-});
+const view = (extra) => actionView("a", "Preview fixture", extra);
 const live = (extra = {}) => ({ active_tools: [], tool_uses: 0, preview: "", ...extra });
 const fields = (state, generation = live(), width = 100, palette = theme) =>
   renderDetailFields({ view: state, live: generation }, palette, width);
@@ -451,7 +430,7 @@ for (const interruption of ["unrenderable-width", "empty-roster"])
     if (interruption === "unrenderable-width") assert.deepEqual(h.pane.render(8), []);
     else {
       const [original] = h.entries.splice(0);
-      assert.match(h.pane.render(100).join("\n"), /No agents are available/);
+      assert.match(h.pane.render(100).join("\n"), /No Agents to show\./);
       h.entries.push(original);
     }
     h.generation.thinking = "New thought";
@@ -535,7 +514,7 @@ for (const frame of [false, true])
     const changed = h.pane.render(width);
     assert.equal(changed.length, armed.length);
     assert.deepEqual(body(changed), body(armed));
-    assert.match(changed.at(-1), /best-effort · Ctrl\+S · Esc cancel · confirm stop/);
+    assert.match(changed.at(-1), /Stop a\? · Ctrl\+S stop · Esc cancel/);
     h.pane.handleInput("\x13");
     h.pane.handleInput("\x13");
     assert.deepEqual(h.stopped, ["run-a"], "only the originally painted target is stopped, once");

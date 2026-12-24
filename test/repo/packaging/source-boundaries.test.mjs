@@ -516,8 +516,10 @@ const joineryPackage = "@pi-alehouse/joinery";
 const publicJoinery = new Set([
   `${joinery}/index.ts`,
   `${joinery}/controls.ts`,
+  `${joinery}/format.ts`,
   joineryPackage,
   `${joineryPackage}/controls`,
+  `${joineryPackage}/format`,
 ]);
 const assertJoineryConsumer = (edges, area, name) => {
   const file = `${area}/${name}`;
@@ -886,10 +888,10 @@ const lanternExternal = new Set([
 ]);
 const lanternLeaves = new Set([
   `${joinery}/controls.ts`,
+  `${joinery}/format.ts`,
   ...[
     "overlay-protocol",
     "stats-protocol",
-    "token-format",
     "ui-prompt-observer",
     "usage-attribution",
     "usage-figures",
@@ -920,7 +922,7 @@ function assertLanternDependencies(edges, name) {
   }
 }
 
-test("Lantern source composes only with its own modules, public Joinery controls and neutral leaves", () => {
+test("Lantern source composes only with its own modules, public Joinery entries and neutral leaves", () => {
   const source = sourceDirectory(lanternArea);
   for (const name of sourceFiles(lanternArea))
     assertLanternDependencies(imports(new URL(name, source), strictImports), name);

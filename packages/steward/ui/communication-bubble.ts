@@ -188,73 +188,31 @@ export class CommunicationReceipt implements Component {
   invalidate(): void {}
 }
 
-/** The label row: right-aligned above the body, truncated by cells. */
-class TitleLine implements Component {
-  private readonly label: string;
-  private readonly theme: HostTheme;
-
-  constructor(label: string, theme: HostTheme) {
-    this.label = label;
-    this.theme = theme;
-  }
-
-  render(width: number): string[] {
-    if (!this.label || !Number.isInteger(width) || width <= 0) return [];
-    // The label is trusted plain text. Strip any SGR the SDK truncator emits
-    // even for plain input before applying the title's self-closing foreground.
-    const title = clipPlainText(this.label, width);
-    const margin = Math.max(0, width - visibleWidth(title));
-    return [" ".repeat(margin) + this.theme.fg("userMessageText", title)];
-  }
-
-  invalidate(): void {}
-}
-
-/**
- * Cell-clip safety net around the wrapped body, then per-row styling. The
- * body reaches this as plain text, so the cell-safe clip (the SDK wrapper
- * keeps whole graphemes; one wider than the content width is dropped whole)
- * can never cut an SGR closer, and the style callback opens and closes the
- * foreground around each already-clipped row: nothing stays open past a
- * narrow row. The Box afterwards pads the row and wraps the background last.
- */
-class CellClipped implements Component {
-  private readonly inner: Component;
-  private readonly style: (row: string) => string;
-
-  constructor(inner: Component, style: (row: string) => string) {
-    this.inner = inner;
-    this.style = style;
-  }
-
-  render(width: number): string[] {
-    if (!Number.isInteger(width) || width <= 0) return [];
-    return this.inner.render(width).map((line) => {
-      const row = visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true);
-      return this.style(row);
-    });
-  }
-
-  invalidate(): void {
-    this.inner.invalidate();
-  }
-}
-
 /** One child-to-parent communication message as an Input-style block. */
 export class CommunicationBubble implements Component {
-  private readonly title: TitleLine;
   private readonly box: Box;
   /** The horizontal padding currently applied to the box. */
   private paddingX = MAX_PADDING;
 
-  constructor(label: string, text: string, theme: HostTheme) {
-    // The Text holds the plain body; the foreground is applied per row only
-    // after clipping, and the Box paints the background around the padded row.
-    this.title = new TitleLine(label, theme);
+  constructor(
+    private readonly label: string,
+    text: string,
+    private readonly theme: HostTheme,
+  ) {
+    const body = new Text(text, 0, 0);
     this.box = new Box(this.paddingX, 1, (line) => theme.bg("userMessageBg", line));
-    this.box.addChild(
-      new CellClipped(new Text(text, 0, 0), (row) => theme.fg("customMessageLabel", row)),
-    );
+    this.box.addChild({
+      invalidate: () => body.invalidate(),
+      render(width) {
+        if (!Number.isInteger(width) || width <= 0) return [];
+        // Clip plain graphemes first so a narrow row never cuts a style closer.
+        // The Box applies the background last, around the whole padded row.
+        return body.render(width).map((line) => {
+          const row = visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true);
+          return theme.fg("customMessageLabel", row);
+        });
+      },
+    });
   }
 
   render(width: number): string[] {
@@ -267,13 +225,15 @@ export class CommunicationBubble implements Component {
     }
     // Keep the title aligned with the body's inner edge, without extending
     // the body's background into this separate metadata row.
-    const padding = " ".repeat(paddingX);
-    const title = this.title.render(width - paddingX * 2).map((row) => padding + row + padding);
-    return [...title, ...this.box.render(width)];
+    if (!this.label) return [...this.box.render(width)];
+    const inner = width - paddingX * 2;
+    const title = clipPlainText(this.label, inner);
+    const margin = paddingX + Math.max(0, inner - visibleWidth(title));
+    const row = " ".repeat(margin) + this.theme.fg("userMessageText", title) + " ".repeat(paddingX);
+    return [row, ...this.box.render(width)];
   }
 
   invalidate(): void {
-    this.title.invalidate();
     this.box.invalidate();
   }
 }

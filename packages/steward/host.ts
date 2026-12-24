@@ -7,29 +7,29 @@ import { workGuideline } from "./settings/delegation.ts";
 
 export { createStewardRouter };
 
-/** `off`: the settings start delegation off, and a host has no session switch.
- * `no_routes`: every role needs a tool this host's binding does not supply.
- * Neither opens an Owner. */
+/** `no_roles`: no roles configured. Otherwise `off` means delegation starts
+ * Off, and `no_routes` means every role needs a tool outside `supportedTools`.
+ * Only `open` gives the host an Owner to shut down. */
 export type StewardSession =
   | { state: "no_roles" | "off" | "no_routes" }
   | {
       state: "open";
       tools: readonly ToolDefinition<TSchema, undefined, unknown>[];
-      /** Stop new calls immediately. A false result is not confirmed resource release. */
+      /** Seal calls immediately. Only `closed: true` confirms release; a timeout ends the wait. */
       shutdown(timeoutMs?: number): Promise<{ closed: boolean }>;
     };
 
 /** Explicit host integration with Steward's saved roles and preset routing.
- * Reads one alehouse.yaml snapshot and opens a Hearth session for this parent.
- * `host` is Hearth's binding (`HearthHost`); import `createPiChildOpener` and
- * the child types from `@pi-alehouse/hearth`. The host reserves names,
- * registers the returned tools on this parent, and shuts down the handle
- * before releasing or replacing it. */
+ * Reserves this parent session ID against plugin delegation for this Pi
+ * runtime, even on rejection or a return without an Owner. Reads one
+ * alehouse.yaml snapshot. Supply either `sdk` or `openChild`; import
+ * `createPiChildOpener` and the child types from `@pi-alehouse/hearth`.
+ * The host reserves names, registers and activates the returned tools only on
+ * this parent, and confirms shutdown before releasing or replacing it. */
 export async function openStewardSession(
   ctx: ExtensionContext,
   host: HearthHost,
 ): Promise<StewardSession> {
-  // Even a failed open below keeps plugin delegation away from this parent.
   reserveParentForHost(ctx);
   const saved = readStewardSessionOptions(ctx);
   if (saved.state !== "configured") return { state: saved.state };

@@ -1,31 +1,6 @@
 import type { AgentSession, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { discardNativePromise } from "../core/discard-async-result.ts";
 import { parentToolNames } from "../tools/tool-names.ts";
-
-/**
- * Live child tool-renderer resolution for display, as a leaf module so the
- * child opener (and focused checks) can construct it without any UI.
- *
- * The lookup uses only the SDK's public session read surface —
- * `session.getToolDefinition(name)` and
- * `session.extensionRunner.resolveToolRenderers(name, base)` — with the
- * registered definition queried lazily as the resolver chain's base. It never
- * reaches for the SDK's private built-in renderer table, fabricates tool
- * instances, or falls back to anything beyond that public chain.
- *
- * Every call is a fresh query: results, including misses, are never cached,
- * so a closed or replaced session takes effect on the next lookup rather than
- * surviving in a detached cache. Each result is a whitelist projection of
- * only `renderCall`/`renderResult`/`renderShell` with those fields' shapes
- * validated; `execute`, the full `ToolDefinition` and the session itself are
- * never handed on. Every failure mode — a parent tool name, a missing
- * API, a thrown error, a malformed or empty shape, an async (Promise) result
- * — yields undefined, which the UI renders through its own bounded raw
- * fallback.
- *
- * The renderer functions are trusted extension display code; this projection
- * is a capability filter, not an OS sandbox or an absence-of-IO claim, and
- * this module never executes any tool.
- */
 
 /** Public read methods only; the UI never receives this or the session. */
 export type ChildRendererSessionPort = Pick<AgentSession, "getToolDefinition" | "extensionRunner">;
@@ -35,19 +10,8 @@ export type ChildRendererSessionPort = Pick<AgentSession, "getToolDefinition" | 
  * fields such as `execute` are omitted. Malformed display fields and empty
  * renderer objects yield undefined, never a passthrough of the source. */
 function projectToolRenderers(source: unknown): ToolRenderers | undefined {
-  if (source instanceof Promise) {
-    // The public chain is sync-typed; a genuine Promise here is a runtime
-    // contract violation (an async resolver or definition getter), not a
-    // shape to project. Async is refused, not awaited or supported: the
-    // result is the raw fallback, and the rejection is observed here so it
-    // cannot surface as an unhandled rejection and take the pane or the
-    // process down. Genuine Promises only (the SDK shares this realm);
-    // arbitrary thenables stay untouched — probing them could execute
-    // getter code.
-    void source.catch(() => {});
+  if (typeof source !== "object" || source === null || discardNativePromise(source))
     return undefined;
-  }
-  if (typeof source !== "object" || source === null) return undefined;
   const { renderCall, renderResult, renderShell } = source as Record<string, unknown>;
   if (renderCall !== undefined && typeof renderCall !== "function") return undefined;
   if (renderResult !== undefined && typeof renderResult !== "function") return undefined;
@@ -63,8 +27,9 @@ function projectToolRenderers(source: unknown): ToolRenderers | undefined {
   return projected;
 }
 
-/** A fresh live resolver for one child session. Parent tool names are
- * refused before any query; the session port is read, never handed on. */
+/** Query Pi's public renderer chain afresh, even after a miss. The UI must
+ * retire the lookup when unbound: it still closes over the original session.
+ * Returning only display fields does not sandbox extension renderer code. */
 export function createChildToolRendererLookup(
   session: ChildRendererSessionPort,
 ): (name: string) => ToolRenderers | undefined {

@@ -9,24 +9,26 @@ import {
   mkdirSync,
   openSync,
   readlinkSync,
-  readSync,
   realpathSync,
   rmdirSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { checkUserSettingsDirectory, readSettingsSnapshot } from "./settings-files.mjs";
+import { dirname, join } from "node:path";
+import {
+  MAX_BYTES,
+  NAME,
+  SAVING,
+  checkUserSettingsDirectory,
+  directory,
+  readSettingsBytes,
+  readSettingsSnapshot,
+} from "./settings-files.mjs";
 
 // The one place that writes alehouse.yaml: the user's or the trusted
 // workspace's, on an explicit save. Cooperating Alehouse writers take locks
 // and readers wait out the save marker; this is not a defense against hostile
 // concurrent changes to the files.
-const NAME = "alehouse.yaml";
-/** Beside the file while a save writes it, holding its previous text; the
- * reader waits while it exists. Cleanup can fail even after a successful write. */
-const SAVING = `${NAME}.saving`;
-const MAX_BYTES = 1024 * 1024;
 const CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 const DIR = constants.O_RDONLY | constants.O_DIRECTORY;
 
@@ -38,18 +40,6 @@ function fail(message) {
 }
 /** @param {unknown} error */
 const code = (error) => /** @type {NodeJS.ErrnoException} */ (error)?.code;
-
-/** @param {unknown} path */
-function directory(path) {
-  if (
-    typeof path !== "string" ||
-    !isAbsolute(path) ||
-    path.includes("\0") ||
-    path.split("/").includes("..")
-  )
-    fail("Expected an absolute settings directory without parent traversal");
-  return resolve(path);
-}
 
 /** @param {string} path */
 function entry(path) {
@@ -79,8 +69,8 @@ function checked(location, scope) {
     fail("Expected an explicit project trust decision");
   if (scope === "workspace" && !location.projectTrusted)
     fail("Saving workspace settings needs a trusted project");
-  const agentDir = directory(location.agentDir);
-  const cwd = directory(location.cwd);
+  const agentDir = directory(location.agentDir, fail);
+  const cwd = directory(location.cwd, fail);
   if (!location.projectTrusted) checkUserSettingsDirectory(agentDir, cwd);
   return { agentDir, cwd };
 }
@@ -209,18 +199,6 @@ function useAndClose(fd, use) {
   }
   const issue = close(fd);
   if (issue) fail(issue);
-}
-
-/** @param {number} fd */
-function readAll(fd) {
-  const bytes = Buffer.alloc(Math.min(fstatSync(fd).size, MAX_BYTES) + 1);
-  let length = 0;
-  while (length < bytes.length) {
-    const n = readSync(fd, bytes, length, bytes.length - length, length);
-    if (!n) break;
-    length += n;
-  }
-  return bytes.subarray(0, length);
 }
 
 /** Keep the lock open too: even if unlinked, its inode cannot be reused
@@ -361,7 +339,11 @@ export function writeSettingsFile(location, scope, update, reviewed) {
       if (fd === undefined) return undefined;
       const opened = fstatSync(fd, { bigint: true });
       const named = entry(inside(directoryFd, NAME));
-      if (!opened.isFile() || !sameIdentity(named, opened) || !readAll(fd).equals(previous))
+      if (
+        !opened.isFile() ||
+        !sameIdentity(named, opened) ||
+        !readSettingsBytes(fd).equals(previous)
+      )
         fail(`${shown} changed during the save; try again`);
       if (opened.nlink > 1n) fail(`${shown} has other hard links; edit it instead`);
       return opened;
@@ -475,7 +457,7 @@ function write(held, at, previous, bytes) {
           matches =
             sameIdentity(backup, opened) &&
             opened.size === BigInt(previous.length) &&
-            readAll(copy).equals(previous);
+            readSettingsBytes(copy).equals(previous);
         });
         if (!matches) return issue;
       }

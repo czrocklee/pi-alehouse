@@ -96,8 +96,8 @@ test("off keeps a clean frame, moving both label bands and close inside", (t) =>
   assert.match(lines.at(-1), /^╰─+╯$/);
   assert.match(lines[2], /^├─+┤$/);
   assert.match(lines.at(-3), /^├─+┤$/);
-  assert.match(lines[1], /amber.*Inspect.*#1/);
-  assert.match(lines.at(-2), /amber.*birch.*stop/);
+  assert.match(lines[1], /amber.*#1 Inspect/);
+  assert.match(lines.at(-2), /amber.*birch.*stop · Esc close/);
   assert.doesNotMatch(lines.at(-2), /─/);
   assert.deepEqual(h.locate("✕", lines), { x: 116, y: 1 });
   assert.ok(lines.every((line) => visibleWidth(line) === 120));
@@ -105,16 +105,18 @@ test("off keeps a clean frame, moving both label bands and close inside", (t) =>
   assert.deepEqual(h.selected, ["birch"]);
 });
 
-test("a narrow empty footer keeps its reserved inset band without hidden controls", (t) => {
+test("a narrow footer keeps its inset band and offers nothing but Esc", (t) => {
   const h = fixture(t, { agents: 1, width: 14, status: "completed" });
   for (const width of [14, 16]) {
     h.terminal.columns = width;
     const lines = h.paint();
     assert.match(lines.at(-3), /^├─+┤$/);
-    assert.match(lines.at(-2), /^│ +│$/);
+    const [esc] = /Esc(?: close)?/.exec(lines.at(-2));
+    assert.match(lines.at(-2), /^│ +Esc(?: close)? +│$/);
     assert.match(lines.at(-1), /^╰─+╯$/);
+    const from = h.locate("Esc", lines).x;
     for (let x = 0; x < width; x++) {
-      h.click({ x, y: lines.length - 2 });
+      if (x < from || x >= from + esc.length) h.click({ x, y: lines.length - 2 });
       h.click({ x, y: lines.length - 1 });
     }
     h.pane.handleInput("s");
@@ -135,7 +137,7 @@ test("the shared switch updates a mounted pane and retires old command evidence"
   const close = h.locate("✕", before);
   assert.equal(close.y, 0);
   h.pane.handleInput("s");
-  assert.match(h.paint().at(-1), /confirm stop/);
+  assert.match(h.paint().at(-1), /Ctrl\+S stop/);
   applyPanelAppearance({ borderLabels: false });
   h.click(close);
   h.click(stop);
@@ -144,9 +146,9 @@ test("the shared switch updates a mounted pane and retires old command evidence"
   assert.deepEqual(h.closes, []);
   const after = h.paint();
   assert.match(after[0], /^╭─+╮$/);
-  assert.doesNotMatch(after.at(-2), /confirm stop/);
+  assert.doesNotMatch(after.at(-2), /Ctrl\+S stop/);
   h.click(h.locate("stop", after));
-  const confirm = h.locate("confirm stop");
+  const confirm = h.locate("Ctrl+S stop");
   assert.equal(confirm.y, h.paint().length - 2);
   h.click(confirm);
   assert.deepEqual(h.stops, ["run-amber"]);

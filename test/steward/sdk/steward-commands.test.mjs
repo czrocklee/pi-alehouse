@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -78,18 +80,32 @@ async function fixture(t, entry, templates = []) {
   return { session, notices, prompt };
 }
 
-test("Steward exposes /alehouse-delegation directly and under /alehouse", async (t) => {
+test("both delegation commands show help and reject invalid flags without reading settings", async (t) => {
   const { prompt, notices } = await fixture(t, plugin);
+  // Watch probes of the absent user file only after the plugin's startup read.
+  const stats = t.mock.method(fs, "lstatSync");
+  syncBuiltinESMExports();
+  t.after(() => {
+    stats.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const probed = () =>
+    stats.mock.calls.some(({ arguments: [path] }) => path === join(agentDir, "alehouse.yaml"));
   assert.deepEqual(await prompt("/alehouse"), ["handled"]);
   const help = notices.shift();
   assert.match(help, /^ {2}delegation {2}/mu);
   for (const command of ["/alehouse-delegation", "/alehouse delegation"]) {
     assert.deepEqual(await prompt(`${command} --help`), ["handled"]);
     assert.match(notices.shift(), /^Usage: \/alehouse-delegation\b/u);
-    assert.deepEqual(await prompt(`${command} settings --help`), ["handled"]);
-    assert.match(notices.shift(), /^Usage: \/alehouse-delegation settings\b/u);
+    for (const flag of ["--help", "--unknown"]) {
+      assert.deepEqual(await prompt(`${command} settings ${flag}`), ["handled"]);
+      assert.match(notices.shift(), /^Usage: \/alehouse-delegation settings\b/u);
+    }
   }
   assert.deepEqual(notices, []);
+  assert.equal(probed(), false, "help and invalid flags skip settings lookup");
+  assert.deepEqual(await prompt("/alehouse-delegation settings --json"), ["handled"]);
+  assert.equal(probed(), true, "the same probe observes a real settings lookup");
 });
 
 test("Steward leaves a matching delegation prompt template to Pi", async (t) => {

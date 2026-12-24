@@ -17,7 +17,7 @@ Every role uses the working directory admitted from the parent, including its un
 
 Choose a [user-defined role](routing.md#agent-roles) whose exact tools fit the task. Local review can use a read-only tool list; a review-only prompt does not restrict a role that also has shell or editing tools. See [security](security.md) for plugin and explicit-host child boundaries.
 
-`agent_spawn` accepts only roles configured for this Owner in user `alehouse.yaml`, and the role stays fixed across reuse. Steward ships no default role catalogue. The role is independent of difficulty: [routing](routing.md) chooses the model and effort. An optional inherited context snapshot is bounded text for the first Run, not a fork of the parent session.
+With Steward, choose from the roles `agent_spawn` offers, not every role in user `alehouse.yaml`: the child binding must support its tools. Steward ships no default roles. [Routing](routing.md) uses the role's preset and the requested reasoning difficulty. Reuse keeps the admitted role and route. Optional inherited context is bounded, unredacted text for the first prompt, not a fork of the parent session.
 
 ## Work through a task
 
@@ -36,9 +36,9 @@ Every child can send a non-blocking update with `tell_parent` and ask a blocking
 
 An executing task holds a slot for its admitted provider; different models on that provider share the limit (four by default). An idle Agent still holds a resident reservation. The defaults are sixteen resident Agents and sixteen queued Runs; see [Owner capacity](routing.md#owner-capacity) for YAML overrides. A queued task may be waiting for a dependency or a provider slot. A finishing task has exited execution but may still be draining inputs, or releasing resources. Do not assume it is reusable.
 
-Check for an unanswered question before waiting again. A Run has a soft turn budget but no wall-clock execution deadline. A partial result can still be useful even if the task failed; a `completed` task with `turn_budget_reached` is not proof that all requested work was done.
+A pending question can make `agent_wait` without `agents` return immediately. Answer it, or name just the other Agents to wait for them. A Run has a soft turn budget but no wall-clock execution deadline. A partial result can still be useful even if the task failed; a `completed` task with `turn_budget_reached` is not proof that all requested work was done.
 
-With plugin delegation, each new Agent copies the **live parent session's** `compaction`, `retry`, `transport`, `thinkingBudgets` and `images` settings, including in-memory overrides, into an in-memory child settings manager; it never writes either settings file. An existing child keeps its settings across follow-up tasks. A transient error retries the model request within the same Run, not the whole task; a stop or the Run's turn budget can end retries sooner. In an explicit host, the host's `prepare` supplies each child's settings.
+With plugin delegation, each new Agent copies the **live parent session's** `compaction`, `retry`, `transport`, `thinkingBudgets` and `images` settings, including in-memory overrides, into an in-memory child settings manager; it never writes either settings file. An existing child keeps its settings across follow-up tasks. A transient error retries the model request within the same Run, not the whole task; a stop or the Run's turn budget can end retries sooner. For host-bound children, the host supplies settings through `sdk.prepare` or its own `openChild`.
 
 ## Close or switch sessions
 

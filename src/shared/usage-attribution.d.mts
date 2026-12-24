@@ -7,39 +7,18 @@ export interface UsageTotals {
   cacheWrite: number;
   cost: number;
 }
-/** Shares divide the flat usage; partial flags are conservative bill-wide
- * markers, not evidence locating the unknown amount to a particular model. */
-export interface HostModelUsage extends UsageTotals {
-  model: string;
-  partial?: PartialUsageComponent[];
-}
-export interface HostUsage {
-  input: number;
-  output: number;
-  reasoning?: number;
-  imageOutput?: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite1h?: number;
-  totalTokens: number;
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    total: number;
-    totalFromProvider?: boolean;
-  };
-  alehouseModels?: HostModelUsage[];
-  alehousePartial?: PartialUsageComponent[];
-}
-export const USAGE_FIELDS: readonly ["input", "output", "cacheRead", "cacheWrite", "cost"];
+type Share = UsageTotals & { model: string };
 /** Model key prefix for a child's compaction usage. */
 export const COMPACTION_MODEL_PREFIX: "compaction/";
-export function usageTotals(usage: unknown): UsageTotals;
-export function readUsageAttribution(usage: unknown): Array<UsageTotals & { model: string }>;
-export function usagePartial(usage: unknown): PartialUsageComponent[];
-export function splitToolUsage(
+/** Claims before rounding adjustment, not extra amounts on top of totals. */
+export function readUsageAttribution(usage: unknown): {
+  totals: UsageTotals;
+  partial: PartialUsageComponent[];
+  shares: Share[];
+};
+/** The amounts to count once, with completeness flags for the whole charge. */
+export function attributeUsage(
   usage: unknown,
-  unattributed: string,
-): Array<UsageTotals & { model: string }>;
+  model: string | undefined,
+  toolBucket: string,
+): { totals: UsageTotals; rows: Share[]; partial: PartialUsageComponent[] };

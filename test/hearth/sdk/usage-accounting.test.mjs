@@ -477,7 +477,7 @@ test("usage a caller could not deliver goes back on the books", async (t) => {
     ledger(10, 1, 0, 0, 0.5),
     "and owed again after a failed handover",
   );
-  // Returning nothing is not an error, and returning twice does not double bill.
+  // An empty handover leaves the ledger empty.
   c.returnUsage(undefined);
   assert.equal(c.drainUsage(), undefined);
 });
@@ -543,8 +543,8 @@ test("a Pi that stops taking rows gets exactly the undelivered remainder back", 
   assert.equal(c.stats().unreported_usage, undefined);
 });
 
-test("a hostile ledger row delivers nothing and never reaches the session", async (t) => {
-  const { controller: c } = await fixture(t);
+test("an unreadable ledger row does not prevent the next healthy delivery", async (t) => {
+  const { controller: c, ports } = await fixture(t);
   const trapped = ledger(1, 1, 0, 0, 0.5);
   Object.defineProperty(trapped.byModel, MODEL, {
     get() {
@@ -568,9 +568,16 @@ test("a hostile ledger row delivers nothing and never reaches the session", asyn
   // before the Owner is asked to take anything back, so the row is lost
   // rather than invented.
   assert.equal(c.stats().unreported_usage, undefined);
-  // The failure leaves the drain usable for the next healthy settlement.
+  const run = await c.submit("healthy", task("healthy"));
+  await until(() => ports[0]?.streaming);
+  settle(ports[0], { usage: spent(usage(2, 3, 0, 0, 0.25)) });
+  await ended(c, run);
   recordChildUsage(pi, c, manager);
-  assert.equal(manager.getEntries().length, 0);
+  assert.deepEqual(
+    manager.getEntries().map((entry) => entry.usage.cost.total),
+    [0.25],
+  );
+  assert.equal(c.stats().unreported_usage, undefined);
 });
 
 test("a throw after Pi stored the row still delivered it", async (t) => {
@@ -680,16 +687,14 @@ for (const stored of [true, false]) {
       [stored ? undefined : ["cache_read"]],
     );
     assert.equal(controller.stats().unreported_usage, undefined);
-    const { usageReader, sumUsage } = await jiti.import(
-      "../../../packages/lantern/session-usage.ts",
-    );
-    const rows = usageReader()({ manager: parent });
+    const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
+    const { rows, total } = usageReader()({ manager: parent });
     assert.equal(rows.length, 2);
     assert.equal(rows.find(({ key }) => key === MODEL).costPartial, true);
     const otherRow = rows.find(({ key }) => key === "p/later");
     assert.equal(otherRow.cost, 0.25);
     assert.equal(otherRow.costPartial, undefined);
-    assert.equal(sumUsage(rows).costPartial, true);
+    assert.equal(total.costPartial, true);
   });
 }
 
@@ -959,66 +964,67 @@ async function checkAgentDetail(controller, first, recovered) {
   );
   const selected = (run) => detailEntry(controller.reader.view(run.run_id)).input;
   const info = renderDetailFields(selected(first), plainTheme, 120).join("\n");
-  assert.match(info, /in 52 · out 22 · cache r 23 · w 4/);
-  assert.match(info, /≥\$1\.850\/1\.850/);
+  assert.match(info, /input 52 · output 22 · cache read 23 · cache write 4/);
+  assert.match(info, / ≥\$1\.85\n/);
   const [summary] = renderDetailSummary(selected(recovered), plainTheme, 120);
   assert.match(summary, /↑20\+\? ↓20\+\?/);
-  assert.match(summary, /≥\$0\.75\/2\.60/);
+  assert.match(summary, /≥\$0\.75 \(≥\$2\.60 total\)/);
 }
 
 async function usageDisplays(owed) {
   const { renderDetailFields, renderDetailSummary } = await jiti.import(
     "../../../packages/steward/ui/agent-detail-fields.ts",
   );
-  const { usageReader, sumUsage } = await jiti.import("../../../packages/lantern/session-usage.ts");
+  const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
   const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
   const { costSummary } = await jiti.import("../../../packages/lantern/cost-view.ts");
   const { input } = detailEntry(detailView("child", { usage: owed }));
   const entries = childUsageRecords(owed).map(({ record }) => ({ type: "usage", ...record }));
-  const rows = usageReader()({ manager: { getEntries: () => entries } });
+  const bill = usageReader()({ manager: { getEntries: () => entries } });
   const { row } = paintFooter(
-    { width: 100, theme: plainTheme, totals: sumUsage(rows), statuses: [] },
+    { width: 100, theme: plainTheme, totals: bill.total, statuses: [] },
     { left: ["cost"], right: [] },
   );
   return {
     summary: renderDetailSummary(input, plainTheme, 120)[0],
     info: renderDetailFields(input, plainTheme, 120).join("\n"),
     footer: row.trim(),
-    cost: costSummary(rows),
+    cost: costSummary(bill),
   };
 }
 
 test("missing cache reads preserve known prompt tokens and zero cost, but not a hit rate", async () => {
   const { summary, info, footer } = await usageDisplays(spent(usage(1000, 0, null, 0, 0)));
-  assert.equal(footer, "↑1.0k+? (?) ↓0 $0.000");
-  assert.match(info, /cache r \? · w 0/);
-  assert.match(info, /\$0\.000\//);
+  assert.equal(footer, "↑1.0k+? ↓0 $0.000");
+  assert.match(info, /cache read \? · cache write 0/);
+  assert.match(info, /\$0\.00 \(\$\? total\)/);
   assert.match(summary, /↑1\.0k\+\? ↓0/);
 });
 
 test("rounded partial token counts are not floors", async () => {
   const owed = accrue([usage(1960, 0, 0, 0, 0)], [usage(null, 0, 0, 0, 0)]);
   const { summary, info, footer } = await usageDisplays(owed);
-  assert.match(info, /in 2\.0k\+\? · out 0/);
-  assert.match(footer, /↑2\.0k\+\? \(\?\) ↓0/);
+  assert.match(info, /input 2\.0k\+\? · output 0/);
+  assert.match(footer, /↑2\.0k\+\? ↓0/);
   assert.match(summary, /↑2\.0k\+\? ↓0/);
 });
 
-for (const [owed, price] of [
-  [spent(usage(1, 0, 0, 0, 0.0004)), "<$0.001"],
-  [accrue([usage(1, 0, 0, 0, 0.0004)], [usage(1, 0, 0, 0, null)]), ">$0.000"],
-  [accrue([usage(1, 0, 0, 0, 1.005)], [usage(1, 0, 0, 0, null)]), "≥$1.005"],
+// Agents show cents and Lantern a tenth of a cent; a floor never rounds up.
+for (const [owed, price, agentPrice] of [
+  [spent(usage(1, 0, 0, 0, 0.0004)), "<$0.001", "<$0.01"],
+  [accrue([usage(1, 0, 0, 0, 0.0004)], [usage(1, 0, 0, 0, null)]), ">$0.000", ">$0.00"],
+  [accrue([usage(1, 0, 0, 0, 1.005)], [usage(1, 0, 0, 0, null)]), "≥$1.005", "≥$1.00"],
 ]) {
-  test(`Agent Info, Lantern footer and Cost show ${price} for the same bill`, async () => {
+  test(`Lantern shows ${price} and Agent Info ${agentPrice} for the same bill`, async () => {
     const { info, footer, cost } = await usageDisplays(owed);
-    assert.ok(info.includes(`${price}/`), info);
+    assert.ok(info.includes(` ${agentPrice} ($? total)`), info);
     assert.ok(footer.endsWith(` ${price}`), footer);
     assert.ok(cost.endsWith(` ${price}`), cost);
   });
 }
 
 async function checkSessionUsage(parent) {
-  const { usageReader, sessionSource, sumUsage } = await jiti.import(
+  const { usageReader, sessionSource } = await jiti.import(
     "../../../packages/lantern/session-usage.ts",
   );
   const { costTable, costSummary, createCostFramePainter } = await jiti.import(
@@ -1026,9 +1032,9 @@ async function checkSessionUsage(parent) {
   );
   const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
   const read = usageReader();
-  const rows = () => read(sessionSource({ sessionManager: parent }));
+  const current = () => read(sessionSource({ sessionManager: parent }));
   // The parent's initial assistant message used 10 input and 10 output tokens.
-  const initial = rows();
+  const initial = current().rows;
   const expected = { ...childAmounts, [primary]: components(64, 1071, 20, 4, 1.625) };
   assert.deepEqual(initial.map(({ key }) => key).sort(), Object.keys(expected).sort());
   for (const { key, input, output, cacheRead, cacheWrite, cost } of initial)
@@ -1037,9 +1043,9 @@ async function checkSessionUsage(parent) {
   for (let i = 0; i < 4; i++)
     parent.appendUsage("fixture", "parent", `helper-${i}`, charge(1, 0, 0, 0, 0.125));
   parent.branch(leaf);
-  const all = rows();
-  assert.equal(all.length, 9);
-  const totals = sumUsage(all);
+  const all = current();
+  assert.equal(all.rows.length, 9);
+  const totals = all.total;
   checkAmount(
     components(totals.input, totals.output, totals.cacheRead, totals.cacheWrite, totals.cost),
     components(93, 1086, 26, 6, 3.2258),
@@ -1051,22 +1057,19 @@ async function checkSessionUsage(parent) {
   assert.equal(table.body[1].key, "Agent compact · controlled");
   assert.equal(table.body[1].usage.key, `compaction/${primary}`);
   const lines = createCostFramePainter().paint(table, plainTheme, 100).join("\n");
-  assert.match(lines, /total\s+125\+\?\s+26\+\?\s+\?\s+1\.1k\+\?\s+≥3\.225/);
+  assert.match(lines, /Total\s+125\+\?\s+\?\s+1\.1k\+\?\s+≥\$3\.225/);
   const text = costSummary(all);
-  assert.match(text, /\+1 more rows/);
-  assert.match(
-    text,
-    /Total \(all rows\): prompt 125\+\? · output 1\.1k\+\? · cache read 26\+\? · cache hit \? · ≥\$3\.225/,
-  );
+  assert.match(text, /^\+1 more$/m);
+  assert.match(text, /^Total: ↑125\+\? ↓1\.1k\+\? ≥\$3\.225 · cache read \d+\+\?$/m);
   const { row } = paintFooter(
     { width: 100, theme: plainTheme, totals, statuses: [] },
     { left: ["cost"], right: [] },
   );
-  assert.equal(row.trim(), "↑125+? (?) ↓1.1k+? ≥$3.225");
+  assert.equal(row.trim(), "↑125+? ↓1.1k+? ≥$3.225");
 }
 
 test("Lantern's cost rows read child usage entries with the floor warning intact", async () => {
-  const { usageReader, sumUsage } = await jiti.import("../../../packages/lantern/session-usage.ts");
+  const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
   const owed = accrue(
     [usage(10, 2, 0, 0, 0.5), MODEL],
     [usage(20, 3, 0, 0, null), "fixture/other"],
@@ -1078,7 +1081,7 @@ test("Lantern's cost rows read child usage entries with the floor warning intact
     model: record.model,
     usage: record.usage,
   }));
-  const rows = usageReader()({ manager: { getEntries: () => entries } });
+  const { rows, total } = usageReader()({ manager: { getEntries: () => entries } });
   assert.deepEqual(
     rows.map((row) => row.key),
     ["fixture/controlled", "fixture/other"],
@@ -1086,8 +1089,8 @@ test("Lantern's cost rows read child usage entries with the floor warning intact
   );
   assert.equal(rows.find((row) => row.key === MODEL).cost, 0.5);
   assert.equal(rows.find((row) => row.key === "fixture/other").cost, 0);
-  assert.equal(sumUsage(rows).cost, 0.5);
-  assert.equal(Boolean(sumUsage(rows).costPartial), true, "the bill is a floor");
+  assert.equal(total.cost, 0.5);
+  assert.equal(total.costPartial, true, "the bill is a floor");
   assert.equal(
     rows.some((row) => row.key === "tools"),
     false,

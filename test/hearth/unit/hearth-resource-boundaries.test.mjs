@@ -6,8 +6,7 @@ import {
   boundedOutput,
 } from "../../../dist/packages/hearth/core/index.js";
 
-// Exercise the preview's root API with memory-only host ports. No SDK, real
-// lease, filesystem access, model requests or ambient settings.
+// Memory-only host ports for the SDK-free /core entry.
 const base = { cwd: "/fixture", provider: "synthetic", role: "fixture" };
 const task = (extra = {}) => ({
   prompt: "first task",

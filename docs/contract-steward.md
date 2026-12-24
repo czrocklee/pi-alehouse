@@ -41,10 +41,10 @@
   Hearth blocks execution when required readiness fails.
 - Steward routes each new Agent from the Owner's YAML snapshot. The next
   Owner reads saved settings again, and an admitted Agent keeps its route.
-  In the plugin, the docked Delegation panel changes this session's mode,
-  default preset and slot models and
-  efforts for new Agents, starting from the snapshot. The panel and
-  `/alehouse-delegation` both toggle delegation and select a default preset.
+  In the plugin, the docked Delegation panel changes this session's mode
+  and slot models and efforts for new Agents. Both the panel and
+  `/alehouse-delegation` toggle delegation. Both let users choose a default
+  preset only when at least one offered role follows it.
   Resume restores the [session preset](#session-preset) only. Fork, clone and
   `/new` start from YAML; only the [session handoff](#session-handoff) carries
   choices to a new session. The offered roles stay as the Owner opened them.
@@ -59,7 +59,8 @@
 
 ## Session preset
 
-The plugin records a changed default preset in Pi with `pi.appendEntry`, not
+If every offered role has a role preset, the plugin skips preset history.
+Otherwise it records a changed default preset in Pi with `pi.appendEntry`, not
 as a message or a settings edit. `pi-alehouse:steward:session-preset:v1`
 contains `{ sessionId, preset }`. Choosing the saved default again or making
 it the effective default in a reviewed save records `null` for `preset`.
@@ -70,8 +71,9 @@ such entry on the active branch for this session ID. Forks and clones have
 new IDs, even when Pi copies the entries. Resolve the name against the
 Owner's current YAML snapshot. A reset, missing entry, invalid name or
 removed preset uses the YAML default, not an older override. Role presets
-still win. History cannot supply model IDs, slot edits, mode, On/Off, roles,
-permissions or work. The explicit host entry does not participate.
+still win. `/tree` changes only the default preset choice: it neither rereads
+YAML nor resets this session's mode, On/Off or slot edits. History cannot
+supply model IDs, slot edits, mode, On/Off, roles, permissions or work. The explicit host entry does not participate.
 
 ## Settings changes
 
@@ -105,8 +107,11 @@ The explicit host entry and Lantern do not write settings.
   are not an OS sandbox.
 
 Users can still edit `alehouse.yaml` directly. Saving does not change live
-routing or refresh the current Owner's snapshot; the next Owner reads the
-updated files. There is no watcher or live apply.
+routing or reload files into the current Owner. When a saved value becomes
+the effective default, it stops counting as a session edit. For example, `R`
+resets a saved slot to its newly saved values. A user save cannot clear an
+edit where the trusted workspace still overrides it. The next Owner reads the updated files. There
+is no watcher or live apply.
 [`/alehouse-delegation settings`](commands.md#alehouse-delegation) inspects
 saved values immediately without changing the current Owner.
 
@@ -165,9 +170,9 @@ export function clearSession(ctx: ExtensionCommandContext, options?: Options) {
 ## Plugin installation target
 
 The plugin path uses the prebuilt Steward plugin (`@pi-alehouse/steward`) in
-clean Pi 1.10.0, with user roles and an enabled route in
-`alehouse.yaml`. It needs no Pi patch, permission plugin, approval setting or
-custom `openChild` code.
+clean Pi 1.10.0, with [user roles and presets](routing.md) in `alehouse.yaml`.
+Delegation can start Off. It needs no Pi patch, permission plugin, approval
+setting or custom `openChild` code.
 
 The plugin entry reads one delegation snapshot per Owner, from user YAML and
 any currently trusted workspace YAML, and asks Hearth's `openPluginSession` to
@@ -176,11 +181,11 @@ open the Owner. Hearth registers the real parent tools with
 explicitly installed Owners the first opportunity to open. Missing or empty
 roles or invalid selected YAML leave status available without opening an
 Owner or registering parent tools, and leave nothing for the Delegation panel
-to turn on. If no role can run on the tools a plain child can get, Steward
-opens nothing and says why: once at startup when the settings start
-delegation on, otherwise when the user tries to turn it on. Editing the
-files does not change the Owner's admitted roles or routes, even though
-`/alehouse-delegation settings` inspects the current saved files.
+to turn on. If no role passes the startup check on the parent's active tools
+and their sources, Steward opens nothing and says why: once at startup when
+the settings start delegation on, otherwise when the user tries to turn it on.
+Editing the files does not change the Owner's admitted roles or routes, even
+though `/alehouse-delegation settings` inspects the current saved files.
 
 Plugin delegation children run in the parent's environment. Each loads the
 extensions Pi loads for every session in that directory (settings packages and
@@ -204,8 +209,9 @@ A role picks from the parent's active tools. A child gets each from Pi only
 where the parent has Pi's own tool, and otherwise from its own copy of the
 extension file that registered the parent's; MCP tools stay with the parent.
 Every child also has the communication tools (`tell_parent`, `ask_parent`).
-Roles needing a tool the parent lacks at open are not offered; if one becomes
-unavailable later, a request refuses before child work. Model requests use the
+Roles needing a tool the parent lacks at open are not offered. Even for an
+offered role, Hearth refuses to start a child if a tool becomes unavailable or
+the child cannot load it from the same source. Model requests use the
 current parent's canonical provider transport through its public model
 registry, without copying credentials, and provider registrations by a child's
 extensions never change that route.
@@ -234,9 +240,16 @@ cannot stand in for this check.
 ## Explicit host integration
 
 The `@pi-alehouse/steward/host` subpath is not a Pi extension; importing it
-starts nothing. Trusted host code explicitly opens delegation with the live
-parent's Pi `ExtensionContext` and the SDK resources for its children; a tool
-call does not open an Owner:
+starts nothing. **Do not call `openStewardSession` to inspect settings.** It
+reserves the parent session ID for explicit hosts for the rest of this Pi
+JavaScript runtime, even if the call rejects or returns without an Owner.
+To take precedence over plugin delegation, open during `session_start`, before
+the plugin's `resources_discover`. A reservation does not replace an existing
+Owner.
+
+Trusted host code explicitly opens delegation with the live parent's Pi
+`ExtensionContext` and the SDK resources for its children; a tool call does not
+open an Owner:
 
 ```ts
 import { openStewardSession } from "@pi-alehouse/steward/host";
@@ -247,34 +260,38 @@ const opened = await openStewardSession(ctx, { sdk: { modelRuntime, prepare } })
 No service discovery, permission policy, readiness boolean or implicit principal
 is part of this API. With `sdk`, Hearth creates and binds the Pi child itself;
 see [resource and lifecycle requirements](#optional-sdk-child-opener). A host
-that owns child construction can instead supply `{ openChild }`. For configured
-delegation exactly one binding is required. Giving both is an error, even if
-one is `undefined`; a failed binding never selects another. Off or no roles
-consults neither binding. Pi's autoload context does not supply `sdk`.
+that owns child construction can instead supply `{ openChild }`. Supply exactly
+one binding. Giving both is an error when opening an Owner, even if one is
+`undefined`; a failed binding never selects another. Off or no roles consults
+neither binding. Pi's autoload context does not supply `sdk`.
 
 - **Settings and routing.** The helper admits one `alehouse.yaml` snapshot at
   open, using the Pi agent directory and only the currently trusted workspace.
-  Invalid settings reject the open. Missing or empty roles return
-  `{ state: "no_roles" }`; with `delegation.enabled` not `true` it returns
-  `{ state: "off" }`, since a host has no session switch; when the binding's
-  `supportedTools` exclude every role it returns `{ state: "no_routes" }`.
-  None opens Hearth, acquires a lease or returns tools. Each role routes
-  through its user-only `delegation.models.rolePresets` entry, else
-  `delegation.models.defaultPreset`: a saved five-slot preset (`d1` through
-  `d5`). The role map, role presets, modes and capacity remain user-only. An
-  enabled
-  route uses exact physical provider/model IDs from the parent's active
-  catalogue and supported thinking levels, without fallback. Pi's model
-  scope (`ctx.scopedModels`, from `enabledModels` or `--models`) picks the
-  parent's startup and cycling models and does not limit routes. Hearth rechecks the admitted route before opening a queued child; do
-  not substitute another model or clamp effort. YAML roles, capacity and the
-  selected presets stay fixed for this Owner; there is no reload, branch
+  Invalid delegation settings reject the open. A missing or empty role map
+  returns `{ state: "no_roles" }`. With roles but `delegation.enabled` not
+  `true`, the result is `{ state: "off" }`: a host has no session switch.
+  Otherwise the host can limit which roles are offered by passing
+  `supportedTools` alongside `sdk` or `openChild`. Omit it to offer all roles;
+  `[]` offers only roles with empty tool lists. A role must fit in full;
+  Hearth adds the communication tools separately. If no role fits, the result
+  is `{ state: "no_routes" }`. None of these three results opens an Owner,
+  acquires a lease or returns tools.
+- **Model selection.** Each role routes through its user-only
+  `delegation.models.rolePresets` entry, else `delegation.models.defaultPreset`:
+  a saved five-slot preset (`d1` through `d5`). The role map, role presets,
+  modes and capacity remain user-only. Opening an Owner does not verify
+  model availability. At spawn, Steward resolves the selected slot against
+  the parent's Pi registry, requiring an exact physical provider/model ID and
+  applying the [effort policy](routing.md#effort). Pi's model scope
+  (`ctx.scopedModels`, from `enabledModels` or `--models`) picks the parent's
+  startup and cycling models and does not limit routes. Hearth rechecks the
+  admitted route before opening a queued child; do not substitute another
+  model or clamp effort. YAML roles, capacity and the selected presets stay
+  fixed for this Owner; there is no reload, branch
   restoration or settings write.
 - **Owner exclusivity.** For configured delegation, open once and reuse the
   returned tools. Hearth keeps one in-memory Owner per parent session ID in
-  the same Pi JavaScript runtime. Calling `openStewardSession` first reserves
-  the parent for this host for the rest of that runtime, so plugin delegation
-  stays off for it even if this open fails. A second configured open rejects with
+  the same Pi JavaScript runtime. A second configured open rejects with
   `OWNER_LOCKED` while opening, active or draining, even with a different host
   object. The guard is in memory, so resuming the same parent in two Pi
   processes is unsupported. Trusted hosts may supply
@@ -399,9 +416,11 @@ rule.
   [`/alehouse-delegation settings`](commands.md#alehouse-delegation) (also
   `/alehouse delegation settings`) form reads fresh YAML on request and prints
   a text report; `--json` reports
-  `{ state: "no_roles" | "configured", enabled, roles, preset }`
-  with sorted role names and the effective default preset if set, plus
-  `rolePresets` with any explicit role choices, never role instructions. Invalid settings return only `{ state: "invalid_settings" }`.
+  `{ state: "no_roles" | "configured", enabled, roles, preset?, rolePresets? }`
+  with sorted role names, never role instructions. `preset` is present only
+  with an effective default; `rolePresets` lists only explicit choices and is
+  omitted when empty. Unreadable or invalid delegation settings return only
+  `{ state: "invalid_settings" }`.
   Settings inspection probes no authority, reports no `ready` flag, opens no Owner,
   and registers no model tools. Only the plugin entry owns the gated
   [settings save](#settings-changes). The artifact ships no CLI, role catalogue

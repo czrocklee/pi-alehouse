@@ -6,16 +6,20 @@ import { bindAgentTools, openHearthSession } from "../../../dist/packages/hearth
 const roles = { worker: { instructions: "Fixture", description: "Fixture", tools: [] } };
 const task = { agent: "finch", role: "worker", prompt: "Fixture task", label: "Fixture" };
 
-async function open(t, options, openChild = assert.fail) {
+function context() {
   const id = randomUUID();
   const model = { id: "fixture", provider: "local", reasoning: false };
-  const ctx = {
+  return {
     cwd: "/fixture",
     isProjectTrusted: () => false,
     sessionManager: { getSessionId: () => id },
     model,
     modelRegistry: { getAll: () => [model] },
   };
+}
+
+async function open(t, options, openChild = assert.fail) {
+  const ctx = context();
   const session = await openHearthSession(ctx, { roles, ...options }, { openChild });
   assert.equal(session.state, "open");
   t.after(async () => assert.deepEqual(await session.shutdown(), { closed: true }));
@@ -25,6 +29,39 @@ async function open(t, options, openChild = assert.fail) {
 function spawn(tools, ctx) {
   const tool = tools.find(({ name }) => name === "agent_spawn");
   return tool.execute("spawn", { ...task, wait: true }, undefined, undefined, ctx);
+}
+
+for (const [option, field] of [
+  ["capacity", "maxQueuedRuns"],
+  ["policy", "admission"],
+]) {
+  test(`a throwing ${option}.${field} cannot strand the parent or its lease`, async (t) => {
+    const ctx = context();
+    const close = t.mock.fn();
+    const acquireLease = t.mock.fn((owner_id) => ({
+      owner_id,
+      generation: randomUUID(),
+      assertHeld() {},
+      close,
+    }));
+    const host = { openChild: assert.fail, acquireLease };
+    const failure = new Error("configuration unavailable");
+    const options = {
+      roles,
+      [option]: {
+        get [field]() {
+          throw failure;
+        },
+      },
+    };
+    await assert.rejects(openHearthSession(ctx, options, host), (error) => error === failure);
+    assert.equal(acquireLease.mock.callCount(), 0);
+    const retry = await openHearthSession(ctx, { roles }, host);
+    assert.equal(retry.state, "open");
+    assert.deepEqual(await retry.shutdown(), { closed: true });
+    assert.equal(acquireLease.mock.callCount(), 1);
+    assert.equal(close.mock.callCount(), 1);
+  });
 }
 
 test("a child observer's late rejection does not replace the host's open failure", async (t) => {
@@ -54,6 +91,19 @@ test("a pending role check cannot offer a role", async (t) => {
   const router = { routable: () => late.promise, route: assert.fail };
   await assert.rejects(open(t, { router }), { code: "INVALID_ROUTER" });
   late.reject(new Error("late role check"));
+});
+
+test("a pending spawn check blocks preparation and direct execution before routing", async (t) => {
+  const late = Promise.withResolvers();
+  const route = t.mock.fn(assert.fail);
+  const spawnFields = { schema: {}, check: async () => late.promise };
+  const { ctx, session } = await open(t, { router: { spawnFields, route } });
+  const tool = session.tools.find(({ name }) => name === "agent_spawn");
+  assert.throws(() => tool.prepareArguments(task), /INVALID_ROUTER/);
+  await assert.rejects(spawn(session.tools, ctx), /INVALID_ROUTER/);
+  assert.equal(route.mock.callCount(), 0);
+  assert.deepEqual(session.reader.listAgents(), []);
+  late.reject(new Error("late spawn check"));
 });
 
 test("a pending model choice cannot admit work", async (t) => {
@@ -101,6 +151,7 @@ async function binding(t, { offered = () => true, guideline, subscribe, notify =
   await events.get("resources_discover")({}, ctx);
   return {
     active: pi.getActiveTools,
+    closed: () => session.reader.stats().closed,
     names: session.tools.map((tool) => tool.name),
     guidance: () => tools.get("agent_spawn").promptGuidelines,
     reads: () => policy.offered.mock.callCount(),
@@ -179,6 +230,7 @@ for (const reenter of ["subscribe", "unsubscribe"]) {
     if (reenter === "unsubscribe") await group.shutdown();
     await nested;
     assert.equal(removals, 1);
+    assert.equal(group.closed(), true, "the binding, not fixture teardown, closed the Owner");
     assert.equal(group.reads(), before);
     assert.deepEqual(group.active(), []);
     late.reject(new Error("late display cleanup"));
@@ -190,6 +242,7 @@ test("a missing policy unsubscribe seals the tools before any late refresh", asy
   const warning = Promise.withResolvers();
   const notify = t.mock.fn(() => warning.promise);
   const group = await binding(t, { subscribe: () => late.promise, notify });
+  assert.equal(group.closed(), true, "failed publication closed the Owner");
   const before = group.reads();
   group.refresh();
   assert.equal(group.reads(), before);

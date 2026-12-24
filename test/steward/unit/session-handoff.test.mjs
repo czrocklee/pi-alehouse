@@ -82,7 +82,7 @@ test("a session carries only what it changed, and a new session applies it over 
   });
   assert.equal(after.slot("team", "d2").model, "fresh/d2", "an untouched slot follows fresh YAML");
   assert.equal(after.status(), "off");
-  assert.deepEqual(after.choices(), { ...choices, mode: "supervisor" });
+  assert.deepEqual(after.choices(), choices);
 });
 
 test("a value the new settings already give stops being a change; one they lack is left out", () => {
@@ -149,8 +149,11 @@ test("the handoff gives one new session this session's choices, once", async (t)
   const before = routing();
   const withdraw = offerSessionChoices("a", () => before.choices());
   // Nothing changed: nothing to carry.
-  await handoff.newSession(context("a").ctx);
-  assert.equal(carried.size, 0);
+  const unchanged = context("a", {
+    opened: () => assert.equal(takeCarriedChoices("next"), undefined),
+  });
+  await handoff.newSession(unchanged.ctx, options);
+  assert.equal(unchanged.calls[0], options);
 
   before.setMode("manual");
   const seen = [];
@@ -160,6 +163,8 @@ test("the handoff gives one new session this session's choices, once", async (t)
     opened: () => {
       assert.equal(takeCarriedChoices("other"), undefined);
       received = takeCarriedChoices("b");
+      // Test consumption before newSession's final cleanup could hide a second take.
+      assert.equal(takeCarriedChoices("b"), undefined);
     },
   });
   await handoff.newSession(next.ctx, {
@@ -171,12 +176,13 @@ test("the handoff gives one new session this session's choices, once", async (t)
     ["setup", "b"],
     ["with", "replaced"],
   ]);
-  assert.equal(takeCarriedChoices("b"), undefined, "taken once");
 
   // A new session that did not take them, or a cancelled switch, keeps nothing.
   await handoff.newSession(context("a", { to: "c" }).ctx);
   assert.equal(takeCarriedChoices("c"), undefined);
-  await handoff.newSession(context("a", { cancelled: true }).ctx);
+  assert.deepEqual(await handoff.newSession(context("a", { cancelled: true }).ctx), {
+    cancelled: true,
+  });
   assert.equal(carried.size, 0);
 
   // A closed Owner offers nothing; another Owner's withdrawal leaves this one.
@@ -204,23 +210,21 @@ test("two sessions handed off at once each get their own choices", async (t) => 
   offerSessionChoices("left", () => left.choices());
   offerSessionChoices("right", () => right.choices());
   // Both new sessions are set up before either Owner opens.
-  let release;
-  const gate = new Promise((resolve) => (release = resolve));
+  const gate = Promise.withResolvers();
+  let opened = 0;
   const received = {};
   const start = (from, to) =>
     handoff.newSession(
       context(from, {
         to,
         opened: async () => {
-          await gate;
+          if (++opened === 2) gate.resolve();
+          await gate.promise;
           received[to] = takeCarriedChoices(to);
         },
       }).ctx,
     );
-  const both = Promise.all([start("left", "left-next"), start("right", "right-next")]);
-  await new Promise((resolve) => setImmediate(resolve));
-  release();
-  await both;
+  await Promise.all([start("left", "left-next"), start("right", "right-next")]);
   assert.deepEqual(received, {
     "left-next": { mode: "manual", slots: {} },
     "right-next": { mode: "supervisor", slots: {} },

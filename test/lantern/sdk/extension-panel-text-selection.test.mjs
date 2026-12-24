@@ -26,6 +26,8 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { applyPanelAppearance, panelChrome } from "../../../packages/joinery/controls.ts";
+import { selectedTab } from "../../support/panel-rules.mjs";
+import { costBill } from "../../support/cost-bill.mjs";
 const { layout: panelChromeLayout, textRect: panelTextRect } = panelChrome;
 
 // Source-loaded views: no generated runtime, sessions, providers or approval IO.
@@ -53,6 +55,7 @@ const theme = {
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
   bg: (_tone, text) => `\x1b[44m${text}\x1b[49m`,
   italic: (text) => `\x1b[3m${text}\x1b[23m`,
+  underline: (text) => `\x1b[4m${text}\x1b[24m`,
 };
 
 const contextSnapshot = () => ({
@@ -77,9 +80,9 @@ const contextSnapshot = () => ({
   note: "Estimates only",
 });
 const statsSnapshot = () => ({ health: "idle", models: [], tools: [], recentErrors: [] });
-const usageRows = () => [
+const bill = costBill([
   { key: "anthropic/claude-x", input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, cost: 0.42 },
-];
+]);
 
 /** Tall synthetic context: two present tabs and more rows than the painted
  * viewport, so a page key really moves the painted window instead of no-opping. */
@@ -280,7 +283,7 @@ function costPanel(fx) {
     ctx: { hasUI: true, ui: {} },
     tui: fx.tui,
     theme,
-    usage: usageRows,
+    usage: () => bill,
     contextSnapshot,
     compaction: () => undefined,
     isCurrent: () => true,
@@ -304,7 +307,7 @@ const PANELS = {
     excludedBodyToken: "Estimates only",
   },
   Stats: { title: "Stats", bodyToken: "Busy", mount: statsPanel },
-  Cost: { title: "cost by model", bodyToken: "claude-x", mount: costPanel },
+  Cost: { title: "Cost ─", bodyToken: "claude-x", mount: costPanel },
 };
 
 /** A navigation repaint must leave no selection and write nothing to the clipboard. */
@@ -447,10 +450,9 @@ test("Context: a real page move and a real tab switch retire the body selection"
     !tabbed.text.includes("Msg item 1"),
     "the tab really changed the rows, not a no-op key",
   );
-  assert.ok(
-    plain(
-      tabbed.lines.slice(tabbed.bounds.row, tabbed.bounds.row + tabbed.bounds.height).join("\n"),
-    ).includes("›System‹"),
+  assert.equal(
+    selectedTab(tabbed.lines.slice(tabbed.bounds.row)),
+    "System",
     "the painted tab marker moved to System",
   );
   assert.equal(
@@ -591,7 +593,7 @@ test("repeated Cost panel show/hide leaves no bound selection behind", async (t)
     ctx: { hasUI: true, ui: {} },
     tui: fx.tui,
     theme,
-    usage: usageRows,
+    usage: () => bill,
     contextSnapshot,
     compaction: () => undefined,
     isCurrent: () => true,
@@ -641,6 +643,14 @@ function painted(fx) {
   return fx.paint().map(plain);
 }
 
+/** The Stats view whose tab is underlined on the real screen. */
+function selectedView(fx) {
+  const underlined = new RegExp(`${String.fromCharCode(27)}\\[(?:[\\d;]*;)?4(?:;[\\d;]*)?m`, "u");
+  const row = fx.paint().find((line) => plain(line).includes("Models  Tools"));
+  const [, after] = row.split(underlined);
+  return after && /^\w+/u.exec(plain(after))?.[0];
+}
+
 /** Absolute screen cell of the first painted occurrence of `label`. */
 function locate(lines, label, row) {
   const y = row ?? lines.findIndex((line) => line.includes(label));
@@ -682,41 +692,29 @@ for (const labels of [true, false]) {
     let lines = painted(fx);
     const bounds = panel.handle.getBounds();
     assert.ok(bounds, "the overlay painted visible bounds");
-    assert.ok(
-      lines.some((line) => line.includes("›1 Overview‹")),
-      "the painted tab marker starts on Overview",
-    );
+    assert.equal(selectedView(fx), "Overview", "the painted tab marker starts on Overview");
     assert.ok(
       !lines.some((line) => line.includes("model-00")),
       "the Overview is not the model table",
     );
 
-    click(fx, locate(lines, "2 Models"));
+    click(fx, locate(lines, "Models"));
     lines = painted(fx);
-    assert.ok(
-      lines.some((line) => line.includes("›2 Models‹")),
-      "the painted tab marker moved to Models",
-    );
+    assert.equal(selectedView(fx), "Models", "the painted tab marker moved to Models");
     assert.ok(
       lines.some((line) => line.includes("model-00")),
       "the Models rows are painted",
     );
     await assertRetired(fx, fx.copied.length, "Stats Models click");
 
-    click(fx, locate(lines, "3 Tools"));
+    click(fx, locate(lines, "Tools"));
     lines = painted(fx);
-    assert.ok(
-      lines.some((line) => line.includes("›3 Tools‹")),
-      "the painted tab marker moved to Tools",
-    );
+    assert.equal(selectedView(fx), "Tools", "the painted tab marker moved to Tools");
     await assertRetired(fx, fx.copied.length, "Stats Tools click");
 
-    click(fx, locate(lines, "1 Overview"));
+    click(fx, locate(lines, "Overview"));
     lines = painted(fx);
-    assert.ok(
-      lines.some((line) => line.includes("›1 Overview‹")),
-      "the painted tab marker returned to Overview",
-    );
+    assert.equal(selectedView(fx), "Overview", "the painted tab marker returned to Overview");
     assert.ok(
       lines.some((line) => line.includes("Busy")),
       "the Overview rows are painted again",
@@ -743,14 +741,12 @@ for (const labels of [true, false]) {
       lines.some((line) => line.includes("Messages")),
       "the Messages tab is painted",
     );
-    assert.ok(!lines.some((line) => line.includes("›")), "the overview has no selected tab marker");
+    const marked = () => selectedTab(fx.paint().slice(bounds.row));
+    assert.equal(marked(), "All", "the overview is the first tab");
 
     click(fx, locate(lines, "Messages"));
     lines = painted(fx);
-    assert.ok(
-      lines.some((line) => line.includes("›Messages‹")),
-      "the painted tab marker moved to Messages",
-    );
+    assert.equal(marked(), "Messages", "the painted tab marker moved to Messages");
     assert.ok(
       lines.some((line) => line.includes("Msg item 1")),
       "the Messages rows are painted",
@@ -760,28 +756,21 @@ for (const labels of [true, false]) {
 
     click(fx, locate(lines, "System"));
     lines = painted(fx);
-    assert.ok(
-      lines.some((line) => line.includes("›System‹")),
-      "the painted tab marker moved to System",
-    );
+    assert.equal(marked(), "System", "the painted tab marker moved to System");
     assert.ok(
       lines.some((line) => line.includes("Sys item 1")),
       "the System rows are painted",
     );
     await assertRetired(fx, fx.copied.length, "Context System click");
 
-    // The title itself is a control: it returns to the overview.
-    click(fx, locate(lines, "Context"));
+    click(fx, locate(lines, "All"));
     lines = painted(fx);
-    assert.ok(
-      !lines.some((line) => line.includes("›System‹") || line.includes("›Messages‹")),
-      "the title click cleared the selected tab marker",
-    );
+    assert.equal(marked(), "All", "the first tab returns to the overview");
     assert.ok(
       lines.some((line) => line.includes("Msg item 1")),
       "the overview shows every category",
     );
-    await assertRetired(fx, fx.copied.length, "Context title click");
+    await assertRetired(fx, fx.copied.length, "Context All click");
 
     // Row targets also extend into x=1, outside the inset-2 selectable text.
     // The owned empty gutter gesture must still open the row's detail page.
@@ -798,11 +787,11 @@ for (const labels of [true, false]) {
     await assertRetired(fx, fx.copied.length, "Context row click");
   });
 
-  test(`Context: native footer clicks page and open the estimate note (${placement})`, async (t) => {
+  test(`Context: native footer clicks page and open the notes (${placement})`, async (t) => {
     applyPanelAppearance({ borderLabels: labels });
     t.after(() => applyPanelAppearance({ borderLabels: true }));
     const fx = fixture(t);
-    const snapshot = tallContextSnapshot();
+    const snapshot = { ...tallContextSnapshot(), attribution: "partial" };
     const panel = contextPanel(fx, { snapshot: () => snapshot });
     t.after(() => panel.dispose());
 
@@ -812,52 +801,52 @@ for (const labels of [true, false]) {
     const rect = bodyRect("Context", bounds);
     assert.ok(rect, "the painted body rectangle is non-empty");
     const pagerRow = () => {
-      const row = lines.findIndex((line) => line.includes("Next") || line.includes("Prev"));
+      const row = lines.findIndex((line) => /\d+–\d+ of \d+/u.test(line));
       assert.ok(row >= 0, "the painted pager row exists");
       return row;
     };
 
-    // Eight rows against a five-row viewport: the first page offers only Next.
+    // Eight rows against a five-row viewport: the first page only pages forward.
     let row = pagerRow();
-    assert.ok(lines[row].includes("Next"), "the first page offers Next");
-    assert.ok(!lines[row].includes("Prev"), "the first page has no Prev");
+    assert.ok(lines[row].includes("›"), "the first page pages forward");
+    assert.ok(!lines[row].includes("‹"), "the first page does not page back");
     const firstBody = expectedBodyText(lines, bounds, rect);
     assert.ok(firstBody.includes("Sys item 1"), "the first window starts at the first row");
     assert.ok(!firstBody.includes("Msg item 2"), "the first window stops before Msg item 2");
 
-    click(fx, locate(lines, "Next", row));
+    click(fx, locate(lines, "›", row));
     lines = painted(fx);
     row = pagerRow();
-    assert.ok(lines[row].includes("Prev"), "the last page offers Prev");
-    assert.ok(!lines[row].includes("Next"), "the last page has no Next");
+    assert.ok(lines[row].includes("‹"), "the last page pages back");
+    assert.ok(!lines[row].includes("›"), "the last page does not page forward");
     const lastBody = expectedBodyText(lines, bounds, rect);
     assert.notEqual(lastBody, firstBody, "the pager really moved the painted rows");
     assert.ok(lastBody.includes("Msg item 4"), "the last window reaches Msg item 4");
     assert.ok(!lastBody.includes("Sys item 1"), "the last window starts after Sys item 1");
-    await assertRetired(fx, fx.copied.length, "Context Next click");
+    await assertRetired(fx, fx.copied.length, "Context next page click");
 
-    click(fx, locate(lines, "Prev", row));
+    click(fx, locate(lines, "‹", row));
     lines = painted(fx);
     row = pagerRow();
-    assert.ok(lines[row].includes("Next"), "Prev returned to the first page");
+    assert.ok(lines[row].includes("›"), "the click returned to the first page");
     assert.equal(
       expectedBodyText(lines, bounds, rect),
       firstBody,
       "the first window is painted again",
     );
-    await assertRetired(fx, fx.copied.length, "Context Prev click");
+    await assertRetired(fx, fx.copied.length, "Context previous page click");
 
-    // The whole estimate qualifier is the note target.
-    click(fx, locate(lines, "proportional", row));
+    // Partial data offers its notes even to a pin without the keyboard.
+    click(fx, locate(lines, "notes", row));
     lines = painted(fx);
     assert.ok(
-      lines.some((line) => line.includes("Estimation note")),
-      "the note page is painted",
+      lines.some((line) => /│ Notes +│/u.test(line)),
+      "the notes page is painted",
     );
     const noteBody = expectedBodyText(lines, bounds, rect);
     assert.ok(noteBody.includes("Allocation: proportional"), "the note explains the estimate");
     assert.ok(noteBody.includes("Estimates only"), "the note text is painted");
-    await assertRetired(fx, fx.copied.length, "Context estimate click");
+    await assertRetired(fx, fx.copied.length, "Context notes click");
   });
 
   test(`Stats: chrome presses, drags and multi-clicks never select, copy or switch (${placement})`, async (t) => {
@@ -871,10 +860,9 @@ for (const labels of [true, false]) {
     const bounds = panel.handle.getBounds();
     assert.ok(bounds, "the overlay painted visible bounds");
     const body = { x: bounds.col + 6, y: bounds.row + bounds.height - 4 };
-    const marker = () => painted(fx).find((line) => line.includes("›"));
     const chrome = [
       locate(lines, "Stats"), // title edge
-      locate(lines, "2 Models"), // tab row
+      locate(lines, "Models"), // tab row
       locate(lines, "Tab view"), // footer edge
     ];
     for (const point of chrome) {
@@ -886,7 +874,7 @@ for (const labels of [true, false]) {
       );
       assert.equal(await fx.tui.copyActiveSelectionToClipboard(), false, "nothing to copy");
       assert.equal(fx.copied.length, 0, "no clipboard write");
-      assert.ok(marker().includes("›1 Overview‹"), "the tab never changed");
+      assert.equal(selectedView(fx), "Overview", "the tab never changed");
     }
 
     // A quick double click on the frame is still chrome: no selection, no tab.
@@ -896,16 +884,16 @@ for (const labels of [true, false]) {
     assert.equal(fx.tui.hasActiveSelection(), false, "a chrome multi-click starts no selection");
     assert.equal(await fx.tui.copyActiveSelectionToClipboard(), false, "there is nothing to copy");
     assert.equal(fx.copied.length, 0, "no clipboard write happened");
-    assert.ok(marker().includes("›1 Overview‹"), "the multi-click never changed the tab");
+    assert.equal(selectedView(fx), "Overview", "the multi-click never changed the tab");
 
     // A moved release with no intervening drag report is not a click on the
     // cell it lands on: it must not switch to the other tab or select chrome.
     lines = painted(fx);
-    pressReleaseElsewhere(fx, locate(lines, "2 Models"), locate(lines, "3 Tools"));
+    pressReleaseElsewhere(fx, locate(lines, "Models"), locate(lines, "Tools"));
     assert.equal(fx.tui.hasActiveSelection(), false, "a moved release starts no selection");
     assert.equal(await fx.tui.copyActiveSelectionToClipboard(), false, "nothing to copy");
     assert.equal(fx.copied.length, 0, "no clipboard write");
-    assert.ok(marker().includes("›1 Overview‹"), "the moved release never switched tabs");
+    assert.equal(selectedView(fx), "Overview", "the moved release never switched tabs");
 
     // The pinned chrome gesture must not poison a later body drag.
     lines = painted(fx);
@@ -938,7 +926,7 @@ for (const labels of [true, false]) {
     const chrome = [
       locate(lines, "Context"), // title edge
       locate(lines, "Messages"), // tab row
-      locate(lines, "Next"), // footer edge
+      locate(lines, "›"), // footer edge
     ];
     for (const point of chrome) {
       pressDragAway(fx, point, body);
@@ -950,7 +938,7 @@ for (const labels of [true, false]) {
       assert.equal(await fx.tui.copyActiveSelectionToClipboard(), false, "nothing to copy");
       assert.equal(fx.copied.length, 0, "no clipboard write");
       lines = painted(fx);
-      assert.ok(!lines.some((line) => line.includes("›")), "the tab never changed");
+      assert.equal(selectedTab(fx.paint().slice(bounds.row)), "All", "the tab never changed");
       assert.equal(
         expectedBodyText(lines, bounds, rect),
         firstBody,
@@ -975,7 +963,11 @@ for (const labels of [true, false]) {
     assert.equal(await fx.tui.copyActiveSelectionToClipboard(), false, "nothing to copy");
     assert.equal(fx.copied.length, 0, "no clipboard write");
     lines = painted(fx);
-    assert.ok(!lines.some((line) => line.includes("›")), "the moved release never switched tabs");
+    assert.equal(
+      selectedTab(fx.paint().slice(bounds.row)),
+      "All",
+      "the moved release never switched tabs",
+    );
     assert.equal(expectedBodyText(lines, bounds, rect), firstBody, "the moved release never paged");
 
     // The pinned chrome gesture must not poison a later body drag.

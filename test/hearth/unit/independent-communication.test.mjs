@@ -88,6 +88,27 @@ test("router contributions cannot invent omitted roster controls or diagnostics"
   });
 });
 
+test("a pending router projection contributes no fields but keeps the roster row", (t) => {
+  const late = Promise.withResolvers();
+  const row = t.mock.fn(() => Object.assign(late.promise, { rating: 3 }));
+  const view = {
+    spec: { role: "worker" },
+    name: "otter",
+    task: 1,
+    description: "Review",
+    status: "running",
+  };
+  assert.deepEqual(agentRow(view, assert.fail, row), {
+    role: "worker",
+    agent: "otter",
+    task: 1,
+    label: "Review",
+    status: "running",
+  });
+  assert.equal(row.mock.callCount(), 1);
+  late.reject(new Error("late roster projection"));
+});
+
 test("required independent replies can use the full byte cap with or without an existing marker", () => {
   for (const marker of [{}, { response_limit_reached: false }, { response_limit_reached: true }]) {
     const expected = { resolution: "", ...(marker.response_limit_reached === true ? marker : {}) };

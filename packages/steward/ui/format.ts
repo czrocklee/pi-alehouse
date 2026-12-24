@@ -1,6 +1,6 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { RunView } from "../../hearth/core/index.ts";
-import { formatTokenCount } from "../../../src/shared/token-format.mjs";
+import { formatClock, formatDuration } from "../../joinery/format.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
 import {
   singleLineToolArgumentDisplay,
@@ -162,7 +162,7 @@ function activityText(parts: readonly ActivityPart[], columns: number, theme: Th
     .join(theme.fg("dim", ", "));
 }
 
-/** One validation path; surfaces choose their own display precision. */
+/** Observed occupancy as a percentage, including values over 100. */
 export function contextPercent(
   context: NonNullable<RunView["runtime"]>["context"],
 ): number | undefined {
@@ -176,24 +176,14 @@ export function contextPercent(
     return undefined;
   return (context.tokens / context.context_window) * 100;
 }
-export function formatContextPercent(context: NonNullable<RunView["runtime"]>["context"]): string {
-  const percent = contextPercent(context);
-  return percent === undefined ? "?" : `${percent.toFixed(1)}%`;
-}
-export const formatContextTokens = (count: number): string =>
-  formatTokenCount(count, { precision: "compact", trimKZero: true });
-export function formatMs(ms: number): string {
-  const seconds = Math.max(0, ms) / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  return `${Math.floor(seconds / 60)}m${String(Math.floor(seconds % 60)).padStart(2, "0")}s`;
-}
 export const formatDrain = (drain: NonNullable<RunView["drain"]>): string =>
-  `draining ${formatMs(drain.elapsed_ms)} · awaiting ${drain.waiting_for === "sdk_idle" ? "SDK idle" : "tracked inputs/abort"}`;
-export { formatCost } from "./widget-cost.ts";
-export const formatTurns = (turns: number, max: number): string => `${GLYPHS.turns}${turns}≤${max}`;
+  `draining ${formatClock(drain.elapsed_ms)}, awaiting ${drain.waiting_for === "sdk_idle" ? "SDK idle" : "tracked inputs or abort"}`;
+/** Time ticks in whole seconds until it `ended`; then it says how long that took. */
+export const formatElapsed = (milliseconds: number, ended: boolean): string =>
+  (ended ? formatDuration : formatClock)(milliseconds);
+export const formatTurns = (turns: number, max: number): string => `${GLYPHS.turns}${turns}/${max}`;
 
-/** The sole activity rendering path, shared by production and regression tests.
- * Snapshots contain plain observations; styling and width decisions happen here. */
+/** Fit the widget's activity to the space left after the turn clock. */
 export function renderActivity(
   tools: readonly ActiveTool[],
   live: GenerationPreview,
@@ -244,21 +234,9 @@ export interface TranscriptRows {
    * only the caches whose cards actually changed. */
   setToolsExpanded?(expanded: boolean): void;
 }
-/**
- * OSC 133 zone markers, as Pi's message components emit them
- * (`assistant-message.js`, `user-message.js`). They tell a terminal where a
- * conversation turn begins and ends, so it can offer "jump to previous prompt".
- *
- * True of the main conversation, which emits each marker once as it appends.
- * False here: a pane re-emits its visible rows on every scroll and on every
- * frame of a streaming reply, which would fill the terminal's mark list with
- * prompt positions that are really just rows of a scrolling viewport. They
- * carry no visual meaning, so they go. OSC 8 hyperlinks stay — those are content.
- * Native/custom renderers can also interpolate recorded tool data into styled
- * rows: preserve SGR and complete hyperlinks, but never let other terminal
- * protocols from those records reach the terminal as executable controls.
- */
-/** One display-only row: retain styling/links, strip other protocols, then fit. */
+/** Filter even SDK-styled rows before fitting them. Replaying Pi's OSC 133
+ * turn markers on each scroll would turn viewport positions into terminal
+ * prompt marks. OSC 8 links and SGR styling belong to the displayed content. */
 export const paneRow = (line: string, width: number): string => {
   const safe = safeStyledRow(line);
   // Styled ASCII that already fits is returned byte-for-byte by the SDK's
@@ -273,5 +251,5 @@ export const paneRow = (line: string, width: number): string => {
     (safe.length <= width || (safe.includes("\x1b") && visibleWidth(safe) <= width))
   )
     return safe;
-  return truncateToWidth(safe, width);
+  return truncateToWidth(safe, width, "…");
 };

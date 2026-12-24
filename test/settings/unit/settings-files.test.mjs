@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs, {
   linkSync,
   mkdirSync,
@@ -146,7 +146,7 @@ test("an untrusted workspace marker is never probed, including through a user al
       if (
         path.startsWith(f.piDir) ||
         path.startsWith(`${alias}/`) ||
-        /^\/proc\/self\/fd\/\d+\/\.pi/u.test(path)
+        /^\/proc\/self\/fd\/\d+\/(?:\.pi|alehouse\.yaml)/u.test(path)
       )
         probes.push(path);
       return method(path, ...args);
@@ -157,6 +157,12 @@ test("an untrusted workspace marker is never probed, including through a user al
     await assert.rejects(f.read({ agentDir, projectTrusted: false }), /paths coincide/);
   }
   assert.deepEqual(probes, []);
+  t.mock.method(Atomics, "wait", () => "timed-out");
+  await assert.rejects(f.read(), /If alehouse\.yaml\.saving remains/);
+  assert(
+    probes.some((path) => path.endsWith(".saving")),
+    "observer sees the trusted marker",
+  );
 });
 
 test("a user link through a linked .pi cannot alias the withheld workspace file", async (t) => {
@@ -628,22 +634,23 @@ test("a file a save is writing is read only once the save ends, never part writt
   const f = fixture(t);
   // A save stopped mid-write: the new mode is in, the old presets still follow.
   write(f.userPath, "version: 1\ndelegation:\n  mode: manual\n  # old presets…\n");
-  write(join(f.agentDir, `${fileName}.saving`), "version: 1\n");
-  // Another process finishes the save while this one waits.
+  write(`${f.userPath}.saving`, "version: 1\n");
+  // Start the other process only once the reader has encountered the marker.
+  const complete = "version: 1\ndelegation:\n  mode: manual\n";
   const finish = `
     const { unlinkSync, writeFileSync } = require("node:fs");
-    setTimeout(() => {
-      writeFileSync(${JSON.stringify(f.userPath)}, "version: 1\\ndelegation:\\n  mode: manual\\n");
-      unlinkSync(${JSON.stringify(join(f.agentDir, `${fileName}.saving`))});
-    }, 150);`;
-  const child = spawn(process.execPath, ["-e", finish], { stdio: "ignore" });
-  t.after(() => child.kill());
-  const started = Date.now();
+    const [path, text] = process.argv.slice(1);
+    writeFileSync(path, text);
+    unlinkSync(path + ".saving");`;
+  t.mock.method(Atomics, "wait", (_array, _index, _value, timeout) => {
+    assert(timeout > 0, "give the writer a chance to finish");
+    execFileSync(process.execPath, ["-e", finish, "--", f.userPath, complete], { timeout: 5_000 });
+    return "timed-out";
+  });
   assert.deepEqual(readSettingsFiles({ agentDir: f.agentDir, cwd: f.cwd, projectTrusted: true }), {
-    user: "version: 1\ndelegation:\n  mode: manual\n",
+    user: complete,
     workspace: undefined,
   });
-  assert(Date.now() - started >= 100, "it waited for the save");
 });
 
 test("unstable metadata exhausts the retry bound without diagnosing a leftover marker", async (t) => {

@@ -16,6 +16,7 @@ import type { UsageLedger } from "../core/usage-ledger.ts";
 import type { SpawnFields } from "../tools/parent-schemas.ts";
 import { communicationToolNames } from "../tools/communication-tools.ts";
 import { createOwnerTools } from "../tools/parent-tools.ts";
+import { isRouteValue } from "../tools/replies.ts";
 import { parentToolNames } from "../tools/tool-names.ts";
 import { observe, requireDecision, requireGuideline } from "./callbacks.ts";
 import {
@@ -23,6 +24,7 @@ import {
   type HearthChildObserver,
   type ChildOpener,
 } from "./child-opener.ts";
+import { physicalModel } from "./child-spec.ts";
 import { findChildExtensions, openPlainChild, plainChildTools } from "./plain-child.ts";
 import { requestUserSteer } from "./user-steer.ts";
 import { claimParent, isParentHostReserved, markParentHostReserved } from "./parent-claims.ts";
@@ -87,10 +89,11 @@ export interface HearthPolicy {
   /** Whether the Owner admits new work now. While disabled, it refuses new
    * Agents, tasks, answers and user messages; accepted work continues.
    * Increase `revision` whenever `enabled` changes: an admission that began
-   * under another revision is refused. Default: always enabled. */
+   * under another revision is refused. Called without the policy receiver;
+   * use a closure or bound method. Default: always enabled. */
   readonly admission?: () => { enabled: boolean; revision: number };
-  /** Whether the parent tool group is offered in Pi now. Hiding the group
-   * keeps accepted work. Default: true. */
+  /** Whether `bindAgentTools` offers the group now. Does not guard direct
+   * calls to the returned tool definitions. Default: true. */
   readonly offered?: () => boolean;
   /** Organization guidance shown with agent_spawn, never authority. Read at
    * open and again after each notification. */
@@ -156,9 +159,9 @@ export type HearthHost = HearthChildBinding & {
 export interface OpenHearthSession extends BoundSession {
   readonly state: "open";
   readonly tools: readonly ToolDefinition<TSchema, undefined, unknown>[];
-  /** Roles offered by agent_spawn, in settings order. */
+  /** Roles offered by agent_spawn, in the supplied role map's key order. */
   readonly roles: readonly string[];
-  /** Stop new calls immediately. A false result is not confirmed resource release. */
+  /** Stop new calls immediately. Only `{ closed: true }` confirms resource release. */
   readonly shutdown: (timeoutMs?: number) => Promise<{ closed: boolean }>;
   /** This Owner's Agents and Runs, for a supervision UI. */
   readonly reader: HearthReader;
@@ -191,15 +194,7 @@ function plainRouteFields(value: unknown): Record<string, RouteValue> {
     throw new OrchestrationError("INVALID_AGENT_SPEC");
   const result: Record<string, RouteValue> = {};
   for (const [key, field] of Object.entries(value)) {
-    if (
-      reservedFields.has(key) ||
-      !/^[a-z][a-z0-9_]{0,63}$/.test(key) ||
-      !(
-        typeof field === "boolean" ||
-        (typeof field === "number" && Number.isFinite(field)) ||
-        (typeof field === "string" && field.length <= 128)
-      )
-    )
+    if (reservedFields.has(key) || !/^[a-z][a-z0-9_]{0,63}$/.test(key) || !isRouteValue(field))
       throw new OrchestrationError("INVALID_AGENT_SPEC");
     result[key] = field;
   }
@@ -270,14 +265,8 @@ export function parentModelRouter(): HearthRouter {
     route({ parentModel, parentThinking, models }) {
       const resolution =
         "Ask the user to select a physical parent model and a thinking level it supports.";
-      const matches = parentModel
-        ? models.filter(
-            (model) => model.provider === parentModel.provider && model.id === parentModel.id,
-          )
-        : [];
-      const model = matches.length === 1 ? matches[0] : undefined;
-      if (!model || model.api === "pi-virtual")
-        throw new OrchestrationError("ADMITTED_MODEL_UNAVAILABLE", { resolution });
+      const model = parentModel && physicalModel(models, parentModel.provider, parentModel.id);
+      if (!model) throw new OrchestrationError("ADMITTED_MODEL_UNAVAILABLE", { resolution });
       const thinking = parentThinking ?? "off";
       if (!getSupportedThinkingLevels(model).some((level) => level === thinking))
         throw new OrchestrationError("THINKING_INCOMPATIBLE", { resolution });
@@ -290,7 +279,7 @@ async function openSession(
   ctx: ExtensionContext,
   options: HearthSessionOptions,
   host: Pick<HearthHost, "acquireLease" | "supportedTools">,
-  makeChildOpener: () => ChildOpener,
+  children: { bind: () => ChildOpener } | { prepare: () => Promise<ChildOpener> },
 ): Promise<HearthSession> {
   const manager = ctx.sessionManager;
   const parentSessionId = manager.getSessionId();
@@ -338,20 +327,24 @@ async function openSession(
   );
   if (!Object.keys(offered).length) return { state: "no_routes" };
   assertParentCurrent();
-  const openChild = makeChildOpener();
+  // Validate an explicit host before taking its lease. Only a claimed plugin
+  // Owner discovers extensions, and no child can open until we publish it.
+  let openChild: ChildOpener;
+  if ("bind" in children) openChild = children.bind();
   // Pi's model scope picks the parent's startup and cycling models; Agents
   // route to any registered model their preset names.
   const catalogue = () => registry.getAll();
   const capacity = options.capacity ?? {};
   const childSkills = options.childSkills ?? true;
   const notifyAdmission = options.onRunAdmitted;
+  const policy = options.policy;
+  const admission = policy?.admission;
   const owner = await OwnerController.open({
-    owner: await claimParent(parentSessionId, host.acquireLease, host),
     concurrency: capacity.concurrencyPerProvider,
     concurrency_by_provider: capacity.byProvider,
     resident_limit: capacity.maxResidentAgents,
     queue_limit: capacity.maxQueuedRuns,
-    ...(options.policy?.admission && { admission: options.policy.admission }),
+    ...(admission && { admission }),
     // Never enter the UI inside the Owner's synchronous transition. Observation
     // failure cannot block execution or turn an accepted Run into a failure.
     onContextChange: notifyAdmission
@@ -386,13 +379,9 @@ async function openSession(
         assertParentCurrent();
         // A preceding async SDK hook can outlive the lease checked at Run admission.
         owner.assertOwnerAvailable();
-        const matches = catalogue().filter(
-          (model) => model.provider === spec.provider && model.id === admitted.model,
-        );
-        const model = matches.length === 1 ? matches[0] : undefined;
+        const model = physicalModel(catalogue(), spec.provider, admitted.model);
         if (
           !model ||
-          model.api === "pi-virtual" ||
           !getSupportedThinkingLevels(model).some((level) => level === admitted.thinking)
         )
           throw new OrchestrationError("ADMITTED_MODEL_UNAVAILABLE");
@@ -417,6 +406,8 @@ async function openSession(
         observer,
       );
     },
+    // Acquire last: a throwing option getter must not strand a lease before open takes it.
+    owner: await claimParent(parentSessionId, host.acquireLease, host),
   });
   const shutdown = async (timeoutMs?: number) => {
     retired = true;
@@ -425,11 +416,15 @@ async function openSession(
   };
   try {
     assertParentCurrent();
+    if ("prepare" in children) {
+      openChild = await children.prepare();
+      assertParentCurrent();
+    }
     const tools = createOwnerTools({
       controller: owner,
       context: ctx,
       roles: offered,
-      guideline: requireGuideline(options.policy?.guideline?.()),
+      guideline: requireGuideline(policy?.guideline?.()),
       spawnFields: router.spawnFields,
       assertCurrent(current) {
         assertParentCurrent();
@@ -490,7 +485,7 @@ async function openSession(
       returnUsage: (ledger: UsageLedger | undefined) => owner.returnUsage(ledger),
       hasOutstandingCommunication: () =>
         owner.validateObservationEntry(() => owner.hasOutstandingCommunication()),
-      ...(options.policy && { policy: options.policy }),
+      ...(policy && { policy }),
     };
     const userCommands = {
       reader: owner.reader,
@@ -551,7 +546,7 @@ export async function openHearthSession(
   host: HearthHost,
 ): Promise<HearthSession> {
   reserveParentForHost(ctx);
-  return openSession(ctx, options, host, () => childOpenerFor(ctx, host));
+  return openSession(ctx, options, host, { bind: () => childOpenerFor(ctx, host) });
 }
 
 export interface PluginSessionOptions extends HearthSessionOptions {
@@ -573,21 +568,24 @@ export async function openPluginSession(
 ): Promise<HearthSession> {
   if (isParentHostReserved(ctx.sessionManager.getSessionId()))
     throw new OrchestrationError("HOST_RESERVED");
+  const parentOnlySnapshot = [...parentOnlyPackages];
   let active = true;
-  // Once, right after Pi loaded the parent's extensions; every child loads
-  // these files or none.
-  const extensions = findChildExtensions(ctx, parentOnlyPackages);
   const session = await openSession(
     ctx,
     options,
     { supportedTools: plainChildTools(pi) },
-    () => (request) =>
-      openPlainChild(pi, ctx, request, {
-        extensions,
-        assertSessionActive() {
-          if (!active) throw new Error("Plugin parent session closed");
-        },
-      }),
+    {
+      async prepare() {
+        const extensions = await findChildExtensions(ctx, parentOnlySnapshot);
+        return (request) =>
+          openPlainChild(pi, ctx, request, {
+            extensions,
+            assertSessionActive() {
+              if (!active) throw new Error("Plugin parent session closed");
+            },
+          });
+      },
+    },
   );
   if (session.state !== "open") return session;
   return {

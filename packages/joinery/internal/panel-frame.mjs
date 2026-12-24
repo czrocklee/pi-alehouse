@@ -114,6 +114,7 @@ export function panelCloseTail(theme, hovered = false, edges) {
  * @param {boolean} [closable]
  * @param {boolean} [closeHovered]
  * @param {FrameEdges} [edges]
+ * @param {boolean} [focused] False leaves the title in plain bold.
  */
 export function panelTitleRow(
   theme,
@@ -123,6 +124,7 @@ export function panelTitleRow(
   closable = false,
   closeHovered = false,
   edges,
+  focused = true,
 ) {
   if (width <= 0) return "";
   const { tl, tr, top } = frameGlyphs(edges);
@@ -136,7 +138,7 @@ export function panelTitleRow(
   const label = metrics.clip(` ${title} `, Math.max(1, room - 1));
   return (
     theme.fg("borderAccent", tl + top) +
-    theme.fg("accent", theme.bold(label)) +
+    (focused ? theme.fg("accent", theme.bold(label)) : theme.bold(label)) +
     theme.fg("borderAccent", top.repeat(Math.max(0, room - metrics.width(label) - 1))) +
     (close ? panelCloseTail(theme, closeHovered, edges) : theme.fg("borderAccent", tr))
   );

@@ -348,18 +348,21 @@ test("missing compaction end retains unknown usage and clears retry telemetry be
 });
 
 test("final SDK stop reasons are classified explicitly and preserved", async () => {
-  for (const [stopReason, kind] of [
+  for (const [stopReason, kind, error] of [
     ["stop", "success"],
     ["toolUse", "success"],
-    ["length", "error"],
-    ["pending", "error"],
-    ["deferred", "error"],
-    ["future_reason", "error"],
+    ["aborted", "aborted"],
+    ["error", "error"],
+    ["length", "error", "MODEL_OUTPUT_LIMIT"],
+    ["pending", "error", "UNEXPECTED_MODEL_STOP_REASON: pending"],
+    ["deferred", "error", "UNEXPECTED_MODEL_STOP_REASON: deferred"],
+    ["future_reason", "error", "UNEXPECTED_MODEL_STOP_REASON: future_reason"],
   ]) {
     const facts = await run([
       { provider: "p", model: "m", stopReason, content: [{ type: "text", text: "partial" }] },
     ]);
     assert.equal(facts.kind, kind, stopReason);
+    assert.equal(facts.error, error, stopReason);
     assert.equal(facts.model_stop_reason, stopReason, stopReason);
     assert.equal(facts.output.text, "partial", stopReason);
   }
@@ -433,17 +436,17 @@ for (const synchronous of [false, true])
       if (synchronous) throw failure;
       return Promise.reject(failure);
     };
+    let disposed = 0;
     const port = new SdkRunPort({
       session,
       gate: new RunInputGate(),
       readiness() {},
+      async dispose() {
+        assert.equal(session.isIdle, true);
+        disposed++;
+        return { shutdownExited: true, errors: [] };
+      },
     });
-    let disposed = 0;
-    port.dispose = async () => {
-      assert.equal(session.isIdle, true);
-      disposed++;
-      return { shutdownExited: true, errors: [] };
-    };
     const { controller: c } = await fixture(t, { controller: { createSession: async () => port } });
     const run = await c.submit("abort-failure", task("go"));
     await entered.promise;
@@ -671,18 +674,15 @@ test("a throwing SDK subscription quarantines before delivery without wedging te
   assert.equal(session.listenerCount(), 0);
 });
 
-/**
- * The drain in `finally` can fail. If it takes the rest of the block with it,
- * the port never unsubscribes and never stops calling itself active, so every
- * later run(), clearInputs() and dispose() throws and the Agent is dead.
- */
-test("a port whose drain fails still lets go of the session it was running", async () => {
+test("a failed idle wait quarantines the port but permits disposal once idle", async (t) => {
   const gate = new RunInputGate();
   const session = stubSession([{ provider: "p", model: "m", usage: priced(1) }]);
   session.waitForIdle = async () => {
     throw new Error("drain failed");
   };
-  const port = new SdkRunPort({ session, gate, readiness: () => {} });
+  const clean = { shutdownExited: true, errors: [] };
+  const dispose = t.mock.fn(async () => clean);
+  const port = new SdkRunPort({ session, gate, dispose, readiness() {} });
   await assert.rejects(port.run("go", silentCallbacks()), (error) => {
     assert.ok(error instanceof SessionUnavailableError);
     assert.match(error.message, /drain failed/);
@@ -696,13 +696,8 @@ test("a port whose drain fails still lets go of the session it was running", asy
   // Active was released, but an uncertain drain must never permit reuse.
   assert.throws(() => port.clearInputs(), SessionUnavailableError);
   await assert.rejects(port.run("again", silentCallbacks()), SessionUnavailableError);
-  // dispose() reaches the child teardown instead of refusing at its own guard;
-  // the stub has no teardown, which is a different failure from a wedged port.
-  const disposed = await port.dispose().then(
-    () => undefined,
-    (error) => String(error),
-  );
-  assert.ok(!disposed?.includes("EXECUTION_NOT_EXITED"), disposed);
+  assert.deepEqual(await port.dispose(), clean);
+  assert.equal(dispose.mock.callCount(), 1);
 });
 
 for (const failure of ["first clear", "second clear", "unsubscribe"]) {
@@ -820,18 +815,8 @@ test("the Controller accounts a drain failure exactly once and releases the unav
     ];
     throw new Error("drain failed");
   };
-  const port = new SdkRunPort({
-    session,
-    gate: new RunInputGate(),
-    readiness() {},
-  });
-  // Only teardown is stubbed: execution, error handling, accounting and release
-  // use the real adapter and Controller together.
-  let disposed = 0;
-  port.dispose = async () => {
-    disposed++;
-    return { shutdownExited: true, errors: [] };
-  };
+  const dispose = t.mock.fn(async () => ({ shutdownExited: true, errors: [] }));
+  const port = new SdkRunPort({ session, gate: new RunInputGate(), dispose, readiness() {} });
   const { controller } = await fixture(t, { controller: { createSession: async () => port } });
   const run = await controller.submit("drain-accounting", task("go"));
   await ended(controller, run);
@@ -847,14 +832,14 @@ test("the Controller accounts a drain failure exactly once and releases the unav
   assert.equal(view.usage.total.cost, 3);
   assert.deepEqual(controller.drainUsage(), view.usage);
   assert.equal(controller.drainUsage(), undefined);
-  assert.equal(disposed, 1);
+  assert.equal(dispose.mock.callCount(), 1);
 });
 
 test("a Run whose responses carried no usage at all reports a floor of nothing", async () => {
   const facts = await run([{ provider: "openai-codex", model: "gpt-5.6-sol" }]);
   assert.equal(facts.usage.total.cost, 0);
   assert.deepEqual(facts.usage.partial, ["input", "output", "cache_read", "cache_write", "cost"]);
-  // A Run with no assistant response at all owes nothing and says so.
+  // No measurements at the port. The Owner marks an attempted Run incomplete.
   assert.equal((await run([])).usage, undefined);
 });
 

@@ -21,6 +21,10 @@
     "./controls": {
       "types": "./lib/controls.d.ts",
       "import": "./lib/controls.js"
+    },
+    "./format": {
+      "types": "./lib/format.d.ts",
+      "import": "./lib/format.js"
     }
   },
   "files": [

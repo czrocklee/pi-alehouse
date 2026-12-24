@@ -15,7 +15,7 @@ import {
   isDelegationPresetName,
   MAX_MODE_GUIDELINE,
   MAX_MODES,
-  MODE_NAME,
+  ROLE_NAME,
 } from "../../../packages/steward/settings/delegation.ts";
 import { SETTINGS_ROOT_FIELDS } from "../../../src/settings/document.ts";
 import {
@@ -64,7 +64,9 @@ test("every schema enum names exactly the reader's values", () => {
   const { mode, modes } = definitions.delegation.properties;
   assert.equal(mode.$ref, "#/definitions/modeName");
   assert.equal(modes.$ref, "#/definitions/delegationModes");
-  assert.equal(definitions.modeName.pattern, MODE_NAME.source);
+  assert.equal(definitions.modeName.pattern, ROLE_NAME.source);
+  assert.equal(definitions.userRoles.propertyNames.pattern, ROLE_NAME.source);
+  assert.equal(definitions.rolePresets.propertyNames.pattern, ROLE_NAME.source);
   for (const reserved of definitions.modeName.not.enum)
     assert.equal(isDelegationModeName(reserved), false, reserved);
   assert.deepEqual(

@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+
+/** Reject ambiguous routes, even when only one of the matches is physical. */
+export function physicalModel(models: readonly Model<Api>[], provider: string, id: string) {
+  const matches = models.filter((model) => model.provider === provider && model.id === id);
+  const match = matches.length === 1 ? matches[0] : undefined;
+  return match?.api === "pi-virtual" ? undefined : match;
+}
 
 /** Check the SDK session at handoff. Tool names are not permission grants. */
 export function requireChildSpec(

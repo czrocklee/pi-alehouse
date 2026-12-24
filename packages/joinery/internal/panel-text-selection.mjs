@@ -423,10 +423,9 @@ function validDomain(host, domain) {
   return !covered(host, domain, found.index);
 }
 
-/** @param {object} host @param {Bridge} bridge @returns {Map<string, (this: object, ...args: unknown[]) => unknown>} */
+/** @param {object} host @param {Bridge} bridge */
 function makeWrappers(host, bridge) {
-  /** @type {Map<string, (this: object, ...args: unknown[]) => unknown>} */
-  const wrappers = new Map();
+  const { wrappers } = bridge;
   /** @param {string} method @returns {(...args: unknown[]) => unknown} */
   const original = (method) => {
     const fn = bridge.originals.get(method)?.original;
@@ -573,8 +572,6 @@ function makeWrappers(host, bridge) {
     return Reflect.apply(method, this, args);
   };
   wrappers.set("getSelectionBounds", getSelectionBounds);
-
-  return wrappers;
 }
 
 /** @param {PropertyDescriptor | undefined} descriptor */
@@ -606,13 +603,25 @@ function install(host) {
     originals,
     wrappers: new Map(),
   };
-  const wrappers = makeWrappers(host, bridge);
-  bridge.wrappers = wrappers;
+  makeWrappers(host, bridge);
+  /** @type {string[]} */
   const installedMethods = [];
+  function rollback() {
+    for (const method of installedMethods.reverse()) {
+      const descriptor = originals.get(method)?.descriptor;
+      try {
+        if (descriptor) Object.defineProperty(host, method, descriptor);
+        else Reflect.deleteProperty(host, method);
+      } catch {
+        // Rollback is best-effort; keep restoring the other methods.
+      }
+    }
+    return undefined;
+  }
   try {
     for (const method of HOOKS) {
       const descriptor = originals.get(method)?.descriptor;
-      const wrapper = wrappers.get(method);
+      const wrapper = bridge.wrappers.get(method);
       if (typeof wrapper !== "function") throw new Error("missing wrapper");
       const next = descriptor
         ? "value" in descriptor
@@ -628,30 +637,10 @@ function install(host) {
       installedMethods.push(method);
     }
   } catch {
-    for (const method of installedMethods.reverse()) {
-      const descriptor = originals.get(method)?.descriptor;
-      try {
-        if (descriptor) Object.defineProperty(host, method, descriptor);
-        else Reflect.deleteProperty(host, method);
-      } catch {
-        // Rollback is best-effort; the host remains usable.
-      }
-    }
-    return undefined;
+    return rollback();
   }
   const bridges = registry();
-  if (!bridges) {
-    for (const method of installedMethods.reverse()) {
-      const descriptor = originals.get(method)?.descriptor;
-      try {
-        if (descriptor) Object.defineProperty(host, method, descriptor);
-        else Reflect.deleteProperty(host, method);
-      } catch {
-        // Rollback is best-effort.
-      }
-    }
-    return undefined;
-  }
+  if (!bridges) return rollback();
   bridges.set(host, bridge);
   return bridge;
 }
@@ -752,8 +741,12 @@ function createSelection(options, suppressStalePaint) {
     }
     return bridge;
   };
-  const cancelOwned = () => {
-    const bridge = member.bridge;
+  const clearPaint = () => {
+    member.rect = undefined;
+    member.viewportKey = undefined;
+    member.viewport = undefined;
+  };
+  const cancelOwned = (bridge = member.bridge) => {
     if (!bridge || !host) return;
     if (ownsAnchor(member)) cancel(bridge, host, member);
     else if (bridge.active === member) clearActive(bridge);
@@ -778,23 +771,18 @@ function createSelection(options, suppressStalePaint) {
     },
     reset() {
       if (member.disposed || !liveBridge()) return;
-      member.rect = undefined;
-      member.viewportKey = undefined;
-      member.viewport = undefined;
+      clearPaint();
       cancelOwned();
     },
     dispose() {
       if (member.disposed) return;
       member.disposed = true;
-      member.rect = undefined;
-      member.viewportKey = undefined;
-      member.viewport = undefined;
+      clearPaint();
       const bridge = liveBridge();
       member.bridge = undefined;
       if (!bridge || !host) return;
       bridge.members.delete(member);
-      if (ownsAnchor(member)) cancel(bridge, host, member);
-      else if (bridge.active === member) clearActive(bridge);
+      cancelOwned(bridge);
       detachIfIdle(host, bridge);
     },
   };

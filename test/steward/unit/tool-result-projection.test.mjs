@@ -7,7 +7,7 @@ const { detachedToolResult } = await jiti.import(
   "../../../packages/steward/ui/tool-result-projection.ts",
 );
 
-test("result display envelopes detach all mutable data and retain literal strings", () => {
+test("result display envelopes detach all mutable data and retain literal strings", (t) => {
   const literal = "diff\n+你🚀\u001b[31m\u202e";
   const source = {
     role: "toolResult",
@@ -19,11 +19,10 @@ test("result display envelopes detach all mutable data and retain literal string
     details: { diff: literal, patch: literal, truncation: { truncated: true } },
     isError: true,
     durationMs: 19,
-    execute() {
-      assert.fail("result projection must never execute a tool");
-    },
+    execute: t.mock.fn(),
   };
   const copy = detachedToolResult(source);
+  assert.equal(source.execute.mock.callCount(), 0);
   assert.deepEqual(Object.keys(copy).sort(), ["content", "details", "durationMs", "isError"]);
   assert.equal(copy.content[0].text, literal, "renderers, not the data copier, style result text");
   assert.equal(copy.content[1].data, "YmluYXJ5");
@@ -40,22 +39,21 @@ test("result display envelopes detach all mutable data and retain literal string
   assert.equal(source.details.truncation.truncated, true);
 });
 
-test("result accessors and callable values are marked without invocation", () => {
+test("result accessors and callable values are marked without invocation", (t) => {
   let reads = 0;
   const details = {
     get secret() {
       reads++;
       throw new Error("a recorded getter is not render data");
     },
-    callback() {
-      assert.fail("callable data must not run");
-    },
+    callback: t.mock.fn(),
   };
   const source = { content: [{ type: "text", text: "safe body" }], details };
   const copy = detachedToolResult(source);
   assert.equal(reads, 0);
   assert.equal(copy.details.secret, "[accessor property]");
   assert.equal(copy.details.callback, "[callable value]");
+  assert.equal(details.callback.mock.callCount(), 0);
   assert.equal(copy.content[0].text, "safe body");
   const accessorRoot = Object.defineProperty({}, "content", {
     enumerable: true,
@@ -144,10 +142,12 @@ test("display error and duration flags use own data without invoking getters", (
   }
   const accessorDuration = Object.defineProperty({}, "durationMs", {
     get() {
-      return assert.fail("duration getter must not run");
+      reads++;
+      return 42;
     },
   });
   assert.ok(!Object.hasOwn(detachedToolResult(accessorDuration), "durationMs"));
+  assert.equal(reads, 0);
 });
 
 test("JSON text/image extras and _meta cannot displace later IMPORTANT body text", () => {
@@ -170,41 +170,35 @@ test("JSON text/image extras and _meta cannot displace later IMPORTANT body text
 
 test("visual-only blocks never enumerate or inspect extra fields, including SDK textSignature", () => {
   const touched = [];
-  const guard = (visual, allowed) =>
+  const guard = (visual) =>
     new Proxy(
       Object.defineProperties(visual, {
         _meta: {
           enumerable: true,
           get() {
-            return assert.fail("extra getter must not run");
+            return touched.push("_meta getter");
           },
         },
-        extra: { enumerable: true, value: () => assert.fail("extra callable must not run") },
+        extra: { enumerable: true, value: () => touched.push("extra callable") },
       }),
       {
         ownKeys() {
-          assert.fail("visual block must not enumerate even one extra key");
+          touched.push("ownKeys");
+          throw new Error("unexpected enumeration");
         },
         get() {
-          assert.fail("visual block reads require own data descriptors");
+          touched.push("get");
         },
         getOwnPropertyDescriptor(target, key) {
-          assert.ok(allowed.includes(key), `unexpected field inspection: ${String(key)}`);
+          // The copier catches descriptor failures, so check every attempted read outside it.
           touched.push(key);
           return Reflect.getOwnPropertyDescriptor(target, key);
         },
       },
     );
   // textSignature is legal SDK TextContent metadata, but is not a visual field.
-  const text = guard({ type: "text", text: "literal", textSignature: "sdk-signature" }, [
-    "type",
-    "text",
-  ]);
-  const image = guard({ type: "image", data: "YmluYXJ5", mimeType: "image/png" }, [
-    "type",
-    "data",
-    "mimeType",
-  ]);
+  const text = guard({ type: "text", text: "literal", textSignature: "sdk-signature" });
+  const image = guard({ type: "image", data: "YmluYXJ5", mimeType: "image/png" });
   const copy = detachedToolResult({ content: [text, image, text] });
   assert.deepEqual(copy.content, [
     { type: "text", text: "literal" },
@@ -223,6 +217,7 @@ test("body inspection budgets bound huge sparse and dense arrays without consumi
     { type: "image", data: "YmluYXJ5", mimeType: "image/png" },
   ]) {
     let inspections = 0;
+    const unexpected = [];
     const block =
       visual &&
       new Proxy(visual, {
@@ -233,10 +228,12 @@ test("body inspection budgets bound huge sparse and dense arrays without consumi
       });
     const content = new Proxy(new Array(1_000_000_000), {
       get() {
-        assert.fail("content array reads require own data descriptors");
+        unexpected.push("get");
+        throw new Error("unexpected read");
       },
       ownKeys() {
-        assert.fail("content array must not enumerate its keys");
+        unexpected.push("ownKeys");
+        throw new Error("unexpected enumeration");
       },
       getOwnPropertyDescriptor(target, key) {
         inspections++;
@@ -256,6 +253,7 @@ test("body inspection budgets bound huge sparse and dense arrays without consumi
       },
     );
     const copy = detachedToolResult(source);
+    assert.deepEqual(unexpected, [], "inspect own data descriptors only");
     assert.equal(inspections, 20_000, "entry, length, and visual field inspections share one cap");
     assert.equal(copy.content.at(-1).text, "[elided]");
     assert.ok(copy.content.length <= 20_000);
@@ -265,13 +263,14 @@ test("body inspection budgets bound huge sparse and dense arrays without consumi
   }
 });
 
-test("content descriptors isolate accessor, callable and damaged blocks from valid neighbours", () => {
-  const callable = () => assert.fail("recorded callables are not display code");
+test("content descriptors isolate accessor, callable and damaged blocks from valid neighbours", (t) => {
+  const callable = t.mock.fn();
+  const reads = [];
   const accessor = (object, key) =>
     Object.defineProperty(object, key, {
       enumerable: true,
       get() {
-        return assert.fail(`recorded ${key} getter must not run`);
+        return reads.push(key);
       },
     });
   const damaged = new Proxy(
@@ -325,6 +324,8 @@ test("content descriptors isolate accessor, callable and damaged blocks from val
   assert.deepEqual(detachedToolResult(Object.create({ content })).content, []);
   assert.equal(detachedToolResult({ content: callable }).content[0].text, "[callable value]");
   assert.equal(detachedToolResult(accessor({}, "details")).details, "[accessor property]");
+  assert.deepEqual(reads, [], "no recorded getter runs");
+  assert.equal(callable.mock.callCount(), 0);
   const revoked = Proxy.revocable([], {});
   revoked.revoke();
   assert.deepEqual(detachedToolResult({ content: revoked.proxy }).content, [

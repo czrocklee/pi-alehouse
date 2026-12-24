@@ -22,10 +22,10 @@ export function settingsTarget(
  * lock and the other layer's where writable, read both admitted files, take
  * `scope`'s new text from `update`, and write that file. An existing file is
  * written in place, so its owner, group, mode and ACL stay. A missing one is
- * created, never over a file that appeared meanwhile. While it is written,
- * `alehouse.yaml.saving` beside it holds its
- * previous text and readers wait. A final symlink or read-only destination is
- * an error. When given `reviewed`, checks the destination and exact contents
+ * created, never over a file that appeared meanwhile. Readers wait on the
+ * `alehouse.yaml.saving` marker, which can outlast the save or contain only
+ * part of a backup. Final symlinks, hard links and read-only destinations are
+ * errors. When given `reviewed`, checks the destination and exact contents
  * under the save locks before changing the file. Each locked directory is
  * held open through lock release. The file is changed through its directory.
  * A committed write returns a receipt even if cleanup needs attention. */

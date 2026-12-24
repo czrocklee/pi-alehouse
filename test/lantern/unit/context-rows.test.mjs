@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { contextColumns, contextTable, contextDetailLines, orderedContextItems } = await jiti.import(
-  "../../../packages/lantern/context-rows.ts",
-);
+const { contextColumns, contextTable, contextDetailLines, contextSummary, orderedContextItems } =
+  await jiti.import("../../../packages/lantern/context-rows.ts");
+const { collectContextSnapshot } = await jiti.import("../../../packages/lantern/context-stats.ts");
 
 const item = Object.freeze({
   id: "missing",
@@ -26,6 +26,9 @@ const snapshot = Object.freeze({
   items: Object.freeze([item, zero]),
 });
 
+/** One table row as the view paints it, without its colors. */
+const line = ({ name, rest }) => name + rest;
+
 test("Context keeps unattributed SDK tokens separate from unknown and measured zero estimates", () => {
   const rows = orderedContextItems(snapshot, undefined, []);
   const table = contextTable(contextColumns(snapshot), rows, 72);
@@ -33,11 +36,55 @@ test("Context keeps unattributed SDK tokens separate from unknown and measured z
     rows.map((row) => row.id),
     ["category:other", "zero", "missing"],
   );
-  assert.match(table.cell(rows[0]), /— +42$/);
-  assert.match(table.cell(zero), /0 +\?$/);
-  assert.match(table.cell(item), /\? +\?$/);
+  assert.match(line(table.cell(rows[0])), /— +42$/);
+  assert.match(line(table.cell(zero)), /0 +\?$/);
+  assert.match(line(table.cell(item)), /\? +\?$/);
   assert.match(contextDetailLines(snapshot, 72, item).join("\n"), /Raw estimate \? · unknown/);
   assert.deepEqual(orderedContextItems(snapshot, "tools", [item.id]), [item, zero]);
+});
+
+test("the notes tell an unknown raw estimate from a partial and a measured one", () => {
+  const known = { ...zero, rawTokens: 12_000 };
+  for (const [items, rawTokens, shown] of [
+    [[item], 0, "?"],
+    [[item, known], 12_000, "12k+?"],
+    [[known], 12_000, "12k"],
+    [[zero], 0, "0"],
+  ])
+    assert.match(
+      contextDetailLines({ ...snapshot, items, rawTokens }, 100).join("\n"),
+      new RegExp(`Raw estimates ${shown.replace(/[+?]/gu, "\\$&")} · SDK total 42 ·`),
+    );
+});
+
+test("resolving missing weights can shrink a proportional share but only add to a raw subtotal", () => {
+  const summary = (userText, toolText, tokens = 100) => {
+    const messages = [
+      ...["abcd", userText].map((text) => ({ role: "user", content: [{ type: "text", text }] })),
+      ...["abcd", toolText].map((text, index) => ({
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: String(index),
+        content: [{ type: "text", text }],
+      })),
+    ];
+    const data = collectContextSnapshot(
+      {
+        model: { provider: "test", api: "test", id: "test" },
+        getSystemPrompt: () => "",
+        sessionManager: { buildSessionProjection: () => ({ entries: [{ messages }] }) },
+      },
+      { usage: { tokens, contextWindow: 1000, percent: null } },
+    );
+    return contextSummary(data, "Regular mode");
+  };
+  const invalid = { length: NaN };
+  const partial = summary(invalid, invalid);
+  assert.match(partial, /Messages: ≈50\nTools: ≈50\n/);
+  assert.match(partial, /source estimates are unknown/i);
+  assert.match(summary("abcd".repeat(196), "abcd"), /Messages: ≈99\nTools: ≈1\n/);
+  assert.match(summary("abcd", "abcd", 0), /Messages: ≈0\nTools: ≈0\n/);
+  assert.match(summary(invalid, invalid, null), /Tools: ≈1\+\? raw tokens/);
 });
 
 test("Context uses the same allocation for a refitted header and its visible cells", () => {
@@ -62,8 +109,8 @@ test("Context uses the same allocation for a refitted header and its visible cel
   const columns = contextColumns(proportional);
   const { metrics } = contextTable(columns, [measured], 72);
   const table = contextTable(columns, [measured], 60, metrics);
-  assert.match(table.header, /≈tok +%used/);
-  assert.match(table.cell(measured), /21 +50\.0%$/);
+  assert.match(table.header, /≈Tokens +Share/);
+  assert.match(line(table.cell(measured)), /21 +50%$/);
   assert.ok(sdkReads <= 2, "at most one SDK read for measurement and one for the visible cell");
   assert.equal(reads, 1);
 });
@@ -83,9 +130,9 @@ test("Context can refit a table without measuring hidden items or reading their 
   const rows = [zero, hidden];
   const columns = contextColumns(snapshot);
   const wide = contextTable(columns, rows, 72);
-  assert.match(wide.header, /≈raw +SDK tok/);
+  assert.match(wide.header, /≈Raw +SDK tokens/);
   const narrow = contextTable(columns, rows, 24, Object.freeze(wide.metrics));
   assert.equal(measures, 1);
-  assert.doesNotMatch(narrow.header, /SDK tok/);
-  assert.match(narrow.cell(zero), /^empty +0$/);
+  assert.doesNotMatch(narrow.header, /SDK tokens/);
+  assert.match(line(narrow.cell(zero)), /^empty +0$/);
 });

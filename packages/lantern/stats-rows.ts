@@ -1,9 +1,16 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { formatTokenCount } from "../../src/shared/token-format.mjs";
-import { formatPrice } from "../../src/shared/usage-figures.mjs";
+import { joinGroups } from "../joinery/controls.ts";
 import {
+  formatAge,
+  formatClock,
+  formatCost,
+  formatDuration,
+  formatTokens,
+} from "../joinery/format.ts";
+import {
+  hasObservationGaps,
   selectRecentErrors,
   type RecentError,
   type SessionModelStats,
@@ -21,7 +28,7 @@ export interface StatsDashboardSnapshot extends SessionStatsSnapshot {
 /** The small structural subset of Pi's theme the view needs. */
 export type StatsTheme = Pick<Theme, "fg" | "bold" | "bg"> & Partial<Pick<Theme, "underline">>;
 export type Tab = 0 | 1 | 2;
-export type ThemeColor = Parameters<Theme["fg"]>[0];
+type ThemeColor = Parameters<Theme["fg"]>[0];
 
 /** Pi supplies a live theme getter, including while painting the notes. */
 type Palette = { readonly theme: StatsTheme };
@@ -36,15 +43,21 @@ const GAP = 2;
 const INDENT = "  ";
 /** Columns between Overview tables placed side by side. */
 const BLOCK_GAP = 4;
-/** A table gives up its least useful columns before names get narrower than this. */
+/** Give up optional columns before cutting names below this width. */
 const MIN_KEY = 20;
-const LEGEND = "— not reported · 0 observed zero · * partial";
-const TOOL_TIME_LEGEND = "Tool time: — not reported · ≥ measured lower bound.";
+// Reserve room for ordinary clock changes before packing tables into bands.
+const CLOCK_WIDTH = "12h34m".length;
+const AGE_WIDTH = "59s ago".length;
+/** A figure that does not apply here, unlike `?`, which nobody reported. */
+const NONE = "—";
+const LEGEND =
+  "? was not reported, 0 is an observed zero and — does not apply. A name marked ! misses some of its data.";
+const TOOL_TIME_LEGEND = "Some tool calls were not timed; ≥ is a lower bound.";
 const TOOL_TRACKING_NOTE =
   "Some tool calls were not tracked; tool rows omit ambiguous calls, including their errors and timing.";
-const SOURCE_BUSY_NOTE = "Source busy time is incomplete; ≥ is a lower bound.";
+const ACTIVE_TOOLS_NOTE = "Tools Σ excludes running calls. Their age includes any approval wait.";
 const ERROR_LEGEND =
-  "Errors: ! warning active, · warning cleared. Clearing only changes the display; it does not confirm result delivery.";
+  "! marks an active warning. A cleared one stays in the list without it; clearing does not confirm result delivery.";
 /** Recent errors: the message is why anyone looks, so it gets the room. */
 const ERROR_LINES = 3;
 const ERROR_MESSAGE_MAX = 72;
@@ -55,48 +68,12 @@ const ERROR_WHERE_MAX = 20;
 const nonNegative = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 
-const formatCount = (value: unknown): string => {
-  const number = nonNegative(value);
-  if (number === undefined) return "—";
-  return formatTokenCount(number, { precision: "compact", trimKZero: true });
-};
-
-const formatMs = (value: unknown, lowerBound = false): string => {
-  const milliseconds = nonNegative(value);
-  if (milliseconds === undefined) return "—";
-  if (milliseconds < 1_000) {
-    return `${lowerBound ? Math.floor(milliseconds) : Math.round(milliseconds)}ms`;
-  }
-  const seconds = milliseconds / 1_000;
-  if (seconds < 60) {
-    const step = seconds < 10 ? 100 : 1_000;
-    const displayed = lowerBound ? (Math.floor(milliseconds / step) * step) / 1_000 : seconds;
-    return `${displayed.toFixed(seconds < 10 ? 1 : 0)}s`;
-  }
-  const minutes = Math.floor(seconds / 60);
-  const remainder = Math.floor(seconds % 60);
-  if (minutes < 60) return remainder ? `${minutes}m ${remainder}s` : `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
-};
-
 /** Bare figure for a `tok/s` column; the unit lives in the header. */
 const formatRate = (value: unknown): string => {
   const tps = nonNegative(value);
-  if (tps === undefined) return "—";
+  if (tps === undefined) return "?";
   if (tps >= 100) return `${Math.round(tps)}`;
-  if (tps >= 10) return tps.toFixed(1);
-  return tps.toFixed(2);
-};
-
-const formatTps = (value: unknown): string => {
-  const rate = formatRate(value);
-  return rate === "—" ? rate : `${rate} tok/s`;
-};
-
-const formatCost = (value: unknown): string => {
-  const cost = nonNegative(value);
-  return cost === undefined ? "—" : formatPrice(cost, false, 3);
+  return tps.toFixed(tps >= 10 ? 1 : 2);
 };
 
 // Older complete snapshots imply every call was timed; a partial snapshot
@@ -106,66 +83,36 @@ const timedToolCalls = (entry: SessionToolStats): number | undefined =>
 const toolTimingIncomplete = (entry: SessionToolStats): boolean =>
   (timedToolCalls(entry) ?? 0) < (nonNegative(entry.calls) ?? 0);
 
-function formatToolTime(
-  value: number,
-  tools: readonly SessionToolStats[],
-  trackingPartial = false,
+function toolTotal(scope: SessionStatsSnapshot | SourceStatsSnapshot): string {
+  return formatDuration(scope.toolMs, {
+    partial: scope.toolTrackingPartial || scope.tools.some(toolTimingIncomplete),
+  });
+}
+
+/** A rate or mean over a subset is not a lower bound on the full sample. */
+function sampled(text: string, samples: number, count: number, reserveMark = false): string {
+  if (text === "?") return text;
+  if (samples > 0 && samples < count) return `≈${text}`;
+  return reserveMark ? ` ${text}` : text;
+}
+
+const HEALTH = {
+  busy: { mark: "●", words: "busy", color: "accent" },
+  waiting: { mark: "?", words: "waiting", color: "warning" },
+  error: { mark: "✗", words: "error", color: "error" },
+  idle: { mark: "○", words: "idle", color: "dim" },
+  unknown: { mark: "○", words: "no activity yet", color: "dim" },
+} as const;
+
+/** Activity and attention, not a score. Without words, the footer's mark. */
+export function healthLabel(
+  theme: Pick<Theme, "fg">,
+  health: SessionStatsSnapshot["health"],
+  words = true,
 ): string {
-  if (!trackingPartial && !tools.some(toolTimingIncomplete)) return formatMs(value);
-  if (!(value > 0 || tools.some((entry) => (timedToolCalls(entry) ?? 0) > 0))) return "—";
-  return `≥${formatMs(value, true)}`;
+  const { mark, words: label, color } = HEALTH[health];
+  return theme.fg(color, words ? `${mark} ${label}` : mark);
 }
-
-function toolTimingNote(snapshot: StatsDashboardSnapshot): string[] {
-  const trackingPartial = snapshot.toolTrackingPartial || snapshot.sources?.toolTrackingPartial;
-  const timingPartial =
-    trackingPartial ||
-    snapshot.tools.some(toolTimingIncomplete) ||
-    snapshot.sources?.tools.some(toolTimingIncomplete);
-  return [
-    ...(timingPartial ? [TOOL_TIME_LEGEND] : []),
-    ...(trackingPartial ? [TOOL_TRACKING_NOTE] : []),
-  ];
-}
-
-function timeNotes(snapshot: StatsDashboardSnapshot): string[] {
-  return [
-    ...(snapshot.sources?.busyPartial ? [SOURCE_BUSY_NOTE] : []),
-    ...toolTimingNote(snapshot),
-  ];
-}
-
-/** The collector exposes the age of the latest foreground event, not a wall timestamp. */
-const formatAge = (value: unknown): string => {
-  const elapsed = nonNegative(value);
-  if (elapsed === undefined) return "—";
-  if (elapsed < 1_000) return "now";
-  if (elapsed < 60_000) return `${Math.floor(elapsed / 1_000)}s ago`;
-  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}m ago`;
-  return `${Math.floor(elapsed / 3_600_000)}h ago`;
-};
-
-const healthColor = (health: SessionStatsSnapshot["health"]): ThemeColor =>
-  health === "busy"
-    ? "accent"
-    : health === "waiting"
-      ? "warning"
-      : health === "error"
-        ? "error"
-        : "dim";
-
-/** The footer's dot, in the same color, with its state spelled out: activity
- * and attention, not a score. */
-const healthText = (health: SessionStatsSnapshot["health"]): string =>
-  health === "busy"
-    ? "● busy"
-    : health === "waiting"
-      ? "● waiting"
-      : health === "error"
-        ? "● error"
-        : health === "idle"
-          ? "● idle"
-          : "● no activity yet";
 
 /** A real zero recedes, so the rows that did fail stand out. */
 const errorTone = (value: unknown): ThemeColor | undefined => {
@@ -192,17 +139,22 @@ function wrapLines(text: string, width: number, max: number): string[] {
   return kept;
 }
 
-/** A row name. Provider prefixes are the first thing a narrow table gives up. */
+/** After the name of a row that misses some of its data. */
+const PARTIAL = " !";
+/** A row name with an optional provider prefix to distinguish namesakes. */
 interface RowKey {
   name: string;
   prefix?: string;
   partial?: boolean;
+  reservePartial?: boolean;
 }
 
 interface Column<Row> {
   header: string;
   /** Use a whole shorter header before the name column starts clipping. */
   shortHeader?: string;
+  /** Space for live figures that grow between paints. */
+  reserve?: number;
   /** Lower numbers give way first on a narrow terminal; 0 never does. */
   drop: number;
   cell: (row: Row) => string;
@@ -226,12 +178,14 @@ interface Grid<Row> {
   sections: readonly Section<Row>[];
 }
 
-const keyLabel = (key: RowKey, prefixed: boolean): string =>
-  `${prefixed && key.prefix ? key.prefix : ""}${key.name}${key.partial ? "*" : ""}`;
+function keyLabel(key: RowKey, prefixed: boolean): string {
+  const mark = key.partial || key.reservePartial ? PARTIAL : "";
+  return `${prefixed && key.prefix ? key.prefix : ""}${key.name}${mark}`;
+}
 
 function keyCell(theme: StatsTheme, key: RowKey, room: number, prefixed: boolean): string {
   if (room <= 0) return "";
-  const mark = key.partial ? "*" : "";
+  const mark = key.partial ? PARTIAL : "";
   const space = room - mark.length;
   // The prefix may be all that tells two rows apart: it is cut last.
   const prefix = prefixed && key.prefix ? truncateToWidth(key.prefix, space, "…") : "";
@@ -247,32 +201,30 @@ function keyCell(theme: StatsTheme, key: RowKey, room: number, prefixed: boolean
 
 /**
  * Left-aligned names, right-aligned figures, one row per entry. Sizes come
- * from the plain cell text before any color is applied. A narrow terminal
- * gives up columns before it starts eating names; with nothing left to give
- * up, names take whatever remains and the row clip has the final say.
+ * from the plain cell text before any color is applied. Drop columns and
+ * shorten names, but never let the frame clip a figure.
  */
 function grid<Row>(theme: StatsTheme, width: number, table: Grid<Row>): string[] {
-  const sections = table.sections.map((section) => ({
-    section,
-    indent: section.title ? INDENT : "",
-    rows: section.rows.map((row) => ({
+  const sections = table.sections.map((section) => {
+    const indent = section.title ? INDENT : "";
+    const rows = section.rows.map((row) => ({
       row,
+      indent,
       key: table.key(row),
       cells: table.columns.map((column) => column.cell(row)),
-    })),
-  }));
-  const entries = sections.flatMap(({ indent, rows }) =>
-    rows.map((entry) => ({ ...entry, indent })),
-  );
-  const cellWidths = table.columns.map((_, index) =>
-    entries.reduce((max, { cells }) => Math.max(max, visibleWidth(cells[index]!)), 0),
-  );
-  const columnWidth = (header: string, index: number): number =>
-    Math.max(visibleWidth(header), cellWidths[index]!);
-  const headers = table.columns.map(({ header }) => header);
-  const sizes = headers.map(columnWidth);
-  let shown = table.columns.map((_, index) => index);
-  const figures = (): number => shown.reduce((sum, index) => sum + GAP + sizes[index]!, 0);
+    }));
+    return { section, indent, rows };
+  });
+  const entries = sections.flatMap(({ rows }) => rows);
+  let shown = table.columns.map(({ header, shortHeader, reserve = 0, drop, tone }, index) => {
+    const content = entries.reduce(
+      (max, { cells }) => Math.max(max, visibleWidth(cells[index]!)),
+      reserve,
+    );
+    const size = Math.max(content, visibleWidth(header));
+    return { index, header, shortHeader, content, size, drop, tone };
+  });
+  const figures = (): number => shown.reduce((sum, column) => sum + GAP + column.size, 0);
   // Only as wide as the longest name: figures sit next to what they describe
   // instead of drifting to the far edge of a wide terminal.
   const wanted = (prefixed: boolean): number =>
@@ -290,47 +242,46 @@ function grid<Row>(theme: StatsTheme, width: number, table: Grid<Row>): string[]
   const prefixedWidth = wanted(true);
   const baseWidth = ambiguous ? prefixedWidth : wanted(false);
   if (baseWidth + figures() > width) {
-    table.columns.forEach(({ shortHeader }, index) => {
-      if (shortHeader === undefined) return;
-      headers[index] = shortHeader;
-      sizes[index] = columnWidth(shortHeader, index);
-    });
+    for (const column of shown) {
+      if (column.shortHeader === undefined) continue;
+      column.header = column.shortHeader;
+      column.size = Math.max(column.content, visibleWidth(column.header));
+    }
   }
   const prefixed = ambiguous || prefixedWidth + figures() <= width;
   const nameWidth = prefixed ? prefixedWidth : baseWidth;
   const prefixRoom = ambiguous
     ? entries.reduce((max, { key }) => Math.max(max, visibleWidth(key.prefix ?? "")), 0)
     : 0;
-  while (Math.min(nameWidth, MIN_KEY + prefixRoom) + figures() > width) {
-    const victim = shown
-      .filter((index) => table.columns[index]!.drop > 0)
-      .sort((a, b) => table.columns[a]!.drop - table.columns[b]!.drop)[0];
-    if (victim === undefined) break;
-    shown = shown.filter((index) => index !== victim);
+  const optional = shown.filter((column) => column.drop > 0).sort((a, b) => a.drop - b.drop);
+  for (const victim of optional) {
+    if (Math.min(nameWidth, MIN_KEY + prefixRoom) + figures() <= width) break;
+    shown = shown.filter((column) => column !== victim);
   }
-  const keyWidth = Math.max(1, Math.min(nameWidth, width - figures()));
+  const keyWidth = Math.min(nameWidth, width - figures());
+  // A Pi-clamped overlay can be narrower than its minimum. Leave room for
+  // the section indent, a recognizable name and a possible partial mark.
+  if (keyWidth < Math.min(nameWidth, INDENT.length + 3 + PARTIAL.length))
+    return [theme.fg("muted", truncateToWidth(`${table.header}: enlarge terminal.`, width, "…"))];
   const gap = " ".repeat(GAP);
 
   const head = padEnd(truncateToWidth(table.header, keyWidth, "…"), keyWidth);
   const lines = [
-    (table.titled ? theme.fg("accent", theme.bold(head)) : theme.fg("muted", head)) +
-      theme.fg(
-        "muted",
-        shown.map((index) => gap + padStart(headers[index]!, sizes[index]!)).join(""),
-      ),
+    (table.titled ? theme.bold(head) : theme.fg("muted", head)) +
+      theme.fg("muted", shown.map(({ header, size }) => gap + padStart(header, size)).join("")),
   ];
   for (const { section, indent, rows } of sections) {
-    if (section.title) lines.push(theme.fg("accent", theme.bold(section.title)));
-    if (rows.length === 0 && section.empty) lines.push(indent + theme.fg("dim", section.empty));
+    if (section.title) lines.push(theme.bold(section.title));
+    if (rows.length === 0 && section.empty) lines.push(indent + theme.fg("muted", section.empty));
     for (const { row, key, cells } of rows) {
       lines.push(
         indent +
           keyCell(theme, key, keyWidth - indent.length, prefixed) +
           shown
-            .map((index) => {
+            .map(({ index, size, tone }) => {
               const text = cells[index]!;
-              const tone = text === "—" ? "dim" : (table.columns[index]!.tone?.(row) ?? "text");
-              return gap + theme.fg(tone, padStart(text, sizes[index]!));
+              const color = text === NONE || text === "?" ? "dim" : (tone?.(row) ?? "text");
+              return gap + theme.fg(color, padStart(text, size));
             })
             .join(""),
       );
@@ -370,8 +321,8 @@ function beside(blocks: readonly string[][], width: number): string[] {
 }
 
 /**
- * Where, when, which model and what the provider said. `!` marks an active
- * warning; `·` marks a warning cleared from the health display.
+ * Where, when, which model and what failed. `!` marks an active
+ * warning; one cleared from the health display has no mark.
  */
 function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSnapshot): string[] {
   const { recentErrors, hiddenActiveWarnings = 0 } = selectRecentErrors<RecentError>([
@@ -387,33 +338,39 @@ function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSn
       cleared: error.cleared === true,
       where: error.sourceId === undefined ? "main" : oneLine(error.sourceId) || "source",
       when: formatAge(error.ageMs),
-      model: model ? `${provider ? `${provider}/` : ""}${model}` : "—",
+      model: model ? `${provider ? `${provider}/` : ""}${model}` : "?",
       message: oneLine(error.message) || "No error text reported.",
     };
   });
   const title = "Recent errors";
   // Indent, the mark and its space come before the name.
-  const keyWidth = Math.max(
-    visibleWidth(title),
-    ...cells.map(({ where }) => INDENT.length + 2 + Math.min(ERROR_WHERE_MAX, visibleWidth(where))),
+  const keyWidth = Math.min(
+    width - GAP - "Message".length,
+    Math.max(
+      visibleWidth(title),
+      ...cells.map(
+        ({ where }) => INDENT.length + 2 + Math.min(ERROR_WHERE_MAX, visibleWidth(where)),
+      ),
+    ),
   );
-  const whenWidth = Math.max(visibleWidth("When"), ...cells.map(({ when }) => visibleWidth(when)));
+  const whenWidth = Math.max(AGE_WIDTH, ...cells.map(({ when }) => visibleWidth(when)));
   let modelWidth = Math.min(
     ERROR_MODEL_MAX,
     Math.max(visibleWidth("Model"), ...cells.map(({ model }) => visibleWidth(model))),
   );
-  const lead = (): number => keyWidth + GAP + whenWidth + (modelWidth ? GAP + modelWidth : 0) + GAP;
-  if (width - lead() < ERROR_MESSAGE_MIN) modelWidth = 0;
-  const messageWidth = Math.max(1, Math.min(ERROR_MESSAGE_MAX, width - lead()));
   const gap = " ".repeat(GAP);
+  const showWhen = width >= keyWidth + GAP + whenWidth + GAP + "Message".length;
+  const lead = keyWidth + (showWhen ? GAP + whenWidth : 0) + GAP;
+  if (width - lead - GAP - modelWidth < ERROR_MESSAGE_MIN) modelWidth = 0;
+  const messageX = lead + (modelWidth ? GAP + modelWidth : 0);
+  const messageWidth = Math.min(ERROR_MESSAGE_MAX, width - messageX);
   const nameWidth = keyWidth - INDENT.length - 2;
 
   const lines = [
-    theme.fg("accent", theme.bold(padEnd(title, keyWidth))) +
+    theme.bold(padEnd(truncateToWidth(title, keyWidth, "…"), keyWidth)) +
       theme.fg(
         "muted",
-        gap +
-          padStart("When", whenWidth) +
+        (showWhen ? gap + padStart("When", whenWidth) : "") +
           (modelWidth ? gap + padEnd("Model", modelWidth) : "") +
           gap +
           "Message",
@@ -424,51 +381,63 @@ function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSn
     const [first = "", ...rest] = wrapLines(cell.message, messageWidth, ERROR_LINES);
     lines.push(
       INDENT +
-        theme.fg(cell.cleared ? "dim" : "error", cell.cleared ? "·" : "!") +
+        (cell.cleared ? " " : theme.fg("error", "!")) +
         " " +
         theme.fg(tone, padEnd(truncateToWidth(cell.where, nameWidth, "…"), nameWidth)) +
-        gap +
-        theme.fg(tone, padStart(cell.when, whenWidth)) +
+        (showWhen ? gap + theme.fg(tone, padStart(cell.when, whenWidth)) : "") +
         (modelWidth
           ? gap + theme.fg(tone, padEnd(truncateToWidth(cell.model, modelWidth, "…"), modelWidth))
           : "") +
         gap +
         theme.fg(tone, first),
     );
-    for (const line of rest) lines.push(" ".repeat(lead()) + theme.fg(tone, line));
+    for (const line of rest) lines.push(" ".repeat(messageX) + theme.fg(tone, line));
   }
-  if (hidden) lines.push(theme.fg("error", `${INDENT}! Active warnings not shown: ${hidden}`));
+  if (hidden) {
+    const warning = [`${INDENT}! Active warnings not shown: ${hidden}`, `! ${hidden} more`].find(
+      (text) => text.length <= width,
+    );
+    lines.push(theme.fg("error", warning ?? "! More warnings"));
+  }
   return lines;
 }
 
-/** An empty cell is "does not apply", unlike "—", which was not reported. */
 interface OverviewRow {
   label: string;
-  main: string;
+  /** Omitted on rows that apply only to attached sources. */
+  main?: string;
   sources?: string;
 }
 
 function overviewGrids(snapshot: StatsDashboardSnapshot): Grid<OverviewRow>[] {
   const { sources } = snapshot;
-  const sourceValue = (value: (sources: SourceStatsSnapshot) => string): string | undefined =>
-    sources ? value(sources) : undefined;
-  const table = (
-    title: string,
-    rows: OverviewRow[],
-    showSources = !!sources,
-  ): Grid<OverviewRow> => ({
+  const both = (
+    label: string,
+    format: (scope: SessionStatsSnapshot | SourceStatsSnapshot) => string,
+  ): OverviewRow => ({
+    label,
+    main: format(snapshot),
+    sources: sources ? format(sources) : undefined,
+  });
+  // Model request counts include unfinished requests.
+  const requests = list(snapshot.models).reduce(
+    (sum, entry) => sum + (nonNegative(entry.requests) ?? 0),
+    0,
+  );
+  const last = (value: string): string => (requests > snapshot.activeRequests ? value : NONE);
+  const table = (title: string, reserve: number, rows: OverviewRow[]): Grid<OverviewRow> => ({
     header: title,
     titled: true,
     key: (row) => ({ name: row.label }),
     columns: [
-      { header: "Main", drop: 0, cell: (row) => row.main },
-      ...(showSources
+      { header: "Main", reserve, drop: 0, cell: (row) => row.main ?? NONE },
+      ...(rows.some((row) => row.sources !== undefined)
         ? [
             {
               header: ATTACHED_SOURCES,
               shortHeader: SHORT_SOURCES,
               drop: 0,
-              cell: (row: OverviewRow) => row.sources ?? "",
+              cell: (row: OverviewRow) => row.sources ?? NONE,
             },
           ]
         : []),
@@ -476,120 +445,119 @@ function overviewGrids(snapshot: StatsDashboardSnapshot): Grid<OverviewRow>[] {
     sections: [{ rows }],
   });
   return [
-    table("Time", [
+    table("Time", CLOCK_WIDTH + (snapshot.busyPartial ? 1 : 0), [
       {
         label: "Busy",
-        main: formatMs(snapshot.busyMs),
-        sources: sourceValue((source) => {
-          if (!source.observedActivity) return "—";
-          if (!source.busyPartial) return formatMs(source.busyMs);
-          return source.busyMs > 0 ? `≥${formatMs(source.busyMs, true)}` : "—";
-        }),
+        main: formatDuration(snapshot.busyMs, { partial: snapshot.busyPartial }),
+        sources: !sources
+          ? undefined
+          : sources.observedActivity
+            ? formatDuration(sources.busyMs, { partial: sources.busyPartial })
+            : "?",
       },
-      { label: "Idle", main: formatMs(snapshot.idleMs) },
-      {
-        label: "LLM Σ",
-        main: formatMs(snapshot.llmMs),
-        sources: sourceValue((source) => formatMs(source.llmMs)),
-      },
-      {
-        label: "Tools Σ",
-        main: formatToolTime(snapshot.toolMs, snapshot.tools, snapshot.toolTrackingPartial),
-        sources: sourceValue((source) =>
-          formatToolTime(source.toolMs, source.tools, source.toolTrackingPartial),
-        ),
-      },
-      { label: "Approval wait", main: formatMs(snapshot.approvalMs) },
+      { label: "Idle", main: formatDuration(snapshot.idleMs) },
+      both("LLM Σ", (scope) => formatDuration(scope.llmMs)),
+      both("Tools Σ", toolTotal),
+      { label: "Approval wait", main: formatDuration(snapshot.approvalMs) },
     ]),
-    table("Now", [
+    table("Now", AGE_WIDTH, [
       ...(sources
         ? [
-            { label: "Open connections", main: "", sources: formatCount(sources.attached) },
-            { label: "Active runs", main: "", sources: formatCount(sources.activeRuns) },
+            { label: "Open connections", sources: formatTokens(sources.attached) },
+            { label: "Active runs", sources: formatTokens(sources.activeRuns) },
           ]
         : []),
+      both("Requests", (scope) => formatTokens(scope.activeRequests)),
+      both("Tracked tool calls", (scope) => formatTokens(scope.activeTools)),
+      both("Oldest tracked call", (scope) =>
+        scope.activeTools ? formatClock(scope.longestActiveToolMs) : NONE,
+      ),
+      { label: "Approvals pending", main: formatTokens(snapshot.pendingApprovals) },
       {
-        label: "Requests",
-        main: formatCount(snapshot.activeRequests),
-        sources: sourceValue((source) => formatCount(source.activeRequests)),
+        label: "Last event",
+        main: snapshot.lastActivityMs === undefined ? NONE : formatAge(snapshot.lastActivityMs),
       },
-      {
-        label: "Tracked tool calls",
-        main: formatCount(snapshot.activeTools),
-        sources: sourceValue((source) => formatCount(source.activeTools)),
-      },
-      // Running calls are not in Tools Σ; their age includes the permission gate.
-      {
-        label: "Oldest tracked call",
-        main: formatAge(snapshot.longestActiveToolMs),
-        sources: sourceValue((source) => formatAge(source.longestActiveToolMs)),
-      },
-      { label: "Approvals pending", main: formatCount(snapshot.pendingApprovals) },
-      { label: "Last event", main: formatAge(snapshot.lastActivityMs) },
     ]),
-    table(
-      "Last main request",
-      [
-        { label: "TTFT", main: formatMs(snapshot.lastTtftMs) },
-        { label: "First text", main: formatMs(snapshot.lastTextMs) },
-        { label: "Output speed", main: formatTps(snapshot.lastTps) },
-      ],
-      false,
-    ),
+    table("Last main request", 0, [
+      { label: "TTFT", main: last(formatDuration(snapshot.lastTtftMs)) },
+      { label: "First text", main: last(formatDuration(snapshot.lastTextMs)) },
+      { label: "Output tok/s", main: last(formatRate(snapshot.lastTps)) },
+    ]),
   ];
 }
 
+// A new request adds ! to the name and ≈ to the previous samples. Measure
+// both marks even while absent so the same figures keep their columns.
 const MODEL_COLUMNS: readonly Column<SessionModelStats>[] = [
-  { header: "Req", drop: 4, cell: (entry) => formatCount(entry.requests) },
+  { header: "Req", drop: 4, cell: (entry) => formatTokens(entry.requests) },
   {
     header: "Err",
     drop: 3,
-    cell: (entry) => formatCount(entry.errors),
+    cell: (entry) => formatTokens(entry.errors),
     tone: (entry) => errorTone(entry.errors),
   },
-  { header: "LLM Σ", drop: 5, cell: (entry) => formatMs(entry.llmMs) },
-  // The collector already publishes the mean; without samples there is none.
+  { header: "LLM Σ", reserve: CLOCK_WIDTH, drop: 5, cell: (entry) => formatDuration(entry.llmMs) },
   {
     header: "TTFT",
     drop: 0,
-    cell: (entry) => ((nonNegative(entry.ttftSamples) ?? 0) === 0 ? "—" : formatMs(entry.ttftMs)),
+    cell: ({ ttftSamples, ttftMs, requests }) =>
+      nonNegative(ttftSamples)
+        ? sampled(formatDuration(ttftMs), ttftSamples, requests, true)
+        : NONE,
   },
-  { header: "tok/s", drop: 6, cell: (entry) => formatRate(entry.tps) },
-  { header: "Out", drop: 1, cell: (entry) => formatCount(entry.outputTokens) },
+  {
+    header: "tok/s",
+    drop: 6,
+    cell: ({ tps, tpsSamples, requests }) => sampled(formatRate(tps), tpsSamples, requests, true),
+  },
+  { header: "Out", drop: 1, cell: (entry) => formatTokens(entry.outputTokens) },
   {
     header: "Reported cost",
-    shortHeader: "Rpt. $",
+    shortHeader: "Cost",
     drop: 2,
-    cell: (entry) => formatCost(entry.cost),
+    cell: (entry) => formatCost(entry.cost, { digits: 3 }),
   },
 ];
 
 const TOOL_COLUMNS: readonly Column<SessionToolStats>[] = [
-  { header: "Calls", drop: 4, cell: (entry) => formatCount(entry.calls) },
+  { header: "Calls", drop: 4, cell: (entry) => formatTokens(entry.calls) },
   {
     header: "Err",
     drop: 2,
-    cell: (entry) => formatCount(entry.errors),
+    cell: (entry) => formatTokens(entry.errors),
     tone: (entry) => errorTone(entry.errors),
   },
-  { header: "Σ time", drop: 0, cell: (entry) => formatToolTime(entry.totalMs, [entry]) },
+  {
+    header: "Σ time",
+    drop: 0,
+    cell: (entry) => formatDuration(entry.totalMs, { partial: toolTimingIncomplete(entry) }),
+  },
   {
     header: "Avg",
     drop: 1,
     cell: (entry) => {
       const samples = timedToolCalls(entry);
       const total = nonNegative(entry.totalMs);
-      return samples && total !== undefined ? formatMs(total / samples) : "—";
+      return samples && total !== undefined
+        ? sampled(formatDuration(total / samples), samples, entry.calls)
+        : "?";
     },
   },
-  { header: "Max", drop: 3, cell: (entry) => formatToolTime(entry.maxMs, [entry]) },
+  {
+    header: "Max",
+    drop: 3,
+    cell: (entry) => formatDuration(entry.maxMs, { partial: toolTimingIncomplete(entry) }),
+  },
 ];
 
+const OVERLAP = "LLM and tool sums overlap; they do not add up to wall time.";
+const NOT_COUNTED =
+  "Earlier history, compaction, cache warming and hidden retries are not counted.";
 const connectionScope = (sources: SourceStatsSnapshot): string =>
-  `Total connections: ${formatCount(sources.connections)}. Reconnecting the same source ID counts again.`;
+  `Total connections: ${formatTokens(sources.connections)}. Reconnecting the same source ID counts again.`;
 
 /**
- * The Overview's "Time" table and recent errors as a plain-text notice.
+ * The status, the Overview's "Time" table and recent errors as plain text.
  * Regular-mode Pi has no overlay for the full view.
  */
 export function statsSummary(snapshot: StatsDashboardSnapshot): string[] {
@@ -600,79 +568,104 @@ export function statsSummary(snapshot: StatsDashboardSnapshot): string[] {
   };
   const errors = errorTable(plain, 100, snapshot);
   return [
+    statsStatus(plain, snapshot),
+    "",
     ...grid(plain, 60, overviewGrids(snapshot)[0]!),
-    ...timeNotes(snapshot),
-    ...(snapshot.sources ? ["", connectionScope(snapshot.sources)] : []),
+    ...reasons(snapshot, 0),
+    "",
+    OVERLAP,
+    NOT_COUNTED,
+    ...(snapshot.sources ? [connectionScope(snapshot.sources)] : []),
     ...(errors.length > 0 ? ["", ...errors, ERROR_LEGEND] : []),
   ].map((line) => line.trimEnd());
 }
 
-/** The tables, and the caveats that qualify them, to be shown quietly below. */
-function content(
-  palette: Palette,
-  snapshot: StatsDashboardSnapshot | undefined,
-  tab: Tab,
-  width: number,
-): { figures: string[]; notes: string[] } {
-  const theme = palette.theme;
-  if (!snapshot) return { figures: [theme.fg("error", "Statistics are unavailable.")], notes: [] };
-  if (tab === 0) {
-    const errors = errorTable(theme, width, snapshot);
-    return {
-      figures: [
-        ...beside(
-          overviewGrids(snapshot).map((table) => grid(theme, width, table)),
-          width,
-        ),
-        ...(errors.length > 0 ? ["", ...errors] : []),
-      ],
-      notes: [
-        ...(errors.length > 0 ? [ERROR_LEGEND] : []),
-        ...(snapshot.sources ? [connectionScope(snapshot.sources)] : []),
-        "LLM/tool sums overlap; they are not additive wall-time parts.",
-        ...timeNotes(snapshot),
-        (snapshot.sources ? "Approval wait counts main-session dialogs only. " : "") +
-          "Latency starts at SDK turn start (includes preflight), not transport-only.",
-        "No replay; compaction, cache warming and hidden retries excluded.",
-      ],
-    };
-  }
+/** What qualifies the figures of one view, for its notes page. */
+function notes(snapshot: StatsDashboardSnapshot, tab: Tab): string[] {
+  if (tab === 0)
+    return [
+      ...(list(snapshot.recentErrors).length || list(snapshot.sources?.recentErrors).length
+        ? [ERROR_LEGEND]
+        : []),
+      ...(snapshot.sources ? [connectionScope(snapshot.sources)] : []),
+      OVERLAP,
+      (snapshot.sources ? "Approval wait counts dialogs in the main session only. " : "") +
+        "Latency starts with the SDK turn, so it includes preflight.",
+      NOT_COUNTED,
+    ];
   if (tab === 1)
-    return {
-      figures: models(palette, snapshot, width),
-      notes: [
-        "TTFT is the mean from SDK turn start (includes preflight). " +
-          "E2E tok/s = reported output / SDK turn time, not decoder speed.",
-      ],
-    };
-  return {
-    figures: tools(palette, snapshot, width),
-    notes: [
-      "Σ adds parallel calls and can exceed wall time. Avg uses timed calls only.",
-      ...toolTimingNote(snapshot),
-    ],
-  };
+    return [
+      "TTFT is the mean time to first output, including preflight. tok/s divides reported output by the corresponding total SDK turn time, not decoder time.",
+      "≈ means only some requests contributed. Cost adds only reported prices.",
+    ];
+  return [
+    "Σ adds up parallel calls and can exceed wall time. Avg uses timed calls only. ≈ means only some calls were timed.",
+  ];
 }
 
-/** Width measurement uses only figures. Body rows also include the wrapped, dim notes. */
+/** Gaps that the running-tool caveat alone cannot explain. */
+export function statsHaveGaps(snapshot: StatsDashboardSnapshot): boolean {
+  return hasObservationGaps(snapshot) || hasObservationGaps(snapshot.sources);
+}
+
+/** Why a figure of one view is incomplete, which the hint `! notes` leads to. */
+function reasons(snapshot: StatsDashboardSnapshot, tab: Tab): string[] {
+  const { sources } = snapshot;
+  const caveats: string[] = [];
+  if (tab === 0) {
+    if (snapshot.busyPartial) caveats.push("Main busy time is incomplete; ≥ is a lower bound.");
+    if (sources?.busyPartial) caveats.push("Source busy time is incomplete; ≥ is a lower bound.");
+  }
+  if (tab !== 1) {
+    if (snapshot.activeTools || sources?.activeTools) caveats.push(ACTIVE_TOOLS_NOTE);
+    const untracked = snapshot.toolTrackingPartial || sources?.toolTrackingPartial;
+    if (
+      untracked ||
+      snapshot.tools.some(toolTimingIncomplete) ||
+      sources?.tools.some(toolTimingIncomplete)
+    )
+      caveats.push(TOOL_TIME_LEGEND);
+    if (untracked) caveats.push(TOOL_TRACKING_NOTE);
+  }
+  if (statsHaveGaps(snapshot)) caveats.push("Some observations are incomplete.");
+  return caveats;
+}
+
+/** The tables of one view. */
 export function statsRows(
   palette: Palette,
   snapshot: StatsDashboardSnapshot | undefined,
   tab: Tab,
   width: number,
-  mode: "body" | "figures" = "body",
 ): string[] {
-  const { figures, notes } = content(palette, snapshot, tab, width);
-  if (mode === "figures") return figures;
-  if (width <= 0) return [...figures, ""];
-  notes.push(LEGEND);
+  const theme = palette.theme;
+  if (!snapshot) return [theme.fg("error", "Statistics are unavailable.")];
+  if (tab === 1) return models(palette, snapshot, width);
+  if (tab === 2) return tools(palette, snapshot, width);
+  const errors = errorTable(theme, width, snapshot);
   return [
-    ...figures,
-    "",
-    ...notes
-      .flatMap((note) => wrapTextWithAnsi(note, width))
-      .map((line) => palette.theme.fg("dim", line)),
+    ...beside(
+      overviewGrids(snapshot).map((table) => grid(theme, width, table)),
+      width,
+    ),
+    ...(errors.length > 0 ? ["", ...errors] : []),
   ];
+}
+
+/** The notes page of one view, wrapped. */
+export function statsNotes(
+  palette: Palette,
+  snapshot: StatsDashboardSnapshot | undefined,
+  tab: Tab,
+  width: number,
+): string[] {
+  const text = snapshot
+    ? [reasons(snapshot, tab).join("\n"), LEGEND, ...notes(snapshot, tab)].filter(Boolean)
+    : ["Statistics are unavailable."];
+  return text.flatMap((note, index) => [
+    ...(index ? [""] : [palette.theme.bold("Notes")]),
+    ...wrapTextWithAnsi(note, Math.max(1, width)),
+  ]);
 }
 
 function models(palette: Palette, snapshot: StatsDashboardSnapshot, width: number): string[] {
@@ -686,6 +679,7 @@ function models(palette: Palette, snapshot: StatsDashboardSnapshot, width: numbe
         name: oneLine(entry.model) || "unnamed model",
         ...(provider ? { prefix: `${provider}/` } : {}),
         partial: entry.partial === true,
+        reservePartial: true,
       };
     },
     columns: MODEL_COLUMNS,
@@ -735,15 +729,17 @@ function tools(palette: Palette, snapshot: StatsDashboardSnapshot, width: number
   });
 }
 
-/** What the dock indicator says, and for how long the window has been observing. */
+/** What the footer's mark means, and for how long the window has been observing. */
 export function statsStatus(
   theme: StatsTheme,
   snapshot: StatsDashboardSnapshot,
-  elapsed = true,
+  elapsed: "show" | "hide" | "measure" = "show",
 ): string {
-  return (
-    theme.fg(healthColor(snapshot.health), healthText(snapshot.health)) +
-    (elapsed ? theme.fg("dim", ` · open ${formatMs(snapshot.elapsedMs)}`) : "") +
-    (snapshot.partial ? theme.fg("warning", " *") : "")
-  );
+  const clock = formatClock(snapshot.elapsedMs);
+  return joinGroups(theme, [
+    healthLabel(theme, snapshot.health),
+    elapsed === "hide"
+      ? undefined
+      : theme.fg("dim", `open ${elapsed === "measure" ? clock.padStart(CLOCK_WIDTH) : clock}`),
+  ]);
 }

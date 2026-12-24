@@ -459,8 +459,6 @@ test("reader rejects swallowed synchronous effects from an option getter or host
   assert.equal(reader.presentationRevision, revision);
 });
 
-// The actual Steward writer with synthetic append-only sessions. Empty output
-// needs no assistant message: the start boundary is also the prompt boundary.
 test("only answer can continue a question; replay is command-scoped", async (t) => {
   const { owner, started } = await openOwner(t);
   const reader = owner.reader;

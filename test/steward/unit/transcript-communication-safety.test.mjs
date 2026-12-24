@@ -1,16 +1,13 @@
-/** Review03 display regressions over public TranscriptContent and the real SDK
- * theme. Run with shell-isolated HOME/XDG/PI_CODING_AGENT_DIR before imports.
- * No tool execution, child session, provider, network, host or PTY is involved.
- * Source is loaded directly with jiti, never dist or an on-disk jiti cache. */
+/** Display regressions over public TranscriptContent and the real SDK theme. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent";
-import {
-  setCapabilityOverrides,
-  stripTerminalSequences,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { isolateHome } from "./isolated-home.mjs";
+
+await isolateHome("alehouse-communication-safety-");
+const { getMarkdownTheme, initTheme } = await import("@earendil-works/pi-coding-agent");
+const { setCapabilityOverrides, stripTerminalSequences, visibleWidth } =
+  await import("@earendil-works/pi-tui");
 
 // The real theme's token colors must be distinct for background classification;
 // do not let headless 256-color quantization alias userMessageBg/toolSuccessBg.

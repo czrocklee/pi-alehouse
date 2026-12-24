@@ -68,7 +68,7 @@ test("a fresh consumer can read the two admitted files without creating settings
     "local-team",
   );
   assert.equal(resolveDelegationSettings(trusted, packagedModes()).childSkills, false);
-  // The example's roles resolve; its role choice keeps the scout off the default.
+  // Only the reviewer follows the default when it changes.
   const rolePresets = (layers) =>
     selectRolePresets(
       resolveDelegationSettings(layers, packagedModes()).models,
@@ -109,11 +109,12 @@ test("one invalid envelope rejects the pair before any startup choice is availab
 
 test("consumer errors do not erase another consumer's valid settings", () => {
   const badFooter = layers(
-    "ui: {footer: {left: [model], right: [model]}}\ndelegation: {mode: lead}",
+    "ui: {footer: {left: [model], right: [model]}, borderLabels: false, beerMugs: true}\ndelegation: {mode: manual}",
   );
   assert.throws(() => resolveFooterSettings(badFooter), /user.*ui\.footer/);
-  assert.equal(resolveDelegationSettings(badFooter, packagedModes()).mode, "lead");
-  assert.equal(resolvePanelAppearance(badFooter).borderLabels, true);
+  assert.equal(resolveDelegationSettings(badFooter, packagedModes()).mode, "manual");
+  assert.equal(resolvePanelAppearance(badFooter).borderLabels, false);
+  assert.equal(resolveBeerMugs(badFooter), true);
 
   const badRouting = layers("delegation: {models: {presets: []}}\nui: {footer: false}");
   assert.equal(resolveFooterSettings(badRouting), false);

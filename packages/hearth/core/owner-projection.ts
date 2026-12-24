@@ -8,35 +8,21 @@ import { reported } from "./usage-ledger.ts";
 /** Read-only structural inputs, not another Run store. The Owner resolves
  * originals, health, queue occupancy, lease and clocks before calling these
  * projections. No ports, lifecycle transitions or retained caches live here. */
-type TaskRecord = Pick<
-  RunView,
-  | "run_id"
-  | "name"
-  | "description"
-  | "status"
-  | "phase"
-  | "execution_exited"
-  | "outcome"
-  | "stop_source"
-  | "user_steered"
-> & { readonly limit_reached: boolean };
+type TaskState = Pick<RunView, "status" | "phase" | "execution_exited" | "outcome">;
+type TaskRecord = TaskState &
+  Pick<RunView, "run_id" | "name" | "description" | "stop_source" | "user_steered">;
 interface TaskSource {
-  readonly record: TaskRecord;
+  readonly record: TaskRecord & { readonly limit_reached: boolean };
   readonly question?: string;
   readonly quarantine?: string;
 }
 interface ViewSource<Extra extends object = object> {
   readonly record: Pick<
     RunView,
+    | keyof TaskRecord
     | "owner_id"
     | "generation"
-    | "run_id"
     | "agent_id"
-    | "name"
-    | "description"
-    | "status"
-    | "phase"
-    | "execution_exited"
     | "history_ref"
     | "history_error"
     | "turns"
@@ -44,9 +30,6 @@ interface ViewSource<Extra extends object = object> {
     | "enqueue_sequence"
     | "stop_reason"
     | "model_stop_reason"
-    | "outcome"
-    | "stop_source"
-    | "user_steered"
     | "usage"
     | "cleanup_errors"
     | "discarded_inputs"
@@ -57,6 +40,14 @@ interface ViewSource<Extra extends object = object> {
   readonly runtime?: RunView["runtime"];
 }
 const usageOf = (run: ViewSource) => run.record.usage ?? run.runtime?.usage;
+const finalizationPending = (record: TaskState) =>
+  record.execution_exited && !terminal(record.status);
+
+/** A Run may already carry an Outcome during finalization. Neither model
+ * projection may show its reason before settlement. */
+export function taskOutcomeReason(record: TaskState & { readonly finalization_pending?: boolean }) {
+  return isSettledRecord(record) ? modelOutcomeReason(record.outcome?.reason) : undefined;
+}
 
 /** One ephemeral, enqueue-ordered fold per Agent. A live cumulative snapshot
  * and its settled replacement represent the same Run, not two charges. */
@@ -128,7 +119,7 @@ export function projectRun<Extra extends object>(
     history_ref: record.history_ref,
     history_error: record.history_error,
     drain: facts.drain,
-    finalization_pending: record.execution_exited && !terminal(record.status),
+    finalization_pending: finalizationPending(record),
     resident: facts.resident,
     resumable: !facts.unavailable_reason,
     unavailable_reason: facts.unavailable_reason,
@@ -172,16 +163,12 @@ export function communicationRow(
   const record = run.record;
   const unavailable =
     !healthy || !agent.resident || !!agent.unavailable || !!agent.exiting || !!run.quarantine;
-  // True settlement only: a finalizing Run may already hold its Outcome, but
-  // its row is not terminal until the Owner installs the settled phase.
-  const outcome_reason = isSettledRecord(record)
-    ? modelOutcomeReason(record.outcome?.reason)
-    : undefined;
+  const outcome_reason = taskOutcomeReason(record);
   return {
     agent: record.name,
     task,
     ...(queued_for ? { queued_for } : {}),
-    status: record.execution_exited && !terminal(record.status) ? "finishing" : record.status,
+    status: finalizationPending(record) ? "finishing" : record.status,
     ...(outcome_reason ? { outcome_reason } : {}),
     ...(agent.question?.run_id === record.run_id ? { has_question: true } : {}),
     ...(record.limit_reached ? { turn_budget_reached: true } : {}),

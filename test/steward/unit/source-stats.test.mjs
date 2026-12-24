@@ -57,14 +57,14 @@ function boundObserver(bus, parentId = "observing-session", sourceId = "agent-so
 test("source observer lazily attaches and forwards literal metadata only", () => {
   const { sink, calls } = recordingSink();
   const attachments = [];
+  const subscriptions = [];
   const { observer, handlers, emit } = boundObserver({
     emit(name, payload) {
-      assert.equal(name, STATS_SOURCE_ATTACH);
-      attachments.push(payload);
+      attachments.push([name, payload]);
       payload.sink = sink;
     },
-    on() {
-      throw new Error("the observer never subscribes on the parent bus");
+    on(name) {
+      subscriptions.push(name);
     },
   });
 
@@ -77,7 +77,7 @@ test("source observer lazily attaches and forwards literal metadata only", () =>
   );
   observer.beginRun();
   assert.deepEqual(attachments, [
-    { sessionId: "observing-session", sourceId: "agent-source", sink },
+    [STATS_SOURCE_ATTACH, { sessionId: "observing-session", sourceId: "agent-source", sink }],
   ]);
 
   emit("agent_start");
@@ -97,6 +97,7 @@ test("source observer lazily attaches and forwards literal metadata only", () =>
   emit("message_update", {
     assistantMessageEvent: { type: "toolcall_delta", delta: '{"secret":true}' },
   });
+  const reads = [];
   const assistant = {
     role: "assistant",
     provider: "provider",
@@ -109,7 +110,8 @@ test("source observer lazily attaches and forwards literal metadata only", () =>
   };
   Object.defineProperty(assistant, "content", {
     get() {
-      throw new Error("content must not be read");
+      reads.push("content");
+      return "private answer";
     },
   });
   emit("message_end", { message: assistant }, { model: { id: "requested", provider: "provider" } });
@@ -117,14 +119,16 @@ test("source observer lazily attaches and forwards literal metadata only", () =>
   const toolStart = { toolCallId: "call-1", toolName: "bash" };
   Object.defineProperty(toolStart, "args", {
     get() {
-      throw new Error("tool args must not be read");
+      reads.push("args");
+      return { command: "private command" };
     },
   });
   emit("tool_execution_start", toolStart);
   const toolEnd = { toolCallId: "call-1", isError: true, durationMs: 42 };
   Object.defineProperty(toolEnd, "result", {
     get() {
-      throw new Error("tool output must not be read");
+      reads.push("result");
+      return "private output";
     },
   });
   emit("tool_execution_end", toolEnd);
@@ -134,6 +138,8 @@ test("source observer lazily attaches and forwards literal metadata only", () =>
   emit("agent_settled");
   observer.endRun("success");
 
+  assert.deepEqual(reads, [], "metadata collection does not read message or tool bodies");
+  assert.deepEqual(subscriptions, [], "the observer never subscribes on the parent bus");
   assert.deepEqual(calls, [
     ["beginRun"],
     ["startActivity"],
@@ -466,21 +472,12 @@ test("async finalization and resume reuse one attachment", async () => {
 });
 
 test("telemetry failures and hostile getters cannot affect child events", () => {
+  const attempts = [];
   const throwingSink = Object.fromEntries(
-    [
-      "beginRun",
-      "startActivity",
-      "settleActivity",
-      "requestStart",
-      "delta",
-      "messageEnd",
-      "toolStart",
-      "toolEnd",
-      "endRun",
-      "dispose",
-    ].map((name) => [
+    Object.keys(recordingSink().sink).map((name) => [
       name,
       () => {
+        attempts.push(name);
         throw new Error(name);
       },
     ]),
@@ -494,7 +491,11 @@ test("telemetry failures and hostile getters cannot affect child events", () => 
   assert.doesNotThrow(() => {
     observer.beginRun();
     emit("agent_start");
-    emit("agent_settled");
+    emit("turn_start", {}, { model: { id: "fixture" } });
+    emit("message_update", { assistantMessageEvent: { type: "text_delta", delta: "hello" } });
+    emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
+    emit("tool_execution_start", { toolCallId: "id", toolName: "bash" });
+    emit("tool_execution_end", { toolCallId: "id", isError: false });
     emit(
       "turn_start",
       {},
@@ -524,9 +525,22 @@ test("telemetry failures and hostile getters cannot affect child events", () => 
         throw new Error("hostile id");
       },
     });
+    emit("agent_settled");
     observer.endRun("error");
     observer.dispose();
   });
+  assert.deepEqual(attempts, [
+    "beginRun",
+    "startActivity",
+    "requestStart",
+    "delta",
+    "messageEnd",
+    "toolStart",
+    "toolEnd",
+    "settleActivity",
+    "endRun",
+    "dispose",
+  ]);
 
   const failedBus = boundObserver({
     emit() {
@@ -541,7 +555,7 @@ test("telemetry failures and hostile getters cannot affect child events", () => 
   });
 });
 
-test("a Stats sink's late failures do not escape child events or teardown", (t) => {
+test("a Stats sink's late failures do not escape child events or teardown", async (t) => {
   const late = Promise.withResolvers();
   const observe = t.mock.fn(async () => late.promise);
   const { observer, emit } = boundObserver({
@@ -561,6 +575,7 @@ test("a Stats sink's late failures do not escape child events or teardown", (t) 
   observer.dispose();
   assert.equal(observe.mock.callCount(), 4);
   late.reject(new Error("Stats retired"));
+  await new Promise((resolve) => setImmediate(resolve));
 });
 
 test("session shutdown and late callbacks retire the observer exactly once", () => {
@@ -580,44 +595,27 @@ test("session shutdown and late callbacks retire the observer exactly once", () 
   );
   emit("session_shutdown");
   assert.deepEqual(calls, [["beginRun"], ["dispose"]], "repeated shutdown is already inert");
-  const before = calls.length;
-  assert.doesNotThrow(() => {
-    emit("agent_start");
-    emit("agent_settled");
-    emit(
-      "turn_start",
-      {},
-      {
-        get model() {
-          throw new Error("late callback read");
-        },
-      },
-    );
-    emit("message_update", {
-      get assistantMessageEvent() {
+  const reads = [];
+  const late = new Proxy(
+    {},
+    {
+      get(_target, key) {
+        reads.push(key);
         throw new Error("late callback read");
       },
-    });
-    emit("message_end", {
-      get message() {
-        throw new Error("late callback read");
-      },
-    });
-    emit("tool_execution_start", {
-      get toolCallId() {
-        throw new Error("late callback read");
-      },
-    });
-    emit("tool_execution_end", {
-      get toolCallId() {
-        throw new Error("late callback read");
-      },
-    });
-    observer.beginRun();
-    observer.endRun("success");
-  });
+    },
+  );
+  emit("agent_start");
+  emit("agent_settled");
+  emit("turn_start", {}, late);
+  emit("message_update", late);
+  emit("message_end", late);
+  emit("tool_execution_start", late);
+  emit("tool_execution_end", late);
+  observer.beginRun();
+  observer.endRun("success");
+  assert.deepEqual(reads, [], "shutdown alone makes late events inert");
   assert.deepEqual(calls, [["beginRun"], ["dispose"]]);
-  assert.equal(calls.length, before, "shutdown alone makes late events inert");
   observer.dispose();
   observer.dispose();
   assert.deepEqual(

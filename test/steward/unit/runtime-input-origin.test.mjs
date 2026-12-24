@@ -80,7 +80,7 @@ test("concurrent identical text binds each delivery's own origin despite reorder
   assert.equal(calls[1].input[0], parentMessage);
 });
 
-test("unadmitted, unarmed, follow-up and non-steer deliveries never bind", async () => {
+test("only an admitted queued steer before prompt start can bind a steer origin", async () => {
   const { agent } = fakeAgent();
   const records = new Map();
   const capture = new InputOriginCapture(agent, (message, origin) => records.set(message, origin));
@@ -96,22 +96,15 @@ test("unadmitted, unarmed, follow-up and non-steer deliveries never bind", async
   const unarmed = await deliver(capture, { origin: "parent", text: "SAME_BODY" }, async () =>
     agent.prompt([user("SAME_BODY")]),
   );
-  const followUp = await deliver(
-    capture,
-    { origin: "parent", text: "SAME_BODY" },
-    async (start) => {
-      start();
-      return agent.steer(user("SAME_BODY"));
-    },
-  );
-  const notSteer = await deliver(
-    capture,
-    { origin: "parent", text: "SAME_BODY", steer: false },
-    async (start) => {
-      start();
-      return agent.steer(user("SAME_BODY"));
-    },
-  );
+  const steer = { origin: "user", text: "SAME_BODY", steer: true };
+  const afterStart = await deliver(capture, steer, async (start) => {
+    start();
+    return agent.steer(user("SAME_BODY"));
+  });
+  const queue = async () => agent.steer(user("SAME_BODY"));
+  const notSteer = await deliver(capture, { ...steer, steer: false }, queue);
+  const refused = await deliver(capture, { ...steer, admitted: () => false }, queue);
+  const queued = await deliver(capture, steer, queue);
   await assert.rejects(
     deliver(capture, { origin: "parent", text: "SAME_BODY" }, async () => {
       throw new Error("BEFORE_PROMPT");
@@ -119,8 +112,9 @@ test("unadmitted, unarmed, follow-up and non-steer deliveries never bind", async
     /BEFORE_PROMPT/,
   );
 
-  for (const message of [discarded, unarmed, followUp, notSteer])
+  for (const message of [discarded, unarmed, afterStart, notSteer, refused])
     assert.equal(records.has(message), false, "no discarded call may acquire an origin");
+  assert.equal(records.get(queued), "user");
 });
 
 test("direct, custom, multi-message and non-text payloads stay unknown", async () => {
@@ -212,8 +206,15 @@ test("a late user in the inherited initial scope never reuses the initial origin
   });
   assert.equal(records.get(initial), "parent");
   assert.equal(records.has(late), false, "the inherited scope cannot bind twice");
-  const afterExit = agent.prompt([user("TASK_BODY")]);
-  assert.equal(records.has(afterExit), false, "the closed delivery binds nothing");
+  // Inherit an armed but unused scope, then invoke the Agent only after it closes.
+  const resume = Promise.withResolvers();
+  let inherited;
+  await deliver(capture, { origin: "parent", text: "TASK_BODY" }, async (start) => {
+    start();
+    inherited = resume.promise.then(() => agent.prompt([user("TASK_BODY")]));
+  });
+  resume.resolve();
+  assert.equal(records.has(await inherited), false, "the closed delivery binds nothing");
 });
 
 test("an unsupported frozen method leaves the agent usable and unobserved", async () => {
@@ -235,9 +236,12 @@ test("an unsupported frozen method leaves the agent usable and unobserved", asyn
 
 test("an observer failure cannot change the method's return, rejection, receiver or arguments", async () => {
   const { agent, calls } = fakeAgent();
-  const capture = new InputOriginCapture(agent, () => {
+  const observations = [];
+  const fail = (input) => {
+    observations.push(input);
     throw new Error("OBSERVER_FAILURE");
-  });
+  };
+  const capture = new InputOriginCapture(agent, fail);
   const message = user("SAME_BODY");
   const options = { source: "extension" };
   const before = structuredClone(message);
@@ -265,21 +269,30 @@ test("an observer failure cannot change the method's return, rejection, receiver
     },
     steer() {},
   };
-  const rejectingCapture = new InputOriginCapture(rejecting, () => {
-    throw new Error("OBSERVER_FAILURE");
-  });
+  const rejectingCapture = new InputOriginCapture(rejecting, fail);
+  const rejected = user("SAME_BODY");
   await assert.rejects(
     deliver(rejectingCapture, { origin: "parent", text: "SAME_BODY" }, async (start) => {
       start();
-      return rejecting.prompt([user("SAME_BODY")]);
+      return rejecting.prompt([rejected]);
     }),
     (error) => error === failure,
     "the original rejection is preserved",
   );
 
   const other = { marker: true };
-  const otherReturn = agent.prompt.call(other, [user("SAME_BODY")]);
-  assert.equal(calls.at(-1).receiver, other, "a foreign receiver is never observed or changed");
+  const otherReturn = await deliver(
+    capture,
+    { origin: "parent", text: "SAME_BODY" },
+    async (start) => {
+      start();
+      return agent.prompt.call(other, [user("SAME_BODY")]);
+    },
+  );
+  assert.equal(observations.length, 2, "only calls on the original receivers hit the observer");
+  assert.equal(observations[0], message);
+  assert.equal(observations[1], rejected);
+  assert.equal(calls.at(-1).receiver, other);
   assert.equal(textOf(otherReturn), "SAME_BODY");
 });
 

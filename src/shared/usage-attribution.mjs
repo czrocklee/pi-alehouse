@@ -1,108 +1,96 @@
 /** Session-file attribution divides a charge; it never adds one. */
-export const USAGE_FIELDS = Object.freeze(
-  /** @type {const} */ (["input", "output", "cacheRead", "cacheWrite", "cost"]),
-);
-/** Model key prefix for a child's compaction usage: `compaction/<provider>/<id>`,
- * or `compaction/unknown` when the child model could not be read. */
-export const COMPACTION_MODEL_PREFIX = "compaction/";
-const COST_EPSILON = 1e-9;
-const partialKey = /** @type {const} */ ({
+const components = /** @type {const} */ ({
   input: "input",
   output: "output",
   cacheRead: "cache_read",
   cacheWrite: "cache_write",
   cost: "cost",
 });
+const fields = /** @type {(keyof typeof components)[]} */ (Object.keys(components));
+const partialKeys = Object.values(components);
+/** Model key prefix for a child's compaction usage: `compaction/<provider>/<id>`,
+ * or `compaction/unknown` when the child model could not be read. */
+export const COMPACTION_MODEL_PREFIX = "compaction/";
+const CLAIM_EPSILON = 1e-9;
 const empty = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
 /** @param {unknown} value @returns {value is number} */
 const reported = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
-/** @param {unknown} usage */
-function figures(usage) {
-  const raw = /** @type {{ input?: unknown, output?: unknown, cacheRead?: unknown,
-    cacheWrite?: unknown, cost?: { total?: unknown } | null } | null | undefined} */ (usage);
-  return {
-    input: raw?.input,
-    output: raw?.output,
-    cacheRead: raw?.cacheRead,
-    cacheWrite: raw?.cacheWrite,
-    cost: raw?.cost?.total,
-  };
-}
+/** @typedef {Record<string, unknown> & { cost?: { total?: unknown } | null }} RawUsage */
 
-/** Unknown components contribute no amount, not evidence of a free response.
- * @param {unknown} usage
- */
-export function usageTotals(usage) {
-  const values = figures(usage);
-  const totals = empty();
-  for (const field of USAGE_FIELDS) {
-    const value = values[field];
-    if (reported(value)) totals[field] = value;
+/** Read each figure once: its magnitude, completeness and the budget for any
+ * shares must all describe the same charge. Even rejected legacy shares can
+ * mark the whole bill incomplete.
+ * @param {unknown} usage */
+function bill(usage) {
+  const raw = /** @type {RawUsage | null | undefined} */ (usage);
+  const declared = raw?.alehousePartial;
+  const models = raw?.alehouseModels;
+  const flags = new Set(Array.isArray(declared) ? declared : []);
+  if (Array.isArray(models)) {
+    for (const row of models) {
+      const partial = row?.partial;
+      if (Array.isArray(partial)) for (const key of partial) flags.add(key);
+    }
   }
-  return totals;
+  const totals = empty();
+  for (const field of fields) {
+    const value = field === "cost" ? raw?.cost?.total : raw?.[field];
+    if (reported(value)) totals[field] = value;
+    else flags.add(components[field]);
+  }
+  const partial = partialKeys.filter((key) => flags.has(key));
+  return { totals, partial, models };
 }
 
-/** Honour only finite, nonnegative shares bounded by the usage they ride on.
- * Shares may cover only part of the flat totals; the remainder is tool usage.
- * @param {unknown} usage
- */
-export function readUsageAttribution(usage) {
-  const raw = /** @type {{ alehouseModels?: unknown } | null | undefined} */ (usage)
-    ?.alehouseModels;
-  if (!usage || !Array.isArray(raw) || raw.length === 0) return [];
+/** Accept the whole split or none of it. A missing or zero amount cannot
+ * back even a tiny positive claim.
+ * @param {unknown} models @param {ReturnType<typeof empty>} totals */
+function validShares(models, totals) {
+  if (!Array.isArray(models) || !models.length) return [];
   const rows = [],
     claimed = empty();
-  for (const row of /** @type {Record<string, unknown>[]} */ (raw)) {
-    if (!row || typeof row !== "object" || typeof row.model !== "string" || row.model === "")
-      return [];
-    const totals = empty();
-    for (const field of USAGE_FIELDS) {
+  for (const row of /** @type {Record<string, unknown>[]} */ (models)) {
+    if (!row || typeof row !== "object") return [];
+    const model = row.model;
+    if (typeof model !== "string" || !model) return [];
+    const share = { model, ...empty() };
+    for (const field of fields) {
       const value = row[field];
       if (!reported(value)) return [];
-      totals[field] = value;
+      share[field] = value;
       claimed[field] += value;
+      const budget = totals[field];
+      if (claimed[field] > (budget > 0 ? budget + CLAIM_EPSILON : budget)) return [];
     }
-    rows.push({ model: row.model, ...totals });
-  }
-  // Missing or invalid components have no budget, just like explicit zero.
-  // They cannot back a positive claim or erase valid shares of other fields.
-  const totals = usageTotals(usage);
-  for (const field of USAGE_FIELDS) {
-    const budget = totals[field];
-    if (claimed[field] > (budget > 0 ? budget + COST_EPSILON : budget)) return [];
+    rows.push(share);
   }
   return rows;
 }
 
-/** Keep totals and completeness separate: a partial figure may still be positive.
- * Legacy row annotations, even on rejected splits, qualify the whole bill.
- * @param {unknown} usage
- */
-export function usagePartial(usage) {
-  const raw = /** @type {Partial<Record<string, unknown>> | null | undefined} */ (usage);
-  const flags = new Set(Array.isArray(raw?.alehousePartial) ? raw.alehousePartial : []);
-  if (Array.isArray(raw?.alehouseModels)) {
-    for (const row of raw.alehouseModels)
-      if (Array.isArray(row?.partial)) for (const key of row.partial) flags.add(key);
-  }
-  const values = figures(usage);
-  return USAGE_FIELDS.filter(
-    (field) => flags.has(partialKey[field]) || !reported(values[field]),
-  ).map((field) => partialKey[field]);
+/** The accepted claims before capping rounding excess or allocating the remainder.
+ * @param {unknown} usage */
+export function readUsageAttribution(usage) {
+  const { totals, partial, models } = bill(usage);
+  return { totals, partial, shares: validShares(models, totals) };
 }
 
-/** A validated share may exceed the budget by rounding error. Cap each
- * claim and subtract the accumulated claims once: repeatedly subtracting
- * individual shares can leave a phantom tools row for a fully split bill.
+/** Only tool results can split a bill. Other charges stay with the named
+ * model even if the entry carries legacy model annotations.
  * @param {unknown} usage
- * @param {string} unattributed Model key for the unclaimed portion of this bill.
- */
-export function splitToolUsage(usage, unattributed) {
-  const shares = readUsageAttribution(usage);
-  const remainder = usageTotals(usage);
-  for (const field of USAGE_FIELDS) {
-    const budget = remainder[field];
+ * @param {string | undefined} model Responding model, absent for a tool result.
+ * @param {string} toolBucket Model key for unattributed tool usage. */
+export function attributeUsage(usage, model, toolBucket) {
+  if (model !== undefined) {
+    const { totals, partial } = bill(usage);
+    return { totals, rows: [{ model, ...totals }], partial };
+  }
+  const { totals, partial, shares } = readUsageAttribution(usage);
+  // Keep the original totals: regrouping the shares can change a rounded price.
+  // Subtract accumulated claims once to avoid a phantom remainder.
+  const remainder = empty();
+  for (const field of fields) {
+    const budget = totals[field];
     let allocated = 0;
     for (const row of shares) {
       row[field] = Math.min(row[field], Math.max(0, budget - allocated));
@@ -111,7 +99,7 @@ export function splitToolUsage(usage, unattributed) {
     const difference = budget - allocated;
     remainder[field] = difference > Number.EPSILON * allocated ? difference : 0;
   }
-  if (!shares.length || USAGE_FIELDS.some((key) => remainder[key] > 0))
-    shares.push({ model: unattributed, ...remainder });
-  return shares;
+  if (!shares.length || fields.some((field) => remainder[field] > 0))
+    shares.push({ model: toolBucket, ...remainder });
+  return { totals, rows: shares, partial };
 }

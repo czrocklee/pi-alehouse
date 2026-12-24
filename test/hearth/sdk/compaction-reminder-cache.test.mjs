@@ -89,8 +89,7 @@ async function session(t, { controller, respond, compaction }) {
       parameters: { type: "object", properties: {} },
       execute: async () => ({ content: [{ type: "text", text: "probe-result ".repeat(40) }] }),
     });
-    // The production registration; Steward supplies only the lookup that
-    // returns the open session bound to the compacted parent.
+    // Exercise the reminder handler, not bindAgentTools' parent-session lookup.
     registerCompactionReminder(api, (ctx) => {
       lookups.push(ctx);
       return {
@@ -168,6 +167,7 @@ function assertAppendedOnce(sessionManager) {
       ? [index]
       : [],
   );
+  assert.notEqual(compaction, -1, "Pi recorded the compaction");
   assert.equal(reminders.length, 1, "one reminder per compaction");
   assert(reminders[0] > compaction, "the reminder follows the compaction entry");
   // Never between an assistant tool call and its result.
@@ -192,10 +192,11 @@ test(
       compaction: { reserveTokens: 1024, keepRecentTokens: 64 },
     });
     for (const prompt of ["first", "second", "third"]) await f.session.prompt(prompt);
+    const before = f.main.length;
     await f.session.compact();
     assert.equal(f.lookups.length, 1);
     assertAppendedOnce(f.sessionManager);
-    const before = f.main.length;
+    assert.equal(f.main.length, before, "manual compaction started no parent turn");
     await f.session.prompt("after compaction");
     await f.session.prompt("and again");
     const after = f.main.slice(before);
@@ -256,6 +257,7 @@ test(
       "compacted mid-run; the reminder waits for the turn to end",
     );
     const before = f.main.length;
+    assert.equal(before, 3, "only warm-up, tool call and final answer reached the provider");
     await f.session.prompt("after the run");
     await f.session.prompt("and again");
     const after = f.main.slice(before);

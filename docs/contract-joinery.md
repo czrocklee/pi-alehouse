@@ -11,7 +11,8 @@
 - Consume the verified prebuilt, typed ESM library as a dependency of a Pi plugin. Import the
   [package root](../packages/joinery/index.ts) for the text panel factories, or
   [`@pi-alehouse/joinery/controls`](../packages/joinery/controls.ts) to compose a custom Pi view or
-  apply panel appearance.
+  apply panel appearance. [`@pi-alehouse/joinery/format`](../packages/joinery/format.ts) turns
+  figures into text without a theme or Pi.
   Do not autoload the library as an extension, deep-import internals, or rely on private renderer
   hooks as public Pi or Joinery APIs. The host supplies Pi TUI, not a runtime bundled by Joinery.
 - Importing Joinery must not register Pi commands or tools, mount UI, read or write settings,
@@ -19,6 +20,20 @@
 - Joinery owns the `PanelAppearance` (`borderLabels`) that every panel in the
   process shares. A product applies the user's resolved choice with `applyPanelAppearance`;
   views follow it through `onPanelAppearanceChange`, both from `./controls`. Joinery itself never reads YAML.
+
+## Shared parts
+
+- `./controls` also offers [parts](../packages/joinery/README.md#parts-for-consistent-panels) for
+  custom views: key hints, tabs, click targets, the position on an edge, the scroll thumb, the list cursor and moving keys. A
+  part that paints an edge fits a given width and returns text with its click areas. None
+  listens for input, calls an action or decides what a panel shows. Only click targets keep
+  state: the last paint, the press and the first hit or miss in a multi-click. Cancelling a
+  press does not reset Pi's click sequence. A repeat cannot run a different action that a
+  repaint put under the pointer. The guide
+  states the rule each part keeps, and the [panel style](panel-style.md) states what is left
+  to a panel's own judgment.
+- `./format` returns text and at most a named level, never a color. Calculating a figure, and
+  knowing whether it is complete, stays with the product that owns it.
 
 ## Content and host effects
 
@@ -29,6 +44,21 @@
   bidirectional controls from all text, and reports a malformed row; the consumer owns
   scrolling or pagination. Do not treat that rendering as redaction or trust validation.
   A row can be a divider joined to the frame.
+- By default a factory panel paints the consumer's key hints on its bottom edge and adds what
+  `Esc` does. A supplied `footer` replaces these hints, not their key handling.
+  Joinery handles `Esc` and centered resize keys before an optional `closeKey` for the whole panel.
+  The consumer handles its own keys, and its hint actions recheck what they act on.
+  The press and the click must land on the same hint, with no key or dialog between them.
+  A hint that acts on a specific item can name its `target` to distinguish otherwise
+  identical controls across paints and repeated clicks.
+  `Esc` and its click leave only the layer shown. Consumers with interchangeable back
+  layers give each a stable name. A dock without the keyboard shows no keys.
+  For a dialog that does not take Pi focus, the host brackets the interruption with
+  `handle.setInputBlocked(true)` and `handle.setInputBlocked(false)`. Neither a held
+  gesture nor one started during the interruption can act when input resumes. Joinery hides
+  its disabled controls. With `allowCloseWhileBlocked` only `✕`, `Esc close` and `closeKey`
+  stay active, never a consumer's `back` action. Each new dialog cancels a held close.
+  Dismissal cannot take the keyboard from a dialog or resume the interrupted work.
 - Keys, pointer hits and native selection use the same fitted rows, excluding resize filler.
   The optional pointer handler receives presses and wheel events in body coordinates.
   Joinery owns the chrome, close control and selection. A claimed press starts no selection.
@@ -40,6 +70,9 @@
   recheck eligibility before acting. While a dialog or another capturing overlay has the
   keyboard, panel presses neither act nor take focus. If cancellation opens a dialog, neither the
   panel nor the dialog acts on the triggering input.
+- A repeated press on a resize control must not close the panel when the frame moves and
+  exposes a different control or the backdrop. Custom centered views pass their own backdrop
+  tracker to the resize control so the two share this protection.
 - Custom views own their rendering, input and teardown. `mountOverlay` from `./controls` mounts
   one as Pi's `showOverlay` does, with a centered panel's dialog priority unless it is
   non-capturing, and removes only its own entry and the focus it took when Pi throws after

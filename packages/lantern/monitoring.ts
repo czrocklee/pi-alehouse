@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { alehouseCommands } from "../../src/commands/entry.ts";
 import { contextSummary } from "./context-view.ts";
-import { createMonitorPanels } from "./monitor-panels.ts";
+import { createMonitorPanels, SEE_PANEL } from "./monitor-panels.ts";
 import { createSessionReader, type FrameFields } from "./session-monitor.ts";
 import { costSummary } from "./cost-view.ts";
 
@@ -88,9 +88,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
         ctx.ui.notify(
           contextSummary(
             reader.contextSnapshot(ctx),
-            ctx.mode === "tui"
-              ? "The pinned context panel is unavailable on this host."
-              : "The pinned context panel requires fullscreen Pi.",
+            ctx.mode === "tui" ? "The full panel is unavailable on this host." : SEE_PANEL,
           ),
           "info",
         );
@@ -98,7 +96,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
     inspectCost() {
       if (!active || !ctx.hasUI) return;
       if (ctx.mode === "tui" && panels) panels.inspectCost();
-      else ctx.ui.notify(costSummary(reader.usage(ctx)), "info");
+      else ctx.ui.notify(costSummary(reader.usage(ctx), SEE_PANEL), "info");
     },
     dispose() {
       if (!active) return;

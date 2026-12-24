@@ -6,7 +6,13 @@ import type {
   ExtensionFactory,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import type { DrainWait, ExecutionFacts, Output, RunExecutionIdentity } from "../core/contracts.ts";
+import {
+  modelStopError,
+  type DrainWait,
+  type ExecutionFacts,
+  type Output,
+  type RunExecutionIdentity,
+} from "../core/contracts.ts";
 import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
   SessionUnavailableError,
@@ -16,12 +22,7 @@ import {
 } from "../core/ports.ts";
 import { boundedOutput, OutputBuffer } from "../core/result-text.ts";
 import { addToLedger, USAGE_COMPONENTS, type UsageLedger } from "../core/usage-ledger.ts";
-import {
-  COMPACTION_MODEL_PREFIX,
-  splitToolUsage,
-  usagePartial,
-  usageTotals,
-} from "../../../src/shared/usage-attribution.mjs";
+import { COMPACTION_MODEL_PREFIX, attributeUsage } from "../../../src/shared/usage-attribution.mjs";
 import { assertUnsubscribe, checkSync, observe } from "./callbacks.ts";
 import { DiscardedSteering } from "./discarded-steering.ts";
 import { InputOriginCapture } from "./input-origin.ts";
@@ -49,10 +50,9 @@ const printableFailure = (cause: unknown): unknown => {
   }
 };
 
-/** The SDK abort() already waits for idle; bound the stop path the same way
- * child-session cleanup bounds disposal. A cooperative model finishing a turn
- * fits well inside this; past it the port reports stop_uncertain instead of
- * hanging the core's drain indefinitely. */
+/** Bound only the stop request's wait for Pi's abort(), which itself waits
+ * for idle. On timeout the Owner records stop uncertainty; execution and
+ * disposal still need independent confirmation. */
 export const STOP_ABORT_TIMEOUT_MS = 30_000;
 
 /** Child Run gate, loaded LAST by the trusted child assembly.
@@ -65,6 +65,8 @@ export class ChildRunGate {
   accepting = false;
   stopped = false;
   uncertain = false;
+  toolsContinue = false;
+  onTerminatingBatch?: (explicit: boolean) => void;
   private checkCurrent?: () => boolean;
 
   /** Bind once to the adapter for the assembled child; a replacement must get a new gate. */
@@ -88,6 +90,29 @@ export class ChildRunGate {
     // cacheWarming: "off" }) would not disable it. Stop at the public decision
     // hook instead, without changing the parent's persisted warming policy.
     pi.on("cache_warming_decision", () => ({ action: "stop" }));
+    // Pi continues if any model-issued call did not terminate. Nested calls
+    // have no vote, and persisted tool results omit terminate.
+    let unwatch: (() => void) | undefined;
+    const stopWatching = () => {
+      unwatch?.();
+      unwatch = undefined;
+    };
+    pi.on("tool_execution_end", (event) => {
+      if (event.parentToolCallId !== undefined || this.toolsContinue) return;
+      const result = event.result as { terminate?: unknown } | undefined;
+      if (result?.terminate !== true) {
+        this.toolsContinue = true;
+        stopWatching();
+        return;
+      }
+      // Joining turn_end makes Pi project the full branch. Only watch while
+      // an earlier extension could be what keeps a terminating batch going.
+      unwatch ??= pi.on("turn_end", (boundary) => {
+        stopWatching();
+        if (boundary.outcome === "completed")
+          this.onTerminatingBatch?.(boundary.continue && boundary.context.canContinue);
+      });
+    });
     pi.on("input", (event) => {
       const ticket = [...this.tickets].find((t) => event.text.startsWith(t.prefix));
       if (!ticket || !this.accepting || this.stopped) return { action: "handled" };
@@ -302,16 +327,15 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     const errors: unknown[] = [];
     this.options.gate.accepting = false;
     this.options.gate.stopped = true;
-    try {
-      this.clear();
-    } catch (error) {
-      errors.push(printableFailure(error));
-    }
-    // Queue failure cannot suppress abort. Propagate every failure to the core's
-    // tracked stop path, which retains ownership and prevents uncertain reuse.
-    // The SDK abort() waits for idle; bound it here so a
-    // wedged SDK cannot hang the drain path indefinitely. A timeout is not
-    // exit evidence: it fails as an error so the core records stop_uncertain.
+    // A queue failure must neither suppress abort nor erase another failure.
+    const clear = () => {
+      try {
+        this.clear();
+      } catch (error) {
+        errors.push(printableFailure(error));
+      }
+    };
+    clear();
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -331,11 +355,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     } catch (error) {
       errors.push(printableFailure(error));
     }
-    try {
-      this.clear();
-    } catch (error) {
-      errors.push(printableFailure(error));
-    }
+    clear();
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1)
       throw new AggregateError(errors, `SDK stop failed: ${errors.map(String).join("; ")}`);
@@ -382,13 +402,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     let retrying = false;
     const tools = new Set<string>();
     const accrue = (raw: unknown, model?: string): void => {
-      // Only tool results can split a bill across models. Assistant and
-      // standalone charges belong to their responding model.
-      const partial = usagePartial(raw);
-      const rows =
-        model === undefined
-          ? splitToolUsage(raw, "unknown/tools")
-          : [{ model, ...usageTotals(raw) }];
+      const { rows, partial } = attributeUsage(raw, model, "unknown/tools");
       for (const row of rows) {
         usage = addToLedger(
           usage,
@@ -458,100 +472,15 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
         this.abortTracked();
       }
     };
-    let unsubscribe: (() => void) | undefined;
-    const onEvent: AgentSessionEventListener = (event) => {
-      // A failed registration might have retained this listener without
-      // returning its removal handle. Keep it inert unless registration succeeded.
-      if (!unsubscribe) return;
-      if (event.type === "queue_update") this.steering.observe(event.steering);
-      if (event.type === "entry_appended" && accrueStandalone(event.entry)) publish();
+    const endMessage = (message: AgentSession["messages"][number]) => {
       // Nested tools are already rolled into the final tool result by Pi.
-      if (
-        event.type === "message_end" &&
-        event.message.role === "toolResult" &&
-        event.message.usage
-      )
-        accrue(event.message.usage);
-      if (event.type === "compaction_start") {
-        // SDK summary usage does not expose responseModel. Use an explicit
-        // operation/requested-model bucket, never pretend it is a routed model.
-        // Guard the getter: the emitter swallows handler throws, which would
-        // silently lose the rest of the Run's compaction accounting.
-        let model: { provider: string; id: string } | undefined;
-        try {
-          model = session.model;
-        } catch {
-          model = undefined;
-        }
-        compaction = {
-          model: `${COMPACTION_MODEL_PREFIX}${model ? `${model.provider}/${model.id}` : "unknown"}`,
-          retried: false,
-        };
-        retrying = false;
-      }
-      if (event.type === "summarization_retry_scheduled" && compaction) {
-        compaction.retried = true;
-        retrying = true;
-      }
-      if (
-        event.type === "summarization_retry_attempt_start" ||
-        event.type === "summarization_retry_finished"
-      )
-        retrying = false;
-      if (event.type === "auto_retry_start") retrying = true;
-      if (event.type === "auto_retry_end") retrying = false;
-      if (event.type === "compaction_end" && compaction) {
-        // One authoritative event only; success already combines both split
-        // summaries. Failed/cancelled or retried attempts can have hidden usage.
-        // An unpaired end (overflow recovery exhausted) made no summary call.
-        accrue(event.result?.usage, compaction.model);
-        if (compaction.retried && event.result?.usage) accrue(undefined, compaction.model);
-        compaction = undefined;
-        retrying = false;
-      }
-      if (event.type === "tool_execution_start") tools.add(event.toolCallId);
-      if (event.type === "tool_execution_end") tools.delete(event.toolCallId);
-      if (event.type === "turn_start") control(() => callbacks.turnStart());
-      if (event.type === "turn_end")
-        control(() =>
-          callbacks.turnEnd(
-            event.message.role === "assistant" && event.message.stopReason === "toolUse",
-          ),
-        );
-      if (event.type === "message_start" && event.message.role === "assistant") {
-        // auto_retry_end is not a backoff boundary: a recovered response emits
-        // it at message_end. Its assistant response starts generating earlier;
-        // publish before output callbacks or previews observe stale retry state.
-        retrying = false;
-        publish();
-        // A new attempt/turn replaces the previous candidate, including failed
-        // drafts and tool-use commentary. The result is not a transcript.
-        output = { text: "", total_chars: 0, truncated: false, revision: ++revision };
-        stream = new OutputBuffer(cap, revision);
-        lastReason = lastError = undefined;
-        control(() => callbacks.outputDelta({ type: "reset", revision, max_chars: cap }));
-      }
-      if (event.type === "message_start" && event.message.role === "user" && !gate.accepting) {
-        gate.uncertain = true;
-        // Best-effort stop of an escaped public-API prompt; it remains tracked
-        // below and cannot be misreported as exit or reused by the next Run.
-        this.abortTracked();
-      }
+      if (message.role === "toolResult" && message.usage) accrue(message.usage);
       // SDK accepts messages at message_end; this callback is NOT a disk receipt.
-      if (event.type === "message_end" && event.message.role === "user" && !inputEntered) {
+      if (message.role === "user" && !inputEntered) {
         inputEntered = true;
         control(() => callbacks.inputEntered());
       }
-      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-        const delta = event.assistantMessageEvent.delta;
-        control(() => {
-          stream.append(delta);
-          output = stream;
-          return callbacks.outputDelta({ type: "append", revision, text: delta });
-        });
-      }
-      if (event.type === "message_end" && event.message.role === "assistant") {
-        const message = event.message;
+      if (message.role === "assistant") {
         const final = boundedOutput(
           message.content
             .filter((part) => part.type === "text")
@@ -582,23 +511,108 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
         if (message.stopReason === "error" || message.stopReason === "aborted")
           accrue(undefined, model);
       }
-      if (
-        [
-          "turn_start",
-          "turn_end",
-          "message_end",
-          "tool_execution_start",
-          "tool_execution_end",
-          "compaction_start",
-          "compaction_end",
-          "auto_retry_start",
-          "auto_retry_end",
-          "summarization_retry_scheduled",
-          "summarization_retry_attempt_start",
-          "summarization_retry_finished",
-        ].includes(event.type)
-      )
-        publish();
+    };
+    let unsubscribe: (() => void) | undefined;
+    let turnEnded = false;
+    const onEvent: AgentSessionEventListener = (event) => {
+      // A failed registration might have retained this listener without
+      // returning its removal handle. Keep it inert unless registration succeeded.
+      if (!unsubscribe) return;
+      // Publish once after each activity boundary, not for every streaming delta.
+      switch (event.type) {
+        case "queue_update":
+          this.steering.observe(event.steering);
+          return;
+        case "entry_appended":
+          if (!accrueStandalone(event.entry)) return;
+          break;
+        case "message_start":
+          if (event.message.role === "assistant") {
+            // A recovered response emits auto_retry_end only at message_end.
+            // Clear stale retry state before the output callbacks see it.
+            retrying = false;
+            publish();
+            // A new attempt replaces the previous candidate, not a transcript.
+            output = { text: "", total_chars: 0, truncated: false, revision: ++revision };
+            stream = new OutputBuffer(cap, revision);
+            lastReason = lastError = undefined;
+            control(() => callbacks.outputDelta({ type: "reset", revision, max_chars: cap }));
+          } else if (event.message.role === "user" && !gate.accepting) {
+            // An escaped public-API prompt still needs a tracked abort and drain.
+            gate.uncertain = true;
+            this.abortTracked();
+          }
+          return;
+        case "message_update":
+          if (event.assistantMessageEvent.type === "text_delta") {
+            const delta = event.assistantMessageEvent.delta;
+            control(() => {
+              stream.append(delta);
+              output = stream;
+              return callbacks.outputDelta({ type: "append", revision, text: delta });
+            });
+          }
+          return;
+        case "message_end":
+          endMessage(event.message);
+          break;
+        case "compaction_start": {
+          // Pi exposes no responseModel for summaries. Keep the requested model
+          // separate, even when its getter throws (Pi swallows listener errors).
+          let model: { provider: string; id: string } | undefined;
+          try {
+            model = session.model;
+          } catch {
+            model = undefined;
+          }
+          compaction = {
+            model: `${COMPACTION_MODEL_PREFIX}${model ? `${model.provider}/${model.id}` : "unknown"}`,
+            retried: false,
+          };
+          retrying = false;
+          break;
+        }
+        case "compaction_end":
+          // Success combines both split summaries. Retried attempts can have
+          // hidden usage. An unpaired end made no summary call.
+          if (compaction) {
+            accrue(event.result?.usage, compaction.model);
+            if (compaction.retried && event.result?.usage) accrue(undefined, compaction.model);
+            compaction = undefined;
+            retrying = false;
+          }
+          break;
+        case "summarization_retry_scheduled":
+          if (compaction) {
+            compaction.retried = true;
+            retrying = true;
+          }
+          break;
+        case "auto_retry_start":
+          retrying = true;
+          break;
+        case "auto_retry_end":
+        case "summarization_retry_attempt_start":
+        case "summarization_retry_finished":
+          retrying = false;
+          break;
+        case "tool_execution_start":
+          tools.add(event.toolCallId);
+          break;
+        case "tool_execution_end":
+          tools.delete(event.toolCallId);
+          break;
+        case "turn_start":
+          turnEnded = gate.toolsContinue = false;
+          control(() => callbacks.turnStart());
+          break;
+        case "turn_end":
+          if (!turnEnded) control(() => callbacks.turnEnd(gate.toolsContinue));
+          break;
+        default:
+          return;
+      }
+      publish();
     };
     this.active = true;
     gate.accepting = false;
@@ -620,6 +634,12 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     // supply Hearth's ordinal, never a count of sessions or executions.
     this.task = identity?.task;
     gate.accepting = !gate.stopped;
+    // Signal once at Pi's extension boundary, before it polls queued messages.
+    // Waiting for the session event can put the reminder a whole turn late.
+    gate.onTerminatingBatch = (explicit) => {
+      turnEnded = true;
+      control(() => callbacks.turnEnd(explicit || session.agent.hasQueuedMessages()));
+    };
     try {
       publish();
       await this.send(
@@ -705,6 +725,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
           publish();
         }
         const remove = unsubscribe;
+        gate.onTerminatingBatch = undefined;
         unsubscribe = undefined;
         try {
           callRunCallback(remove);
@@ -735,30 +756,17 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       this.unavailable.usage ??= usage;
       throw this.unavailable;
     }
-    // Pi's normal terminal reasons are explicit. `toolUse` can be the final
-    // assistant message when a terminating tool batch tells the SDK not to make
-    // another model call, so it is successful just like `stop`. A final
-    // `length` is an unrecovered provider output limit; pending/deferred and
-    // future unknown reasons must not become completed merely because they are
-    // neither `error` nor `aborted`.
-    const kind: ExecutionFacts["kind"] =
-      gate.stopped || lastReason === "aborted"
-        ? "aborted"
-        : lastReason === "stop" || lastReason === "toolUse"
-          ? "success"
-          : "error";
-    const classificationError = !lastReason
-      ? "NO_FINAL_ASSISTANT"
-      : lastReason === "length"
-        ? "MODEL_OUTPUT_LIMIT"
-        : !["stop", "toolUse", "error", "aborted"].includes(lastReason)
-          ? `UNEXPECTED_MODEL_STOP_REASON: ${lastReason}`
-          : undefined;
+    // Pi must supply a final message. Explicit aborts and errors carry their
+    // own diagnostics, unlike a port claiming success with an abnormal reason.
+    const failure = lastReason ? modelStopError(lastReason) : "NO_FINAL_ASSISTANT";
+    const kind =
+      gate.stopped || lastReason === "aborted" ? "aborted" : failure ? "error" : "success";
     return {
       kind,
       output: output instanceof OutputBuffer ? output.snapshot() : output,
       ...(lastReason ? { model_stop_reason: lastReason } : {}),
-      error: lastError ?? classificationError,
+      error:
+        lastError ?? (lastReason === "error" || lastReason === "aborted" ? undefined : failure),
       ...(usage ? { usage } : {}),
     };
   }
