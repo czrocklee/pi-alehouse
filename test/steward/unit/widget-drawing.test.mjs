@@ -1763,7 +1763,7 @@ test("60-column rows retain a recognizable task and omit whole optional metrics 
 
 test("widget metric severity uses observed thresholds, and rounding never crosses one", () => {
   for (const [tokens, turns, contextColor, turnsColor, shown] of [
-    [699, 79, "dim", "dim", 69],
+    [699, 79, "success", "dim", 69],
     [700, 80, "warning", "warning", 70],
     [899, 99, "warning", "warning", 89],
     [900, 100, "error", "warning", 90],

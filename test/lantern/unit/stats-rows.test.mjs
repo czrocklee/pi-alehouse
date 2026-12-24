@@ -57,7 +57,7 @@ test("Tools projects styled lower bounds and a mean over timed calls only", () =
   const snapshot = Object.freeze({ tools: Object.freeze([tool]) });
   const rows = statsRows({ theme }, snapshot, 2, 100);
   assert.deepEqual(rows, [
-    "<muted>Tool    </muted><muted>  Calls  Err  Σ time   Avg   Max</muted>",
+    "<muted><b>Tool      Calls  Err  Σ time   Avg   Max</b></muted>",
     "<b>Main</b>",
     "  <text>read</text><warning> !</warning>  <text>    2</text>  <error>  1</error>" +
       "  <text>  ≥7ms</text>  <text>≈7ms</text>  <text>≥7ms</text>",

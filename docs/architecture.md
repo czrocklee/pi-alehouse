@@ -72,12 +72,13 @@ imports Joinery's private `internal/` files. Lantern uses
 `footer-layout.ts` to paint it from user-only `ui.footer` at interactive
 session start, leaving the host footer alone by default. Lantern also applies
 YAML `ui.borderLabels` to Joinery's shared panel appearance at interactive
-session start; Steward applies the same value from each Owner's snapshot. None
-of Lantern's views depends on Steward or Hearth.
+session start; Steward applies the same value from each Owner's snapshot.
+Each plugin resolves [usage colors](design/settings/README.md#usage-colors) from
+its own snapshot, outside Joinery. None of Lantern's views depends on Steward or Hearth.
 
 Lantern's `/stats footer` reads `<Pi agent directory>/alehouse.yaml` and, only
 with current Pi project trust, `<cwd>/.pi/alehouse.yaml` on demand to report
-saved `ui.footer` and `ui.borderLabels` values and the user file path to edit.
+the saved footer, label placement and usage colors, plus the user file path to edit.
 Users can edit `alehouse.yaml` directly. Only the Steward plugin's
 [fullscreen save review](contract-steward.md#settings-changes) can write its
 limited routing fields; Lantern and the explicit host entry do not write.

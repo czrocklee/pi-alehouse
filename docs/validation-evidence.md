@@ -39,13 +39,20 @@ they do not authenticate an untrusted publisher.
 
 `npm run check:products -- "$previews"` installs those exact bytes offline and
 checks the public Hearth and Joinery entries, including Joinery's `/format`.
-Fresh Pi RPC processes load
-Steward and Lantern from their manifests in both orders. The first plugin
+Pi must discover no theme from the two plugins alone. Given the installed
+[`alehouse-base16-terminal` file](products.md#optional-pi-theme-alehouse-base16-terminal)
+in `themes`, Pi must accept it under the CLI's theme schema and emit the expected
+foreground and background indices. This does not verify the RGB palette of a
+physical terminal.
+
+Fresh Pi RPC processes load Steward and Lantern from their manifests in both
+orders. The first plugin
 must own the single `/alehouse` menu. `/alehouse delegation settings --json`
 and `/alehouse stats footer` must match the respective direct commands
 without starting work, changing the session or appending history. Separate
 sessions check that a host keeps `/alehouse` and that duplicate `/stats`
 commands remain callable by their Pi suffixes but absent from the menu.
+Both plugins' text reports must show user overrides for the usage figures.
 The delegation report covers no roles, saved Off, invalid settings and an
 explicit role preset equal to the default. Saving settings outside Pi and
 inspecting them in an already-open session does not open an Owner.

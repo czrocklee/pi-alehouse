@@ -21,8 +21,8 @@ export const PANEL_CLOSE_COLUMNS = 5;
 const MIN_CLOSABLE_WIDTH = 9;
 
 /** @typedef {Readonly<{ top: boolean, bottom: boolean, left: boolean, right: boolean }>} FrameEdges */
-/** @typedef {{ fg: (color: "borderAccent" | "borderMuted", text: string) => string }} FrameTheme */
-/** @typedef {{ fg: (color: "borderAccent" | "muted" | "accent", text: string) => string, bold?: (text: string) => string }} CloseTheme */
+/** @typedef {{ fg(color: "borderAccent" | "borderMuted", text: string): string }} FrameTheme */
+/** @typedef {{ fg(color: "borderAccent" | "borderMuted" | "muted" | "accent", text: string): string, bold?(text: string): string }} CloseTheme */
 
 /** @param {boolean | undefined} emphasized */
 const sideGlyph = (emphasized) => (emphasized ? "║" : PANEL_FRAME.v);
@@ -47,24 +47,72 @@ export function frameGlyphs(edges) {
   };
 }
 
+// eslint-disable-next-line no-control-regex -- allow SGR styling, not cursor movement
+const SGR = /\x1b\[[\d;:]*m/gu;
+
+/** Pi's live theme proxies property reads, not `in` checks. A host's palette
+ * says nothing about which roles its `fg` accepts.
+ * @param {FrameTheme & { style?(text: string, options: { fg: "border" }): unknown }} theme
+ * @param {string} text */
+function passiveCorner(theme, text) {
+  try {
+    const painted = theme.style?.(text, { fg: "border" });
+    if (typeof painted === "string" && painted.replace(SGR, "") === text) return painted;
+    // An unrelated async style method can reject after the muted edge is drawn.
+    if (painted !== null && (typeof painted === "object" || typeof painted === "function"))
+      void Promise.resolve(painted).catch(() => {});
+  } catch {
+    // A host may reject the optional role.
+  }
+  return theme.fg("borderMuted", text);
+}
+
+/** Only frame glyphs reach this helper. A passive corner takes one adjacent
+ * stroke cell, never part of a label or a control.
+ * @param {FrameTheme} theme
+ * @param {boolean} focused
+ * @param {string} left
+ * @param {string} line
+ * @param {string} right
+ */
+export function panelStroke(theme, focused, left, line, right) {
+  const text = left + line + right;
+  if (focused) return theme.fg("borderAccent", text);
+  if (!left && !right) return theme.fg("borderMuted", text);
+  const start = left ? 2 : 0;
+  const end = text.length - (right ? 2 : 0);
+  if (start >= end) return passiveCorner(theme, text);
+  return (
+    (left ? passiveCorner(theme, text.slice(0, start)) : "") +
+    theme.fg("borderMuted", text.slice(start, end)) +
+    (right ? passiveCorner(theme, text.slice(end)) : "")
+  );
+}
+
 /**
  * @param {FrameTheme} theme
  * @param {number} width
  * @param {"top" | "bottom" | "divider"} kind
  * @param {FrameEdges} [edges]
+ * @param {boolean} [focused]
  */
-export function panelRule(theme, width, kind, edges) {
+export function panelRule(theme, width, kind, edges, focused = true) {
   if (width <= 0) return "";
   const { tl, tr, bl, br, top, bottom, ml, mr } = frameGlyphs(edges);
-  /** @type {[string, string, string, "borderAccent" | "borderMuted"]} */
-  const [left, rule, right, color] =
-    kind === "top"
-      ? [tl, top, tr, "borderAccent"]
-      : kind === "bottom"
-        ? [bl, bottom, br, "borderAccent"]
-        : [ml, PANEL_FRAME.h, mr, "borderMuted"];
-  if (width === 1) return theme.fg(color, rule);
-  return theme.fg(color, left + rule.repeat(Math.max(0, width - 2)) + right);
+  if (kind === "divider")
+    return theme.fg(
+      "borderMuted",
+      width === 1 ? PANEL_FRAME.h : ml + PANEL_FRAME.h.repeat(width - 2) + mr,
+    );
+  const stroke = kind === "top" ? top : bottom;
+  if (width === 1) return panelStroke(theme, focused, "", stroke, "");
+  return panelStroke(
+    theme,
+    focused,
+    kind === "top" ? tl : bl,
+    stroke.repeat(width - 2),
+    kind === "top" ? tr : br,
+  );
 }
 
 /**
@@ -92,14 +140,18 @@ export function panelCloseHit(width) {
  * @param {CloseTheme} theme
  * @param {boolean} [hovered]
  * @param {FrameEdges} [edges]
+ * @param {boolean} [focused]
  */
-export function panelCloseTail(theme, hovered = false, edges) {
+export function panelCloseTail(theme, hovered = false, edges, focused = true) {
   const { top, tr } = frameGlyphs(edges);
   const glyph = hovered
     ? (theme.bold?.(PANEL_FRAME.close) ?? PANEL_FRAME.close)
     : PANEL_FRAME.close;
   return (
-    " " + theme.fg(hovered ? "accent" : "muted", glyph) + " " + theme.fg("borderAccent", top + tr)
+    " " +
+    theme.fg(hovered ? "accent" : "muted", glyph) +
+    " " +
+    panelStroke(theme, focused, "", top, tr)
   );
 }
 
@@ -107,7 +159,7 @@ export function panelCloseTail(theme, hovered = false, edges) {
  * Consumers supply terminal metrics so this leaf has no SDK dependency.
  * Always exactly `width` columns (empty at 0 or less): below room for a
  * one-column label it degrades to a bare edge instead of overflowing.
- * @param {{fg: (color: "borderAccent" | "muted" | "accent", text: string) => string, bold: (text: string) => string}} theme
+ * @param {CloseTheme & {bold: (text: string) => string}} theme
  * @param {number} width
  * @param {string} title
  * @param {{clip: (text: string, columns: number) => string, width: (text: string) => number}} metrics
@@ -130,16 +182,14 @@ export function panelTitleRow(
   const { tl, tr, top } = frameGlyphs(edges);
   const close = closable && !!panelCloseHit(width);
   const tailWidth = close ? PANEL_CLOSE_COLUMNS : 1;
-  if (width < tailWidth + 3) {
-    if (width === 1) return theme.fg("borderAccent", top);
-    return theme.fg("borderAccent", tl + top.repeat(width - 2) + tr);
-  }
+  if (width < tailWidth + 3) return panelRule(theme, width, "top", edges, focused);
   const room = width - 1 - tailWidth;
   const label = metrics.clip(` ${title} `, Math.max(1, room - 1));
+  const fill = top.repeat(Math.max(0, room - metrics.width(label) - 1));
   return (
-    theme.fg("borderAccent", tl + top) +
+    panelStroke(theme, focused, tl, top, "") +
     (focused ? theme.fg("accent", theme.bold(label)) : theme.bold(label)) +
-    theme.fg("borderAccent", top.repeat(Math.max(0, room - metrics.width(label) - 1))) +
-    (close ? panelCloseTail(theme, closeHovered, edges) : theme.fg("borderAccent", tr))
+    panelStroke(theme, focused, "", fill, close ? "" : tr) +
+    (close ? panelCloseTail(theme, closeHovered, edges, focused) : "")
   );
 }

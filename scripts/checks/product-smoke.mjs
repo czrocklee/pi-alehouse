@@ -69,6 +69,15 @@ writeFileSync(
 
 const yamlPath = join(agentDir, "alehouse.yaml");
 const yaml = `version: 1
+ui:
+  contextUsage:
+    warningAt: 61
+    criticalAt: 83
+    colors: { normal: text, warning: base09, critical: '#f30' }
+  cacheHitRate:
+    warningBelow: 97
+    criticalBelow: 88
+    colors: { normal: cyan, warning: accent, critical: '#aa1122' }
 delegation:
   enabled: true
   roles:
@@ -220,6 +229,22 @@ async function menuFor(notify, expected) {
   return menu;
 }
 
+function checkUsageReport(report) {
+  const lines = report.split("\n");
+  assert(
+    lines.includes(
+      'ui.contextUsage (user-only): warningAt: 61 (user), criticalAt: 83 (user), colors.normal: text (user), colors.warning: base09 (user), colors.critical: "#f30" (user)',
+    ),
+    report,
+  );
+  assert(
+    lines.includes(
+      'ui.cacheHitRate (user-only): warningBelow: 97 (user), criticalBelow: 88 (user), colors.normal: cyan (user), colors.warning: accent (user), colors.critical: "#aa1122" (user)',
+    ),
+    report,
+  );
+}
+
 const roles = ["reader", "scout"];
 async function reports(notify) {
   const menu = await menuFor(notify, ["context", "cost", "delegation", "stats"]);
@@ -237,6 +262,7 @@ async function reports(notify) {
   const footer = await notify("/stats footer");
   assert.match(footer, /^Lantern settings \|/u);
   assert.match(footer, /ui\.footer \(user-only\):/u);
+  checkUsageReport(footer);
   assert.equal(await notify("/alehouse stats footer"), footer);
   return { menu, delegation, footer };
 }
@@ -269,6 +295,7 @@ const first = await inspectInPi(plugins, async (notify) => {
   assert.match(textReport, /^Delegation settings \|/u);
   assert.match(textReport, /enabled: false \(user\)/u);
   assert.match(textReport, /roles: reader, scout \(user-only\)/u);
+  checkUsageReport(textReport);
   assert.equal(readFileSync(yamlPath, "utf8"), off);
   const invalid = yaml.replace("defaultPreset: team", "defaultPreset: missing");
   writeFileSync(yamlPath, invalid);
@@ -313,6 +340,30 @@ await inspectInPi(
   "stats",
 );
 
+const themePath = join(productDir("joinery"), "themes/alehouse-base16-terminal.json");
+// Pi's CLI installs this validator; the SDK loader alone accepts missing color tokens.
+const { validateThemeJson } = await import(
+  pathToFileURL(join(host, "dist/modes/interactive/theme/theme-schema.js"))
+);
+validateThemeJson(themePath, JSON.parse(readFileSync(themePath, "utf8")));
+const themeLoader = new DefaultResourceLoader({
+  cwd,
+  agentDir,
+  settingsManager: SettingsManager.inMemory({ themes: [themePath] }),
+});
+await themeLoader.reload();
+const { themes, diagnostics } = themeLoader.getThemes();
+assert.deepEqual(diagnostics, []);
+assert.equal(themes.length, 1);
+const [theme] = themes;
+assert.equal(theme.name, "alehouse-base16-terminal");
+assert.equal(theme.sourcePath, themePath);
+assert.equal(theme.fg("warning", "x"), "\x1b[38;5;3mx\x1b[39m");
+assert.equal(theme.fg("dim", "x"), "\x1b[38;5;20mx\x1b[39m");
+assert.equal(theme.fg("thinkingXhigh", "x"), "\x1b[38;5;16mx\x1b[39m");
+assert.equal(theme.fg("thinkingMax", "x"), "\x1b[38;5;17mx\x1b[39m");
+assert.equal(theme.bg("selectedBg", "x"), "\x1b[48;5;19mx\x1b[49m");
+
 // A fresh startup now admits the configured YAML. Inspect publication only.
 // This parent keeps only read active, so a child can get "reader"'s tools but
 // not "scout"'s (bash, web_search): agent_spawn withholds "scout".
@@ -324,6 +375,7 @@ const resourceLoader = new DefaultResourceLoader({
   noSkills: true,
 });
 await resourceLoader.reload();
+assert.deepEqual(resourceLoader.getThemes(), { themes: [], diagnostics: [] });
 const loaded = resourceLoader.getExtensions();
 assert.deepEqual(loaded.errors, []);
 assert.deepEqual(loaded.warnings, []);

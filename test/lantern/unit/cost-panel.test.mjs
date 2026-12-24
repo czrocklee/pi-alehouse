@@ -5,7 +5,8 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, styleText, visibleWidth } from "@earendil-works/pi-tui";
+import { resolveUsageThresholds } from "../../../src/settings/ui.ts";
 import { assertPanelRules, edgeLabel } from "../../support/panel-rules.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
 
@@ -25,6 +26,7 @@ const { applyPanelAppearance, panelAppearance } = await jiti.import(
 
 const used = new Set();
 const theme = {
+  style: (text, { fg }) => (used.add(fg), text),
   fg: (color, text) => (used.add(color), text),
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
 };
@@ -69,6 +71,7 @@ for (const borderLabels of [true, false])
         const where = `${name} at ${width}`;
         assertPanelRules(lines, { width, borderLabels, focused: false, where });
         assert.match(edgeLabel(lines, "top", borderLabels), /^─? +Cost .*✕/u, where);
+        assert(used.has("border"), `quiet corners, ${where}`);
         assert(!used.has("borderAccent"), `no focused edge, ${where}`);
         assert(!used.has("accent"), `no focused title, ${where}`);
       }
@@ -85,13 +88,69 @@ test("the text report keeps the cache reads behind the share", () => {
     costSummary(charges),
     [
       "Cost",
-      "a/opus: ↑142k (71%) ↓9.2k $2.104 · cache read 101k",
+      "a/opus: ↑142k (71.1%) ↓9.2k $2.104 · cache read 101k",
       "b/part: ↑142k+? ↓9.2k $2.104 · cache read 101k+?",
-      "c/none: ↑41k (0%) ↓9.2k $2.104",
+      "c/none: ↑41k (0.0%) ↓9.2k $2.104",
       "d/missing-input: ↑142k+? ↓9.2k $2.104 · cache read 101k",
       "Total: ↑467k+? ↓37k $8.416 · cache read 303k+?",
     ].join("\n"),
   );
+});
+
+test("Cost colors each cache share and the weighted total, not the price or the missing share", () => {
+  const rows = [
+    usage("a/one", { input: 5, cacheRead: 95 }),
+    usage("a/two", { input: 20, cacheRead: 80 }),
+    usage("a/three", { input: 0, cacheRead: 0 }),
+  ];
+  const thresholds = {
+    cacheHitRate: {
+      warningBelow: 91,
+      criticalBelow: 85,
+      colors: { normal: "accent", warning: "success", critical: "muted" },
+    },
+  };
+  const table = costTable(costBill(rows), 3, thresholds);
+  const calls = [];
+  const palette = { ...theme, fg: (tone, text) => (calls.push([tone, text.trim()]), text) };
+  const width = costWidth(table);
+  const lines = createCostFramePainter().paint(table, palette, width);
+  assert(lines.every((line) => visibleWidth(line) === width));
+  assert.deepEqual(
+    calls.filter(([, cell]) => cell.endsWith("%") || cell === "?"),
+    [
+      ["accent", "95.0%"],
+      ["muted", "80.0%"],
+      ["dim", "?"],
+      ["success", "87.5%"],
+    ],
+  );
+  assert.deepEqual(
+    calls.filter(([, cell]) => cell.startsWith("$")).map(([tone]) => tone),
+    ["text", "text", "text", "text"],
+  );
+});
+
+test("repainting the same bill follows the live Pi role but preserves the Base16 index", () => {
+  const ui = { cacheHitRate: { colors: { normal: "accent", warning: "orange" } } };
+  const { thresholds } = resolveUsageThresholds({ user: { ui } });
+  const rows = [
+    usage("a/one", { input: 3, cacheRead: 97 }),
+    usage("a/two", { input: 8, cacheRead: 92 }),
+  ];
+  const table = costTable(costBill(rows), 2, thresholds);
+  const painter = createCostFramePainter();
+  let accent = 4;
+  const live = {
+    ...theme,
+    fg: (role, text) => (role === "accent" ? `\x1b[38;5;${accent}m${text}\x1b[39m` : text),
+    style: (text, options) => styleText(text, options, "truecolor"),
+  };
+  for (accent of [4, 5, 4]) {
+    const frame = painter.paint(table, live, 60).join("\n");
+    assert.ok(frame.includes(`\x1b[38;5;${accent}m  97.0%\x1b[39m`), frame);
+    assert.ok(frame.includes("\x1b[38;5;16m  92.0%\x1b[39m"), frame);
+  }
 });
 
 test("Cost paints the price it measured once, then reads it again on the next paint", () => {
@@ -105,6 +164,31 @@ test("Cost paints the price it measured once, then reads it again on the next pa
     assert.ok(lines.join("\n").includes(price));
   }
   assert.equal(reads, 2);
+});
+
+test("Cost distinguishes its column labels even when muted and text look alike", () => {
+  const table = costTable(bill, 10);
+  const lines = paint(table, costWidth(table));
+  const heading = lines.find((line) => line.includes("Cache"));
+  const labels = stripTerminalSequences(heading).match(/Model.*Cost/u)[0];
+  assert.ok(heading.includes(theme.bold(labels)), heading);
+  assert.ok(!lines.find((line) => line.includes("opus")).includes("\x1b[1m"));
+});
+
+test("clipping Model keeps the Cost heading muted and bold", () => {
+  const table = costTable(costBill([usage("a/model", { cost: 1 })]), 1);
+  const palette = {
+    ...theme,
+    fg: (role, text) => (role === "muted" ? `\x1b[35m${text}\x1b[39m` : text),
+  };
+  const painter = createCostFramePainter();
+  for (const width of [13, 14, 15, 16]) {
+    const lines = painter.paint(table, palette, width);
+    const header = lines.find((line) => line.includes("…") && line.includes("Cost"));
+    assert.ok(header, `expected a clipped Model and whole Cost at ${width}`);
+    const labels = stripTerminalSequences(header).slice(2, -2);
+    assert.ok(header.includes(palette.fg("muted", palette.bold(labels))), header);
+  }
 });
 
 test("Cost shows every column at the width it asks for", () => {
@@ -162,7 +246,7 @@ test("Cost shows a figure whole or not at all, inside its frame, at any width", 
     // The total uses 203k cache reads out of 288k prompt tokens, not the mean of the shares.
     const figures = {
       "↑": ["142k", "4.0k", "142k", "288k"],
-      Cache: ["71%", "25%", "71%", "70%"],
+      Cache: ["71.1%", "25.0%", "71.1%", "70.5%"],
       "↓": ["9.2k", "2.0k", "9.2k", "20k"],
       Cost: ["$2.104", "<$0.001", "$0.000", "$2.104"],
     };
@@ -217,7 +301,7 @@ test("Cost lines its figures up under their headings and keeps the total last", 
   const [, heading, ...body] = lines.slice(0, -1).filter((line) => !line.startsWith("├"));
   assert.match(heading, /^│ Model +↑ +Cache +↓ +Cost │$/u);
   for (const line of body) {
-    assert.match(line, /^│ \S.* +[\d.]+k +\d+% +[\d.]+k +[<≥]?\$\d+\.\d{3} │$/u);
+    assert.match(line, /^│ \S.* +[\d.]+k +\d+\.\d% +[\d.]+k +[<≥]?\$\d+\.\d{3} │$/u);
     assert.equal(right(line, "%"), right(heading, "e "), "Cache");
   }
   assert.match(lines.at(-3), /^├─+┤$/u, "one divider, right above the total");

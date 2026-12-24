@@ -80,6 +80,16 @@ test("a lone 6m48s paints a 5-cell elapsed column with the ordinary two-space ga
   assert.match(line, /\$1\.45 \(\$4\.75 total\) {2}6m48s/);
 });
 
+test("Run and Agent costs use text while elapsed time stays dim", () => {
+  const row = run("otter", { elapsed_ms: 408_000, ...priced(1.45, 4.75) });
+  const colors = { text: 39, dim: 90 };
+  const fg = (color, text) => `\x1b[${colors[color] ?? 37}m${text}\x1b[0m`;
+  const { lines, hits } = frame([row], { theme: { ...theme, fg } });
+  const line = lines[hits.indexOf("otter")];
+  assert.ok(line.includes(fg("text", "$1.45 ($4.75 total)")), line);
+  assert.ok(line.includes(fg("dim", "6m48s")), line);
+});
+
 test("identical 5-cell elapsed rows share the column without phantom padding", () => {
   const rows = [
     run("otter", { elapsed_ms: 408_000, ...priced(1.45, 4.75) }),

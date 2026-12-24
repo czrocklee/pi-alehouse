@@ -152,8 +152,9 @@ the embedding contract and example.
 When loaded in Pi, Steward adds [`/alehouse-delegation`](commands.md#alehouse-delegation)
 and contributes `delegation` to `/alehouse`. This plugin is Steward's only Pi autoload.
 `/alehouse-delegation settings` reads fresh YAML on demand to print a text
-report of saved delegation settings and their source layers, and `--json` reports sorted
-role names, the effective default preset, any explicit role presets and a settings state,
+report of saved delegation settings, their sources and [usage colors](design/settings/README.md#usage-colors).
+`--json` reports sorted role names, the effective default preset, any explicit
+role presets and a settings state,
 not role instructions, readiness or a live route. It opens no Owner and registers no model tools.
 
 [Plugin delegation](contract-steward.md#plugin-installation-target) reads one
@@ -218,11 +219,11 @@ Pi-accounted cost and tokens. Fullscreen commands open pinned Joinery panels; re
 gives a text summary. Changing the footer does not reset accounting or close
 those panels. The host supplies Pi AI, the coding agent SDK and TUI; Lantern
 depends on `@pi-alehouse/joinery` for panel controls and on `yaml@2.9.1` for its
-[footer recipe](joinery-footer.md) and panel label placement. Set `ui.footer`
-in the Pi agent directory's `alehouse.yaml`; absent a recipe, Lantern leaves
-the host footer alone. `/stats footer` prints a read-only report of saved
-`ui.footer` and `ui.borderLabels` settings along with the user YAML path to
-edit. Lantern registers no model tools, account poller, routing policy or Owner.
+[footer recipe](joinery-footer.md), panel label placement and [usage colors](design/settings/README.md#usage-colors).
+Set `ui.footer` in the Pi agent directory's `alehouse.yaml`; absent a recipe,
+Lantern leaves the host footer alone. `/stats footer` prints a read-only report
+of saved values for all three along with the user YAML path to edit. Lantern
+registers no model tools, account poller, routing policy or Owner.
 
 ### Joinery preview
 
@@ -331,6 +332,53 @@ pi --offline --no-extensions -e "$consumer/node_modules/@pi-alehouse/steward"
 
 `--offline` disables Pi's automatic network activity; it does not block network
 access by prompts or tools, isolate extension code or authorize a live-provider trial.
+
+#### Optional Pi theme: alehouse-base16-terminal
+
+Use [alehouse-base16-terminal.json](../packages/joinery/themes/alehouse-base16-terminal.json)
+if your terminal already uses the [extended Base16 palette](design/settings/README.md#usage-colors),
+for example a tinted-kitty Base16 scheme with `color16` through `color21`.
+The theme leaves the terminal palette unchanged. It uses index 16 (`base09`)
+for `thinkingXhigh`, 17 (`base0F`) for `thinkingMax`, 20 for dim text and 19
+for the selection background. On a stock xterm palette the last two are blue.
+If your terminal doesn't have the extended palette, keep your current Pi theme.
+Neither plugin requires this theme.
+
+**HTML export:** Pi 1.10.0 converts indexed colors using its built-in xterm
+approximation, not your terminal palette. Even if the theme looks right in Pi,
+dim text exports as `#0000d7`, which can be hard to read on a dark background.
+For a more readable export, choose the built-in `dark` or `light` theme in
+`/settings` → Theme, run `/export`, then switch back.
+
+Pi identifies themes by their JSON `name`, not the filename. You can keep a
+separate `base16-terminal` theme.
+
+**Light terminals:** Pi 1.10.0 treats this theme as dark, so the selected
+OpenRouter name in `/login` can be hard to read. Instead of installing the
+original, save a personal copy as `themes/my-base16-light.json` under your Pi
+agent directory (default `~/.pi/agent`). Change the top-level `name` to
+`"my-base16-light"` and add `"appearance": "light"` alongside it. Restart Pi
+and choose **`/settings` → Theme → `my-base16-light`**.
+
+**Unmodified theme:** If Pi already lists `alehouse-base16-terminal`, don't
+install another copy. Otherwise, choose **one** installation method:
+
+- **Theme only:** Save the linked JSON as `themes/alehouse-base16-terminal.json` under
+  your Pi agent directory (default `~/.pi/agent`). No Alehouse package is required.
+- **From an installed preview:** Both plugins depend on Joinery, which ships
+  the same file. Append its absolute path to `themes` in your user `settings.json`,
+  preserving your existing entries. For the installation above:
+
+  ```json
+  {
+    "themes": [
+      "/absolute/path/to/new-consumer/node_modules/@pi-alehouse/joinery/themes/alehouse-base16-terminal.json"
+    ]
+  }
+  ```
+
+Restart Pi and choose **`/settings` → Theme → `alehouse-base16-terminal`**. This changes
+Pi's interface, not just the Alehouse panels. To switch back, select your previous theme.
 
 #### Maintainers: pack the four tarballs
 

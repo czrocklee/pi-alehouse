@@ -13,6 +13,7 @@ import {
   panelCloseTail,
   panelRule,
   panelSide,
+  panelStroke,
   panelTitleRow,
 } from "./panel-frame.mjs";
 
@@ -20,15 +21,15 @@ const REGISTRY_KEY = Symbol.for("pi-alehouse:joinery:panel-appearance:v1");
 // A blank inset band must reserve no label cells for click targets.
 const MIN_INSET_LABEL_WIDTH = 7;
 
+/** @import { CloseTheme, FrameEdges } from "./panel-frame.mjs" */
 /** @typedef {"border" | "inside" | "plain"} BorderLabelPlacement */
-/** @typedef {{ fg: (color: "borderAccent" | "borderMuted" | "muted" | "accent", text: string) => string, bold: (text: string) => string }} ChromeTheme */
+/** @typedef {CloseTheme & { bold: (text: string) => string }} ChromeTheme */
 /** @typedef {{ clip: (text: string, columns: number) => string, width: (text: string) => number }} ChromeMetrics */
 /** @typedef {{ placement: BorderLabelPlacement, rows: number, labelY: number }} ChromeBand */
 /** @typedef {{ top: ChromeBand, bottom: ChromeBand, rows: number, bodyY: number, footerFromBottom: number }} ChromeLayout */
 /** @typedef {{ borderLabels: boolean, listeners: Set<() => void> }} AppearanceState */
 /** @typedef {{ start?: boolean, end?: boolean }} InlayFlush */
-/** @typedef {import("./panel-frame.mjs").FrameEdges} FrameEdges */
-/** @typedef {{ closable?: boolean, closeHovered?: boolean, edges?: FrameEdges }} InsetOptions */
+/** @typedef {{ closable?: boolean, closeHovered?: boolean, edges?: FrameEdges, focused?: boolean }} InsetOptions */
 
 /** @returns {AppearanceState} */
 function appearanceState() {
@@ -102,9 +103,6 @@ export function onPanelAppearanceChange(listener) {
     state.listeners.delete(notify);
   };
 }
-
-/** @param {ChromeTheme} theme @param {string} text */
-const outer = (theme, text) => theme.fg("borderAccent", text);
 
 /**
  * Normalize caller geometry: floor finite widths, collapse everything else.
@@ -216,49 +214,41 @@ export function panelLabelWidth(
  * @param {string} inlay
  * @param {"top" | "bottom"} kind
  * @param {ChromeMetrics} metrics
- * @param {boolean} [closable]
- * @param {boolean} [closeHovered]
- * @param {InlayFlush} [flush]
- * @param {FrameEdges} [edges]
+ * @param {InsetOptions & { flush?: InlayFlush }} [options]
  * @returns {string}
  */
-export function panelInlay(
-  theme,
-  width,
-  inlay,
-  kind,
-  metrics,
-  closable = false,
-  closeHovered = false,
-  flush = {},
-  edges,
-) {
+export function panelInlay(theme, width, inlay, kind, metrics, options = {}) {
+  const { closable = false, closeHovered, flush, edges, focused = true } = options;
   const columns = normalizeWidth(width);
   // Below six columns even the corner/rule chrome cannot fit around a label;
   // degrade to the bare edge instead of overflowing the corners.
-  if (columns < 6) return panelRule(theme, columns, kind, edges);
+  if (columns < 6) return panelRule(theme, columns, kind, edges, focused);
   const { top, bottom, tl, tr, bl, br } = frameGlyphs(edges);
   const rule = kind === "top" ? top : bottom;
   const close = inlayClosable(columns, kind, closable);
   const capacity = labelCapacity(columns, close, true);
-  const options = flush ?? {};
   const prefix =
-    outer(theme, (kind === "top" ? tl : bl) + rule) + (options.start ? outer(theme, rule) : " ");
+    panelStroke(theme, focused, kind === "top" ? tl : bl, rule, "") +
+    (flush?.start ? panelStroke(theme, focused, "", rule, "") : " ");
   const { text, remaining } = fitLabel(metrics, prefix, inlay, capacity);
   const left = prefix + text;
   if (close) {
     // The close tail already starts with a space. Separate a short title from
     // the rule, but don't add another pad when the inlay fills its whole width.
-    const fill =
-      remaining >= 2
-        ? " " + outer(theme, rule.repeat(remaining - 1))
-        : outer(theme, rule.repeat(remaining));
-    return left + fill + panelCloseTail(theme, closeHovered, edges);
+    const pad = remaining >= 2 ? " " : "";
+    const fill = pad + panelStroke(theme, focused, "", rule.repeat(remaining - pad.length), "");
+    return left + fill + panelCloseTail(theme, closeHovered, edges, focused);
   }
   return (
     left +
-    (options.end ? "" : " ") +
-    outer(theme, rule.repeat(remaining + (options.end ? 1 : 0)) + rule + (kind === "top" ? tr : br))
+    (flush?.end ? "" : " ") +
+    panelStroke(
+      theme,
+      focused,
+      "",
+      rule.repeat(remaining + (flush?.end ? 2 : 1)),
+      kind === "top" ? tr : br,
+    )
   );
 }
 
@@ -282,7 +272,7 @@ export function panelInsetLabelRows(theme, width, label, kind, metrics, options 
   const columns = normalizeWidth(width);
   const top = kind !== "bottom";
   const edges = options?.edges;
-  const edge = panelRule(theme, columns, top ? "top" : "bottom", edges);
+  const edge = panelRule(theme, columns, top ? "top" : "bottom", edges, options?.focused);
   const divider = panelRule(theme, columns, "divider", edges);
   const body = insetBodyRow(theme, columns, label, top, metrics, options ?? {});
   /** @type {[string, string, string]} */
@@ -354,6 +344,7 @@ export function panelTitleRows(
     closable,
     closeHovered: hovered,
     edges,
+    focused,
   });
 }
 

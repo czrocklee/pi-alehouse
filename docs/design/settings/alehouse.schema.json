@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Pi Alehouse settings",
-  "description": "Offline editor and design-test schema for alehouse.yaml. Runtime consumers use the user footer, panel label placement (applied by Lantern and Steward), Steward's settings inspection, and Steward's Owner-open snapshot of user-only capacity, roles and modes, model routes, the starting mode, child skills and beer mugs. Validate parsed values without coercion or inserting defaults.",
+  "description": "Offline editor and design-test schema for alehouse.yaml. Runtime consumers use the user footer and usage thresholds, panel label placement (applied by Lantern and Steward), Steward's settings inspection, and Steward's Owner-open snapshot of user-only capacity, roles and modes, model routes, the starting mode, child skills and beer mugs. Validate parsed values without coercion or inserting defaults.",
   "allOf": [{ "$ref": "#/definitions/global" }],
   "definitions": {
     "global": {
@@ -20,7 +20,7 @@
     },
     "workspace": {
       "title": "Pi Alehouse workspace editor schema",
-      "description": "Optional overlay for Pi's current trusted working directory, with no Git-root lookup or ancestor search. Scalar overrides apply by presence, including false. delegation.capacity, delegation.roles, delegation.modes, delegation.models.rolePresets and ui.footer must be absent, even if empty or false. This schema validates document shape, not filesystem paths or project trust.",
+      "description": "Optional overlay for Pi's current trusted working directory, with no Git-root lookup or ancestor search. Scalar overrides apply by presence, including false. delegation.capacity, delegation.roles, delegation.modes, delegation.models.rolePresets, ui.footer, ui.contextUsage and ui.cacheHitRate must be absent, even if empty or false. This schema validates document shape, not filesystem paths or project trust.",
       "type": "object",
       "allOf": [{ "$ref": "#/definitions/global" }],
       "properties": {
@@ -33,7 +33,10 @@
             "models": { "type": "object", "properties": { "rolePresets": false } }
           }
         },
-        "ui": { "type": "object", "properties": { "footer": false } }
+        "ui": {
+          "type": "object",
+          "properties": { "footer": false, "contextUsage": false, "cacheHitRate": false }
+        }
       }
     },
     "modeName": {
@@ -277,7 +280,63 @@
           "description": "Use inlaid panel labels when true or inset labels when false.",
           "type": "boolean"
         },
-        "footer": { "$ref": "#/definitions/footer" }
+        "footer": { "$ref": "#/definitions/footer" },
+        "contextUsage": { "$ref": "#/definitions/contextUsage" },
+        "cacheHitRate": { "$ref": "#/definitions/cacheHitRate" }
+      }
+    },
+    "usageColor": {
+      "description": "Choose a Pi theme role, a Base16 slot (base00–base0F) or alias, or a quoted '#RGB' or '#RRGGBB' string.",
+      "type": "string",
+      "anyOf": [
+        { "enum": ["success", "text", "dim", "muted", "accent", "warning", "error"] },
+        {
+          "enum": [
+            "black",
+            "white",
+            "red",
+            "orange",
+            "yellow",
+            "green",
+            "cyan",
+            "blue",
+            "purple",
+            "magenta",
+            "brown"
+          ]
+        },
+        { "pattern": "^base0[0-9A-Fa-f]$" },
+        { "pattern": "^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$" }
+      ]
+    },
+    "usageColors": {
+      "description": "Override any of the three colors. Each omitted color keeps its default.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "normal": { "allOf": [{ "$ref": "#/definitions/usageColor" }], "default": "success" },
+        "warning": { "allOf": [{ "$ref": "#/definitions/usageColor" }], "default": "warning" },
+        "critical": { "allOf": [{ "$ref": "#/definitions/usageColor" }], "default": "error" }
+      }
+    },
+    "contextUsage": {
+      "description": "User-only context usage percentages and colors. Runtime checks that warningAt is less than criticalAt after applying defaults.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warningAt": { "type": "integer", "minimum": 0, "maximum": 100, "default": 70 },
+        "criticalAt": { "type": "integer", "minimum": 0, "maximum": 100, "default": 90 },
+        "colors": { "$ref": "#/definitions/usageColors" }
+      }
+    },
+    "cacheHitRate": {
+      "description": "User-only cache hit percentages and colors. Runtime checks that warningBelow is greater than criticalBelow after applying defaults.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warningBelow": { "type": "integer", "minimum": 0, "maximum": 100, "default": 95 },
+        "criticalBelow": { "type": "integer", "minimum": 0, "maximum": 100, "default": 90 },
+        "colors": { "$ref": "#/definitions/usageColors" }
       }
     },
     "footer": {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, styleText, visibleWidth } from "@earendil-works/pi-tui";
+import { resolveUsageThresholds } from "../../../src/settings/ui.ts";
 import { renderWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
 import { owner, run, theme } from "../../support/widget-fixture.mjs";
 
-const CODE = { warning: 33, error: 31, dim: 90, muted: 35, text: 36, accent: 34 };
+const CODE = { success: 32, warning: 33, error: 31, dim: 90, muted: 35, text: 36, accent: 34 };
 const styled = {
   fg: (color, text) => `\x1b[${CODE[color] ?? 37}m${text}\x1b[0m`,
   bold: (text) => `\x1b[1m${text}\x1b[0m`,
@@ -154,12 +155,77 @@ test("metric labels align left and numbers right while extra width pads internal
   }
 });
 
+test("custom context bands guard rounding and only alerts get narrow-row priority", () => {
+  const ui = {
+    contextUsage: {
+      warningAt: 40,
+      criticalAt: 60,
+      colors: { normal: "error", warning: "success", critical: "accent" },
+    },
+  };
+  const { thresholds } = resolveUsageThresholds({ user: { ui } });
+  const paint = (tokens, width) => {
+    const row = run("orca", {
+      name: "orca",
+      status: "completed",
+      description: "Review lifecycle transitions",
+      cost: 0.27,
+      runtime: { activity: "idle", context: { tokens, context_window: 1000 } },
+    });
+    const result = frame([row], { width, theme: styled, thresholds });
+    const line = result.lines[result.hits.indexOf("orca")];
+    assert.ok(visibleWidth(line) <= width, line);
+    return spans(line).filter(([, text]) => text.startsWith("ctx "));
+  };
+  assert.deepEqual(paint(399, 160), [[CODE.error, "ctx 39%"]]);
+  assert.deepEqual(paint(599, 160), [[CODE.success, "ctx 59%"]]);
+  assert.deepEqual(paint(600, 160), [[CODE.accent, "ctx 60%"]]);
+  assert.deepEqual(paint(null, 160), [[CODE.dim, "ctx ?"]]);
+  assert.deepEqual(paint(399, 55), []);
+  assert.deepEqual(paint(400, 55), [[CODE.success, "ctx 40%"]]);
+  assert.deepEqual(paint(600, 55), [[CODE.accent, "ctx 60%"]]);
+});
+
+test("a full context reaches the 100% critical band even when scaling loses precision", () => {
+  const { thresholds } = resolveUsageThresholds({
+    user: { ui: { contextUsage: { criticalAt: 100 } } },
+  });
+  const tokens = 400_000_000_000_001;
+  const row = run("full", {
+    status: "completed",
+    runtime: { activity: "idle", context: { tokens, context_window: tokens } },
+  });
+  const result = frame([row], { thresholds, theme: styled });
+  const line = result.lines[result.hits.indexOf("full")];
+  assert.ok(line.includes(styled.fg("error", "ctx 100%")), line);
+});
+
+test("the aligned widget uses the configured terminal color without moving the context cells", () => {
+  const ui = {
+    contextUsage: { warningAt: 15, colors: { normal: "cyan", warning: "orange" } },
+  };
+  const { thresholds } = resolveUsageThresholds({ user: { ui } });
+  const result = frame(roster(), {
+    thresholds,
+    theme: { ...styled, style: (text, options) => styleText(text, options, "truecolor") },
+  });
+  const plain = frame(roster());
+  for (const [id, expected] of [
+    ["calm", "\x1b[38;5;6mctx  5%\x1b[39m"],
+    ["复核", "\x1b[38;5;16mctx 17%\x1b[39m"],
+  ]) {
+    const line = result.lines[result.hits.indexOf(id)];
+    assert.ok(line.includes(expected), line);
+    assert.equal(stripTerminalSequences(line), header(plain, id));
+  }
+});
+
 test("severity tints wrap the whole realigned cell without changing thresholds", () => {
   const cases = [
     ["near", 55, 65, 920, CODE.warning, CODE.error, "ctx 92%"],
-    ["calm", 9, 60, 50, CODE.dim, CODE.dim, "ctx  5%"],
+    ["calm", 9, 60, 50, CODE.dim, CODE.success, "ctx  5%"],
     ["复核", 52, 65, 750, CODE.warning, CODE.warning, "ctx 75%"],
-    ["below", 51, 65, 699, CODE.dim, CODE.dim, "ctx 69%"],
+    ["below", 51, 65, 699, CODE.dim, CODE.success, "ctx 69%"],
     ["unknown", 9, 60, null, CODE.dim, CODE.dim, "ctx   ?"],
     ["absent", 9, 60, undefined, CODE.dim, CODE.dim, "      —"],
   ];

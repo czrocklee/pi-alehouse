@@ -1,22 +1,26 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { reported, terminal, type UsageComponent } from "../../hearth/core/index.ts";
-import { cacheHitRate, promptUsage, usageWarnings } from "../../../src/shared/usage-figures.mjs";
+import { cacheHitFigure, promptUsage, usageWarnings } from "../../../src/shared/usage-figures.mjs";
 import { joinGroups, shortcutHint } from "../../joinery/controls.ts";
-import { formatClock, formatOccupancy, formatPercent, formatTokens } from "../../joinery/format.ts";
+import { formatClock, formatTokens } from "../../joinery/format.ts";
 import { validDifficulty } from "../difficulty.ts";
 import type { HearthRunView } from "../../hearth/index.ts";
 import type { DetailRunView } from "./subagents-widget.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
 import { singleLineToolArgumentDisplay } from "../presentation/tool-argument-text.ts";
 import {
-  contextPercent,
+  DEFAULT_USAGE_THRESHOLDS,
+  formatContext,
   formatDrain,
   formatElapsed,
   formatTurns,
   generationLine,
   GLYPHS,
+  paintFigure,
   shortDisplayPath,
+  type FigureColor,
   type Theme,
+  type UsageThresholds,
 } from "./format.ts";
 import { clipPlainText, previewText, singleLineText, wrapPlainText as wrapText } from "./text.ts";
 import {
@@ -50,6 +54,7 @@ export interface DetailLive extends GenerationPreview {
   tool_uses: number;
 }
 export interface DetailInput {
+  thresholds?: UsageThresholds;
   view: DetailRunView;
   live: DetailLive;
 }
@@ -133,12 +138,12 @@ export function renderDetailFields(
   const { view, live } = input;
   const inner = Math.max(8, width - LABEL - 2);
   const out: string[] = [];
-  const field = (label: string, value: string, color = "text"): void => {
+  const field = (label: string, value: string, color?: FigureColor): void => {
     for (const [i, line] of wrap(value, inner).entries()) {
       out.push(
         truncateToWidth(
           `  ${theme.fg("dim", i === 0 ? key(label) : " ".repeat(LABEL))}` +
-            (color === "text" ? line : theme.fg(color, line)),
+            (color === undefined ? line : paintFigure(theme, color, line)),
           width,
           "…",
         ),
@@ -194,12 +199,15 @@ export function renderDetailFields(
   else if (!view.execution_exited && view.runtime) field("activity", view.runtime.activity);
   if (view.model_stop_reason) field("model end", view.model_stop_reason);
   const context = view.runtime?.context;
-  if (context)
+  if (context) {
+    const figure = formatContext(context, input.thresholds);
     field(
       "context",
       `${approxContextTokens(context.tokens)}/${formatTokens(context.context_window)} tokens` +
-        (context.tokens === null ? "" : ` · ${formatOccupancy(contextPercent(context)).text}`),
+        (context.tokens === null ? "" : ` · ${figure.text}`),
+      figure.color,
     );
+  }
 
   blank();
   const clock =
@@ -331,10 +339,14 @@ export function renderDetailSummary(
   const clock = turnClock(activity);
   // Only an ordinary running or completed Run can stand on its glyph alone.
   const normal = view.status === "completed" || hasLiveTurn(activity);
-  const segment = (key: DockSegment["key"], plain: string, color = "dim"): DockSegment => ({
+  const segment = (
+    key: DockSegment["key"],
+    plain: string,
+    color: FigureColor = "text",
+  ): DockSegment => ({
     key,
     plain,
-    text: theme.fg(color, plain),
+    text: paintFigure(theme, color, plain),
     width: visibleWidth(plain),
   });
   const status = (word?: string): DockSegment =>
@@ -347,7 +359,7 @@ export function renderDetailSummary(
   const context = view.runtime?.context;
   if (context) {
     const tokens = `${approxContextTokens(context.tokens)}/${formatTokens(context.context_window)}`;
-    kept.push(segment("context", `ctx ${tokens}`, formatOccupancy(contextPercent(context)).level));
+    kept.push(segment("context", `ctx ${tokens}`, formatContext(context, input.thresholds).color));
   }
   let shortUsage = "";
   if (view.usage) {
@@ -359,17 +371,25 @@ export function renderDetailSummary(
       cacheWrite: total.cache_write,
       ...usageWarnings(partial),
     };
-    const rate = cacheHitRate(prompt);
+    const cache = cacheHitFigure(
+      prompt,
+      (input.thresholds ?? DEFAULT_USAGE_THRESHOLDS).cacheHitRate,
+    );
     const sent = promptUsage(prompt);
     const up = `↑${formatTokens(sent.tokens, sent)}`;
     const down = `↓${formatTokens(total.output, { partial: prompt.outputPartial })}`;
     shortUsage = `${up} ${down}`;
-    const full = rate === null ? shortUsage : `${up} (${formatPercent(rate)}) ${down}`;
-    kept.push(segment("usage", full));
+    if (!cache) kept.push(segment("usage", shortUsage));
+    else {
+      const share = `(${cache.text})`;
+      const plain = `${up} ${share} ${down}`;
+      const text = `${theme.fg("text", up)} ${paintFigure(theme, cache.color, share)} ${theme.fg("text", down)}`;
+      kept.push({ key: "usage", plain, text, width: visibleWidth(plain) });
+    }
   }
   const cost = detailCosts(view);
   if (cost.text) kept.push(segment("cost", cost.text));
-  kept.push(segment("elapsed", runElapsed(view)));
+  kept.push(segment("elapsed", runElapsed(view), "dim"));
   const clockSegment = clock && segment("clock", `turn ${clock.text}`, clock.color);
   if (clockSegment) kept.push(clockSegment);
 

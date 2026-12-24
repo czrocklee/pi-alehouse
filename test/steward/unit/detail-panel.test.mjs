@@ -182,7 +182,7 @@ test("the metrics group what answers one question, under a joined divider", (t) 
   assert.match(rows.at(-3), /^├─+┤$/u);
   assert.match(
     rows.at(-2),
-    /^│ ⠋ opus\/high · ↻4\/80 ctx ≈42k\/200k · ↑422k \(97%\) ↓8\.0k \$0\.40 \(\$1\.25 total\) · 1m04s turn 9s /u,
+    /^│ ⠋ opus\/high · ↻4\/80 ctx ≈42k\/200k · ↑422k \(97\.2%\) ↓8\.0k \$0\.40 \(\$1\.25 total\) · 1m04s turn 9s /u,
   );
 });
 

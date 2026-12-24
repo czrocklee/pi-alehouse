@@ -1,6 +1,13 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { formatOccupancy, type OccupancyLevel } from "../../joinery/format.ts";
-import { contextPercent, formatTurns, GLYPHS, type Theme } from "./format.ts";
+import {
+  formatContext,
+  formatTurns,
+  GLYPHS,
+  paintFigure,
+  type FigureColor,
+  type Theme,
+  type UsageThresholds,
+} from "./format.ts";
 import { clipPlainText, singleLineText } from "./text.ts";
 import {
   agentIdentity,
@@ -33,7 +40,7 @@ const plainTheme: Theme = { fg: (_color, text) => text, bold: (text) => text };
 type Metric = "turns" | "turnClock" | "context" | "cost" | "elapsed";
 interface Cell {
   text: string;
-  color: string;
+  color: FigureColor;
   /** What is left of `text` once its less important half has yielded. */
   short?: string;
   /** Keep a metric label at the left edge and right-align its value. */
@@ -59,7 +66,7 @@ export interface WidgetRow {
   model: string;
   description: string;
   state?: HeaderState;
-  occupancy: OccupancyLevel | undefined;
+  occupancy: ReturnType<typeof formatContext>["level"];
   cells: Record<Metric, Cell>;
 }
 
@@ -94,9 +101,13 @@ function attentionText(
   return signals.join(theme.fg("dim", compact === 0 ? " · " : " "));
 }
 
-export function prepareWidgetRow(run: WidgetRun, headerClock = false): WidgetRow {
+export function prepareWidgetRow(
+  run: WidgetRun,
+  headerClock = false,
+  thresholds?: UsageThresholds,
+): WidgetRow {
   const { name, tag } = agentIdentity(run.name, run.role, run.difficulty);
-  const context = formatOccupancy(contextPercent(run.runtime?.context));
+  const context = formatContext(run.runtime?.context, thresholds);
   const state = headerState(run);
   const clock = headerClock ? turnClock(run) : undefined;
   return {
@@ -118,11 +129,11 @@ export function prepareWidgetRow(run: WidgetRun, headerClock = false): WidgetRow
       context: {
         text: run.runtime?.context ? `ctx ${context.text}` : "",
         prefix: "ctx ",
-        color: context.level ?? "dim",
+        color: context.color,
       },
       cost: {
         ...widgetCosts(run.cost, run.cost_partial, run.agent_cost),
-        color: "dim",
+        color: "text",
       },
       elapsed: { text: runElapsed(run), color: "dim" },
     },
@@ -312,7 +323,8 @@ export function renderHeader(
           const prefix = value ? (cell.prefix ?? "") : "";
           return (
             "  " +
-            theme.fg(
+            paintFigure(
+              theme,
               cell.color,
               prefix + pad(text.slice(prefix.length), width - visibleWidth(prefix), true),
             )
@@ -330,7 +342,9 @@ export function renderHeader(
   const minimumName = Math.min(3, wantedName);
   const iconRoom = visibleWidth(icon) + 1;
   const clockCell = row.cells.turnClock;
-  let clockText = clockCell.text ? separator + theme.fg(clockCell.color, clockCell.text) : "";
+  let clockText = clockCell.text
+    ? separator + paintFigure(theme, clockCell.color, clockCell.text)
+    : "";
   const hasFacts = attentionText(run, state, plainTheme, 2, 0) !== "";
   const taskGap = hasFacts ? "  " : theme.fg("dim", " → ");
   const gapRoom = visibleWidth(taskGap);
@@ -395,7 +409,7 @@ export function renderHeader(
     .filter((cell) => cell.text);
   const renderMetrics = (): string =>
     cells.length
-      ? separator + cells.map((cell) => theme.fg(cell.color, cell.text)).join(separator)
+      ? separator + cells.map((cell) => paintFigure(theme, cell.color, cell.text)).join(separator)
       : "";
   const minimumTitle = width >= 48 ? Math.min(12, visibleWidth(description)) : titleReserve;
   const taskMinimum = suffixRoom + minimumTitle + (suffixRoom && minimumTitle ? 1 : 0);

@@ -9,7 +9,7 @@ import { applyPanelAppearance } from "../joinery/controls.ts";
 import { bindBottomFooter } from "./footer-bottom.ts";
 import { fullscreenViewportCovered } from "./compaction-animation.ts";
 import type { registerMonitoring } from "./monitoring.ts";
-import { readLanternSettings, type FooterRecipe } from "./settings.ts";
+import { readLanternSettings, type FooterRecipe, type UsageThresholds } from "./settings.ts";
 import { paintFooter, type FooterHit } from "./footer-layout.ts";
 import {
   FOOTER_INDICATOR_CLICK_EVENT,
@@ -119,7 +119,7 @@ function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) =>
   };
 }
 
-type Presentation = { footer: FooterRecipe | false | undefined };
+type Presentation = { footer: FooterRecipe | false | undefined; thresholds?: UsageThresholds };
 
 /** Capture the footer recipe and apply the shared panel appearance before
  * mounting views. `/stats footer` reads the files separately and must not
@@ -150,10 +150,17 @@ export function registerLanternSettings<T>(
           cwd: ctx.cwd,
           projectTrusted: trusted,
         });
-        current = { footer: settings.footerWarning ? false : settings.footer };
+        current = {
+          footer: settings.footerWarning ? false : settings.footer,
+          thresholds: settings.thresholds,
+        };
         if (settings.appearance) applyPanelAppearance(settings.appearance);
-        const reasons = [settings.footerWarning, settings.appearanceWarning].filter(Boolean);
-        if (reasons.length) warning = `Invalid alehouse.yaml: ${reasons.join("; ")}`;
+        const reasons = [
+          settings.footerWarning,
+          settings.appearanceWarning,
+          ...settings.warnings,
+        ].filter(Boolean);
+        if (reasons.length) warning = `Invalid alehouse.yaml: ${[...new Set(reasons)].join("; ")}`;
       } catch (error) {
         // Host accessors and filesystem errors can contain private text. Only
         // the decoder's numeric location is suitable to forward to a view.
@@ -277,6 +284,7 @@ export function registerFooter(
           const paint = paintFooter(
             {
               ...frame,
+              thresholds: snapshot.thresholds,
               width,
               theme,
               cwd: location ? ctx.cwd : "",

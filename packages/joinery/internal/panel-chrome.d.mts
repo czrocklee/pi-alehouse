@@ -1,10 +1,9 @@
-import type { FrameEdges } from "./panel-frame.mjs";
+import type { CloseTheme, FrameEdges } from "./panel-frame.mjs";
 
 export type BorderLabelPlacement = "border" | "inside" | "plain";
 
 /** Theme roles the shared chrome paints with. `bold` is required. */
-export interface ChromeTheme {
-  fg(color: "borderAccent" | "borderMuted" | "muted" | "accent", text: string): string;
+export interface ChromeTheme extends CloseTheme {
   bold(text: string): string;
 }
 
@@ -50,6 +49,13 @@ export function borderLabelsEnabled(): boolean;
 /** Columns `panelInlay` leaves for its inlay at this width. */
 export function panelInlayWidth(width: number, kind: "top" | "bottom", closable?: boolean): number;
 
+interface InsetOptions {
+  closable?: boolean;
+  closeHovered?: boolean;
+  edges?: FrameEdges;
+  focused?: boolean;
+}
+
 /** Inlaid edge with injected terminal metrics. */
 export function panelInlay(
   theme: ChromeTheme,
@@ -57,10 +63,7 @@ export function panelInlay(
   inlay: string,
   kind: "top" | "bottom",
   metrics: ChromeMetrics,
-  closable?: boolean,
-  closeHovered?: boolean,
-  flush?: InlayFlush,
-  edges?: FrameEdges,
+  options?: InsetOptions & { flush?: InlayFlush },
 ): string;
 
 /** Where a label starts in the chosen placement. */
@@ -81,7 +84,7 @@ export function panelInsetLabelRows(
   label: string,
   kind: "top" | "bottom",
   metrics: ChromeMetrics,
-  options?: { closable?: boolean; closeHovered?: boolean; edges?: FrameEdges },
+  options?: InsetOptions,
 ): [string, string, string];
 
 /** Title rows: the title primitive (one row) or shared inset band. */

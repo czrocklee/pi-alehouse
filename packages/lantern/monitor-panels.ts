@@ -20,6 +20,7 @@ import {
 import { ContextView, contextMinRows, contextSummary } from "./context-view.ts";
 import type { ContextSnapshot } from "./context-stats.ts";
 import type { SessionUsage } from "./session-usage.ts";
+import type { UsageThresholds } from "./settings.ts";
 import {
   costChromeRows,
   costTable,
@@ -50,13 +51,14 @@ export function createMonitorPanels(options: {
   ctx: ExtensionContext;
   tui: TUI;
   theme: Theme;
+  thresholds?: UsageThresholds;
   usage: () => SessionUsage;
   contextSnapshot: () => ContextSnapshot;
   compaction: () => string | undefined;
   compactionPainted?: () => void;
   isCurrent: () => boolean;
 }) {
-  const { ctx, tui, theme, usage, contextSnapshot } = options;
+  const { ctx, tui, theme, usage, contextSnapshot, thresholds } = options;
   const chromeLayout = () => panelChrome.layout({ framed: true });
   const minContextRows = () => contextMinRows(chromeLayout().rows);
   let disposed = false;
@@ -149,7 +151,7 @@ export function createMonitorPanels(options: {
         // with this shared width, so only painting uses the remaining rows.
         width: () =>
           isCurrent() && costSlot.current?.member === place
-            ? costWidth(costTable(usage(), tui.terminal.rows - costChromeRows()))
+            ? costWidth(costTable(usage(), tui.terminal.rows - costChromeRows(), thresholds))
             : 1,
         minRows: costMinRows,
         fitPainted: true,
@@ -192,7 +194,7 @@ export function createMonitorPanels(options: {
       render: (width: number): string[] => {
         if (!current()) return [];
         const closable = width > 0 && !!panelChrome.closeHit(width);
-        const table = costTable(usage(), place.available() - costChromeRows());
+        const table = costTable(usage(), place.available() - costChromeRows(), thresholds);
         const lines = width > 0 ? costPainter.paint(table, theme, width) : [];
         // The table has no second-sized paint: keep totals, footer and hit
         // geometry together, but reserve the full natural size for reflow.
@@ -296,7 +298,7 @@ export function createMonitorPanels(options: {
     cleanup: (state) => [() => state.view.dispose()],
   });
   const reportContext = (note: string) => {
-    if (ctx.hasUI) ctx.ui.notify(contextSummary(contextSnapshot(), note), "info");
+    if (ctx.hasUI) ctx.ui.notify(contextSummary(contextSnapshot(), note, thresholds), "info");
   };
   const showContext = (focus: boolean) => {
     if (!isCurrent() || tui.mode !== "fullscreen") return;
@@ -308,6 +310,7 @@ export function createMonitorPanels(options: {
         tui,
         theme,
         snapshot: contextSnapshot,
+        thresholds,
         availableRows: () => place.available(),
         paintRows: () => place.paintBounds().room,
         requestRender: () => {
@@ -363,6 +366,7 @@ export function createMonitorPanels(options: {
         contextSummary(
           contextSnapshot(),
           `Context is pinned but needs at least ${minContextRows()} free rows. Close another panel or enlarge the terminal; later input cancels delayed keyboard focus.`,
+          thresholds,
         ),
         "info",
       );
@@ -402,7 +406,7 @@ export function createMonitorPanels(options: {
             "The Cost panel is pinned but needs more free rows. Close another panel or enlarge the terminal.";
         else return;
       }
-      ctx.ui.notify(costSummary(usage(), note), "info");
+      ctx.ui.notify(costSummary(usage(), note, thresholds), "info");
     },
     hasMountedContext: () => !!contextSlot.current?.handle,
     showsCompaction() {

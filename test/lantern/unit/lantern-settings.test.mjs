@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { readLanternSettings } from "../../../packages/lantern/settings.ts";
+import { DEFAULT_USAGE_THRESHOLDS } from "../../../src/settings/ui.ts";
 import { TEST_FOOTER } from "../../support/footer-recipe.mjs";
 import { parseFooterSetting } from "../../../packages/lantern/settings/footer-recipe.ts";
 
@@ -144,9 +145,10 @@ test("Lantern validates labels in both layers, but never Steward's beer mugs fie
   f.write(
     `version: 1\nui: { footer: ${JSON.stringify(recipe)}, borderLabels: false, beerMugs: invalid }\n`,
   );
-  assert.deepEqual(f.read(), { footer: recipe, appearance: { borderLabels: false } });
+  const expected = { footer: recipe, thresholds: DEFAULT_USAGE_THRESHOLDS, warnings: [] };
+  assert.deepEqual(f.read(), { ...expected, appearance: { borderLabels: false } });
   writeFileSync(f.workspace, "version: 1\nui: { beerMugs: null, borderLabels: true }\n");
-  assert.deepEqual(f.read(true), { footer: recipe, appearance: { borderLabels: true } });
+  assert.deepEqual(f.read(true), { ...expected, appearance: { borderLabels: true } });
   f.write("version: 1\nui: { borderLabels: null }\n");
   assertDiagnostic(f.read(true).appearanceWarning, /user settings: ui\.borderLabels/);
 });

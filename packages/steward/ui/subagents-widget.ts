@@ -10,7 +10,7 @@ import type {
   ChildActivitySnapshot,
 } from "../runtime/activity-observer.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
-import type { Theme } from "./format.ts";
+import type { Theme, UsageThresholds } from "./format.ts";
 import { active, type ActivityState } from "./run-presentation.ts";
 import { lineBudget, renderWidget, type WidgetFrame } from "./widget-render.ts";
 
@@ -118,6 +118,7 @@ export interface DetailRunView extends HearthRunView {
 /** One Agent as the detail pane needs it: the Run projection, its live render
  * state, and a thunk for the child transcript the caller knows how to project. */
 export interface AgentDetail {
+  thresholds?: UsageThresholds;
   agent_id: string;
   view: DetailRunView;
   live: GenerationPreview & { active_tools: ActiveTool[]; tool_uses: number };
@@ -192,6 +193,7 @@ export class SubagentsWidget {
   >();
   private expanded = false;
   private beerMugs = false;
+  private thresholds?: UsageThresholds;
   private open?: (agent_id: string) => void;
   private inputRevision?: () => number | null;
   private rosterUpdate?: (inspectableCount: number) => void;
@@ -207,10 +209,11 @@ export class SubagentsWidget {
   ) {}
 
   /** Bound at session_start; a different context means the old widget is gone. */
-  setUi(ui: WidgetUi): void {
-    if (ui === this.ui) return;
+  setUi(ui: WidgetUi, thresholds?: UsageThresholds): void {
+    if (ui === this.ui && thresholds === this.thresholds) return;
     this.detachMount();
     this.ui = ui;
+    this.thresholds = thresholds;
     this.snapshot = undefined;
     this.sampled = undefined;
     this.detailCache = undefined;
@@ -297,6 +300,7 @@ export class SubagentsWidget {
     return views.map((view) => {
       return {
         agent_id: view.agent_id,
+        thresholds: this.thresholds,
         view,
         live: this.live(view),
         cwd: view.spec.cwd,
@@ -815,6 +819,7 @@ export class SubagentsWidget {
       page: instance.page,
       disclosure: tui.mode === "fullscreen",
       beerMugs: this.beerMugs,
+      thresholds: this.thresholds,
       width,
       theme,
       shouldShowFinished: (id, status) => this.lingering(id, status),

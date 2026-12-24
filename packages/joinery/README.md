@@ -8,6 +8,22 @@ This is a **private local preview**, not a published package or a Pi extension.
 Use `@pi-alehouse/joinery` as a library dependency of your own plugin, not as
 something users must enable separately. The tested host peer is Pi TUI 1.10.0.
 
+## Optional Pi theme
+
+If your terminal uses the extended Base16 palette, you can use
+[alehouse-base16-terminal.json](themes/alehouse-base16-terminal.json) for the whole Pi interface.
+The theme expects terminal indices 16–21 to hold `base09`, `base0F`, `base01`,
+`base02`, `base04` and `base06`, respectively. It does not configure the terminal.
+For light terminals, use a [personal copy with `"appearance": "light"`](https://github.com/czrocklee/pi-alehouse/blob/main/docs/products.md#optional-pi-theme-alehouse-base16-terminal)
+instead of the packaged file. The same guide explains why HTML exports can be
+hard to read even on a compatible terminal.
+
+**Unmodified theme:** Unless Pi already lists `alehouse-base16-terminal`, add the
+absolute path to this package's `themes/alehouse-base16-terminal.json` to the
+`themes` array in your Pi user `settings.json`. Restart Pi and choose
+**`/settings` → Theme → `alehouse-base16-terminal`**.
+Importing Joinery neither loads nor selects it.
+
 ## Open a panel
 
 The factories use your live renderer and throw outside fullscreen mode. Use a summary in
@@ -119,7 +135,9 @@ A span's `color` is one of `accent`, `muted`, `dim`, `success`, `warning` or
 `error`, painted by the host theme; `bold` is optional. Joinery strips terminal
 sequences and Unicode bidirectional controls but preserves joiners used in
 emoji and written scripts. It clips long lines without losing their styles.
-Your callback owns pagination or scrolling.
+Your callback owns pagination, scrolling and body styles. For Alehouse tables,
+set `color: "muted", bold: true` on column headers. Use plain bold section
+headings and keep amounts and other core figures neutral.
 
 `width` sets the preferred width in columns.
 A blank title displays `Panel` in framed and compact layouts.
@@ -409,9 +427,13 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
 - `scrollThumb(theme, { offset, height, total }, focused)` returns the `┃` to paint in
   place of the right side for each row that says where a scrolling text is. It
   gives nothing while all of the text is in view.
-- `focused: false` on `titleRows`, `labelRows` and `rule` paints an edge in the color
-  of the sides and a title without accent, for a panel that does not have the
-  keyboard.
+- `focused: false` on `titleRows`, `labelRows` and `rule` gives the panel a plain
+  bold title and a `borderMuted` frame. For each corner and up to one adjacent
+  stroke (`╭─` `─╮` `╰─` `─╯`), Joinery tries Pi's `style(text, { fg: "border" })`.
+  If unavailable or if it changes the glyphs, the corner stays `borderMuted`.
+  Your `fg` need not support `border`. With focus, the full top and bottom edges
+  use `borderAccent` and the bold title uses `accent`. Sides and dividers
+  stay `borderMuted`.
 
 ### Figures
 

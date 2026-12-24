@@ -454,7 +454,7 @@ export function createCenteredResize(
           actions,
         );
         out[titleY] = borderLabels
-          ? panelInlay(theme, w, label, "top", metrics, false, false, {}, active)
+          ? panelInlay(theme, w, label, "top", metrics, { edges: active })
           : panelInsetLabelRows(theme, w, label, "top", metrics, { edges: active })[titleY];
       } else {
         // Reserve only the two cells for maximize; leave the existing close tail intact.

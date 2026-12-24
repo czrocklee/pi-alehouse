@@ -1,3 +1,5 @@
+import type { TUI } from "@earendil-works/pi-tui";
+import { openCenteredPanel, openDockedPanel, type PanelTheme } from "@pi-alehouse/joinery";
 import {
   createPanelCloseControl,
   createPanelTextSelection,
@@ -13,3 +15,25 @@ export const closeControlFor = (options: Parameters<typeof createPanelCloseContr
 export const chromeFor = (framed: boolean) => panelChrome.layout({ framed });
 export const stackOptionsFor = (...args: Parameters<typeof stackedOverlayOptions>) =>
   stackedOverlayOptions(...args);
+
+// Existing adapters need neither an extra role nor a public palette.
+declare const palette: Record<
+  "borderAccent" | "borderMuted" | "accent" | "muted" | "dim" | "success" | "warning" | "error",
+  string
+>;
+const fixed: PanelTheme = { fg: (role, text) => palette[role] + text, bold: (text) => text };
+class Adapter {
+  private colors = palette;
+  fg(role: keyof typeof palette, text: string) {
+    return this.colors[role] + text;
+  }
+  bold = fixed.bold;
+}
+declare const host: TUI;
+const adapter = new Adapter();
+const options = { title: "Test", renderBody: () => [] };
+openCenteredPanel(host, adapter, options);
+openDockedPanel(host, adapter, options);
+panelChrome.rule(adapter, 9, "top", { focused: false });
+panelChrome.titleRows(adapter, 9, "Test");
+panelChrome.labelRows(adapter, 9, "Test", "bottom");

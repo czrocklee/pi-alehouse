@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { cacheHitRate } from "../../../src/shared/usage-figures.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { usageReader, cacheHitRate } = await jiti.import(
-  "../../../packages/lantern/session-usage.ts",
-);
+const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
 const { createSessionReader } = await jiti.import("../../../packages/lantern/session-monitor.ts");
 const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
-const { costSummary, costTable, formatPrompt, formatOutput, formatUsageCost, usageLine } =
+const { costSummary, costTable, formatPrompt, formatOutput, formatUsageCost, usageFigures } =
   await jiti.import("../../../packages/lantern/cost-view.ts");
 
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
@@ -96,7 +95,7 @@ for (const [total, shares, alehousePartial, label, updated] of [
     const ctx = { sessionManager: manager };
     const check = (bill, amount, price) => {
       assert.equal(bill.total.cost, amount);
-      assert.equal(usageLine(bill.total)[2], price);
+      assert.equal(usageFigures(bill.total).cost, price);
       assert.equal(formatUsageCost(costTable(bill, 1).body.at(-1).usage), price);
       assert.ok(costSummary(bill).endsWith(` ${price}`));
     };
@@ -135,14 +134,51 @@ for (const [total, shares, alehousePartial, label, updated] of [
 test("cache hit rate needs a complete numerator and a complete nonempty prompt", () => {
   const bill = totals({ ...zero, input: 3, cacheRead: 2, cacheWrite: 5, output: 10 });
   assert.equal(cacheHitRate(bill), 20);
-  assert.deepEqual(usageLine(bill), ["10 (20%)", "10", "$0.000"]);
-  assert.equal(usageLine({ ...zero, costPartial: true })[2], "$?", "a figure keeps its currency");
+  const summary = (total) => costSummary({ rows: [{ ...total, key: "p/model" }], total });
+  assert.match(summary(bill), /↑10 \(20\.0%\) ↓10 \$0\.000/);
+  assert.match(
+    summary({ ...zero, costPartial: true }),
+    /↑0 ↓0 \$\?/,
+    "a figure keeps its currency",
+  );
   assert.equal(cacheHitRate(zero), null);
   for (const flag of ["promptPartial", "cacheReadPartial"]) {
     const partial = { ...bill, [flag]: true };
     assert.equal(cacheHitRate(partial), null);
     assert.equal(formatPrompt(partial), "10+?");
-    assert.deepEqual(usageLine(partial), ["10+?", "10", "$0.000"], "an unknown share is left out");
+    assert.match(summary(partial), /↑10\+\? ↓10 \$0\.000/, "an unknown share is left out");
+  }
+});
+
+test("exact cache shares survive scaling past the safe integer range", () => {
+  for (const [input, cacheRead, percent] of [
+    [0, 0.17, 100],
+    [0, 1_000_000_000_000_002, 100],
+    [50_000_000_000_006, 950_000_000_000_114, 95],
+    [100_000_000_000_002, 900_000_000_000_018, 90],
+    [430_000_000_000_043, 570_000_000_000_057, 57],
+  ]) {
+    const bill = totals({ ...zero, input, cacheRead });
+    assert.equal(cacheHitRate(bill), percent, `${cacheRead} cached, ${input} uncached`);
+  }
+  const justBelow = totals({
+    ...zero,
+    input: 640_000_000_000_001,
+    cacheRead: 7_359_999_999_999_999,
+  });
+  const share = cacheHitRate(justBelow);
+  assert.ok(share > 91.9 && share < 92, "one token short of 92% must stay below the boundary");
+});
+
+test("a large prompt just short of a cache threshold keeps its label and color", () => {
+  for (const [input, cacheRead, text, color] of [
+    [50_000_000_000_001, 950_000_000_000_018, "94.9%", "warning"],
+    [50_000_000_000_001, 950_000_000_000_019, "95.0%", "success"],
+    [200_000_000_000_001, 1_800_000_000_000_008, "89.9%", "error"],
+    [200_000_000_000_001, 1_800_000_000_000_009, "90.0%", "warning"],
+  ]) {
+    const bill = totals({ ...zero, input, cacheRead });
+    assert.deepEqual(usageFigures(bill).cache, { text, color }, `${cacheRead} cached`);
   }
 });
 

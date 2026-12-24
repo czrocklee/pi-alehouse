@@ -9,7 +9,9 @@ import { parseSettingsLayers, type SettingsLayers } from "../../../src/settings/
 import {
   resolveBeerMugs,
   resolvePanelAppearance,
+  resolveUsageThresholds,
   type PanelAppearanceSettings,
+  type UsageThresholds,
 } from "../../../src/settings/ui.ts";
 import { resolveRoleSettings } from "../settings/roles.ts";
 import { readSettingsFiles } from "../../../src/shared/settings-files.mjs";
@@ -37,20 +39,27 @@ export function delegationFromLayers(layers: SettingsLayers) {
   return { state, roles, preset, settings } as const;
 }
 
-/** Steward's display choices from the same snapshot. Each is independent of
- * delegation and of the other; an invalid one is left out, so its current
- * value stays. */
+/** Invalid flags leave the current appearance alone. Invalid usage settings
+ * fall back to their own defaults, independently of delegation. */
 export type StewardPresentation = {
+  thresholds: UsageThresholds;
+  warnings: string[];
   appearance?: PanelAppearanceSettings;
   beerMugs?: boolean;
 };
 
+export function stewardUiWarning(reason: string): string {
+  return `${reason}; using defaults for ui.contextUsage and ui.cacheHitRate`;
+}
+
 function presentationFromLayers(layers: SettingsLayers): StewardPresentation {
-  const presentation: StewardPresentation = {};
+  const { thresholds, warnings, uiError } = resolveUsageThresholds(layers);
+  if (uiError) return { thresholds, warnings: [stewardUiWarning(uiError)] };
+  const presentation: StewardPresentation = { thresholds, warnings };
   try {
     presentation.appearance = resolvePanelAppearance(layers);
   } catch {
-    // Display only: never block delegation or echo input.
+    // Leave the current appearance alone; beer mugs are independent.
   }
   try {
     presentation.beerMugs = resolveBeerMugs(layers);

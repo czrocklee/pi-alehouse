@@ -4,12 +4,13 @@ import { contextSummary } from "./context-view.ts";
 import { createMonitorPanels, SEE_PANEL } from "./monitor-panels.ts";
 import { createSessionReader, type FrameFields } from "./session-monitor.ts";
 import { costSummary } from "./cost-view.ts";
+import type { UsageThresholds } from "./settings.ts";
 
 const HOST_WIDGET = "lantern-monitor-host";
 
 /** A session owns its journal reader. The zero-row widget supplies Pi's TUI for
  * the two pinned panels; neither the commands nor the reader own a footer. */
-function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
+function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: UsageThresholds) {
   let active = true;
   let widgetOwned = false;
   let panels: ReturnType<typeof createMonitorPanels> | undefined;
@@ -40,6 +41,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
           ctx,
           tui,
           theme,
+          thresholds,
           usage: () => reader.usage(ctx),
           contextSnapshot: () => reader.contextSnapshot(ctx),
           compaction: () => reader.progress()?.text,
@@ -89,6 +91,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
           contextSummary(
             reader.contextSnapshot(ctx),
             ctx.mode === "tui" ? "The full panel is unavailable on this host." : SEE_PANEL,
+            thresholds,
           ),
           "info",
         );
@@ -96,7 +99,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
     inspectCost() {
       if (!active || !ctx.hasUI) return;
       if (ctx.mode === "tui" && panels) panels.inspectCost();
-      else ctx.ui.notify(costSummary(reader.usage(ctx), SEE_PANEL), "info");
+      else ctx.ui.notify(costSummary(reader.usage(ctx), SEE_PANEL, thresholds), "info");
     },
     dispose() {
       if (!active) return;
@@ -118,6 +121,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext) {
 export function registerMonitoring(
   pi: ExtensionAPI,
   commands?: Pick<ExtensionAPI, "registerCommand">,
+  settings?: () => { thresholds?: UsageThresholds } | undefined,
 ) {
   let current: ReturnType<typeof monitorSession> | undefined;
   const retire = () => {
@@ -141,7 +145,7 @@ export function registerMonitoring(
       pi.on("session_start", (_event, ctx) => {
         if (!live) return;
         retire();
-        const next = monitorSession(pi, ctx);
+        const next = monitorSession(pi, ctx, settings?.()?.thresholds);
         current = next;
         try {
           next.mount();

@@ -156,7 +156,7 @@ const localEdges = new Map([
   [settings("roles"), [settings("delegation"), settingsModule("fields")]],
   [settingsModule("document"), [settingsModule("fields")]],
   [settingsModule("layers"), [settingsModule("document")]],
-  [settingsModule("report"), [settingsModule("layers")]],
+  [settingsModule("report"), [settingsModule("layers"), settingsModule("ui")]],
   [settingsModule("ui"), [settingsModule("fields")]],
   [settingsModule("save"), ["document", "layers", "source-edit"].map(settingsModule)],
   [settingsModule("source-edit"), [settingsModule("document")]],
@@ -261,7 +261,14 @@ const localEdges = new Map([
   [ui("detail-actions-menu"), [ui("format"), ui("panel-frame"), ui("text")]],
   [
     ui("format"),
-    [presentation("tool-argument-text"), runtime("activity-types"), ui("styled-row"), ui("text")],
+    [
+      presentation("tool-argument-text"),
+      runtime("activity-types"),
+      ui("styled-row"),
+      ui("text"),
+      settingsModule("ui"),
+      shared("usage-figures"),
+    ],
   ],
   [
     ui("panel-coordinator"),

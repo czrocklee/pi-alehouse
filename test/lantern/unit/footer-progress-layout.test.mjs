@@ -23,8 +23,7 @@ test("an active estimate falls back to a clickable frame and clock when the perc
   const progress = observer.snapshot();
   assert.equal(progress.text, "⣿ ≈1000% 5s");
 
-  // The 35-column usage/status group and its gutter leave four cells for Context.
-  const width = 40;
+  const width = 4 + visibleWidth(" ↑2.1k (95.2%) ↓80 $0.000 · manual · ●");
   const { row, hits } = paintFooter(
     {
       width,

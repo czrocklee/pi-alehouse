@@ -503,6 +503,15 @@ function checkTypes(host: TUI, event: TuiMouseEvent) {
   const frame: string = controls.panelChrome.rule(theme, 38, "top", { edges: edge });
   resize.paint([frame], 38);
   resize.mouse(mouse);
+
+  const palette = { borderAccent: "a", borderMuted: "m" };
+  controls.panelChrome.rule({ fg: (role, text) => palette[role] + text }, 38, "top");
+  const legacy = {
+    colors: palette,
+    fg: (role: keyof typeof palette, text: string) => palette[role] + text,
+  };
+  controls.panelChrome.rule(legacy, 38, "bottom");
+
   const stack: StackMember = controls.joinDock(host);
   controls.stackedOverlayOptions(stack, { width: 38 });
   stack.leave();

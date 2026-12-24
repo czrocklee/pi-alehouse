@@ -898,11 +898,27 @@ const lanternLeaves = new Set([
   ].map((name) => `${sharedArea}/${name}.mjs`),
 ]);
 
+const lanternPainters = ["context-rows.ts", "cost-view.ts", "footer-layout.ts"];
+
 function assertLanternDependencies(edges, name) {
+  const painter = lanternPainters.includes(name);
   for (const edge of edges) {
     const { specifier } = edge;
     const target = localTarget(lanternArea, name, specifier);
     const pathIo = ["footer.ts", "settings-report.ts"].includes(name) && specifier === "node:path";
+    if (
+      painter &&
+      (target === `${lanternArea}/settings.ts` || target === `${lanternArea}/settings-report.ts`)
+    )
+      assert(edge.typeOnly, `${name}: painting must not load ${specifier}`);
+    if (painter && target === settingsPath("ui")) {
+      if (edge.typeOnly) continue;
+      const message = `${name}: painting may import only the usage defaults from ${specifier}`;
+      assert(edge.directNamedImport && !edge.broad, message);
+      const values = edge.names.filter((key) => !edge.typeNames.includes(key));
+      assert.deepEqual(values, ["DEFAULT_USAGE_THRESHOLDS"], message);
+      continue;
+    }
     const settingsReader =
       (name === "settings.ts" &&
         [settingsFiles, ...["layers", "ui"].map(settingsPath)].includes(target)) ||
@@ -926,6 +942,32 @@ test("Lantern source composes only with its own modules, public Joinery entries 
   const source = sourceDirectory(lanternArea);
   for (const name of sourceFiles(lanternArea))
     assertLanternDependencies(imports(new URL(name, source), strictImports), name);
+});
+
+test("Cost, Context and the footer paint without loading either settings reader", () => {
+  for (const name of lanternPainters) {
+    for (const text of [
+      'import { readLanternSettings } from "./settings.ts";',
+      'import { readLanternSettingsReport } from "./settings-report.ts";',
+    ])
+      assert.throws(() => assertLanternDependencies(dependencies(text), name), /must not load/);
+  }
+});
+
+test("painters can import UI types but only the usage defaults at runtime", () => {
+  for (const name of lanternPainters) {
+    const check = (text) =>
+      assertLanternDependencies(dependencies(text, name, strictImports), name);
+    check('import type { UsageThresholds as Limits } from "../../src/settings/ui.ts";');
+    check('type Limits = import("../../src/settings/ui.ts").UsageThresholds;');
+    check('import { DEFAULT_USAGE_THRESHOLDS, type UsageColor } from "../../src/settings/ui.ts";');
+    for (const text of [
+      'import { resolveUsageThresholds } from "../../src/settings/ui.ts";',
+      'import { DEFAULT_USAGE_THRESHOLDS, resolveUsageThresholds } from "../../src/settings/ui.ts";',
+      'import {} from "../../src/settings/ui.ts";',
+    ])
+      assert.throws(() => check(text), /only the usage defaults/);
+  }
 });
 
 test("Lantern cannot import Steward or open files itself", () => {

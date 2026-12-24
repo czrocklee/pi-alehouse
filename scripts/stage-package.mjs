@@ -40,6 +40,12 @@ const specs = new Map([
   [
     "joinery",
     {
+      data: [
+        [
+          "packages/joinery/themes/alehouse-base16-terminal.json",
+          "themes/alehouse-base16-terminal.json",
+        ],
+      ],
       copies: [
         "centered-dismiss",
         "centered-resize",

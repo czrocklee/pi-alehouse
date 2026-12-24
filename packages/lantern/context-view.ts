@@ -35,10 +35,13 @@ import {
   type ContextCoverage,
   type ContextMetrics,
 } from "./context-rows.ts";
+import { paintFigure } from "../../src/shared/usage-figures.mjs";
+import type { UsageThresholds } from "./settings.ts";
 
 export { contextSummary } from "./context-rows.ts";
 
 export interface ContextViewOptions {
+  thresholds?: UsageThresholds;
   tui?: object;
   theme: Theme;
   snapshot: () => ContextSnapshot;
@@ -66,19 +69,12 @@ const TAB_LABELS: Record<Tab, readonly [string, ...string[]]> = {
 const TITLE = "Context";
 const TABS_X = visibleWidth(`${TITLE} · `);
 // Identity-based, never renumbered when an empty category disappears.
-const ALPHA: Record<ContextCategory, number> = {
-  system: 1,
-  summary: 0.86,
-  messages: 0.72,
-  tools: 0.58,
-  other: 0.44,
-};
-const SEGMENT_TONE: Record<ContextCategory, Tone> = {
-  system: "accent",
-  summary: "text",
-  messages: "muted",
-  tools: "accent",
-  other: "muted",
+const SEGMENTS: Record<ContextCategory, { alpha: number; tone: Tone; fallback: Tone }> = {
+  system: { alpha: 1, tone: "accent", fallback: "accent" },
+  summary: { alpha: 0.86, tone: "mdHeading", fallback: "text" },
+  messages: { alpha: 0.72, tone: "mdLink", fallback: "muted" },
+  tools: { alpha: 0.58, tone: "toolTitle", fallback: "accent" },
+  other: { alpha: 0.44, tone: "syntaxVariable", fallback: "muted" },
 };
 const FIXED_BODY_ROWS = 2; // Usage bar and table header or detail title.
 const BODY_HEIGHT = FIXED_BODY_ROWS + 5;
@@ -133,6 +129,14 @@ export class ContextView {
     this.unwatchBorderLabels = onPanelAppearanceChange(() => this.invalidate());
   }
 
+  private usage(snapshot: ContextSnapshot): string {
+    return contextUsage(
+      snapshot,
+      (color, text) => paintFigure(this.options.theme, color, text),
+      this.options.thresholds,
+    );
+  }
+
   preferredWidth(max: number): number {
     return Math.min(96, Math.max(1, size(max)));
   }
@@ -166,7 +170,7 @@ export class ContextView {
     this.paintedSnapshot = snapshot;
     const inner = columns - 4;
     const { theme } = this.options;
-    const figures = contextUsage(snapshot, (level, text) => this.fg(level, text));
+    const figures = this.usage(snapshot);
     const compact = safe(this.options.compaction?.());
     const progress =
       compact && visibleWidth(figures) + visibleWidth(compact) + 10 <= inner
@@ -372,7 +376,7 @@ export class ContextView {
     const blank = listCursor(theme, false);
     const table = contextTable(basis, this.rows, width - 4 - visibleWidth(blank), this.metrics);
     this.metrics = table.metrics;
-    const lines = [this.row(blank + this.fg("muted", table.header), width)];
+    const lines = [this.row(blank + this.fg("muted", theme.bold(table.header)), width)];
     if (!this.rows.length) lines.push(this.row(blank + this.fg("muted", "No sources yet."), width));
     const end = Math.min(this.rows.length, this.offset + this.viewport);
     for (let index = this.offset; index < end; index++) {
@@ -398,21 +402,29 @@ export class ContextView {
   private segment(id: ContextCategory, text: string): string {
     const theme = this.options.theme;
     const selected = this.selected === id;
-    // Alpha is simulated against the current theme's panel background, not a
-    // fixed light/dark RGB palette. No used segment is dimmed to the free tier.
+    const { alpha, tone, fallback } = SEGMENTS[id];
     try {
       const colors = theme.colors;
       if (colors?.accent && colors.userMessageBg && typeof theme.style === "function") {
-        const alpha = selected ? 1 : this.selected ? Math.max(0.44, ALPHA[id] * 0.75) : ALPHA[id];
+        // Mixing even one indexed color substitutes Pi's xterm approximation
+        // for the terminal's palette. Keep the theme roles and dim peers instead.
+        if (colors.accent.kind === "indexed" || colors.userMessageBg.kind === "indexed") {
+          return theme.style(text, {
+            fg: selected ? "accent" : colors[tone] ? tone : fallback,
+            bold: selected,
+            dim: this.selected !== undefined && !selected,
+          });
+        }
+        const amount = selected ? 1 : this.selected ? Math.max(0.44, alpha * 0.75) : alpha;
         return theme.style(text, {
-          fg: mixColors(colors.userMessageBg, colors.accent, alpha, "srgb"),
+          fg: mixColors(colors.userMessageBg, colors.accent, amount, "srgb"),
           bold: selected,
         });
       }
     } catch {
       /* Older/minimal test themes still have semantic foregrounds. */
     }
-    const result = this.fg(selected ? "accent" : this.selected ? "muted" : SEGMENT_TONE[id], text);
+    const result = this.fg(selected ? "accent" : this.selected ? "muted" : fallback, text);
     return selected || (!this.selected && id === "system") ? theme.bold(result) : result;
   }
 
@@ -537,9 +549,7 @@ export class ContextView {
     y: number,
   ): string {
     const { theme } = this.options;
-    const figures = snapshot
-      ? [contextUsage(snapshot, (level, text) => this.fg(level, text)), contextAmount(snapshot)]
-      : [];
+    const figures = snapshot ? [this.usage(snapshot), contextAmount(snapshot)] : [];
     const texts = snapshot
       ? [...figures.map((figure) => joinGroups(theme, [TITLE, figure])), ...figures, TITLE]
       : ["Context is unavailable.", TITLE];

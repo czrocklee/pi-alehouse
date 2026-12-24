@@ -194,5 +194,3 @@ export function usageReader(): (source: SessionSource) => SessionUsage {
     return snapshot;
   };
 }
-
-export { cacheHitRate } from "../../src/shared/usage-figures.mjs";

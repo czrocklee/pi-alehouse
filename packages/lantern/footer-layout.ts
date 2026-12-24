@@ -1,12 +1,15 @@
 import type { ContextUsage, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { APPROVAL_INDICATOR, HEALTH_INDICATOR } from "../../src/shared/overlay-protocol.mjs";
+import { DEFAULT_USAGE_THRESHOLDS, type UsageThresholds } from "../../src/settings/ui.ts";
+import { contextFigure, paintFigure } from "../../src/shared/usage-figures.mjs";
 import { layoutFooterTray, type FooterTrayItem } from "./footer-tray.ts";
 import type { CompactionProgressSnapshot } from "./compaction-progress.ts";
 import type { FooterPart, FooterRecipe } from "./settings.ts";
 import type { UsageSum } from "./session-usage.ts";
-import { formatModel, formatOccupancy, formatTokens } from "../joinery/format.ts";
-import { formatPrompt, usageLine } from "./cost-view.ts";
+import { formatModel, formatPercent, formatTokens } from "../joinery/format.ts";
+import { usageFigures } from "./cost-view.ts";
+import { contextOccupancy } from "./context-rows.ts";
 
 const SEP = " · ";
 const oneLine = (text: string): string => text.replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, " ");
@@ -20,6 +23,7 @@ type FooterModel = { id: string; reasoning?: boolean };
 export type FooterPaintInput = {
   width: number;
   theme: Theme;
+  thresholds?: UsageThresholds;
   totals: UsageSum | undefined;
   context: ContextUsage | undefined;
   cwd: string;
@@ -59,24 +63,26 @@ function contextControl(
   theme: Theme,
   width: number,
   progress?: CompactionProgressSnapshot,
+  thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
   const fraction = `${formatTokens(usage.tokens)}/${formatTokens(usage.contextWindow > 0 ? usage.contextWindow : null)}`;
   // After compaction Pi may know the window but not the current occupancy.
   // An empty bar would claim a known zero, even beside a progress animation.
-  const occupancy = Number.isFinite(usage.percent) ? usage.percent : null;
+  const occupancy = contextOccupancy(usage);
   const readings = [fraction];
   if (occupancy !== null) {
     const filled = Math.max(0, Math.min(6, Math.round((occupancy / 100) * 6)));
     readings.unshift(`${fraction} ${"█".repeat(filled)}${"░".repeat(6 - filled)}`);
   }
   const fits = (text: string) => visibleWidth(text) <= width;
+  const { text, color: tone } = contextFigure(occupancy, thresholds.contextUsage, formatPercent);
   if (progress) {
     const accent = (text: string) => theme.fg("accent", text);
     const full = accent(progress.text);
     const { frame, duration, percent } = progress;
     const estimate = percent === undefined ? undefined : `≈${percent}%`;
     const candidates = [
-      ...readings.map((reading) => `${theme.fg("muted", reading)} ${full}`),
+      ...readings.map((reading) => `${paintFigure(theme, tone, reading)} ${full}`),
       full,
       ...(estimate === undefined
         ? []
@@ -85,21 +91,26 @@ function contextControl(
     ];
     return candidates.find(fits) ?? "";
   }
-  const { text, level } = formatOccupancy(occupancy);
-  const tone = level ?? (occupancy === null ? "dim" : "text");
   return (
     [
-      ...readings.map((reading) => theme.fg(tone, `${reading} ${text}`)),
-      theme.fg(tone, fraction),
+      ...readings.map((reading) => paintFigure(theme, tone, `${reading} ${text}`)),
+      paintFigure(theme, tone, fraction),
     ].find(fits) ?? ""
   );
 }
 
-function costFigures(totals: UsageSum, theme: Theme): FooterTrayItem[] {
-  const [input, output, cost] = usageLine(totals);
+function costFigures(
+  totals: UsageSum,
+  theme: Theme,
+  thresholds?: UsageThresholds,
+): FooterTrayItem[] {
+  const { input, cache, output, cost } = usageFigures(totals, thresholds);
   const figure = (mark: string, text: string) => theme.fg("accent", mark) + theme.fg("text", text);
+  const up = figure("↑", input);
   return [
-    { text: figure("↑", input), compact: figure("↑", formatPrompt(totals)) },
+    cache
+      ? { text: `${up} ${paintFigure(theme, cache.color, `(${cache.text})`)}`, compact: up }
+      : { text: up },
     { text: figure("↓", output), gap: " " },
     { text: theme.fg("text", cost), gap: " " },
   ];
@@ -160,7 +171,7 @@ function groupsFor(
         if (input.context) groups.push({ kind: "context", usage: input.context });
         break;
       case "cost":
-        if (input.totals) costFigures(input.totals, input.theme).forEach(addItem);
+        if (input.totals) costFigures(input.totals, input.theme, input.thresholds).forEach(addItem);
         break;
       case "otherStatuses":
         for (const [key, raw] of statuses) {
@@ -200,7 +211,7 @@ function fitGroup(group: Group, room: number, input: FooterPaintInput): Paint {
     case "tray":
       return fitTray(group.items, room);
     case "context": {
-      const text = contextControl(group.usage, input.theme, room, input.progress);
+      const text = contextControl(group.usage, input.theme, room, input.progress, input.thresholds);
       return { text, hits: text ? [{ x: 0, width: visibleWidth(text), context: true }] : [] };
     }
     case "chrome": {

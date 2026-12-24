@@ -34,24 +34,34 @@ export function frameGlyphs(edges?: FrameEdges): {
 export interface FrameTheme {
   fg(color: "borderAccent" | "borderMuted", text: string): string;
 }
+export function panelStroke(
+  theme: FrameTheme,
+  focused: boolean,
+  left: string,
+  line: string,
+  right: string,
+): string;
 export function panelRule(
   theme: FrameTheme,
   width: number,
   kind: "top" | "bottom" | "divider",
   edges?: FrameEdges,
+  focused?: boolean,
 ): string;
 export function panelSide(theme: FrameTheme, edges?: FrameEdges, side?: "left" | "right"): string;
 export interface CloseTheme {
-  fg(color: "borderAccent" | "muted" | "accent", text: string): string;
+  fg(color: "borderAccent" | "borderMuted" | "muted" | "accent", text: string): string;
   bold?(text: string): string;
 }
 export function panelCloseHit(width: number): { x: number; width: number } | undefined;
-export function panelCloseTail(theme: CloseTheme, hovered?: boolean, edges?: FrameEdges): string;
+export function panelCloseTail(
+  theme: CloseTheme,
+  hovered?: boolean,
+  edges?: FrameEdges,
+  focused?: boolean,
+): string;
 export function panelTitleRow(
-  theme: {
-    fg(color: "borderAccent" | "muted" | "accent", text: string): string;
-    bold(text: string): string;
-  },
+  theme: CloseTheme & { bold(text: string): string },
   width: number,
   title: string,
   metrics: { clip(text: string, columns: number): string; width(text: string): number },

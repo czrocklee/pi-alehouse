@@ -6,6 +6,7 @@ import { packagedModes } from "../../../packages/steward/runtime/packaged-modes.
 
 const agentDir = "/fixture/agent";
 const cwd = "/fixture/project/nested";
+const defaultColors = { normal: "success", warning: "warning", critical: "error" };
 const userPath = `${agentDir}/alehouse.yaml`;
 const workspacePath = `${cwd}/.pi/alehouse.yaml`;
 const example = readFileSync(
@@ -45,7 +46,12 @@ test("absent files leave delegation off and footer ownership undecided; comments
         maxQueuedRuns: 16,
       },
     },
-    ui: { borderLabels: true, beerMugs: false },
+    ui: {
+      borderLabels: true,
+      beerMugs: false,
+      contextUsage: { warningAt: 70, criticalAt: 90, colors: defaultColors },
+      cacheHitRate: { warningBelow: 95, criticalBelow: 90, colors: defaultColors },
+    },
   });
   assert.deepEqual(fixture(document("# 工作区未指定设置，沿用用户值\n"), document("")), empty);
   assert.equal(fixture(example, undefined).delegation.enabled, false);
@@ -79,6 +85,8 @@ ui: { borderLabels: false, beerMugs: true }
   assert.deepEqual(result.ui, {
     borderLabels: false,
     beerMugs: true,
+    contextUsage: { warningAt: 70, criticalAt: 90, colors: { ...defaultColors, normal: "text" } },
+    cacheHitRate: { warningBelow: 95, criticalBelow: 90, colors: defaultColors },
     footer: { left: ["model", "context"], right: ["cost", "health"] },
   });
 });
