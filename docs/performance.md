@@ -54,10 +54,13 @@ node scripts/bench-cost-panel.mjs --compare /path/to/baseline
 
 The synthetic compositor measures stable and changing usage in wide and tight
 viewports. It does not exercise the footer. Before timing, it compares complete
-styled rows with a fresh painter using the same layout code. This can catch
-stale rows, not a wrong figure both painters produce. Preferred width uses the
-full viewport; only the painted table loses the rows reserved by the dock.
-Each workload's `frameSha256` covers those full frames in variant order.
+styled rows with a fresh painter using the same layout code. It checks that
+the same bill paints identically twice in a row. For changing usage it also
+restarts the sequence at the first bill without resetting the painter. This
+can catch stale rows, not a wrong figure both painters produce. Preferred
+width uses the full viewport; only the painted table loses the rows reserved
+by the dock.
+Each workload's `frameSha256` covers one full frame per variant in order.
 Frame comparisons and hashing are not timed.
 
 Use `--compare` for a change that should preserve output. By default it tests

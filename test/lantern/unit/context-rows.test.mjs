@@ -67,6 +67,17 @@ test("Context restores surviving rows without comparing their IDs on every sort 
   assert.ok(reads <= kept.length * 2, `repeated identity lookups: ${reads}`);
 });
 
+test("Context ranks duplicate IDs by their last position in the previous frame", () => {
+  const a9 = { ...zero, id: "a", rawTokens: 9 };
+  const b5 = { ...zero, id: "b", rawTokens: 5 };
+  const a1 = { ...zero, id: "a", rawTokens: 1 };
+  const data = { ...snapshot, items: [a1, b5, a9] };
+  const first = orderedContextItems(data, "tools", []);
+  assert.deepEqual(first, [a9, b5, a1]);
+  const order = first.map((row) => row.id);
+  assert.deepEqual(orderedContextItems(data, "tools", order), [b5, a9, a1]);
+});
+
 test("the notes tell an unknown raw estimate from a partial and a measured one", () => {
   const known = { ...zero, rawTokens: 12_000 };
   for (const [items, rawTokens, shown] of [

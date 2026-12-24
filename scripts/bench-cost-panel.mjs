@@ -131,6 +131,17 @@ function fixture(
     return JSON.stringify(actual);
   });
   assert.equal(new Set(snapshots).size, usageVariants.length, `${name}: indistinct fixtures`);
+  // Keep the painter hot across the last-to-first transition and consecutive identical bills.
+  for (const [index, variant] of usageVariants.entries()) {
+    const verify = (step) =>
+      assert.equal(
+        JSON.stringify(paint(variant)),
+        snapshots[index],
+        `${name}: ${step} variant ${index} differs`,
+      );
+    if (updates) verify("replayed");
+    verify("repeated");
+  }
   const frameSha256 = createHash("sha256").update(snapshots.join("\n")).digest("hex");
   return {
     frameSha256,

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -57,12 +59,18 @@ test("script syntax inventory refuses empty trees and catches new nested errors"
   assert.throws(() => checkSyntax(root), /second\.mjs[\s\S]+SyntaxError/);
 });
 
-test("the Cost panel benchmark checks all viewport and update variants without timing", () => {
+function checkCostFrames(baseline) {
   const result = spawnSync(
     process.execPath,
-    [join(scripts, "bench-cost-panel.mjs"), "--check", "--compare", resolve(scripts, "..")],
+    [join(scripts, "bench-cost-panel.mjs"), "--check", "--compare", baseline],
     { encoding: "utf8" },
   );
+  assert.ifError(result.error);
+  return result;
+}
+
+test("the Cost panel benchmark checks all viewport and update variants without timing", () => {
+  const result = checkCostFrames(resolve(scripts, ".."));
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.check, true);
@@ -78,6 +86,24 @@ test("the Cost panel benchmark checks all viewport and update variants without t
     assert.equal(sample.ms, undefined);
     assert.equal(sample.cpuMs, undefined);
   }
+});
+
+test("Cost comparison rejects a different title even when both checkouts pass their own checks", (t) => {
+  const baseline = temporary(t);
+  const root = resolve(scripts, "..");
+  const lantern = join(baseline, "packages/lantern");
+  cpSync(join(root, "packages/lantern"), lantern, { recursive: true });
+  for (const path of ["src", "packages/joinery", "node_modules"])
+    symlinkSync(join(root, path), join(baseline, path), "dir");
+  const view = join(lantern, "cost-view.ts");
+  const source = readFileSync(view, "utf8");
+  const changed = source.replace('COST_TITLE = "Cost"', 'COST_TITLE = "Bill"');
+  assert.notEqual(changed, source, "fixture must change the Cost title");
+  writeFileSync(view, changed);
+
+  const result = checkCostFrames(baseline);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /: frames differ/);
 });
 
 function packWithoutStaging(cwd, output) {
