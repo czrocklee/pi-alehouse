@@ -87,15 +87,13 @@ test("a lone reached limit adds no attention column or hole before any roster la
       starts.add(position(line, row.description));
       for (const token of ["worker/d3", "m/high"])
         assert.equal(position(line, token), position(old, token));
-      // Adding a limit suffix preserves this row's marker and numeric
-      // anchors relative to its no-limit baseline.
-      for (const [token, atEnd] of [
-        ["↻", false],
-        [`${row.turns}/256`, true],
-        [row.cost === 12.3 ? "$12.30" : row.cost ? "$0.27" : "$0.00", true],
-        ["12s", true],
+      assert.equal(position(result.lines[0], "Turns"), position(baseline.lines[0], "Turns"));
+      for (const token of [
+        `${row.turns}/256`,
+        row.cost === 12.3 ? "$12.30" : row.cost ? "$0.27" : "$0.00",
+        "12s",
       ])
-        assert.equal(position(line, token, atEnd), position(old, token, atEnd));
+        assert.equal(position(line, token, true), position(old, token, true));
       assert.match(line, /12s {2}(?:Review|复核)/, "only the ordinary two-space gap");
       assert.doesNotMatch(line, /\(\s*\)/, "no empty attention group trails a quiet row");
       if (row.limit_reached) assert(line.endsWith(`${row.description} (turn limit reached)`), line);
@@ -283,8 +281,8 @@ test("warning color belongs to the suffix, not the title; pressure and completed
       "the emitted suffix includes both warning-colored parentheses, never the title",
     );
     for (const [color, token] of [
-      ["warning", "↻80/100"],
-      ["error", "ctx 90%"],
+      ["warning", "80/100"],
+      ["error", "90%"],
       [
         status === "completed" ? "warning" : status === "failed" ? "error" : "accent",
         status === "completed" ? "✓" : status === "failed" ? "✗" : "⠋",

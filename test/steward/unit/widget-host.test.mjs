@@ -23,6 +23,10 @@ import { addToLedger } from "../../../dist/packages/hearth/core/usage-ledger.js"
 import { SessionUnavailableError } from "../../../dist/packages/hearth/core/ports.js";
 import { ended, fixture, task, until } from "../../support/controller-fixture.mjs";
 
+function assertWideHeading(line, title, labels = "Turns Time Task") {
+  assert.deepEqual(line.split(/ {2,}/), [title, ...labels.split(" ")]);
+}
+
 function mountWithOpens(t, views, residentLimit) {
   const h = mounted(views, residentLimit);
   t.after(() => h.widget.dispose());
@@ -77,28 +81,27 @@ test("resident summaries keep disclosure stable and retain released diagnostic c
   const failed = { ...viewOf("released", "failed"), enqueue_sequence: 1, resident: false };
   const { h, opened } = mountWithOpens(t, [idle, failed]);
   h.widget.wake();
-  assert.equal(h.lines()[0], "▸ Subagents · ✓1");
+  assertWideHeading(h.lines()[0], "▸ Subagents · ✓1");
   assert.match(h.lines()[1], /✗ worker/);
   assert.deepEqual(h.component().handleMouse({ ...headingClick, y: 1 }), { handled: true });
   assert.deepEqual(opened, ["released"]);
   h.widget.onTurnStart();
-  assert.equal(h.lines()[0], "▸ Subagents · ✓1");
+  assertWideHeading(h.lines()[0], "▸ Subagents · ✓1");
   assert.match(
     h.lines()[1],
     /✗ worker/,
     "released failure still lingers after resident completion ages out",
   );
   h.component().handleMouse(headingClick);
-  assert.equal(h.lines()[0], "▾ Subagents · ✓1");
+  assertWideHeading(h.lines()[0], "▾ Subagents · ✓1");
   assert.deepEqual(h.component().handleMouse({ ...headingClick, y: 1 }), { handled: true });
   assert.deepEqual(opened, ["released", "released"]);
 
-  assert.equal(
+  assertWideHeading(
     render([run("diagnostic", { status: "failed", resident: false })], {
       owner: { ...owner, resident: 0 },
     })[0],
     "▸ Subagents",
-    "released-only diagnostics do not create summary counts or a redundant total",
   );
   const rows = [run("a", { status: "completed" }), run("b", { status: "failed" })];
   const first = render(rows)[0],
@@ -106,7 +109,7 @@ test("resident summaries keep disclosure stable and retain released diagnostic c
   assert.equal(first.indexOf("▸"), 0);
   assert.equal(first.indexOf("▸"), changed.indexOf("▸"));
   const full = render(rows, { owner: { ...owner, resident_limit: 2 } })[0];
-  assert.match(full, /^▸ Subagents \(full\) · ✓1 ✗1$/);
+  assertWideHeading(full, "▸ Subagents (full) · ✓1 ✗1");
   for (const width of [25, 29, 40]) {
     const frame = renderWidget({
       runs: rows,
@@ -243,22 +246,23 @@ test("resuming paints the live Run and cumulative Agent prices without adding co
   ]);
   t.after(() => h.widget.dispose());
   h.widget.wake();
-  assert.equal(h.lines()[0], "▸ Subagents · ✓1");
-  assert.match(h.lines()[1], / \$0\.50 {2}/, "one figure where both are the same");
+  assertWideHeading(h.lines()[0], "▸ Subagents · ✓1", "Turns Run Time Task");
+  assert.deepEqual(h.lines()[1].match(/\S*\$\S*/g), ["$0.50"], "equal prices appear once");
   const current = {
     ...viewOf("a", "running", "second"),
     agent_cost: { amount: 0.5, partial: true },
   };
   h.set([current, released]);
   h.widget.wake();
-  assert.equal(h.lines()[0], "▸ Subagents · ▹1");
-  assert.match(h.lines()[1], /\$\? \(≥\$0\.50 total\)/);
+  assertWideHeading(h.lines()[0], "▸ Subagents · ▹1", "Turns Run Total Time Task");
+  assert.match(h.lines()[1], /\$\? {2,}≥\$0\.50 /);
   current.usage = usage(0.12);
   current.agent_cost.amount = 0.62;
   current.agent_cost.partial = false;
-  assert.match(h.lines()[1], /\$\? \(≥\$0\.50 total\)/, "roster painting reuses detached prices");
+  assert.match(h.lines()[1], /\$\? {2,}≥\$0\.50 /, "roster painting reuses detached prices");
   h.widget.wake();
-  assert.match(h.lines()[1], /\$0\.12 \(\$0\.62 total\)/);
+  assertWideHeading(h.lines()[0], "▸ Subagents · ▹1", "Turns Run Total Time Task");
+  assert.match(h.lines()[1], / \$0\.12 {2,}\$0\.62 /);
   assert.doesNotMatch(h.lines()[1], /\$0\.50/);
   assert.doesNotMatch(h.lines()[0], /latest|Σ|\$/);
 });
@@ -269,12 +273,13 @@ test("explicit opt-in heading clicks toggle only the leading mug with equal geom
   h.widget.setBeerMugs(true);
   h.widget.wake();
   const collapsed = h.lines();
-  assert.equal(collapsed[0], "🍺 Subagents · ✓1");
-  const columns = visibleWidth(collapsed[0]);
+  const title = "🍺 Subagents · ✓1";
+  assertWideHeading(collapsed[0], title);
+  const columns = visibleWidth(title);
   for (const mug of ["🍺", "🍻"])
     assert.equal(visibleWidth(mug), 2, "both mugs occupy two terminal columns");
   assert.equal(columns, 17);
-  assert.equal([...collapsed[0]].length, columns - 1, "code points are not terminal columns");
+  assert.equal([...title].length, columns - 1, "code points are not terminal columns");
   assert.equal(
     h.component().handleMouse({ ...headingClick, x: columns }),
     undefined,
@@ -286,8 +291,7 @@ test("explicit opt-in heading clicks toggle only the leading mug with equal geom
     "the right edge of the heading is still a disclosure target",
   );
   const expanded = h.lines();
-  assert.equal(expanded[0], "🍻 Subagents · ✓1");
-  assert.equal(visibleWidth(expanded[0]), columns, "expansion preserves the heading width");
+  assert.equal(expanded[0], collapsed[0].replace("🍺", "🍻"));
   assert.deepEqual(expanded.slice(1), collapsed.slice(1));
   assert.equal(
     h.component().handleMouse({ ...headingClick, x: columns }),
@@ -322,7 +326,7 @@ test("appearance changes retire heading, Agent and page hits without Owner reads
   h.widget.setBeerMugs(false);
   assert.equal(h.reads(), 0, "setting appearance before a mount does not project the Owner");
   h.widget.wake();
-  assert.equal(h.lines()[0], "▸ Subagents · ✓13");
+  assertWideHeading(h.lines()[0], "▸ Subagents · ✓13");
   h.component().handleMouse(headingClick);
   for (const enabled of [true, false, true]) {
     const lines = h.lines(),
@@ -348,13 +352,9 @@ test("appearance changes retire heading, Agent and page hits without Owner reads
       { reads: held.reads, stats: held.stats, counts: held.counts },
       "appearance changes publish no fresh projection or roster update",
     );
-    const heading = h.lines()[0],
-      width = visibleWidth(heading);
-    assert.equal(
-      heading,
-      `${enabled ? "🍻" : "▾"} Subagents · ✓13`,
-      "expansion survives appearance changes",
-    );
+    const title = `${enabled ? "🍻" : "▾"} Subagents · ✓13`;
+    assertWideHeading(h.lines()[0], title);
+    const width = visibleWidth(title);
     assert.equal(h.component().handleMouse({ ...headingClick, x: width }), undefined);
     assert.deepEqual(
       pageClick(h),
@@ -370,7 +370,7 @@ test("appearance changes retire heading, Agent and page hits without Owner reads
   );
   h.widget.setUi({ ...h.ui });
   h.widget.wake();
-  assert.equal(h.lines()[0], "🍺 Subagents · ✓13", "the chosen appearance survives a UI rebind");
+  assertWideHeading(h.lines()[0], "🍺 Subagents · ✓13");
 });
 
 test("a recorded Run issue does not claim that resources are still unclosed", (t) => {
@@ -478,9 +478,10 @@ test("painted Agent rows show the resolved model and current context, not cumula
     const h = mounted([view]);
     t.after(() => h.widget.dispose());
     h.widget.wake();
-    const line = h.lines()[1];
+    const [heading, line] = h.lines();
+    assert.match(heading, /Turns {2,}Ctx {2,}Run {2,}Time {2,}Task$/);
     assert.match(line, /gpt-5\.6-sol\/off/);
-    assert.match(line, /ctx 85% {2,}\$0\.50 {2}/);
+    assert.match(line, / {2,}85% {2,}\$0\.50 {2}/);
     assert.doesNotMatch(line, /openai-codex|231k|272k|700|token/);
     assert.deepEqual(view, before, "presentation never changes routing or billing metadata");
   }
@@ -555,7 +556,7 @@ test("explicit expansion sees newly admitted idle residents without a lifecycle 
   assert.deepEqual(h.lines(), ["▸ Subagents · ✓1"]);
   assert.deepEqual({ list: h.reads(), stats: h.statsReads() }, held);
   h.component().handleMouse(headingClick);
-  assert.match(h.lines()[0], /^▾ Subagents · ✓2$/);
+  assertWideHeading(h.lines()[0], "▾ Subagents · ✓2");
   assert.match(h.lines()[2], /new-resident/);
 });
 
@@ -573,7 +574,8 @@ test("active timer ticks refresh cached activity and stop once idle", (t) => {
   t.mock.timers.tick(80);
   assert.equal(h.reads(), held.list + 1);
   assert.equal(h.statsReads(), held.stats + 1);
-  assert.match(h.lines()[1], /↻6\/8/);
+  assertWideHeading(h.lines()[0], "▸ Subagents · ▹1");
+  assert.match(h.lines()[1], / {2,}6\/8 {2}/);
   h.set([viewOf("busy", "completed")]);
   t.mock.timers.tick(80);
   const idle = { list: h.reads(), stats: h.statsReads(), renders: h.renders() };
@@ -925,12 +927,16 @@ test("heading inspection refreshes explicitly; unseen controls and other events 
   assert.equal(component.handleMouse(headingClick), undefined, "registration is not a paint");
   assert.equal(component.handleMouse({ ...headingClick, y: 1 }), undefined);
   assert.deepEqual({ reads: h.reads(), renders: h.renders() }, unpainted);
-  const heading = h.lines()[0],
-    width = visibleWidth(heading);
+  const heading = h.lines()[0];
+  const title = "▸ Subagents · ✓1";
+  assertWideHeading(heading, title);
+  const width = visibleWidth(title);
   const held = { reads: h.reads(), renders: h.renders(), counts: [...counts] };
   for (const event of [
     { x: -1 },
     { x: width },
+    { x: heading.indexOf("Turns") },
+    { x: visibleWidth(heading) - 1 },
     { x: 119 },
     { x: NaN },
     { x: Infinity },
@@ -1265,9 +1271,10 @@ test("the paint loop starts when a Run is there, not when delegation is only abo
   // tool, must not be what decides whether a running worker is visible.
   h.set([viewOf("a", "running")]);
   h.widget.wake();
+  assertWideHeading(h.lines()[0], "▸ Subagents · ▹1");
   assert.match(
     h.lines()[1],
-    /^└─ \S worker .*m\/off {2}↻1\/8 +(?:\d+s|\d+m\d{2}s) {2}Task$/,
+    /^└─ \S worker .*m\/off {2,}1\/8 {2,}(?:\d+s|\d+m\d{2}s) {2}Task$/,
     "the Run is on screen as soon as it exists",
   );
   t.mock.timers.tick(240);

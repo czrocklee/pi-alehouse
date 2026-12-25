@@ -28,21 +28,12 @@ const at = (line, token, end = false) => {
   assert(index >= 0, `${token}: ${line}`);
   return visibleWidth(line.slice(0, index)) + (end ? visibleWidth(token) : 0);
 };
-// Identify the cost itself before elapsed/task, not an unrelated later dash.
-const costEnd = (line) => {
-  const match =
-    /(—|\$(?:\d+\.\d{2}|\?) \(≥?\$\d+\.\d{2} total\)) +(?:12s|1h02m) {2}Review task$/.exec(line);
-  assert(match, `missing cost/elapsed/task suffix: ${line}`);
-  return visibleWidth(line.slice(0, match.index)) + visibleWidth(match[1]);
-};
 const spans = (line) =>
   line.split("\x1b[").flatMap((part) => {
     const match = /^(\d+)m(.*)$/s.exec(part);
-    return match && Number(match[1]) !== 0 ? [[Number(match[1]), match[2]]] : [];
+    return match && Number(match[1]) !== 0 ? [[Number(match[1]), match[2].trim()]] : [];
   });
 
-/** Mixed-width roster: CJK identity, differing turn/context/cost/elapsed
- * widths, missing snapshots and an unknown context observation. */
 const roster = () => [
   run("复核", {
     name: "复核",
@@ -75,83 +66,237 @@ const roster = () => [
   }),
 ];
 
-test("metric labels align left and numbers right while extra width pads internally", () => {
+function assertBoldColor(line, color, text) {
+  const painted = line
+    .split("\x1b[0m")
+    .filter((span) => span.includes(`\x1b[${CODE[color]}m`) && span.includes("\x1b[1m"))
+    .map(stripTerminalSequences)
+    .join(" ");
+  assert.deepEqual(painted.trim().split(/ +/), text.trim().split(/ +/), line);
+}
+
+test("one heading labels the painted figures, not the identities or model", () => {
   for (const expanded of [false, true]) {
-    const result = frame(roster(), { expanded });
-    const [busy, calm, mystery, unknown] = ["复核", "calm", "mystery", "unknown"].map((id) =>
-      header(result, id),
-    );
-    // The requested example values, byte for byte: the label sits at the
-    // shared left edge, the value at the shared right edge, and the extra
-    // width becomes internal padding between them.
-    // Sanity baseline: the widest row (busy) still matches exactly; the
-    // padded calm assertion below is the real feature regression.
-    assert(busy.includes("↻23/65  ctx 17%"), busy);
-    assert(calm.includes("↻ 9/60  ctx  5%"), calm);
+    const result = frame(roster(), { expanded, theme: styled, beerMugs: true });
+    const title = stripTerminalSequences(result.lines[0]);
+    assert.ok(title.startsWith(expanded ? "🍻" : "🍺"));
+    assert.match(title, /Subagents · ▹1 ✓3 +Turns +Ctx +Run +Total +Time +Task$/u);
+    const labels = title.slice(title.indexOf("✓3") + 2);
+    assertBoldColor(result.lines[0], "muted", labels);
+    assert.equal(result.headingWidth, visibleWidth("🍺 Subagents · ▹1 ✓3"));
+    assert.equal(result.lines.length, 6, "one heading, four Agents, one activity");
+    for (const [id, turns, context, price, total, time] of [
+      ["复核", "23/65", "17%", "$0.27", "$1.25", "12s"],
+      ["calm", "9/60", "5%", "$12.30", "≥$15.00", "1h02m"],
+      ["mystery", "3/256", "—", "—", "", "12s"],
+      ["unknown", "3/256", "?", "$?", "$3.00", "12s"],
+    ]) {
+      const line = header(result, id);
+      assert.match(line, /worker\/d3 +m\/high/);
+      assert.doesNotMatch(line, /↻|ctx|total/);
+      let start = 0;
+      for (const [label, value] of Object.entries({
+        Turns: turns,
+        Ctx: context,
+        Run: price,
+        Total: total,
+        Time: time,
+      })) {
+        if (!value) continue;
+        const index = line.indexOf(value, start);
+        assert(index >= start, `${label}: ${line}`);
+        start = index + value.length;
+        assert.equal(
+          visibleWidth(line.slice(0, start)),
+          at(title, label, true),
+          `${label}: ${line}`,
+        );
+      }
+      assert.equal(at(line, "Review task"), at(title, "Task"));
+      assert.match(line, /(?:12s|1h02m) {2}Review task$/);
+      if (id === "mystery") assert.match(line, /— +— +12s/, "absent observations are not zeroes");
+    }
+  }
+});
 
-    // Turn marker and ctx label start at the shared metric left edge; all
-    // four rows share it, including the unknown-context row.
-    assert.equal(
-      new Set([at(busy, "↻"), at(calm, "↻"), at(mystery, "↻"), at(unknown, "↻")]).size,
-      1,
-    );
-    assert.equal(new Set([at(busy, "ctx"), at(calm, "ctx"), at(unknown, "ctx")]).size, 1);
-    // Numeric suffixes share the right edge; the unknown row's value ends
-    // there too (its turns come from the base snapshot: 3/256).
-    assert.equal(
-      new Set([
-        at(busy, "23/65", true),
-        at(calm, "9/60", true),
-        at(mystery, "3/256", true),
-        at(unknown, "3/256", true),
-      ]).size,
-      1,
-    );
-    assert.equal(
-      new Set([at(busy, "17%", true), at(calm, "5%", true), at(unknown, "?", true)]).size,
-      1,
-    );
+test("the status summary keeps its space even when a short identity would start Turns too early", () => {
+  const rows = ["needs_input", "running", "queued", "completed", "failed", "stopped"].map(
+    (status, index) =>
+      run(String(index), { name: `a${index}`, role: "r", model: "m", effort: "off", status }),
+  );
+  const result = frame(rows, { width: 100, owner: { ...owner, resident: 6, resident_limit: 6 } });
+  const title = result.lines[0];
+  const summary = "▸ Subagents (full) · ?1 ▹1 ◦1 ✓1 ✗1 ■1";
+  assert.equal(title.slice(0, result.headingWidth), summary);
+  assert.match(title.slice(result.headingWidth), /^ {2,}Turns +Time +Task$/);
+  for (const id of ["0", "1", "3", "4", "5"]) {
+    const line = header(result, id);
+    assert.equal(at(line, "3/256", true), at(title, "Turns", true));
+    assert.equal(at(line, "Task"), at(title, "Task"));
+  }
+  assert.ok(result.lines.every((line) => visibleWidth(line) <= 100));
+  const crowded = frame(
+    rows.map((row) => ({ ...row, description: "Check all the metrics and report back", cost: 1 })),
+    { width: 94, owner: { ...owner, resident: 6, resident_limit: 6 } },
+  );
+  assert.match(
+    header(crowded, "0"),
+    /m\/off +3\/256 +Check .*\(needs input\)$/,
+    "the model fits under the summary even when other columns must yield",
+  );
+  const compact = frame(rows, { width: 72 });
+  assert.doesNotMatch(compact.lines[0], /Turns|Time|Task/);
+  assert.match(header(compact, "3"), /↻3\/256/);
+});
 
-    // An absent context is a bare dash in the same column: no label, no
-    // invented zero. Like every unlabeled cell it right-aligns to the
-    // numeric edge and pads on the left instead of reserving label width.
-    assert.doesNotMatch(mystery, /ctx/);
-    assert.equal(at(mystery, "—", true), at(busy, "17%", true));
-    assert(at(mystery, "—") > at(busy, "ctx"), "the dash pads left like unlabeled cells");
-    assert(unknown.includes("ctx   ?"), unknown);
-    assert.equal(at(unknown, "ctx"), at(busy, "ctx"));
-    assert.equal(at(unknown, "?", true), at(busy, "17%", true));
-    assert.doesNotMatch(unknown, /ctx\s+0%/);
+test("a long nickname cannot displace Run and Time from a mixed 100-column roster", () => {
+  const multiple = roster();
+  const result = frame(
+    [
+      { ...multiple[0], elapsed_ms: 754000, cost_partial: true },
+      {
+        ...multiple[1],
+        name: "international-reviewer",
+        model: "qwen3-coder-480b-a35b-instruct",
+      },
+      run("ask", {
+        status: "needs_input",
+        name: "iron",
+        question: true,
+        description: "Confirm keyboard shortcuts",
+      }),
+      run("fail", {
+        status: "failed",
+        name: "nickel",
+        description: "验证鼠标与窗口变化",
+        error: "test timed out",
+      }),
+      run("queue", { status: "queued", name: "tin" }),
+    ],
+    { width: 100, expanded: true, theme: styled },
+  );
+  assert.match(stripTerminalSequences(result.lines[0]), /Run +Time +Task$/);
+  assert.match(header(result, "复核"), /≥\$0\.27 +12m34s/);
+  const done = header(result, "calm");
+  assert.match(done, /internation\w*….*\$12\.30/);
+  const label = done.split(" ")[2];
+  assert.ok(result.lines[result.hits.indexOf("calm")].includes(styled.fg("accent", label)), done);
+  assert.match(header(result, "ask"), /Confirm .*\(needs answer\)$/);
+  assert.match(header(result, "fail"), /验证鼠标与窗口变化 \(failed: test timed out\)$/);
+  assert.ok(result.lines.every((line) => visibleWidth(line) <= 100));
+});
 
-    // Non-labeled metrics stay purely right-aligned: shorter values pad left.
-    assert.equal(
-      new Set([busy, calm, mystery, unknown].map(costEnd)).size,
-      1,
-      "unlabeled cost right-aligns and a missing cost keeps its dash",
-    );
-    assert(
-      at(busy, "$0.27 (") > at(calm, "$12.30 (≥$15.00 total)"),
-      "shorter pair pads on the left",
-    );
-    assert.match(unknown, /\$\? \(\$3\.00 total\)/);
-    assert.equal(
-      new Set(
-        [busy, calm, mystery, unknown].map((line) =>
-          at(line, line.includes("1h02m") ? "1h02m" : "12s", true),
-        ),
-      ).size,
-      1,
-      "unlabeled elapsed right-aligns",
-    );
+test("when Time has to go, the remaining space goes back to the nickname", () => {
+  const common = {
+    description: "Review the parser and check edge cases",
+    cost: 0.4,
+    agent_cost: { amount: 0.4, partial: false },
+    elapsed_ms: 745000,
+  };
+  const result = frame(
+    [
+      run("a", { ...common, name: "settings-reviewer", status: "completed" }),
+      run("b", { ...common, name: "ember", status: "failed", error: "test timed out" }),
+    ],
+    { width: 100 },
+  );
+  assert.match(result.lines[0], /Turns +Run +Task$/);
+  assert.match(header(result, "a"), /settings-reviewer +worker\/d3 +3\/256 +\$0.40/);
+  assert.match(header(result, "b"), /Review the parser and c.*\(failed: test timed out\)$/);
+  assert.ok(result.lines.every((line) => visibleWidth(line) <= 100));
+});
 
-    // Task starts share one column and follow elapsed by exactly two spaces.
-    const taskStarts = new Set(
-      [busy, calm, mystery, unknown].map((line) => at(line, "Review task")),
+test("clipped names keep distinguishing endings and the whole label stays accented", () => {
+  const names = ["integration-tasks-east", "integration-tasks-west"];
+  const rows = [
+    ...names.map((name) =>
+      run(name, {
+        name,
+        status: "running",
+        description: "Check offline package output",
+        cost: 0.96,
+        agent_cost: { amount: 2.25, partial: false },
+        elapsed_ms: 745000,
+      }),
+    ),
+    run("oak", {
+      name: "oak",
+      status: "failed",
+      description: "验证鼠标与窗口变化",
+      error: "test timed out",
+    }),
+  ];
+  for (const width of [40, 100]) {
+    const result = frame(rows, { width, theme: styled });
+    if (width === 100) assert.match(stripTerminalSequences(result.lines[0]), /Run +Time +Task$/);
+    for (const name of names) {
+      const label = header(result, name).split(" ")[2];
+      assert.match(label, /^int.*…/);
+      assert.ok(label.endsWith(name.slice(-4)), label);
+      const line = result.lines[result.hits.indexOf(name)];
+      assertBoldColor(line, "accent", label);
+      assert.ok(visibleWidth(line) <= width);
+    }
+  }
+});
+
+test("a common ending must not erase the only difference between two nicknames", () => {
+  for (const prefix of ["integration-", "integration-aa-"]) {
+    const rows = ["x", "y"].map((id) =>
+      run(id, {
+        name: `${prefix}${id}-manager`,
+        status: "running",
+        description: "Check offline package output",
+      }),
     );
-    assert.equal(taskStarts.size, 1, "all four task labels share one start column");
-    for (const line of [busy, calm, mystery, unknown])
-      assert.match(line, /(?:12s|1h02m) {2}Review task$/, line);
-    assert(result.lines.every((line) => visibleWidth(line) <= 160));
+    const result = frame(rows, { width: 40 });
+    for (const { agent_id } of rows) {
+      const line = header(result, agent_id);
+      assert.ok(line.split(" ")[2].includes(agent_id), line);
+      assert.ok(visibleWidth(line) <= 40);
+    }
+  }
+});
+
+for (const [width, names] of [
+  [
+    40,
+    [
+      "integration-aa-x-manager",
+      "integration-aa-y-manager",
+      "integration-bb-x-manager",
+      "integration-bb-y-manager",
+    ],
+  ],
+  [33, ["alpha-review-north", "alpha-review-south", "alpine-review-north", "alpine-review-south"]],
+]) {
+  test(`all four clipped nicknames remain distinct at ${width} columns`, () => {
+    const rows = names.map((name) =>
+      run(name, { name, status: "running", description: "Check offline package output" }),
+    );
+    const result = frame(rows, { width });
+    const labels = names.map((name) => {
+      const line = header(result, name);
+      assert.ok(visibleWidth(line) <= width, line);
+      const match = line.match(/^\S+ +\S+ +(\S+) +\(worker\/d3\)/);
+      assert.ok(match, line);
+      return match[1];
+    });
+    assert.equal(new Set(labels).size, names.length, labels.join(", "));
+  });
+}
+
+test("only live names get bold accent, including on narrow rows", () => {
+  for (const width of [72, 160]) {
+    const result = frame(roster(), { theme: styled, width });
+    const live = result.lines[result.hits.indexOf("复核")];
+    const done = result.lines[result.hits.indexOf("calm")];
+    assert.equal(result.lines[0].includes("Turns"), width === 160);
+    assert.equal(live.includes("↻23/65"), width === 72);
+    assertBoldColor(live, "accent", "复核");
+    assert.ok(!done.includes("\x1b[1m"), done);
+    assert.ok(done.includes(styled.fg("accent", "calm")), done);
+    assert.ok(done.includes(styled.fg("success", "✓")), done);
   }
 });
 
@@ -175,12 +320,12 @@ test("custom context bands guard rounding and only alerts get narrow-row priorit
     const result = frame([row], { width, theme: styled, thresholds });
     const line = result.lines[result.hits.indexOf("orca")];
     assert.ok(visibleWidth(line) <= width, line);
-    return spans(line).filter(([, text]) => text.startsWith("ctx "));
+    return spans(line).filter(([, text]) => /^(?:ctx )?(?:\d+%|\?)$/.test(text));
   };
-  assert.deepEqual(paint(399, 160), [[CODE.error, "ctx 39%"]]);
-  assert.deepEqual(paint(599, 160), [[CODE.success, "ctx 59%"]]);
-  assert.deepEqual(paint(600, 160), [[CODE.accent, "ctx 60%"]]);
-  assert.deepEqual(paint(null, 160), [[CODE.dim, "ctx ?"]]);
+  assert.deepEqual(paint(399, 160), [[CODE.error, "39%"]]);
+  assert.deepEqual(paint(599, 160), [[CODE.success, "59%"]]);
+  assert.deepEqual(paint(600, 160), [[CODE.accent, "60%"]]);
+  assert.deepEqual(paint(null, 160), [[CODE.dim, "?"]]);
   assert.deepEqual(paint(399, 55), []);
   assert.deepEqual(paint(400, 55), [[CODE.success, "ctx 40%"]]);
   assert.deepEqual(paint(600, 55), [[CODE.accent, "ctx 60%"]]);
@@ -197,7 +342,7 @@ test("a full context reaches the 100% critical band even when scaling loses prec
   });
   const result = frame([row], { thresholds, theme: styled });
   const line = result.lines[result.hits.indexOf("full")];
-  assert.ok(line.includes(styled.fg("error", "ctx 100%")), line);
+  assert.ok(line.includes(styled.fg("error", "100%")), line);
 });
 
 test("the aligned widget uses the configured terminal color without moving the context cells", () => {
@@ -211,8 +356,8 @@ test("the aligned widget uses the configured terminal color without moving the c
   });
   const plain = frame(roster());
   for (const [id, expected] of [
-    ["calm", "\x1b[38;5;6mctx  5%\x1b[39m"],
-    ["复核", "\x1b[38;5;16mctx 17%\x1b[39m"],
+    ["calm", "\x1b[38;5;6m5%\x1b[39m"],
+    ["复核", "\x1b[38;5;16m17%\x1b[39m"],
   ]) {
     const line = result.lines[result.hits.indexOf(id)];
     assert.ok(line.includes(expected), line);
@@ -220,14 +365,14 @@ test("the aligned widget uses the configured terminal color without moving the c
   }
 });
 
-test("severity tints wrap the whole realigned cell without changing thresholds", () => {
+test("aligned figures keep their severity tints, including absent and unknown observations", () => {
   const cases = [
-    ["near", 55, 65, 920, CODE.warning, CODE.error, "ctx 92%"],
-    ["calm", 9, 60, 50, CODE.dim, CODE.success, "ctx  5%"],
-    ["复核", 52, 65, 750, CODE.warning, CODE.warning, "ctx 75%"],
-    ["below", 51, 65, 699, CODE.dim, CODE.success, "ctx 69%"],
-    ["unknown", 9, 60, null, CODE.dim, CODE.dim, "ctx   ?"],
-    ["absent", 9, 60, undefined, CODE.dim, CODE.dim, "      —"],
+    ["near", 55, 65, 920, CODE.warning, CODE.error, "92%"],
+    ["calm", 9, 60, 50, CODE.dim, CODE.success, "5%"],
+    ["复核", 52, 65, 750, CODE.warning, CODE.warning, "75%"],
+    ["below", 51, 65, 699, CODE.dim, CODE.success, "69%"],
+    ["unknown", 9, 60, null, CODE.dim, CODE.dim, "?"],
+    ["absent", 9, 60, undefined, CODE.dim, CODE.dim, "—"],
   ];
   const result = frame(
     cases.map(([id, turns, max_turns, tokens]) =>
@@ -245,10 +390,9 @@ test("severity tints wrap the whole realigned cell without changing thresholds",
     { theme: styled },
   );
   for (const [id, turns, max_turns, , turnColor, contextColor, contextText] of cases) {
-    const value = `${turns}/${max_turns}`;
-    const turnText = "↻" + " ".repeat(5 - visibleWidth(value)) + value;
+    const turnText = `${turns}/${max_turns}`;
     const actual = spans(result.lines[result.hits.indexOf(id)]).filter(
-      ([_code, text]) => text.startsWith("↻") || text.startsWith("ctx ") || text === "      —",
+      ([_code, text]) => text === turnText || text === contextText,
     );
     assert.deepEqual(
       actual,

@@ -86,7 +86,7 @@ const frame = (runs, options = {}) =>
     ...options,
   });
 const header = (result, id) => stripTerminalSequences(result.lines[result.hits.indexOf(id)]);
-const end = (line, token) => visibleWidth(line.slice(0, line.indexOf(token) + token.length));
+const end = (line, token) => visibleWidth(line.slice(0, found(line, token) + token.length));
 const found = (line, token) => {
   const index = line.indexOf(token);
   assert(index >= 0, `${token}: ${line}`);
@@ -275,7 +275,7 @@ test("quiet roster rows keep the shared task anchor without an attention column 
       { width },
     );
     const oldQuiet = header(baseline, "calm");
-    for (const token of ["worker/d3", "m/high", "↻3/256", "$0.27", "12s"])
+    for (const token of ["worker/d3", "m/high", "3/256", "$0.27", "12s"])
       assert.equal(end(quiet, token), end(oldQuiet, token), `${width}: ${token}`);
     if (!lines.some((line) => line.includes("(worker/d3)"))) {
       const starts = new Set(

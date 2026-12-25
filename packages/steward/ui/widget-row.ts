@@ -1,4 +1,4 @@
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   formatContext,
   formatTurns,
@@ -10,6 +10,7 @@ import {
 } from "./format.ts";
 import { clipPlainText, singleLineText } from "./text.ts";
 import {
+  active,
   agentIdentity,
   runElapsed,
   runModel,
@@ -37,25 +38,36 @@ export function headerState(run: WidgetRun): HeaderState | undefined {
     : { text: label, compact, color };
 }
 const plainTheme: Theme = { fg: (_color, text) => text, bold: (text) => text };
-type Metric = "turns" | "turnClock" | "context" | "cost" | "elapsed";
+const METRICS = [
+  { key: "turns", label: "Turns" },
+  { key: "turnClock", label: "This turn" },
+  { key: "context", label: "Ctx" },
+  { key: "cost", label: "Run" },
+  { key: "total", label: "Total" },
+  { key: "elapsed", label: "Time" },
+] as const;
+type Metric = (typeof METRICS)[number]["key"];
 interface Cell {
   text: string;
   color: FigureColor;
-  /** What is left of `text` once its less important half has yielded. */
+  /** Space for a live figure to grow without moving the next column. */
+  reserve?: number;
+  /** Self-contained wording when the roster has no column headings. */
+  inline?: string;
   short?: string;
-  /** Keep a metric label at the left edge and right-align its value. */
-  prefix?: string;
-  /** A non-applicable turn clock is blank, not an unknown observation. */
-  blank?: boolean;
 }
 export interface WidgetColumns {
   name: number;
+  shortNames?: ReadonlyMap<string, string>;
   tag: number;
   model: number;
+  afterIdentity: string;
+  labels: string;
   task: number;
   taskStyle: 0 | 1 | 2;
-  metrics: { key: Metric; width: number; short?: boolean }[];
+  metrics: { key: Metric; width: number }[];
 }
+export type WidgetLayout = WidgetColumns | { inline: readonly WidgetRow[] };
 /** Detached, paint-local pure values. Width allocation and drawing reuse the
  * same observations instead of recomputing every metric in both passes. */
 export interface WidgetRow {
@@ -107,9 +119,16 @@ export function prepareWidgetRow(
   thresholds?: UsageThresholds,
 ): WidgetRow {
   const { name, tag } = agentIdentity(run.name, run.role, run.difficulty);
-  const context = formatContext(run.runtime?.context, thresholds);
+  const observation = run.runtime?.context;
+  const context = formatContext(observation, thresholds);
   const state = headerState(run);
   const clock = headerClock ? turnClock(run) : undefined;
+  const turns = formatTurns(run.turns, run.max_turns);
+  const cost = widgetCosts(run.cost, run.cost_partial, run.agent_cost);
+  const live = active(run);
+  // An Agent total can temporarily become a floor before the first quote.
+  // Allow for its mark even when the price is exact or duplicates the Run.
+  const liveTotal = live && (cost.total || (cost.earlier ? cost.run : ""));
   return {
     run,
     headerClock: clock !== undefined,
@@ -121,25 +140,34 @@ export function prepareWidgetRow(
     occupancy: context.level,
     cells: {
       turns: {
-        text: formatTurns(run.turns, run.max_turns),
-        prefix: GLYPHS.turns,
+        text: turns.slice(GLYPHS.turns.length),
+        inline: turns,
         color: turnsTint(run.turns, run.max_turns),
+        reserve: live ? Math.max(7, String(run.max_turns).length * 2 + 1) : 0,
       },
-      turnClock: { text: clock?.text ?? "", color: clock?.color ?? "dim", blank: true },
+      turnClock: { text: clock?.text ?? "", color: clock?.color ?? "dim" },
       context: {
-        text: run.runtime?.context ? `ctx ${context.text}` : "",
-        prefix: "ctx ",
+        text: observation ? context.text : "",
+        inline: observation ? `ctx ${context.text}` : "",
         color: context.color,
+        reserve: live && observation ? 4 : 0,
       },
       cost: {
-        ...widgetCosts(run.cost, run.cost_partial, run.agent_cost),
+        text: cost.run,
+        inline: cost.text,
+        short: cost.short,
         color: "text",
+        reserve: live && cost.run ? (cost.runFloor ? 7 : 6) : 0,
       },
-      elapsed: { text: runElapsed(run), color: "dim" },
+      total: {
+        text: cost.total,
+        color: "dim",
+        reserve: liveTotal ? Math.max(7, visibleWidth(liveTotal) + (cost.totalFloor ? 0 : 1)) : 0,
+      },
+      elapsed: { text: runElapsed(run), color: "dim", reserve: live ? 6 : 0 },
     },
   };
 }
-const METRICS: readonly Metric[] = ["turns", "turnClock", "context", "cost", "elapsed"];
 const LIMIT_SUFFIX = "(turn limit reached)";
 const SHORT_LIMIT_SUFFIX = "(limit)";
 /** Facts belong to this task, never to a separately padded roster column. */
@@ -171,17 +199,13 @@ const readableMinimum = (text: string): number => {
   const width = visibleWidth(text);
   return width <= 4 ? width : 5;
 };
-const taskWidth = (
-  row: WidgetRow,
-  style: 0 | 1 | 2 = 0,
-  detailRoom = 60,
-  titleRoom = Infinity,
-  limit = LIMIT_SUFFIX,
-): number => {
-  const title = Math.min(titleRoom, visibleWidth(row.description));
-  const suffix = visibleWidth(taskSuffix(row, plainTheme, style, detailRoom, limit));
-  return title + suffix + (title && suffix ? 1 : 0);
-};
+function preferredTaskWidth(row: WidgetRow): number {
+  // Reserve up to 24 cells for the title alone, before attention notes.
+  const title = Math.min(24, visibleWidth(row.description));
+  const suffix = visibleWidth(taskSuffix(row, plainTheme, 0, 60));
+  if (!title && !suffix) return 0;
+  return Math.max("Task".length, title + suffix + (title && suffix ? 1 : 0));
+}
 
 /** One row's actual task budget, shared by measurement and painting. The
  * complete short limit participates in fit before facts/cause are shortened;
@@ -242,15 +266,34 @@ function taskText(
     (plan.title ? theme.fg(tint, plan.title) : "") + (plan.title && suffix ? " " : "") + suffix
   );
 }
-const cellText = (cell: Cell, short = false): string =>
-  short ? (cell.short ?? cell.text) : cell.text;
 
-// truncateToWidth's padding covers left-aligned cells; right-aligned values
-// still need leading spaces, measured in terminal cells rather than UTF16.
-const pad = (text: string, width: number, right = false): string =>
-  right
-    ? " ".repeat(Math.max(0, width - visibleWidth(text))) + text
-    : truncateToWidth(text, width, "…", true);
+// Only cut the middle when a prefix would identify more than one Agent.
+function clipName(text: string, width: number, rows: readonly WidgetRow[]): string {
+  const length = visibleWidth(text);
+  if (length <= width) return text;
+  const prefix = clipPlainText(text, width);
+  if (width < 5) return prefix;
+  const unique = (head: string, tail: string) => {
+    const stem = head.slice(0, -1);
+    return !rows.some(({ name }) => name !== text && name.startsWith(stem) && name.endsWith(tail));
+  };
+  if (unique(prefix, "")) return prefix;
+  // A longer tail can lose a distinguishing prefix. Keep the last unique
+  // split if a balanced one would collide with another group of names.
+  let label = prefix;
+  for (let size = 1; size < width; size++) {
+    const tail = sliceByColumn(text, length - size, size, true);
+    const head = clipPlainText(text, width - visibleWidth(tail));
+    if (!unique(head, tail)) continue;
+    label = head + tail;
+    if (size >= Math.floor(width / 2)) break;
+  }
+  return label;
+}
+
+const pad = (text: string, width: number): string => truncateToWidth(text, width, "…", true);
+const leadingSpace = (text: string, width: number): string =>
+  " ".repeat(2 + Math.max(0, width - visibleWidth(text)));
 
 /** The caller supplies painted compact headers or the complete expanded roster.
  * One geometry spans those rows; task facts and a fallback turn clock never
@@ -258,39 +301,80 @@ const pad = (text: string, width: number, right = false): string =>
 export function widgetColumns(
   rows: readonly WidgetRow[],
   width: number,
+  headingWidth = 0,
 ): WidgetColumns | undefined {
   if (!Number.isFinite(width) || width < 80 || rows.length === 0) return undefined;
-  const name = Math.min(24, Math.max(...rows.map((row) => visibleWidth(row.name))));
+  let name = Math.min(24, Math.max(...rows.map((row) => visibleWidth(row.name))));
   const tag = Math.max(...rows.map((row) => visibleWidth(row.tag)));
   let model = Math.max(...rows.map((row) => visibleWidth(row.model)));
-  const column = (key: Metric, short = false): WidgetColumns["metrics"] => {
-    const width = Math.max(0, ...rows.map((row) => visibleWidth(cellText(row.cells[key], short))));
-    return width ? [{ key, width, ...(short ? { short } : {}) }] : [];
-  };
-  let metrics = METRICS.flatMap((key) => column(key));
-  // Fixed columns hug their contents. The 24-cell preferred width belongs to the
-  // title itself, not a title+facts total. Each row gets its own bounded cause.
-  const naturalTask = Math.max(...rows.map((row) => taskWidth(row)));
-  const minimumTask = (style: 0 | 1 | 2): number =>
-    Math.max(...rows.map((row) => taskWidth(row, style, 0, 0, SHORT_LIMIT_SUFFIX)));
-  const wantedTask = Math.max(...rows.map((row) => taskWidth(row, 0, 60, 24)));
+  let metrics = METRICS.flatMap(({ key, label }) => {
+    let value = 0;
+    for (const { cells } of rows) {
+      const { text, reserve = 0 } = cells[key];
+      value = Math.max(value, visibleWidth(text), reserve);
+    }
+    return value ? [{ key, label, width: Math.max(value, label.length) }] : [];
+  });
+  const wanted = Math.max(...rows.map(preferredTaskWidth));
+  // The disclosure and status summary own the left of the heading. Never
+  // drop a status to fit a column label above a short identity.
+  const identity = () => 2 + name + (tag ? tag + 2 : 0) + (model ? model + 2 : 0);
   const contentRoom = () =>
     width -
-    2 -
-    name -
-    (tag ? tag + 2 : 0) -
-    (model ? model + 2 : 0) -
+    Math.max(headingWidth, identity()) -
     metrics.reduce((sum, column) => sum + column.width + 2, 0) -
-    (naturalTask ? 2 : 0);
-  if (contentRoom() < wantedTask) model = 0;
-  if (contentRoom() < wantedTask)
-    metrics = metrics.flatMap((shown) => (shown.key === "cost" ? column("cost", true) : [shown]));
-  for (const key of ["context", "elapsed", "cost", "turns"] as const)
-    if (contentRoom() < wantedTask) metrics = metrics.filter((column) => column.key !== key);
-  const taskStyle = ([0, 1, 2] as const).find((style) => contentRoom() >= minimumTask(style));
+    (wanted ? 2 : 0);
+  const total = metrics.find(({ key }) => key === "total");
+  // Don't drop a model that fits under the summary or only costs us Total.
+  if (identity() > headingWidth && contentRoom() + (total ? total.width + 2 : 0) < wanted)
+    model = 0;
+  let shortNames: ReadonlyMap<string, string> | undefined;
+  for (const key of ["total", "context", "elapsed", "cost", "turns"] as const) {
+    const deficit = wanted - contentRoom();
+    if (deficit <= 0) break;
+    // Shorten names only if that saves the remaining figures. Otherwise
+    // drop the column and try again with the full names.
+    if (
+      key !== "total" &&
+      key !== "context" &&
+      name - deficit >= 12 &&
+      identity() - deficit >= headingWidth
+    ) {
+      const narrower = name - deficit;
+      const labels = new Map(rows.map(({ name }) => [name, clipName(name, narrower, rows)]));
+      if (new Set(labels.values()).size === labels.size) {
+        shortNames = labels;
+        name = narrower;
+        break;
+      }
+    }
+    metrics = metrics.filter((column) => column.key !== key);
+  }
+  const room = contentRoom();
+  if (wanted && room < "Task".length) return undefined;
+  const fitsFacts = (style: 0 | 1 | 2) =>
+    rows.every(
+      (row) => visibleWidth(taskSuffix(row, plainTheme, style, 0, SHORT_LIMIT_SUFFIX)) <= room,
+    );
+  const taskStyle = room >= wanted ? 0 : ([0, 1, 2] as const).find(fitsFacts);
   if (taskStyle === undefined) return undefined;
-  const task = Math.min(naturalTask, contentRoom());
-  return { name, tag, model, task, taskStyle, metrics };
+  const task = wanted ? room : 0;
+  const gap = identity() - headingWidth;
+  const labels =
+    " ".repeat(Math.max(0, gap)) +
+    metrics.map(({ label, width }) => leadingSpace(label, width) + label).join("") +
+    (task ? "  Task" : "");
+  return {
+    name,
+    shortNames,
+    tag,
+    model,
+    afterIdentity: " ".repeat(Math.max(0, -gap)),
+    labels,
+    task,
+    taskStyle,
+    metrics,
+  };
 }
 
 export function renderHeader(
@@ -300,35 +384,29 @@ export function renderHeader(
   running: boolean,
   theme: Theme,
   width: number,
-  columns?: WidgetColumns | null,
+  layout?: WidgetLayout | null,
   row = prepareWidgetRow(run),
 ): string {
   width = Math.max(0, Math.floor(width));
   if (!(width > 0)) return "";
   const { name, tag, model, description } = row;
   const tint = running ? "text" : "muted";
-  if (columns) {
-    const shortName = truncateToWidth(name, columns.name, "…");
+  const paintName = (text: string) => theme.fg("accent", running ? theme.bold(text) : text);
+  if (layout && "metrics" in layout) {
+    const columns = layout;
+    const shortName = columns.shortNames?.get(name) ?? clipPlainText(name, columns.name);
     const head =
-      `${icon} ${pad(running ? theme.bold(shortName) : theme.fg("muted", shortName), columns.name)}` +
+      `${icon} ${pad(paintName(shortName), columns.name)}` +
       (columns.tag ? `  ${pad(theme.fg("dim", tag), columns.tag)}` : "") +
       (columns.model ? `  ${pad(theme.fg("dim", model), columns.model)}` : "");
     return (
       head +
+      columns.afterIdentity +
       columns.metrics
-        .map(({ key, width, short }) => {
-          const cell = row.cells[key];
-          const value = cellText(cell, short);
-          const text = value || (cell.blank ? "" : "—");
-          const prefix = value ? (cell.prefix ?? "") : "";
-          return (
-            "  " +
-            paintFigure(
-              theme,
-              cell.color,
-              prefix + pad(text.slice(prefix.length), width - visibleWidth(prefix), true),
-            )
-          );
+        .map(({ key, width }) => {
+          const { text, color } = row.cells[key];
+          const value = text || (key === "total" || key === "turnClock" ? "" : "—");
+          return leadingSpace(value, width) + (value && paintFigure(theme, color, value));
         })
         .join("") +
       (columns.task
@@ -337,6 +415,7 @@ export function renderHeader(
     );
   }
 
+  const inlineName = (room: number) => clipName(name, Math.min(32, room), layout?.inline ?? []);
   const separator = theme.fg("dim", " · ");
   const wantedName = Math.min(8, visibleWidth(name));
   const minimumName = Math.min(3, wantedName);
@@ -382,10 +461,8 @@ export function renderHeader(
       earlier && visibleWidth(icon) + visibleWidth(earlier) <= width
         ? icon + theme.fg("warning", earlier)
         : icon;
-    const label = clipPlainText(name, Math.max(0, Math.min(32, width - visibleWidth(prefix) - 1)));
-    return label
-      ? `${prefix} ${running ? theme.bold(label) : theme.fg("muted", label)}`
-      : truncateToWidth(prefix, width, "");
+    const label = inlineName(Math.max(0, width - visibleWidth(prefix) - 1));
+    return label ? `${prefix} ${paintName(label)}` : truncateToWidth(prefix, width, "");
   }
   const factsRoom = width - iconRoom - visibleWidth(tagText) - wantedName - clockRoom - gapRoom;
   const taskStyle = ([0, 1, 2] as const).find((style) => suffixWidth(style) <= factsRoom) ?? 2;
@@ -402,10 +479,14 @@ export function renderHeader(
     titleReserve +
     (suffixRoom && titleReserve ? 1 : 0);
   const availableName = width - iconRoom - visibleWidth(tagText) - clockRoom - taskReserve;
-  const shortName = clipPlainText(name, Math.max(minimumName, Math.min(32, availableName)));
-  const head = `${icon} ${running ? theme.bold(shortName) : theme.fg("muted", shortName)}${tagText}${clockText}`;
-  let cells = METRICS.filter((key) => key !== "turnClock")
-    .map((key) => ({ key, ...row.cells[key] }))
+  const shortName = inlineName(Math.max(minimumName, availableName));
+  const head = `${icon} ${paintName(shortName)}${tagText}${clockText}`;
+  let cells = METRICS.filter(({ key }) => key !== "turnClock" && key !== "total")
+    .map(({ key }) => ({
+      key,
+      ...row.cells[key],
+      text: row.cells[key].inline ?? row.cells[key].text,
+    }))
     .filter((cell) => cell.text);
   const renderMetrics = (): string =>
     cells.length
@@ -420,7 +501,7 @@ export function renderHeader(
   // The Agent's total yields first, then whole figures.
   if (!fits())
     cells = cells
-      .map((cell) => ({ ...cell, text: cellText(cell, true) }))
+      .map((cell) => ({ ...cell, text: cell.short ?? cell.text }))
       .filter((cell) => cell.text);
   const optionalOrder: Metric[] = ["context", "turns", "elapsed", "cost"];
   for (const key of [

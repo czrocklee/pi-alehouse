@@ -116,6 +116,44 @@ function fixture(
   };
 }
 
+test("native roster clicks toggle only the heading and counts, not the gap or column labels", (t) => {
+  const h = fixture(t, {
+    initial: [
+      { ...view("amber", 2), status: "running" },
+      {
+        ...view("bronze", 1),
+        runtime: { activity: "idle", context: { tokens: 250, context_window: 1000 } },
+        usage: { total: { cost: 0.25 }, partial: [] },
+        agent_cost: { amount: 1, partial: false },
+      },
+    ],
+  });
+  const click = (x, y) => {
+    h.mouse(x, y);
+    h.mouse(x, y, true);
+  };
+  const [heading, amber, activity, bronze] = h.paint();
+  const column = (line, text) => visibleWidth(line.slice(0, line.indexOf(text)));
+  assert.match(amber, /amber/);
+  assert.match(activity, /thinking/);
+  assert.match(bronze, /bronze.*Roster fixture/);
+  click(column(activity, "thinking"), 2);
+  click(column(bronze, "Roster fixture"), 3);
+  assert.deepEqual(h.opened, ["amber", "bronze"]);
+
+  assert.match(heading, /^▸ Subagents .*✓1 {2,}Turns +Ctx +Run +Total +Time +Task/);
+  const gap = column(heading, "✓1") + visibleWidth("✓1");
+  for (const x of [gap, column(heading, "Turns"), column(heading, "Task")]) {
+    click(x, 0);
+    assert.equal(h.paint()[0], heading, `column ${x} must not toggle the roster`);
+  }
+  click(gap - 1, 0);
+  assert.match(h.paint()[0], /^▾ Subagents/);
+  click(0, 0);
+  assert.equal(h.paint()[0], heading);
+  assert.deepEqual(h.opened, ["amber", "bronze"], "heading clicks never open Detail");
+});
+
 test("native roster clicks stay bound to the pressed Agent, not the repainted row", (t) => {
   const h = fixture(t);
   assert.match(h.paint()[1], /amber/);

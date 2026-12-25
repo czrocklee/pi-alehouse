@@ -21,32 +21,49 @@ Run `/alehouse` in Pi to list subcommands contributed by the plugins you loaded 
 
 ## Subagents widget
 
-Steward's **Subagents** roster shows
-active work and recent outcomes. Click its heading in fullscreen to expand or
-collapse the roster, and use **Prev** / **Next** if it spans pages. The overview
-puts Agents with newly accepted tasks first. When space is tight, the compact
-view reserves a row for one unanswered question (`?`) and, if space permits,
-one row with live activity, filling remaining rows with the most recently
-accepted tasks. The widget uses at most a third of the terminal height, up to
-16 lines. When an activity line does not fit, its turn clock moves to the
-Agent's main row.
+Steward's **Subagents** roster shows active work and recent outcomes. In
+fullscreen, click the **Subagents** heading and status counts on the left to
+expand or collapse the roster. The column headings on the right of the same
+line aren't controls. Use **Prev** / **Next** if the roster spans pages.
 
-Read a row as **who** (nickname and `role/dN`), **with what** (model and
-admitted effort, turns used/allowed, observed context, cost and Run time), then
-**what** (the current task and any attention notes). In the list and Agent
-panel, `$0.40 ($1.25 total)` is **this Run's cost, then its Agent's total** in
-USD across that Agent's Runs in this session. Amounts that read the same appear once, and a
-narrow row gives up the total first:
+The overview puts Agents with newly accepted tasks first. When space is
+tight, the compact view reserves a row for one unanswered question (`?`) and,
+if space permits, one row with live activity. The remaining rows show the most
+recently accepted tasks. The widget uses at most a third of the terminal
+height, up to 16 lines. If the activity line does not fit, its clock moves
+to the Agent's main row (**This turn** in the table). Very narrow rows can
+hide the clock.
 
-- `≥$0.40 (≥$1.25 total)`: both amounts are floors. `$0.40 (≥$1.25 total)`: only
-  the total is.
-- Known amounts round to the nearest display unit; floors round down.
+Each row starts with a status mark and the Agent's name in accent color,
+bold for live work. Next come `role/dN` and the model and admitted effort.
+On a wide screen, **Turns** shows turns used/allowed, **Ctx** shows observed
+context usage, and **Time** shows elapsed Run time. **Task** comes last,
+with any attention notes.
+
+**Run** is this Run's cost in USD. **Total** includes all of that Agent's Runs
+in this session. A blank **Total** cell beside a cost means the displayed
+amounts match. If the Agent incurred costs on earlier Runs, the roster
+reserves space for **Total** while the current Run is live, even when the
+cell is blank. Afterward, the column can disappear if no amounts differ.
+
+- `$?` means unknown. It can appear alone when **Total** is hidden. If neither
+  amount is reported, `—` fills the **Run** cell when other rows have prices.
+- `≥$0.40` is a floor, distinct from `$0.40`. Known amounts round to the
+  nearest cent; floors round down.
 - `<$0.01` is a known positive cost that rounds to zero. `>$0.00` is a positive
   subtotal below one cent with more cost unknown.
-- `$?` is an unknown amount beside a known one: `$? ($1.25 total)`.
+
+A missing **Total** column does **not** mean the amounts match. Narrow views
+may hide it to keep the model visible. To check the Agent's total, open
+[Agent Detail](#agent-detail-and-transcript), press `I` for **Info** and
+look for `cost`.
+
+When the table no longer fits, costs appear inline as `$0.40 ($1.25 total)`.
+The total may still be omitted for space. Inline clocks can be unlabeled;
+when both appear, turn time comes before elapsed Run time.
 
 The role name comes from the [user role map](routing.md#agent-roles). Opening
-the pane can show pending updates and questions without consuming or answering
+Agent Detail can show pending updates and questions without consuming or answering
 them. A turn-limit note alone does not mean work stopped. Use **Info** for
 details when a row says `run warning`, `failed` or `draining`.
 

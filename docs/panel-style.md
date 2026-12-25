@@ -184,6 +184,26 @@ Group figures by the question they answer:
   periods. Joinery's [`joinGroups`](../packages/joinery/README.md#lists-groups-and-keys)
   paints it and drops it with its neighbor.
 
+### Subagents roster
+
+Keep the clickable **Subagents** heading and status counts on the left.
+On the same line, align `Turns`, `This turn`, `Ctx`, `Run`, `Total`, `Time`
+and `Task` over visible columns. These labels are not controls. Show model/effort
+without a heading. Keep the status mark beside each Agent's name. Use
+`accent` for names and add bold for live work. When clipping a nickname,
+keep it recognizable where possible. Task text comes last.
+
+Right-align Run and Agent total costs in separate USD columns. Leave `Total`
+blank when the formatted costs match, including marks for
+[unknowns and floors](interface.md#subagents-widget). Reserve the column
+for a live Run if the Agent incurred costs on earlier Runs. Otherwise, omit
+it when no row shows a difference.
+
+As space shrinks, drop columns with their headings. `Total` can give way to
+the model even when the costs differ. Inline, keep `↻`, `ctx` and `$` with
+their figures. Clocks can go unlabeled; put turn time before
+elapsed Run time when both appear.
+
 ## Marks
 
 | Mark            | Meaning                                                                                                                                                       |
@@ -197,7 +217,7 @@ Group figures by the question they answer:
 | spinner / `▹`   | Running: one task / a count of tasks. Compaction has its own animation                                                                                        |
 | `●` / `○`       | A whole session or all Agents: busy / idle. Waiting is `?` and an error is `✗`, so color is never the only sign. On a track, the current value and the others |
 | `?`             | On an Agent, a question. In place of a figure, unknown                                                                                                        |
-| `—`             | Does not apply                                                                                                                                                |
+| `—`             | Does not apply. In the [Subagents roster](interface.md#subagents-widget), also marks a missing observation                                                    |
 | `≈` `≥` `N+?`   | Estimate, including an average over only some requests; floor, always rounded down; and a known count plus an unknown part                                    |
 | `→`             | From one value to another                                                                                                                                     |
 | `▎`             | Guidance for the current choice                                                                                                                               |
@@ -211,11 +231,11 @@ shared by all products.
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Tokens        | [`640`, `8.0k`, `42k`, `1.2M`](../packages/joinery/README.md#figures). Input `↑`, output `↓`                                        |
 | Cost          | `$1.234` in Lantern, where small amounts compare; `$1.23` for Agents. `$` stays on the figure                                       |
-| Run and total | `$0.40 ($1.25 total)`, or `$0.40` where both read the same. A slash would read as a limit, as in `↻4/80`. The total gives way first |
+| Run and total | Inline or in Agent Detail: `$0.40 ($1.25 total)`. Omit the total if both read alike or space is tight. `/` means a limit (`↻4/80`). |
 | Percent       | `40%` via [`formatPercent`](../packages/joinery/README.md#figures). For [usage](interface.md#usage-colors), see below.              |
 | Duration      | `850ms`, `9.4s`, `42s`, `1m04s`, `2h05m`. Time that is still counting uses whole seconds, `9s`, until it ends                       |
 | Age           | `now`, `4s ago`, `3m ago`                                                                                                           |
-| Turns         | `↻4/80`                                                                                                                             |
+| Turns         | `↻4/80` inline, `4/80` under `Turns`                                                                                                |
 | Model         | `opus/high`, the model and its effort. Add the provider only where models are chosen or names collide                               |
 | Range         | `1–12 of 60` for position; `+3 more` for rows that cannot be reached here                                                           |
 

@@ -96,7 +96,8 @@ test("overflow reserves a live identity despite arbitrarily many questions and p
     const result = frame(rows, { maxLines, shouldShowFinished: () => false });
     assert(result.hits.includes("live"), result.lines.join("\n"));
     assert.match(result.lines[result.hits.indexOf("live")], /live-identity.*1m00s/);
-    assert.doesNotMatch(result.lines.join("\n"), /\bturn /);
+    assert.match(result.lines[0], /Turns +This turn +Time/);
+    assert.doesNotMatch(result.lines.slice(1).join("\n"), /\bturn /);
     const shownQuestions = result.hits.filter((id) => id?.startsWith("question-")).length;
     assert.match(result.lines.at(-1), new RegExp(`${8 - shownQuestions} needs input, 3 attention`));
     assert.equal(result.hits.at(-1), undefined);
@@ -338,7 +339,7 @@ test("overflow-only metadata cannot add compact columns, while expanded pages sh
       const options = { width, theme: th, maxLines: 4 };
       const baseline = frame(rows, options);
       const result = frame(changed, options);
-      assert.deepEqual(result.lines.slice(1), baseline.lines.slice(1));
+      assert.deepEqual(result.lines, baseline.lines);
       assert.deepEqual(result.hits, [undefined, "live", "visible", undefined]);
       assert.match(stripTerminalSequences(result.lines.at(-1)), /\+2 more \(2 finished\)$/);
       assert.doesNotMatch(stripTerminalSequences(result.lines[1]), /—|\$/);
@@ -358,10 +359,10 @@ test("overflow-only metadata cannot add compact columns, while expanded pages sh
       if (line.includes("⎿")) continue;
       seen.add(id);
       starts.add(visibleWidth(line.slice(0, line.indexOf("Review task"))));
-      const cost = line.match(/(?:\$\? \(≥\$0\.29 total\)|—)(?= +12s +Review task$)/);
+      const cost = line.match(/(\$\?|—)(?: +(≥\$0\.29))? +12s +Review task$/);
       assert(cost, line);
-      costEnds.add(visibleWidth(line.slice(0, cost.index + cost[0].length)));
-      if (id === "hidden") assert.equal(cost[0], "$? (≥$0.29 total)");
+      costEnds.add(visibleWidth(line.slice(0, cost.index + cost[1].length)));
+      assert.deepEqual(cost.slice(1), id === "hidden" ? ["$?", "≥$0.29"] : ["—", undefined], line);
     }
     assert(result.lines.every((line) => visibleWidth(line) <= 180));
   }

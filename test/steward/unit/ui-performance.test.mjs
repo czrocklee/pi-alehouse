@@ -167,7 +167,7 @@ test("animation ticks avoid roster/stats/clones while clocks and independent act
   h.paint();
   assert.equal(h.counts().lists, held.lists + 1);
   assert.equal(h.counts().stats, held.stats + 1);
-  assert.match(h.paint().join("\n"), /↻4\/8|draining/);
+  assert.match(h.paint().join("\n"), /\b4\/8\b|draining/);
   const first = h.widget.presentationAgents()[0].view,
     count = h.counts().lists;
   time.advance(1000);
@@ -291,7 +291,8 @@ for (const kind of ["thinking", "text", "preparing"])
     const lines = h.paint();
     assert.equal(child.snapshot().tool_uses, 1);
     assert.doesNotMatch(lines[1], /▸\d/, "tool counts remain outside the compact row");
-    assert.match(lines[1], /ctx 17%/);
+    assert.match(lines[0], /\bCtx\b/);
+    assert.match(lines[1], / 17% /);
     assert.match(lines[1], /3 pending/);
     assert.match(lines[2], /replying: NEW_DELTA/);
     assert.equal(h.counts().lists, held.lists);

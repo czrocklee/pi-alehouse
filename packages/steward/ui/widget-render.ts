@@ -14,7 +14,7 @@ import {
   renderHeader,
   widgetColumns,
   prepareWidgetRow,
-  type WidgetColumns,
+  type WidgetLayout,
   type WidgetRow,
 } from "./widget-row.ts";
 import type { WidgetOwner, WidgetRun } from "./subagents-widget.ts";
@@ -52,7 +52,7 @@ function renderFinishedLine(
   run: WidgetRun,
   theme: Theme,
   width: number,
-  columns: WidgetColumns | null,
+  layout: WidgetLayout,
   row: WidgetRow,
 ): string {
   const presentation = runPresentation(run.status);
@@ -60,7 +60,7 @@ function renderFinishedLine(
     run.status === "completed" && run.limit_reached ? "warning" : presentation.color,
     presentation.glyph,
   );
-  return renderHeader(run, icon, row.state, false, theme, width, columns, row);
+  return renderHeader(run, icon, row.state, false, theme, width, layout, row);
 }
 
 export function renderRunningHeader(
@@ -68,10 +68,9 @@ export function renderRunningHeader(
   spinnerFrame: number,
   theme: Theme,
   width: number,
-  columns?: WidgetColumns | null,
+  layout?: WidgetLayout,
   row: WidgetRow = prepareWidgetRow(run),
 ): string {
-  columns = columns === undefined ? (widgetColumns([row], width) ?? null) : columns;
   const presentation = runPresentation(run.status, spinnerFrame, run.finishing);
   // "finishing" and "stopping" are distinct facts: the first is our own
   // finalization, the second is a request whose exit is not yet observed.
@@ -82,7 +81,7 @@ export function renderRunningHeader(
     true,
     theme,
     width,
-    columns,
+    layout ?? widgetColumns([row], width),
     row,
   );
 }
@@ -287,8 +286,8 @@ export function renderWidget(params: {
         : shortTitle;
   const headingText = maxLines === 1 && owner.blocked ? warning : headingTitle;
   const heading = clip(headingText);
-  const headingWidth =
-    canDisclose && visibleWidth(headingText) <= width ? visibleWidth(heading) : 0;
+  const summaryWidth = visibleWidth(heading);
+  const headingWidth = canDisclose && visibleWidth(headingText) <= width ? summaryWidth : 0;
 
   // Allocate identities, previews and complete pages BEFORE preparing metrics.
   // A surviving header gets the turn clock only when its activity will be absent.
@@ -336,8 +335,11 @@ export function renderWidget(params: {
         prepareWidgetRow(group.run, group.activity && !activity, params.thresholds),
       );
   }
-  const rowWidth = Math.max(0, width - visibleWidth(BRANCH) - 1);
-  const columns = widgetColumns([...prepared.values()], rowWidth) ?? null;
+  const indent = visibleWidth(BRANCH) + 1;
+  const rowWidth = Math.max(0, width - indent);
+  const roster = [...prepared.values()];
+  const columns = widgetColumns(roster, rowWidth, summaryWidth - indent);
+  const layout = columns ?? { inline: roster };
   const paint = ({ group, activity }: AllocatedGroup): Row[] => {
     const run = group.run;
     if (!run) {
@@ -353,8 +355,8 @@ export function renderWidget(params: {
     }
     const row = prepared.get(run)!;
     const header = group.activity
-      ? renderRunningHeader(run, spinnerFrame, theme, rowWidth, columns, row)
-      : renderFinishedLine(run, theme, rowWidth, columns, row);
+      ? renderRunningHeader(run, spinnerFrame, theme, rowWidth, layout, row)
+      : renderFinishedLine(run, theme, rowWidth, layout, row);
     return [
       { line: clip(`${theme.fg("dim", BRANCH)} ${header}`), agent: run.agent_id, kind: "branch" },
       ...(activity
@@ -371,7 +373,9 @@ export function renderWidget(params: {
         : []),
     ];
   };
-  const rows: Row[] = [{ line: heading }];
+  const rows: Row[] = [
+    { line: columns ? heading + theme.fg("muted", theme.bold(columns.labels)) : heading },
+  ];
   if (owner.blocked && maxLines > 1)
     rows.push({
       line: clip(`${theme.fg("dim", BRANCH)} ${theme.fg("error", GLYPHS.failure)} ${warning}`),

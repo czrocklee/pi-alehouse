@@ -115,7 +115,7 @@ test("raw widget metadata cannot inject protocols, bidi or row controls, while t
     ],
     { width: 200 },
   );
-  assert.match(clean[1], /rev bot .*m x\/high effort {2}↻3\/256 +12s {2}check the tests$/);
+  assert.match(clean[1], /rev bot .*m x\/high effort {2,}3\/256 +12s {2}check the tests$/);
   const styledName = render([run("styled", { status: "running", name: "rev\x1b[31m\tbot" })], {
     width: 200,
     theme: styled,
