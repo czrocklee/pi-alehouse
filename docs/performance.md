@@ -32,8 +32,9 @@ can be reused. Preserve the terminal-protocol filter and Unicode width
 behavior; an ASCII fast path is not valid for all styled text. UI caches never
 authorize a Stop or consume a notification.
 
-Lantern refreshes Stats once a second only if the panel appeared in Pi's last
-frame. A clock tick alone lets fullscreen Pi reuse the transcript. The health
+Lantern refreshes Stats once a second only when Joinery reports a nonempty
+Stats frame in the last dock composition. An unrelated overlay can still cover
+it. A clock tick alone lets fullscreen Pi reuse the transcript. The health
 indicator updates independently, even with Stats hidden or closed. Stats sizes
 the body to the longest table, stopping once a table fills the available rows
 or reaches the 16-row cap.

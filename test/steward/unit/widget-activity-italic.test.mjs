@@ -6,13 +6,16 @@ import { stripTerminalSequences, styleTextWithAnsi, visibleWidth } from "@earend
 // Load the production source, not a potentially stale dist renderer.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { renderActivity } = await jiti.import("../../../packages/steward/ui/format.ts");
-const { renderRunningActivity, renderRunningHeader } = await jiti.import(
-  "../../../packages/steward/ui/widget-render.ts",
-);
-const paintRunning = (current, spinnerFrame, theme, width) => [
-  renderRunningHeader(current, spinnerFrame, theme, width),
-  renderRunningActivity(current, theme, width),
-];
+const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
+const paintRunning = (current, spinnerFrame, theme, width) =>
+  renderWidget({
+    runs: [current],
+    owner: { blocked: false, resident: 1, resident_limit: 8 },
+    spinnerFrame,
+    theme,
+    width,
+    shouldShowFinished: () => true,
+  }).lines.slice(1);
 
 const plainTheme = { fg: (_color, text) => text, bold: (text) => text };
 const italic = (text) => styleTextWithAnsi(text, undefined, undefined, { italic: true });
@@ -198,7 +201,7 @@ test("the first row, tree branch and current-turn clock remain upright", () => {
     const plain = paintRunning(current, 0, plainTheme, 100);
     const styled = paintRunning(current, 0, italicTheme, 100);
     const clock = turn_elapsed_ms === 1_200 ? "1s" : "1m01s";
-    const prefix = `  ⎿  ${clock} `;
+    const prefix = `     ⎿  ${clock} `;
     assert.equal(styled[0], plain[0], "no first-row styling change");
     assert.equal(styled[1], prefix + italic("replying: 检查 👩‍💻"));
     assert.equal(stripTerminalSequences(styled[1]), plain[1]);

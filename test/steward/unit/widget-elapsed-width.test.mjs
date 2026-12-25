@@ -68,6 +68,11 @@ const elapsedWidth = (runs, width = 157) => {
   return columns.metrics.find((column) => column.key === "elapsed")?.width ?? 0;
 };
 const priced = (cost, amount = cost) => ({ cost, agent_cost: { amount, partial: false } });
+const partial = (cost, amount) => ({
+  cost,
+  cost_partial: true,
+  agent_cost: { amount, partial: true },
+});
 
 test("a lone 6m48s paints a 5-cell elapsed column with the ordinary two-space gap", () => {
   const row = run("otter", { elapsed_ms: 408_000, ...priced(1.45, 4.75) });
@@ -210,20 +215,25 @@ for (const width of [160, 94]) {
   });
 }
 
-test("a reused Agent's first quote does not move the task or toggle Total", () => {
+test("a reused Agent's first quote, even a floor, keeps the model, Total and task anchors", () => {
   for (const [width, previous, showTotal] of [
-    [98, 0.5, false],
     [99, 0.5, true],
+    [90, 0.5, false],
+    [98, 0.5, false],
+    [100, 0.5, true],
     [99, 100.5, false],
     [160, 100.5, true],
   ]) {
     const headings = new Set();
     const before = `$${previous.toFixed(2)}`;
+    const after = `$${(previous + 0.12).toFixed(2)}`;
     for (const [fields, price, total] of [
       [priced(undefined, previous), "$?", before],
       [{ ...priced(undefined, previous), cost_partial: true }, "$?", before],
       [{ agent_cost: { amount: previous, partial: true } }, "$?", `≥${before}`],
-      [priced(0.12, previous + 0.12), "$0.12", `$${(previous + 0.12).toFixed(2)}`],
+      [partial(undefined, previous), "$?", `≥${before}`],
+      [partial(0.12, previous + 0.12), "≥$0.12", `≥${after}`],
+      [priced(0.12, previous + 0.12), "$0.12", after],
     ]) {
       const row = run("otter", {
         status: "running",
@@ -235,14 +245,41 @@ test("a reused Agent's first quote does not move the task or toggle Total", () =
       const result = frame([row], { width });
       const title = result.lines[0];
       const line = header(result, "otter");
-      assert.equal(position(line, price, true), position(title, "Run", true));
+      assert.match(line, /m\/high +3\/256/);
+      assert.ok(line.endsWith("Review pending changes (1 pending)"), line);
+      assert.ok(visibleWidth(line) <= width, line);
+      assert.equal(position(line, ` ${price}`, true), position(title, "Run", true));
       assert.equal(title.includes("Total"), showTotal, title);
-      if (showTotal) assert.equal(position(line, total, true), position(title, "Total", true));
+      if (showTotal)
+        assert.equal(position(line, ` ${total}`, true), position(title, "Total", true));
       else assert.ok(!line.includes(total), line);
       assert.equal(position(line, row.description), position(title, "Task"));
       headings.add(title);
     }
     assert.equal(headings.size, 1, `${width}: ${[...headings].join("\n")}`);
+  }
+});
+
+test("only a price that needs the seventh cell can displace Total at 99 columns", () => {
+  for (const width of [99, 100]) {
+    const headings = [9.99, 10].map((cost) => {
+      const row = run("otter", {
+        status: "running",
+        role: "worker",
+        description: "Review pending changes",
+        pending_updates: 1,
+        ...partial(cost, cost + 0.5),
+      });
+      const result = frame([row], { width });
+      const line = header(result, "otter");
+      const showTotal = width === 100 || cost < 10;
+      assert.equal(result.lines[0].includes("Total"), showTotal);
+      assert.ok(line.includes(` ≥$${cost.toFixed(2)} `), line);
+      assert.equal(line.includes(` ≥$${(cost + 0.5).toFixed(2)} `), showTotal);
+      assert.ok(line.endsWith("Review pending changes (1 pending)"), line);
+      return result.lines[0];
+    });
+    if (width === 100) assert.equal(headings[1], headings[0]);
   }
 });
 
@@ -257,11 +294,6 @@ test("no Total is reserved for a first Run or a settled Agent with equal display
   }
 });
 
-const partial = (cost, amount) => ({
-  cost,
-  cost_partial: true,
-  agent_cost: { amount, partial: true },
-});
 for (const [metric, before, after] of [
   ["Run", [partial(9.99, 10.99), "≥$9.99"], [partial(10, 11), "≥$10.00"]],
   ["Total", [partial(8.99, 9.99), "≥$9.99"], [partial(9, 10), "≥$10.00"]],

@@ -1,11 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Component, OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { isKeyRelease } from "@earendil-works/pi-tui";
 import {
   dialogHasKeyboard,
   joinDock,
-  mountOverlay,
-  stackedOverlayOptions,
+  mountPassiveDock,
   type StackMember,
 } from "../joinery/controls.ts";
 
@@ -27,16 +26,18 @@ export function dockPlacement(tui: TUI, bottom: number): string {
   return `${bottom}:${tui.terminal.rows}:${tui.terminal.columns}`;
 }
 
+type DockHandle = Omit<ReturnType<typeof mountPassiveDock>, "onFocusChange">;
+
 export function createPinnedDockSlot<T>(
   tui: TUI,
   isCurrent: () => boolean,
   slot: {
-    mount: (member: StackMember, state: T) => OverlayHandle;
+    mount: (member: ReturnType<typeof joinDock>, state: T) => DockHandle;
     beforeHide?: () => void;
     cleanup: (state: T) => Array<(() => void) | undefined>;
   },
 ) {
-  let active: { member: ReturnType<typeof joinDock>; state: T; handle?: OverlayHandle } | undefined;
+  let active: { member: ReturnType<typeof joinDock>; state: T; handle?: DockHandle } | undefined;
   const hide = () => {
     const current = active;
     active = undefined;
@@ -86,7 +87,8 @@ export function createPinnedDockSlot<T>(
   };
 }
 
-interface InspectorView extends Component {
+interface InspectorView extends Component, Focusable {
+  onFocusChange?: (focused: boolean) => void;
   preferredWidth(max: number): number;
   resetPointer(): void;
   dispose(): void;
@@ -104,7 +106,7 @@ export function createInspectorDock<T extends { view: InspectorView }>(options: 
   canFocus?: () => boolean;
 }) {
   const { ctx, tui, name, isCurrent, minRows, report } = options;
-  let pending: ((handle: OverlayHandle) => void) | undefined;
+  let pending: ReturnType<StackMember["captureRevealFocus"]> | undefined;
   let unsubscribeInput: (() => void) | undefined;
   const cancelFocus = () => {
     const unsubscribe = unsubscribeInput;
@@ -115,27 +117,34 @@ export function createInspectorDock<T extends { view: InspectorView }>(options: 
     const panel = slot.current;
     if (!pending || !panel?.handle || state !== panel.state || !isCurrent()) return;
     if (panel.member.available() < minRows()) return;
-    if (panel.handle.getBounds?.()?.height !== 0 && options.canFocus?.() !== false)
-      pending(panel.handle);
-    // A different focus owner wins permanently, not merely until resize.
-    cancelFocus();
+    // A reveal is one-shot, even if the renderer fails after taking focus.
+    const request = pending;
+    try {
+      cancelFocus();
+      if (panel.handle.getBounds?.()?.height !== 0 && options.canFocus?.() !== false)
+        request(panel.handle);
+    } catch (error) {
+      try {
+        ctx.ui.notify(`${name} focus failed: ${String(error)}`, "error");
+      } catch {
+        // The renderer may already be shutting down.
+      }
+    }
   };
   const slot = createPinnedDockSlot<T>(tui, isCurrent, {
-    mount: (place, state) =>
-      mountOverlay(
-        tui,
-        state.view,
-        stackedOverlayOptions(place, {
-          width: () => state.view.preferredWidth(Math.max(1, tui.terminal.columns - 4)),
-          minRows,
-          fitPainted: true,
-          nonCapturing: true,
-          onReveal: () => reveal(state),
-          onHide: () => state.view.resetPointer(),
-          onMove: () => state.view.resetPointer(),
-          onDialog: cancelFocus,
-        }),
-      ),
+    mount(place, state) {
+      const handle = mountPassiveDock(tui, state.view, place, {
+        width: () => state.view.preferredWidth(Math.max(1, tui.terminal.columns - 4)),
+        minRows,
+        fitPainted: true,
+        onReveal: () => reveal(state),
+        onHide: () => state.view.resetPointer(),
+        onMove: () => state.view.resetPointer(),
+        onDialog: cancelFocus,
+      });
+      state.view.onFocusChange = handle.onFocusChange;
+      return handle;
+    },
     beforeHide: cancelFocus,
     cleanup: (state) => [() => state.view.dispose()],
   });
@@ -151,26 +160,29 @@ export function createInspectorDock<T extends { view: InspectorView }>(options: 
       if (!isCurrent() || tui.mode !== "fullscreen") return;
       const panel = slot.pin((place) => options.create(place, slot.hide, isFocused));
       cancelFocus();
-      if (focus) pending = panel.member.captureRevealFocus();
+      const request = focus ? panel.member.captureRevealFocus() : undefined;
       slot.mount();
-      if (!focus) return;
-      if (dialogHasKeyboard(tui)) {
-        cancelFocus();
+      if (!request) return;
+      if (dialogHasKeyboard(tui))
         return report(`${name} is pinned and shows once the open dialog is answered.`);
-      }
       const handle = panel.handle;
       const painted = handle?.getBounds?.()?.height;
-      const canFocus =
+      const hasRoom =
         painted === undefined ? panel.member.paintBounds().room >= minRows() : painted > 0;
-      if (canFocus) handle?.focus();
-      if (isFocused()) return cancelFocus();
+      if (hasRoom) handle?.focus();
+      // An already painted dock can be covered during column reflow. It won't
+      // receive a reveal, so don't leave a keyboard request behind.
+      if (isFocused() || painted) return;
 
-      // Only an explicit off-screen request needs to watch for intervening input.
+      // A newly stacked panel can have room but still be waiting for the
+      // first measurement of its neighbors. Don't report a shortage then.
+      pending = request;
       unsubscribeInput = ctx.ui.onTerminalInput?.((data) => {
         if (data && !isKeyRelease(data)) cancelFocus();
         return undefined;
       });
       if (!unsubscribeInput) cancelFocus();
+      if (hasRoom) return;
       report(
         `${name} is pinned but needs at least ${minRows()} free rows. Close another panel or enlarge the terminal. Later input cancels delayed keyboard focus. To unpin, choose Lantern's ${name} command in Pi's picker and append "close".`,
       );

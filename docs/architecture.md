@@ -67,8 +67,17 @@ capture, selection and resize in `packages/joinery/`. A plugin can open a text
 panel from `@pi-alehouse/joinery` or use `@pi-alehouse/joinery/controls` to
 frame its own view. Stats, Context and Cost belong to Lantern; Agent Detail
 and Delegation belong to Steward. Each owns its content and actions, and none
-imports Joinery's private `internal/` files. Lantern uses
-`packages/lantern/footer.ts` to mount a [configured row](joinery-footer.md) and
+imports Joinery's private `internal/` files.
+
+In [Lantern's dock adapter](../packages/lantern/monitor-dock.ts),
+`createPinnedDockSlot` owns the pin, its mount and teardown for all three
+views. Cost uses only that layer and never requests the keyboard.
+`createInspectorDock` adds command and delayed focus requests for Stats and
+Context. Lantern decides when to request or cancel focus; [Joinery](contract-joinery.md#content-and-host-effects)
+handles the transfer and return. The footer can pin any of the three without
+moving focus.
+
+Lantern uses `packages/lantern/footer.ts` to mount a [configured row](joinery-footer.md) and
 `footer-layout.ts` to paint it from user-only `ui.footer` at interactive
 session start, leaving the host footer alone by default. Lantern also applies
 YAML `ui.borderLabels` to Joinery's shared panel appearance at interactive
@@ -166,8 +175,11 @@ Hearth and Lantern use [usage attribution](../src/shared/usage-attribution.mjs)
 to interpret Pi entries. Steward and Lantern use [usage figures](../src/shared/usage-figures.mjs)
 for the selected Run and the whole session respectively, and Joinery's
 [formatters](../packages/joinery/README.md#figures) to print them. They share calculations,
-not a live ledger. A component's observed subtotal and whether
-anything was missing are separate facts:
+not a live ledger. Hearth supplies Run and Agent totals. Steward decides how
+to fit those figures in the [Subagents widget](interface.md#subagents-widget);
+hiding a column changes neither the ledger nor Agent Detail.
+
+A component's observed subtotal and whether anything was missing are separate facts:
 
 | Observed subtotal | Complete        | Incomplete     |
 | ----------------- | --------------- | -------------- |

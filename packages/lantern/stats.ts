@@ -65,7 +65,7 @@ export function registerStats(
   pi: ExtensionAPI,
   showFooterHelp?: (context: ExtensionCommandContext) => void,
   commands?: Pick<ExtensionAPI, "registerCommand">,
-): void {
+): () => number | undefined {
   let ctx: ExtensionContext | undefined;
   let stats: SessionStats | undefined;
   let sources: SourceStats | undefined;
@@ -77,6 +77,8 @@ export function registerStats(
   // Pi's dialogs, and approval dialogs from load on: one open before a session
   // binds still refuses an open and counts toward its approval wait.
   const promptWatch = observeSdkPrompts(pi);
+  const canInteract = (session: SessionStats) => !promptWatch.held && session.health !== "waiting";
+  let healthRevision = 0;
   const openApprovals = approvalLedger(pi.events);
   const lifetime = [promptWatch.dispose, openApprovals.dispose];
   let live = true;
@@ -153,6 +155,8 @@ export function registerStats(
     if (!ctx || !stats || !ctx.hasUI) return;
     // Native inline dialogs take focus before the SDK prompt notification.
     const dialogFocused = tui && dialogHasKeyboard(tui);
+    const held = !canInteract(stats);
+    if (!requested && held) return;
     if (dock?.current && !dialogFocused && (!requested || dock.isFocused())) return dock.hide();
     if (stats.approvalTrackingLost) {
       if (requested)
@@ -163,7 +167,7 @@ export function registerStats(
         );
       return;
     }
-    if (dialogFocused || promptWatch.held || stats.health === "waiting") {
+    if (dialogFocused || held) {
       if (requested) summary(ctx, stats, "Answer the open dialog to see the full panel.");
       return;
     }
@@ -194,7 +198,15 @@ export function registerStats(
     const sessionId = context.sessionManager.getSessionId();
     const current = (): boolean => stats === observed;
     // A dialog can open and close between paints, before Joinery sees it.
-    const dialogOpened = () => runCleanups([dock?.cancelFocus]);
+    const dialogOpened = () => {
+      healthRevision++;
+      const panel = dock?.current;
+      runCleanups([
+        dock?.cancelFocus,
+        () => panel?.state.view.resetPointer(),
+        () => panel?.member.requestRender(),
+      ]);
+    };
     off.push(
       promptWatch.subscribe((held) => {
         if (held) dialogOpened();
@@ -260,7 +272,7 @@ export function registerStats(
     if (context.mode === "tui" && context.hasUI) {
       context.ui.setWidget(WIDGET_KEY, (host) => {
         if (!current()) return { render: () => [], invalidate() {} };
-        dock?.hide();
+        runCleanups([dock?.hide]);
         tui = host;
         let renderer = host.valueOf();
         const attached = createInspectorDock({
@@ -269,8 +281,7 @@ export function registerStats(
           tui: host,
           isCurrent: (): boolean => current() && dock === attached,
           minRows: statsMinRows,
-          canFocus: () =>
-            !promptWatch.held && !observed.approvalTrackingLost && observed.health !== "waiting",
+          canFocus: () => !observed.approvalTrackingLost && canInteract(observed),
           report: (note) => summary(context, observed, note),
           create: (place, close, isFocused) => ({
             view: new StatsView({
@@ -278,6 +289,7 @@ export function registerStats(
               place,
               close,
               isFocused,
+              canInteract: () => canInteract(observed),
               get theme() {
                 return context.ui.theme;
               },
@@ -293,7 +305,7 @@ export function registerStats(
             const next = host.valueOf();
             if (renderer !== next) {
               renderer = next;
-              attached.hide();
+              runCleanups([attached.hide]);
             }
             paint();
           },
@@ -301,7 +313,7 @@ export function registerStats(
             if (dock !== attached) return;
             tui = undefined;
             dock = undefined;
-            attached.hide();
+            runCleanups([attached.hide]);
           },
         };
       });
@@ -357,4 +369,7 @@ export function registerStats(
     dispose();
     throw error;
   }
+  // A footer press must start and end in the same uninterrupted interval.
+  return () =>
+    stats && canInteract(stats) && !(tui && dialogHasKeyboard(tui)) ? healthRevision : undefined;
 }

@@ -1777,6 +1777,9 @@ test("60-column rows retain a recognizable task and omit whole optional metrics 
 });
 
 test("widget metric severity uses observed thresholds, and rounding never crosses one", () => {
+  const codes = { success: 32, dim: 90, warning: 33, error: 31 };
+  const fg = (color, text) =>
+    text.replace(/\S/gu, (glyph) => `\x1b[${codes[color] ?? 37}m${glyph}\x1b[39m`);
   for (const [tokens, turns, contextColor, turnsColor, shown] of [
     [699, 79, "success", "dim", 69],
     [700, 80, "warning", "warning", 70],
@@ -1784,15 +1787,7 @@ test("widget metric severity uses observed thresholds, and rounding never crosse
     [900, 100, "error", "warning", 90],
     [996, 100, "error", "warning", ">99"],
   ]) {
-    const paints = [];
-    const th = {
-      fg: (color, text) => {
-        paints.push([color, text.trim()]);
-        return text;
-      },
-      bold: theme.bold,
-    };
-    render(
+    const [, line] = render(
       [
         run("threshold", {
           status: "completed",
@@ -1801,16 +1796,11 @@ test("widget metric severity uses observed thresholds, and rounding never crosse
           runtime: { activity: "idle", context: { tokens, context_window: 1000 } },
         }),
       ],
-      { width: 160, theme: th },
+      { width: 160, theme: { ...theme, fg } },
     );
-    assert(
-      paints.some(([color, text]) => color === contextColor && text === `${shown}%`),
-      JSON.stringify(paints),
-    );
-    assert(
-      paints.some(([color, text]) => color === turnsColor && text === `${turns}/100`),
-      JSON.stringify(paints),
-    );
+    const fields = line.split(" ");
+    assert.ok(fields.includes(fg(contextColor, `${shown}%`)), line);
+    assert.ok(fields.includes(fg(turnsColor, `${turns}/100`)), line);
   }
 });
 

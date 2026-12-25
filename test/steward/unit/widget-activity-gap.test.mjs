@@ -5,7 +5,7 @@ import { stripTerminalSequences, styleTextWithAnsi, visibleWidth } from "@earend
 
 // Load the production source, not a potentially stale dist renderer.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderRunningActivity, renderRunningHeader } = await jiti.import(
+const { renderRunningActivity, renderWidget } = await jiti.import(
   "../../../packages/steward/ui/widget-render.ts",
 );
 
@@ -93,8 +93,14 @@ test("the clock stays upright and warning-tinted at one minute while the activit
       italic,
     };
     const current = run({ channel: "text", preview: "检查 👩‍💻", turn_elapsed_ms });
-    const header = renderRunningHeader(current, 0, theme, 100);
-    const line = renderRunningActivity(current, theme, 100);
+    const [, header, line] = renderWidget({
+      runs: [current],
+      owner: { blocked: false, resident: 1, resident_limit: 8 },
+      theme,
+      spinnerFrame: 0,
+      width: 100,
+      shouldShowFinished: () => true,
+    }).lines;
     assert.ok(
       paints.some(([paint, text]) => paint === color && text === clock),
       JSON.stringify(paints),
@@ -103,8 +109,8 @@ test("the clock stays upright and warning-tinted at one minute while the activit
       paints.every(([paint, text]) => paint !== "dim" || text !== " "),
       "the gap is a plain space, not a painted separator",
     );
-    assert.equal(stripTerminalSequences(line), `  ⎿  ${clock} replying: 检查 👩‍💻`);
-    assert.equal(line, `  ⎿  ${clock} ` + italic("replying: 检查 👩‍💻"));
+    assert.equal(stripTerminalSequences(line), `     ⎿  ${clock} replying: 检查 👩‍💻`);
+    assert.equal(line, `     ⎿  ${clock} ` + italic("replying: 检查 👩‍💻"));
     assert.equal(header, stripTerminalSequences(header), "the header stays upright");
   }
 });

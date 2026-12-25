@@ -11,10 +11,10 @@ import {
 import { clipPlainText, singleLineText } from "./text.ts";
 import { active, activityPresentation, runPresentation, turnClock } from "./run-presentation.ts";
 import {
+  inlineLayout,
+  prepareWidgetRow,
   renderHeader,
   widgetColumns,
-  prepareWidgetRow,
-  type WidgetLayout,
   type WidgetRow,
 } from "./widget-row.ts";
 import type { WidgetOwner, WidgetRun } from "./subagents-widget.ts";
@@ -48,54 +48,12 @@ function stateOf(run: WidgetRun): RowState {
   if (attention(run)) return "attention";
   return run.status === "queued" ? "queued" : "finished";
 }
-function renderFinishedLine(
-  run: WidgetRun,
-  theme: Theme,
-  width: number,
-  layout: WidgetLayout,
-  row: WidgetRow,
-): string {
-  const presentation = runPresentation(run.status);
-  const icon = theme.fg(
-    run.status === "completed" && run.limit_reached ? "warning" : presentation.color,
-    presentation.glyph,
-  );
-  return renderHeader(run, icon, row.state, false, theme, width, layout, row);
-}
 
-export function renderRunningHeader(
-  run: WidgetRun,
-  spinnerFrame: number,
-  theme: Theme,
-  width: number,
-  layout?: WidgetLayout,
-  row: WidgetRow = prepareWidgetRow(run),
-): string {
-  const presentation = runPresentation(run.status, spinnerFrame, run.finishing);
-  // "finishing" and "stopping" are distinct facts: the first is our own
-  // finalization, the second is a request whose exit is not yet observed.
-  return renderHeader(
-    run,
-    theme.fg(presentation.color, presentation.glyph),
-    row.state,
-    true,
-    theme,
-    width,
-    layout ?? widgetColumns([row], width),
-    row,
-  );
-}
-
-export function renderRunningActivity(
-  run: WidgetRun,
-  theme: Theme,
-  width: number,
-  headerClock = false,
-): string {
+export function renderRunningActivity(run: WidgetRun, theme: Theme, width: number): string {
   const { system, showGeneration } = activityPresentation(run);
   const prefix = theme.fg("dim", `  ${GLYPHS.subLine}  `);
   // This is the turn clock, not the duration of the displayed tool/thought.
-  const clock = headerClock ? undefined : turnClock(run);
+  const clock = turnClock(run);
   const turn = clock ? theme.fg(clock.color, clock.text) + " " : "";
   const room = Math.max(0, width - visibleWidth(prefix + turn));
   const activity =
@@ -339,7 +297,7 @@ export function renderWidget(params: {
   const rowWidth = Math.max(0, width - indent);
   const roster = [...prepared.values()];
   const columns = widgetColumns(roster, rowWidth, summaryWidth - indent);
-  const layout = columns ?? { inline: roster };
+  const layout = columns ?? inlineLayout(roster, rowWidth);
   const paint = ({ group, activity }: AllocatedGroup): Row[] => {
     const run = group.run;
     if (!run) {
@@ -354,18 +312,18 @@ export function renderWidget(params: {
       ];
     }
     const row = prepared.get(run)!;
-    const header = group.activity
-      ? renderRunningHeader(run, spinnerFrame, theme, rowWidth, layout, row)
-      : renderFinishedLine(run, theme, rowWidth, layout, row);
+    const presentation = runPresentation(run.status, spinnerFrame, run.finishing);
+    const icon = theme.fg(
+      run.status === "completed" && run.limit_reached ? "warning" : presentation.color,
+      presentation.glyph,
+    );
+    const header = renderHeader(row, icon, group.activity, theme, rowWidth, layout);
     return [
       { line: clip(`${theme.fg("dim", BRANCH)} ${header}`), agent: run.agent_id, kind: "branch" },
       ...(activity
         ? [
             {
-              line: clip(
-                theme.fg("dim", TRUNK) +
-                  renderRunningActivity(run, theme, rowWidth, row.headerClock),
-              ),
+              line: clip(theme.fg("dim", TRUNK) + renderRunningActivity(run, theme, rowWidth)),
               agent: run.agent_id,
               kind: "activity" as const,
             },

@@ -44,11 +44,6 @@ function fixture(
   const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
   tui.requestRender = () => {};
   tui.requestViewRender = () => {};
-  tui.setLayoutRoot({
-    render: () => Array.from({ length: terminal.rows }, () => "Transcript"),
-    invalidate() {},
-  });
-  tui.beforeTerminalStart();
   const session = new EventEmitter();
   const events = new EventEmitter();
   const subscribe = (emitter) => (name, handler) => {
@@ -57,12 +52,14 @@ function fixture(
   };
   // Stands in for Pi's editor.
   const editor = {
-    render: () => [],
+    render: () => Array.from({ length: terminal.rows }, () => "Transcript"),
     invalidate() {},
     handleInput() {},
     getText: () => "",
     setText() {},
   };
+  tui.setLayoutRoot(editor);
+  tui.beforeTerminalStart();
   tui.setFocus(editor);
   const { showOverlay } = tui;
   const notices = [];
@@ -129,6 +126,7 @@ function fixture(
   };
   return {
     terminal,
+    tui,
     session,
     notices,
     inputs,
@@ -286,6 +284,22 @@ for (const early of [false, true])
       }
     });
 
+test("approval overflow prevents reopening Stats but leaves an existing pin usable", async (t) => {
+  const f = fixture(t);
+  f.healthClick();
+  f.paint();
+  const ids = Array.from({ length: 129 }, (_, i) => `ask-${i}`);
+  for (const id of ids) f.approval("open", id);
+  for (const id of ids) f.approval("close", id);
+  f.click(...point(f.paint(), "Models"));
+  const models = f.paint();
+  assert.match(models.lines[1], /Model +Req/u);
+  f.click(...point(models, "✕"));
+  assert.ok(!f.visible());
+  assert.match((await f.open()).join("\n"), /too many.*approval/i);
+  assert.ok(!f.visible());
+});
+
 test("an open Stats view steps aside while a dialog has the keyboard, and has it again after", async (t) => {
   const f = fixture(t);
   assert.deepEqual(await f.open(), []);
@@ -353,6 +367,79 @@ for (const label of ["✕", "Esc close", "Models"])
     if (label === "Models") assert.match(f.paint().lines[1], /Model +Req/u);
     else assert(!f.visible());
   });
+
+for (const [dialog, sessionId] of [
+  ["SDK prompt"],
+  ["approval", SESSION],
+  ["another session's approval", "other"],
+]) {
+  test(`passive Stats text selection across ${dialog}`, (t) => {
+    const f = fixture(t);
+    f.healthClick();
+    const [x, y] = point(f.paint(), "Last main request");
+    f.pointer(x, y, 0);
+    f.pointer(x + 6, y, 32);
+    assert.ok(f.tui.hasActiveSelection());
+    if (sessionId) {
+      f.approval("open", "brief", sessionId);
+      f.approval("close", "brief", sessionId);
+    } else {
+      f.session.emit("ui_prompt_start");
+      f.session.emit("ui_prompt_end");
+    }
+    f.pointer(x + 6, y, 0, true);
+    assert.equal(f.tui.hasActiveSelection(), sessionId === "other");
+  });
+}
+
+test("an SDK prompt refreshes an idle Stats pin without redrawing the transcript", (t) => {
+  const f = fixture(t);
+  f.healthClick();
+  f.paint();
+  const full = t.mock.method(f.tui, "requestRender");
+  const local = t.mock.method(f.tui, "requestViewRender");
+  f.session.emit("ui_prompt_start");
+  f.session.emit("ui_prompt_end");
+  assert.ok(local.mock.callCount() > 0);
+  assert.equal(full.mock.callCount(), 0);
+});
+
+for (const label of ["Models", "✕"]) {
+  for (const interruption of ["SDK prompt", "approval"]) {
+    for (const timing of ["before", "during"]) {
+      test(`passive Stats rejects a ${label} press ${timing} a brief ${interruption}`, (t) => {
+        let now = 1_000;
+        t.mock.method(Date, "now", () => now);
+        const f = fixture(t);
+        const dialog = (phase, id) => {
+          if (interruption === "approval") f.approval(phase, id);
+          else f.session.emit(phase === "open" ? "ui_prompt_start" : "ui_prompt_end");
+        };
+        f.healthClick();
+        if (timing === "during") dialog("open", "outer");
+        const [x, y] = point(f.paint(), label);
+        assert.equal(f.focused(), f.editor);
+        f.pointer(x, y, 0);
+        dialog("open", "brief");
+        dialog("close", "brief");
+        if (timing === "during") dialog("close", "outer");
+        if (timing === "during" || interruption === "approval") f.paint();
+        f.pointer(x, y, 0, true);
+        assert.ok(f.visible());
+        assert.match(f.paint().lines[1], /Last main request/u);
+        assert.equal(f.focused(), f.editor);
+
+        now += 501;
+        f.pointer(x, y, 0);
+        f.approval("open", "foreign", "another-session");
+        f.approval("close", "foreign", "another-session");
+        f.pointer(x, y, 0, true);
+        if (label === "Models") assert.match(f.paint().lines[1], /Model +Req/u);
+        else assert.ok(!f.visible());
+      });
+    }
+  }
+}
 
 test("health clicks pin and unpin passively; /stats focuses the same dock, then closes it", async (t) => {
   const f = fixture(t);

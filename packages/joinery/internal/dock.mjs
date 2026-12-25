@@ -135,6 +135,14 @@ function observeFrames(host) {
   };
 }
 
+/** Pi publishes the new layout only after rendering overlays. During that
+ * pass the observed base frame already supersedes the previous viewport.
+ * @param {FrameHost} host @param {Column} slots */
+function baseFrame(host, slots) {
+  const frame = host.currentLayout;
+  return slots.paint && slots.paint.previous?.deref() === frame ? slots.paint.next.deref() : frame;
+}
+
 /** @param {FrameHost} host @param {Column} slots */
 function footerRows(host, slots) {
   const root = host.layoutRoot;
@@ -146,16 +154,14 @@ function footerRows(host, slots) {
     dock?.layoutType !== "vstack"
   )
     return DOCK_BOTTOM_ROWS;
-  let frame = host.currentLayout;
   const { rows, columns } = host.terminal;
   // A covering hook might not delegate on this pass. Never trust the old
   // frame in that case, not even to predict room for the next member.
   const hook = slots.hook;
   if (!hook || host.compositeScrollToEndIndicator !== hook.wrapped) {
     if (slots.length || (hook && host.compositeScrollToEndIndicator !== hook.original)) return rows;
-  } else if (slots.paint && slots.paint.previous?.deref() === frame) {
-    frame = slots.paint.next.deref();
   }
+  const frame = baseFrame(host, slots);
   // Until a matching base frame exists there is no known room to paint or
   // acquire focus. In particular, never estimate a new width from old rows.
   if (frame?.root.component !== root || frame.width !== columns || frame.height !== rows)
@@ -321,6 +327,10 @@ export function joinDock(host) {
       const layouts = composedEntries(renderer);
       if (!layouts) return undefined; // Structural host has no native composition record.
       if (!joined || !slot.placement) return false;
+      // Pi keeps the old overlay bounds until the first paint after a resize.
+      const frame = renderer.currentLayout;
+      const { columns, rows } = renderer.terminal;
+      if (frame && (frame.width !== columns || frame.height !== rows)) return false;
       const index = layouts.findIndex((layout) => layout.entry.options === slot.placement);
       const own = layouts[index];
       if (!own || own.height <= 0 || own.width <= 0) return false;
@@ -572,12 +582,19 @@ export function stackedOverlayOptions(member, layout) {
   const host = /** @type {StackMember & RevealProbe} */ (member)[DOCK_HOST];
   const hasRoom = (dialog = !!host && dialogHoldsKeyboard(host)) => {
     if (dialog) return false;
+    // Outside Pi's chat layout the footer inset is fixed, but a fitted dock
+    // still cannot trust its old bounds between a resize and the next paint.
+    if (layout.fitPainted && host) {
+      const slots = column(host);
+      const frame = slots.hook && baseFrame(host, slots);
+      if (frame && (frame.width !== host.terminal.columns || frame.height !== host.terminal.rows))
+        return false;
+    }
     const available = member.available();
     if (available < PANEL_MIN_ROWS) return false; // Also covers a member that has left.
     const requestedRows = typeof layout.minRows === "function" ? layout.minRows() : layout.minRows;
     return available >= (requestedRows ?? PANEL_MIN_ROWS);
   };
-  // First observation can retire a hidden layout but cannot be a reveal.
   let shown = true;
   let needsDialogRestore = false;
   let returnQueued = false;
@@ -675,13 +692,13 @@ export function stackedOverlayOptions(member, layout) {
         void Promise.resolve().then(() => {
           if (pending !== notice) return;
           const { entry } = notice;
-          if (!hasRoom() || nativeEntry() !== entry || entry?.hidden) {
+          if (nativeEntry() !== entry || entry?.hidden) {
             pending = undefined;
             return;
           }
-          if (entry && !entry.bounds?.height) {
-            // A visibility query can precede the actual paint. Retry on the
-            // next layout, not another microtask or a speculative focus call.
+          if (!hasRoom() || (entry && !entry.bounds?.height)) {
+            // A query can precede paint, or a lower member can grow during
+            // that paint. Retry on the next layout, not another microtask.
             notice.queued = false;
             return;
           }
@@ -708,5 +725,9 @@ export function stackedOverlayOptions(member, layout) {
       ),
     placement,
   );
+  // A new width can invalidate earlier reservations. For a passive dock
+  // waiting behind them, even its first paint can be the reveal.
+  if (layout.onReveal && layout.nonCapturing && host && composedEntries(host))
+    shown = /** @type {MountedStackMember} */ (member).predecessorsMeasured;
   return placement;
 }

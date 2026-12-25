@@ -118,7 +118,16 @@ export class ContextView {
   private rows: ContextItem[] = [];
   private detailLineCount = 0;
   private tabs: Tab[] = [];
-  private focused = false;
+  private hasKeyboard = false;
+  onFocusChange?: (focused: boolean) => void;
+
+  get focused(): boolean {
+    return this.hasKeyboard;
+  }
+  set focused(value: boolean) {
+    if (this.hasKeyboard !== value) this.onFocusChange?.(value);
+    this.hasKeyboard = value;
+  }
 
   constructor(private readonly options: ContextViewOptions) {
     this.closeHover = createPanelCloseControl({

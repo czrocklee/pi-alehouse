@@ -13,6 +13,7 @@ import {
   applyPanelAppearance,
 } from "../../../packages/joinery/controls.ts";
 import { selectedTab } from "../../support/panel-rules.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 const panelChromeCloseHit = panelChrome.closeHit;
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
@@ -134,7 +135,7 @@ function mountStats(rows = 24, data = statsSnapshot()) {
   let reads = 0;
   const terminal = { rows };
   const view = new StatsView({
-    tui: { terminal, requestRender: () => renders++ },
+    ...standaloneStatsHost({ terminal, requestRender: () => renders++ }),
     theme,
     snapshot: () => {
       reads++;

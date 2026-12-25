@@ -1,20 +1,30 @@
-import type { Component, OverlayHandle, OverlayOptions, TUI } from "@earendil-works/pi-tui";
-import { coordinate, retireIfUnused, type FocusHost } from "./dock-focus.ts";
+import type {
+  Component,
+  Focusable,
+  OverlayHandle,
+  OverlayOptions,
+  TUI,
+} from "@earendil-works/pi-tui";
+import {
+  coordinate,
+  createDockFocus,
+  focusSlot,
+  retireIfUnused,
+  slotTarget,
+  type FocusHost,
+} from "./dock-focus.ts";
 import {
   dialogHoldsKeyboard,
   focusedComponent,
   joinDock as joinColumn,
   queueDialogFocus,
+  stackedOverlayOptions,
   type StackHost,
 } from "./internal/dock.mjs";
 import { mountOverlay as mountNativeOverlay } from "./internal/overlay-mount.mjs";
 import { resolveTuiRenderer } from "./internal/tui-renderer-identity.mjs";
 
-type Slot = Component & { readonly children?: readonly Component[] };
-type OpeningDialog = { dialog: Component; slot: Slot };
-
 type Renderer = FocusHost & {
-  getMountedRoots?(): readonly Component[];
   getFocusedComponent?(): Component | null;
   mouseCapture?: { component?: unknown };
   mousePressTarget?: { component?: unknown };
@@ -152,26 +162,11 @@ function guardOverlay(host: Renderer, component: Component) {
   };
 }
 
-/** Pi's inline dialog is the only child of a stable slot in the mounted
- * layout. Remember the slot, not whatever happens to have focus at reveal. */
-function openingDialog(host: Renderer): OpeningDialog | undefined {
+function openingDialog(host: Renderer) {
   try {
     const dialog = host.getFocusedComponent?.();
-    if (!dialog || !dialogHoldsKeyboard(host) || host.isComponentMounted?.(dialog) !== true) return;
-    const pending: Slot[] = [...(host.getMountedRoots?.() ?? [])];
-    const seen = new Set<Slot>();
-    let slot: Slot | undefined;
-    while (pending.length) {
-      const parent = pending.pop()!;
-      if (seen.has(parent)) continue;
-      seen.add(parent);
-      const children = parent.children;
-      if (!children?.length) continue;
-      if (children.includes(dialog)) {
-        if (slot || children.length !== 1) return;
-        slot = parent;
-      } else pending.push(...children);
-    }
+    if (!dialog || !dialogHoldsKeyboard(host)) return;
+    const slot = focusSlot(host, dialog);
     if (slot) return { dialog, slot };
   } catch {
     // Unknown renderer internals: keep Pi's own behavior.
@@ -184,7 +179,7 @@ function withDialogReturn(
   view: Component,
   placement: OverlayOptions | undefined,
   mounted: OverlayHandle,
-  { dialog, slot }: OpeningDialog,
+  { dialog, slot }: NonNullable<ReturnType<typeof openingDialog>>,
 ): OverlayHandle {
   const entries = host.overlayStack;
   if (!Array.isArray(entries)) return mounted;
@@ -202,11 +197,8 @@ function withDialogReturn(
           entry.preFocus === dialog &&
           host.isComponentMounted?.(dialog) === false
         ) {
-          const child = slot.children?.length === 1 ? slot.children[0] : undefined;
-          // Repair only our entry. Pi still decides whether to restore focus,
-          // including when it gave focus directly to a mouse press.
-          entry.preFocus =
-            child?.handleInput && host.isComponentMounted(slot) === true ? child : null;
+          // Repair only our entry. Pi still decides whether to restore focus.
+          entry.preFocus = slotTarget(host, slot);
         }
       } finally {
         mounted.hide();
@@ -233,6 +225,56 @@ export function mountOverlay(tui: TUI, view: Component, placement?: OverlayOptio
   return guard ? guard.mount(mounted) : mounted;
 }
 
+/** Mount a non-capturing dock that can take the keyboard later. Forward
+ * the view's focused changes to onFocusChange; immediate and deferred requests
+ * must use this handle's focus so hide can return the keyboard first. */
+export function mountPassiveDock(
+  tui: TUI,
+  view: Component & Focusable,
+  member: ReturnType<typeof joinDock>,
+  layout: Omit<Parameters<typeof stackedOverlayOptions>[1], "nonCapturing">,
+): Pick<OverlayHandle, "hide" | "focus" | "isFocused" | "isHidden" | "getBounds"> & {
+  onFocusChange: (focused: boolean) => void;
+} {
+  const placement = stackedOverlayOptions(member, { ...layout, nonCapturing: true });
+  const host = (resolveTuiRenderer(tui) ?? tui) as FocusHost;
+  const handle = mountOverlay(tui, view, placement);
+  const keyboard = createDockFocus(tui, view);
+  const managed = typeof host.addInputListener === "function";
+  try {
+    if ((resolveTuiRenderer(tui) ?? tui) !== host)
+      throw new Error("Renderer changed while mounting the dock");
+    if (managed) {
+      keyboard.mount(
+        handle,
+        (entry) => {
+          if (!placement.visible()) return false;
+          if (!entry) return true;
+          return "bounds" in entry ? member.isPainted() !== false : member.predecessorsMeasured;
+        },
+        { passive: true },
+      );
+    }
+  } catch (error) {
+    handle.hide();
+    throw error;
+  }
+  return {
+    getBounds: handle.getBounds?.bind(handle),
+    isHidden: () => handle.isHidden?.() ?? false,
+    isFocused: () => handle.isFocused(),
+    focus: managed ? keyboard.focus : () => handle.focus(),
+    onFocusChange: keyboard.focusChanged,
+    hide() {
+      try {
+        keyboard.dispose();
+      } finally {
+        handle.hide();
+      }
+    },
+  };
+}
+
 /**
  * Take the next place up the dock column, as `joinDock` from the internal
  * column does, and hold back keys for a dialog while the dock is on screen:
@@ -254,14 +296,13 @@ export function joinDock(host: StackHost): ReturnType<typeof joinColumn> {
   const token = {};
   coordinator.members.add(token);
   const leave = member.leave.bind(member);
-  let left = false;
   member.leave = () => {
-    if (!left) {
-      left = true;
-      coordinator.members.delete(token);
+    if (!coordinator.members.delete(token)) return;
+    try {
       retireIfUnused(renderer, coordinator);
+    } finally {
+      leave();
     }
-    leave();
   };
   return member;
 }

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 const piExecutable = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -106,7 +107,7 @@ function mount({ rows = 24, data = snapshot(), theme = plainTheme } = {}) {
     },
   };
   const view = new StatsView({
-    tui,
+    ...standaloneStatsHost(tui),
     theme,
     snapshot: () => {
       reads++;
@@ -177,6 +178,17 @@ function find(mounted, label, width) {
   assert(y >= 0, `${label} is painted:\n${lines.join("\n")}`);
   return [lines[y].indexOf(label), y];
 }
+
+test("Stats rejects a click from a different overlay width until repaint", (t) => {
+  const mounted = mount();
+  t.after(() => mounted.view.dispose());
+  const [x, y] = find(mounted, "notes", 100);
+  click(mounted.view, x, y, 99);
+  click(mounted.view, x, y, 100);
+  assert.doesNotMatch(plain(paint(mounted, 100)[1]), /Notes/);
+  click(mounted.view, x, y, 100);
+  assert.match(plain(paint(mounted, 100)[1]), /Notes/);
+});
 
 for (const rows of [16, 20, 24])
   test(`a refresh under a held button never clicks what moved there (rows=${rows})`, () => {
@@ -785,33 +797,46 @@ test("the footer is inlaid in the bottom edge and names only keys that do someth
   for (const width of [8, 12, 30, 60]) assert.equal(visibleWidth(paint(many, width).at(-1)), width);
 });
 
-test("a full Stats viewport does not paint unrelated tables to measure them", (t) => {
-  const colors = [];
-  const data = snapshot({
-    models: Array.from({ length: 24 }, (_, i) => model(`model-${i}`)),
-    tools: Array.from({ length: 24 }, (_, i) => tool(`tool-${i}`)),
-  });
-  const mounted = mount({ rows: 40, theme: styledTheme(colors), data });
+test("a full Stats viewport does not read unrelated tables to measure them", (t) => {
+  const reads = new Set();
+  const rows = (field, make) =>
+    Array.from({ length: 24 }, (_, i) => ({
+      ...make(),
+      get [field]() {
+        reads.add(field);
+        return `${field}-${i}`;
+      },
+    }));
+  const data = {
+    ...snapshot(),
+    models: rows("model", model),
+    tools: rows("tool", tool),
+    get recentErrors() {
+      reads.add("overview");
+      return [];
+    },
+  };
+  const mounted = mount({ rows: 40, data });
   t.after(() => mounted.view.dispose());
-  for (const [key, shown, hidden] of [
-    ["2", "model-", "tool-"],
-    ["3", "tool-", "model-"],
+  for (const [key, shown] of [
+    ["2", "model"],
+    ["3", "tool"],
   ]) {
-    colors.length = 0;
+    reads.clear();
     mounted.view.handleInput(key);
     const frame = paint(mounted, 96);
     assert.equal(frame.length, 18);
-    assert.ok(frame.some((line) => line.includes(shown)));
-    assert.ok(!colors.some(({ text }) => text.includes(hidden)));
+    assert.ok(frame.some((line) => line.includes(`${shown}-0`)));
+    assert.deepEqual([...reads], [shown]);
   }
   mounted.tui.terminal.rows = 8;
   for (const key of ["1", "n"]) {
-    colors.length = 0;
+    reads.clear();
     mounted.view.handleInput(key);
     const frame = paint(mounted, 96);
     assert.equal(frame.length, 6);
     assert.match(plain(frame[1]), key === "1" ? /Time/u : /Notes/u);
-    assert.ok(!colors.some(({ text }) => /(?:model|tool)-\d/u.test(text)));
+    assert.deepEqual([...reads], ["overview"]);
   }
 });
 
@@ -1073,7 +1098,7 @@ test("the plain summary and dashboard use the same source scope, including detac
 
 test("a failed snapshot leaves only Stats before the tabs at short-title widths", (t) => {
   const view = new StatsView({
-    tui: { terminal: { rows: 24 }, requestRender() {} },
+    ...standaloneStatsHost({ terminal: { rows: 24 }, requestRender() {} }),
     theme: plainTheme,
     snapshot() {
       throw new Error("private detail");

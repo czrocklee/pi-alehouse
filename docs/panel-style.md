@@ -65,8 +65,9 @@ edge that also holds names, keep, in this order: a confirmation, the keys the pa
 do without, the selected name, a count of hidden ones that need attention, the other names.
 
 **Size.** Hug the content up to a stated maximum. Changing a tab, a stop or a
-digit must not move the frame. At any height where a panel opens, both edges and
-`Esc` are visible.
+digit must not move the frame. Keep both edges when the frame fits. At extreme
+widths, Stats drops the frame to show `Esc` when focused, or `…` if even
+`Esc` won't fit. Without focus it shows `…` instead.
 
 ## Focus
 
@@ -112,7 +113,8 @@ Do not rely on color alone: a mark, bold or underline must also show it.
   `G/W save as default`, because the change already applies. Arrows are `↑↓` and
   `←→`.
 - Say how important each hint is; Joinery's [key hints](../packages/joinery/README.md#key-hints)
-  drop the least important first. A focused panel always shows `Esc`.
+  drop the least important first. With focus, keep `Esc` as the last hint that
+  fits. Without focus, show no keys (see [Focus](#focus)).
 - A hint appears only while its key would do something: `G/W save as default`
   waits until a choice differs from settings.
 - A clicked hint acts as its key, at every size where it shows. Where two keys share a
@@ -380,7 +382,7 @@ Joinery owns every rule that code can keep, so that a panel cannot drift from it
 | Joinery controls              | Frame and focus, tabs, key hints, click targets, sharing an edge, groups, list cursor, scroll thumb, moving keys                                                              |
 | `@pi-alehouse/joinery/format` | Numbers to text: tokens, cost, duration, clock, age, percent, occupancy level, range, model and effort                                                                        |
 | Each panel                    | What to show, in which order and words, and its one feature of its own. Calculation stays out of Joinery                                                                      |
-| Tests                         | Every panel at many widths, at low heights and in both label placements: `Esc` when focused, rows of equal width, no dot at an end, no `...` of our own, and clicks that land |
+| Tests                         | Every panel at many widths and low heights in both label placements: `Esc` when focused if it fits, equal row widths, no edge dots, no `...` of our own, and clicks that land |
 
 - Fit hints, tabs and positions in terminal cells using Pi's width. The panel
   must [place the click areas](../packages/joinery/README.md#parts-for-consistent-panels)

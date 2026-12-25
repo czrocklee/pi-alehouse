@@ -388,11 +388,13 @@ While a dialog in the editor's place has the keyboard (an approval prompt, or
 an extension's `select`, `confirm`, `input` or `editor`), every open Alehouse
 panel steps aside: Steward's Delegation panel and a fullscreen Agent Detail
 with its draft, and Lantern's Context, Cost and Stats. Each comes back in place
-when the dialog is answered, and a panel the dialog took the keyboard from has
-it again. Pi gives a dialog the keyboard before it paints it, so until the next
-frame a key is dropped rather than sent to a dialog the screen does not show
-yet. A press on a panel meanwhile does nothing, and one a panel already held
-ends. Lantern's footer clicks do not pin or unpin Stats, Context or Cost then;
+when the dialog is answered. The previously focused panel normally regains
+the keyboard, but typing before a dock returns leaves it passive.
+
+Pi gives a dialog the keyboard before painting it. While a panel still covers
+the dialog, Joinery drops keys rather than sending them to a prompt you cannot
+see. Panel presses do nothing and held gestures end. Lantern's footer clicks
+do not pin or unpin Stats, Context or Cost then;
 `/context` and `/cost` pin their panel, which shows once the dialog is
 answered, while `/stats` prints a text summary. In regular mode Pi shows the
 dialog in Agent Detail's place: Agent Detail closes for it and returns with
@@ -432,6 +434,11 @@ share the bottom-right column above the footer in opening order. Panels that
 don't fit wait for room. Replacing the footer leaves the monitoring panels
 pinned; switching Pi renderers retires those pins without resetting session
 observations.
+
+If a focused Stats or Context panel closes or runs out of room, the keyboard
+returns to the editor or panel it displaced, if still available. Even the
+first key goes there, not to the hidden panel. Closing a passive pin leaves
+the keyboard where it is.
 
 All three monitoring commands work without a custom footer. To unpin a hidden
 panel, add `close` to its [command](commands.md#shipped-plugin-commands),
@@ -502,11 +509,12 @@ scroll and `N` for notes. `Esc` leaves notes before closing the panel. Click
 the current tab to leave notes without taking focus. `✕` or `/stats close`
 closes the panel directly.
 
-If Stats is waiting for room, typing or opening a dialog cancels its request
-for the keyboard. Stats stays pinned and appears without focus when there is
-room, even if the dialog has already closed. In regular mode or while a dialog
-owns the UI, `/stats` gives a text summary. The health indicator does nothing
-while a dialog owns the UI.
+Typing while Stats waits for room cancels its request for the keyboard, not
+the pin. A [reported prompt or foreground approval](#approval-dialog-yield)
+also cancels pending focus and any click in progress, even if it ends before
+you release the mouse. Until it ends, health clicks neither pin nor unpin
+Stats. `/stats close` still works. In regular mode or while a dialog owns
+the keyboard, `/stats` gives a text summary.
 
 Stats covers the current session window, starting main-only
 until a compatible producer [attaches a source](../packages/lantern/README.md#attach-a-source).

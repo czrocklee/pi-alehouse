@@ -21,7 +21,6 @@ export function widgetCosts(
     total: same ? "" : agent,
     text: same ? short : `${run} (${agent} total)`,
     short,
-    runFloor,
     totalFloor,
     // A previous charge may be invisible at the current cent boundary.
     earlier: amount !== undefined && cost !== undefined && amount > cost,

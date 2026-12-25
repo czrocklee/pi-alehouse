@@ -84,6 +84,16 @@
   observes terminal focus loss reported to fullscreen Pi without consuming input.
   It returns no observer if unsupported, and `current()` reports whether the
   observer still owns its registration on the current renderer.
+- `mountPassiveDock` from `./controls` leaves focus alone on mount. Consumers forward focus
+  changes to the handle and own requests and cancellation. For delayed focus, capture the
+  request with `member.captureRevealFocus()` before mounting and pass the handle to it
+  on reveal. If earlier docks' sizes are uncertain, wait for a visible frame. A waiting
+  dock must not take the first key.
+- Joinery tracks the recipient a successful `focus()` displaced, not just the one at mount.
+  If still available, that recipient gets focus back before `hide()` removes a focused
+  dock and gets the first key if the dock runs out of room. Never revive a removed or
+  hidden overlay or a detached editor. A temporary inline dialog does not end the handoff
+  when Pi restores the dock.
 - For changes to a custom dock alone, `requestRender()` on the member returned by `joinDock`
   refreshes the overlay, reusing the transcript when supported. It does nothing after `leave()`
   or if Pi redirects the renderer reference.
@@ -95,10 +105,10 @@
 - Docks and centered panels step aside and cancel gestures when a dialog takes the editor's
   place. Pi focuses the dialog before painting it. Joinery drops keys while panels still
   cover it. On dismissal, the previous panel regains focus with its stable frame unless a
-  centered panel opened during the dialog takes focus. The editor keeps any key typed
-  before a dock returns. Joinery neither consumes nor replays it, and the dock returns
-  without taking focus. Joinery recognizes Pi's editor by `getText` and `setText`; any other focused
-  component in the layout counts as a dialog.
+  centered panel opened during the dialog takes focus. A key typed before a dock returns
+  stays with the current recipient. Joinery neither consumes nor replays it, and the dock
+  returns without taking focus. Joinery recognizes Pi's editor by `getText` and `setText`;
+  any other focused component in the layout counts as a dialog.
 - Bound native selection to the painted body without hijacking unrelated selections or turning
   a drag into a different control's click. Keep capture and teardown local to the mounted
   renderer; do not overwrite hooks taken over by other code. Consumers must close their handles

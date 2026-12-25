@@ -673,8 +673,8 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       set focused(value) {
         const lost = backdrop.focused && !value;
         backdrop.focused = value;
+        if (!closed) dockFocus?.focusChanged(value);
         if (lost && !closed) {
-          dockFocus?.blur();
           resize?.reset();
           resetBody();
         }

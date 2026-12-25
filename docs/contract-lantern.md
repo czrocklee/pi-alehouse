@@ -38,6 +38,11 @@
   publish a health status and use their own widgets, but monitoring must not require replacing
   the host footer or terminal title. If another extension takes the footer slot, Lantern must
   not reclaim it or retire the monitoring panels.
+- Footer pins and Cost never request the keyboard. Lantern decides when a Stats or Context
+  command requests focus, immediately or when space becomes available. Use the same
+  [Joinery handle](contract-joinery.md#content-and-host-effects) for both; Lantern must not
+  save an editor or choose a return target. When an SDK prompt or foreground approval opens,
+  Stats cancels its delayed request and any held gesture, even between paints. The pin stays.
 - Apply [footer settings](joinery-footer.md) only at interactive session start. Accept `ui.footer`
   only from user `alehouse.yaml`; do not read an untrusted workspace or allow even a trusted one to
   set it. Absent the key or with `ui.footer: false`, Lantern leaves the host footer alone; invalid

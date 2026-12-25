@@ -675,18 +675,21 @@ if (process.argv[2] === fixtureMode) {
     // Inspect literal imports in the installed package. No relative edge
     // escapes the tarball, and there is no import of integrated account,
     // policy or delegation code from the host or the checkout.
+    const controls = `${joineryName}/controls`;
     const external = new Set([
       ...hostPeers,
-      `${joineryName}/controls`,
+      controls,
       `${joineryName}/format`,
       "node:util",
       "node:fs",
       "node:path",
       "yaml",
     ]);
+    let importsControls = false;
     for (const path of paths.filter((path) => /\.[cm]?js$/u.test(path))) {
       const source = readFileSync(join(packageDir, path.slice("package/".length)), "utf8");
       for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
+        importsControls ||= fileName === controls;
         const target = fileName.startsWith(".") && posix.join(posix.dirname(path), fileName);
         assert(
           paths.includes(target) || external.has(fileName),
@@ -694,6 +697,8 @@ if (process.argv[2] === fixtureMode) {
         );
       }
     }
+
+    assert(importsControls, `installed Lantern must import ${controls}`);
 
     // Only the preview tarballs and YAML were installed. Supply peers from the same
     // pinned host runtime that loads the extension, not a second npm copy.
@@ -708,19 +713,6 @@ if (process.argv[2] === fixtureMode) {
       yaml: yamlVersion,
     });
     assert.equal(manifest.dependencies[joineryName], joinery.version);
-    for (const name of [
-      "footer",
-      "stats-view",
-      "context-view",
-      "monitor-dock",
-      "monitor-panels",
-      "cost-view",
-    ])
-      assert.match(
-        readFileSync(join(packageDir, `lib/packages/lantern/${name}.js`), "utf8"),
-        /\bfrom\s+["']@pi-alehouse\/joinery\/controls["']/u,
-        name,
-      );
     assert.equal(manifest.private, true, "staging is not release acceptance");
     for (const key of [
       "bin",

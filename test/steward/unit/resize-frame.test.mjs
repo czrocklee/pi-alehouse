@@ -49,14 +49,16 @@ test("glyph selection joins every corner to its two independently emphasized edg
 });
 
 test("rules use themed one-cell glyphs and divider horizontals stay thin", () => {
-  const styled = { fg: (role, text) => `${role}:${text}` };
-  assert.equal(panelRule(styled, 5, "top", edges), "borderAccent:╒═borderMuted:═borderAccent:═╗");
-  assert.equal(panelRule(styled, 1, "top", edges), "borderMuted:═");
+  const styled = { fg: (role, text) => Array.from(text, (glyph) => `${role}:${glyph}`).join("") };
+  const accent = (text) => styled.fg("borderAccent", text);
+  const muted = (text) => styled.fg("borderMuted", text);
+  assert.equal(panelRule(styled, 5, "top", edges), accent("╒═") + muted("═") + accent("═╗"));
+  assert.equal(panelRule(styled, 1, "top", edges), muted("═"));
   assert.equal(panelRule(styled, 0, "top", edges), "");
-  assert.equal(panelRule(styled, 5, "divider", edges), "borderMuted:├───╢");
-  assert.equal(panelRule(styled, 1, "divider", edges), "borderMuted:─");
-  assert.equal(panelSide(styled, edges), "borderMuted:│");
-  assert.equal(panelSide(styled, edges, "right"), "borderMuted:║");
+  assert.equal(panelRule(styled, 5, "divider", edges), muted("├───╢"));
+  assert.equal(panelRule(styled, 1, "divider", edges), muted("─"));
+  assert.equal(panelSide(styled, edges), muted("│"));
+  assert.equal(panelSide(styled, edges, "right"), muted("║"));
   assert.equal(panelBottom(theme, 5, edges), "╘═══╝");
 });
 

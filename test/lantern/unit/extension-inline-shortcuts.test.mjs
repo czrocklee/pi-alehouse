@@ -13,6 +13,7 @@ import {
   applyPanelAppearance,
   shortcutHint,
 } from "../../../packages/joinery/controls.ts";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { ContextView } = await jiti.import("../../../packages/lantern/context-view.ts");
@@ -154,7 +155,7 @@ const statsSnapshot = () => ({
 
 function mountStats({ theme = recordingTheme(), rows = 24 } = {}) {
   const view = new StatsView({
-    tui: { terminal: { rows }, requestRender: () => {} },
+    ...standaloneStatsHost({ terminal: { rows }, requestRender() {} }),
     theme,
     snapshot: statsSnapshot,
     close: () => {},
@@ -310,7 +311,7 @@ test("styled hints keep panel rows at their exact painted width", () => {
   context.dispose();
 
   const stats = new StatsView({
-    tui: { terminal: { rows: 24 }, requestRender: () => {} },
+    ...standaloneStatsHost({ terminal: { rows: 24 }, requestRender() {} }),
     theme: ansiTheme,
     snapshot: statsSnapshot,
     close: () => {},

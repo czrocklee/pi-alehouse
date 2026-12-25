@@ -40,14 +40,24 @@ export type FocusHost = TUI & {
   clearOverlayFocusRestoreFor?(entry: Entry): void;
   getTopmostVisibleOverlay?(): Entry | undefined;
   isComponentMounted?(component: Component): boolean;
+  getMountedRoots?(): readonly Component[];
 };
+type Slot = Component & { readonly children?: readonly Component[] };
 type ReturnFocus = { component: Component | null; entry?: Entry };
-type Dock = { handle: OverlayHandle; visible: () => boolean; displaced?: ReturnFocus };
-/** One per renderer: the factory docks whose focus it manages, the custom
+type Dock = {
+  handle: OverlayHandle;
+  visible: (entry?: Entry) => boolean;
+  displaced?: ReturnFocus;
+  receivingReturn?: boolean;
+  entry?: Entry;
+  slot?: Slot;
+};
+/** One per renderer: the docks whose focus it manages, the custom
  * docks in the column (`members`), and the capturing overlays mounted through
  * Joinery (`covers`). Every one of them steps aside for a dialog. */
 export type Coordinator = {
   docks: Map<Component, Dock>;
+  takingFocus?: Component;
   members: Set<object>;
   covers: Set<Component>;
   unsubscribe: () => void;
@@ -59,7 +69,7 @@ function registry(): WeakMap<object, Coordinator> {
 }
 
 function isVisible(dock: Dock): boolean {
-  return !dock.handle.isHidden() && dock.visible();
+  return !dock.handle.isHidden() && dock.visible(dock.entry);
 }
 
 function isComponent(value: unknown): value is Component {
@@ -68,6 +78,51 @@ function isComponent(value: unknown): value is Component {
     typeof (value as Component).render === "function" &&
     typeof (value as Component).invalidate === "function"
   );
+}
+
+/** Pi replaces the sole child of the editor slot for dialogs and custom editors.
+ * Keep the slot, not a detached editor. An ambiguous layout has no safe substitute. */
+export function focusSlot(host: FocusHost, component: Component): Slot | undefined {
+  try {
+    if (!host.isComponentMounted?.(component)) return;
+    const pending: Slot[] = [...(host.getMountedRoots?.() ?? [])];
+    const seen = new Set<Slot>();
+    let slot: Slot | undefined;
+    while (pending.length) {
+      const parent = pending.pop()!;
+      if (seen.has(parent)) continue;
+      seen.add(parent);
+      const children = parent.children;
+      if (!children?.length) continue;
+      if (children.includes(component)) {
+        if (slot || children.length !== 1) return;
+        slot = parent;
+      } else pending.push(...children);
+    }
+    return slot;
+  } catch {
+    return undefined;
+  }
+}
+
+export function slotTarget(host: FocusHost, slot?: Slot): Component | null {
+  if (slot?.children?.length !== 1 || !host.isComponentMounted?.(slot)) return null;
+  const child = slot.children[0];
+  return child?.handleInput && host.isComponentMounted(child) ? child : null;
+}
+
+function openingSlot(host: FocusHost) {
+  // The root may already be detached. A dock below us saw its slot
+  // before the editor was replaced and may be hidden when we close.
+  const chain = focusOrigin(host) ?? [];
+  const docks = registry().get(host)?.docks;
+  for (const item of chain) {
+    if (!isComponent(item)) continue;
+    const slot = docks?.get(item)?.slot;
+    if (slot) return slot;
+  }
+  const root = chain.at(-1);
+  return isComponent(root) ? focusSlot(host, root) : undefined;
 }
 
 function visibleEntry(host: TUI, entry: Entry): boolean | undefined {
@@ -137,13 +192,23 @@ function previousVisibleFocus(
     )
       return capture.component;
   }
+  // Pi retargets removed overlays, but not a replaced root component.
+  if (root && host.isComponentMounted?.(root) === false) return slotTarget(host, dock?.slot);
   return root;
 }
 
 function releaseFocus(host: FocusHost, owner: Dock) {
   const target = previousVisibleFocus(host, owner, true);
-  if (target === undefined) owner.handle.unfocus();
-  else owner.handle.unfocus({ target });
+  if (target === undefined) return owner.handle.unfocus();
+  // Pi calls the recipient's setter before removing the outgoing dock. Its
+  // presence in the stack cannot tell a return from an unrelated handoff.
+  const recipient = target && registry().get(host)?.docks.get(target);
+  if (recipient) recipient.receivingReturn = true;
+  try {
+    owner.handle.unfocus({ target });
+  } finally {
+    if (recipient) delete recipient.receivingReturn;
+  }
 }
 
 /** Pi can restore an overlay on the key that follows a dialog in the same
@@ -283,16 +348,17 @@ export function retireIfUnused(host: FocusHost, coordinator: Coordinator): void 
   coordinator.unsubscribe();
 }
 
-/** Mount a non-capturing native overlay, then explicitly focus it if visible.
- * Later reveals are passive; a visible panel can be focused on explicit request.
+/** Factory docks focus on visible mount; passive docks wait for a request.
+ * A reveal alone never requests focus.
  * Dispose before hiding so the native preFocus chain is still available. */
 export function createDockFocus(tui: TUI, component: Component) {
   const renderer = () => (resolveTuiRenderer(tui) ?? tui) as FocusHost;
   let mounted: { host: FocusHost; coordinator: Coordinator; dock: Dock } | undefined;
   let disposed = false;
+  let suspended: "dialog" | "dock" | Entry | undefined;
   function focus(explicit: boolean) {
     if (!mounted || mounted.host !== renderer()) return;
-    const { host, dock } = mounted;
+    const { host, coordinator, dock } = mounted;
     if (dock.handle.isFocused() || !isVisible(dock)) return;
     // The mount already has Pi's opening chain. Only an explicit handoff can
     // displace a different recipient, and only a successful one is recorded.
@@ -300,28 +366,83 @@ export function createDockFocus(tui: TUI, component: Component) {
     const entry = previous
       ? host.overlayStack?.find((item) => item.component === previous)
       : undefined;
-    dock.handle.focus();
-    if ((isComponent(previous) || previous === null) && dock.handle.isFocused()) {
-      dock.displaced = entry ? { component: previous, entry } : { component: previous };
+    coordinator.takingFocus = component;
+    try {
+      dock.handle.focus();
+    } finally {
+      delete coordinator.takingFocus;
+      // Pi can throw scheduling a repaint after it has moved the keyboard.
+      if ((isComponent(previous) || previous === null) && dock.handle.isFocused()) {
+        dock.displaced = { component: previous, entry };
+        // A native child inherits our preFocus when we close underneath it.
+        // Only rewrite a root: linking back to an overlay could form a cycle.
+        if (
+          !entry &&
+          dock.entry &&
+          dock.entry.preFocus !== previous &&
+          (previous === null || host.isComponentMounted?.(previous))
+        ) {
+          dock.entry.preFocus = previous;
+          dock.slot = previous ? focusSlot(host, previous) : undefined;
+        }
+      }
     }
   }
   return {
-    mount(handle: OverlayHandle, visible: () => boolean) {
+    mount(handle: OverlayHandle, visible: Dock["visible"], { passive = false } = {}) {
       if (disposed || mounted) return;
       // The public stable reference can forward to a different renderer later.
       // Both listener registration and teardown belong to the mounted renderer.
       const host = renderer();
+      const dock: Dock = {
+        handle,
+        visible,
+        entry: host.overlayStack?.find((item) => item.component === component),
+        slot: openingSlot(host),
+      };
       const coordinator = coordinate(host);
-      const dock: Dock = { handle, visible };
       mounted = { host, coordinator, dock };
       coordinator.docks.set(component, dock);
-      focus(false);
+      if (!passive) focus(false);
     },
     focus: () => focus(true),
-    blur() {
-      // The return target belongs only to the explicit handoff that displaced it.
-      // A later native unfocus can give us the keyboard without a focus request.
-      if (mounted) delete mounted.dock.displaced;
+    focusChanged(this: void, focused: boolean) {
+      if (!mounted) return;
+      const { host, coordinator, dock } = mounted;
+      const saved = dock.displaced;
+      if (!saved) return;
+      const restore = host.overlayFocusRestore;
+      const dialog =
+        restore?.status === "blocked" &&
+        restore.overlay.component === component &&
+        restore.resume.status === "restore-overlay";
+      if (focused) {
+        // Pi calls the setter before replacing its restore record. A cancelled
+        // dialog return must not survive into an unrelated focus interval.
+        const cancelled =
+          suspended === "dialog"
+            ? !dialog
+            : suspended === "dock"
+              ? !dock.receivingReturn
+              : suspended && host.overlayStack?.includes(suspended) && !suspended.hidden;
+        if (cancelled) delete dock.displaced;
+        suspended = undefined;
+        return;
+      }
+      if (dialog) {
+        suspended = "dialog";
+        return;
+      }
+      if (coordinator.takingFocus && coordinator.takingFocus !== saved.component) {
+        suspended = "dock";
+        return;
+      }
+      // showOverlay inserts a capturing child before it blurs the parent.
+      // A passive pin with the same preFocus is not a keyboard handoff.
+      const child = host.overlayStack?.at(-1);
+      if (child?.preFocus === component && !child.options?.nonCapturing && child !== saved.entry)
+        suspended = child;
+      else delete dock.displaced;
     },
     dispose() {
       if (disposed) return;
@@ -330,6 +451,16 @@ export function createDockFocus(tui: TUI, component: Component) {
       const { host, coordinator, dock } = mounted;
       mounted = undefined;
       try {
+        const { entry } = dock;
+        const root = entry?.preFocus;
+        if (
+          entry &&
+          root &&
+          !host.overlayStack?.some((item) => item.component === root) &&
+          host.isComponentMounted?.(root) === false
+        ) {
+          entry.preFocus = slotTarget(host, dock.slot);
+        }
         if (host === renderer() && dock.handle.isFocused()) releaseFocus(host, dock);
       } finally {
         coordinator.docks.delete(component);

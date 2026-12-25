@@ -240,6 +240,89 @@ test("clipped names keep distinguishing endings and the whole label stays accent
   }
 });
 
+test("three or four cells distinguish nicknames beside the role and both attention notes", () => {
+  const rows = ["probe-a", "probe-b"].map((name) =>
+    run(name, { name, status: "running", has_run_warnings: true, pending_updates: 12 }),
+  );
+  for (const width of [32, 33]) {
+    const result = frame(rows, { width, theme: styled });
+    for (const { name } of rows) {
+      const line = header(result, name);
+      const label = line.split(" ")[2];
+      assert.match(label, /^p.*…/);
+      assert.ok(label.endsWith(name.at(-1)), line);
+      assert.match(line, /\(worker\/d3\) +\(! 12pend\)$/);
+      assert.ok(visibleWidth(line) <= width, line);
+    }
+  }
+});
+
+test("full names do not block other rows' distinguishing suffixes, even across pages", () => {
+  const busy = { status: "running", has_run_warnings: true, pending_updates: 12 };
+  const rows = [
+    run("probe-a", { name: "probe-a", ...busy }),
+    run("p-a", { name: "p-a", ...busy }),
+    run("probe-b", { name: "probe-b", ...busy }),
+    run("pod-b", { name: "pod-b", status: "running" }),
+  ];
+  for (const expanded of [false, true]) {
+    const labels = rows.map(({ agent_id }, page) => {
+      const result = frame(rows, { width: 32, expanded, page, maxLines: expanded ? 4 : 9 });
+      const line = header(result, agent_id);
+      assert.ok(visibleWidth(line) <= 32, line);
+      return line.split(" ")[2];
+    });
+    assert.deepEqual(labels, ["p…a", "p-a", "p…b", "pod-b"]);
+  }
+});
+
+for (const [width, name, literal] of [
+  [32, "probe-a", "pr…"],
+  [89, "abcdefghijklmnopqrstuvwx", "abcdefghijk…"],
+]) {
+  test(`a literal ellipsis cannot steal a clipped name at ${width} columns`, () => {
+    const rows = [name, literal].map((name) =>
+      run(name, {
+        name,
+        status: "running",
+        description: "Review lifecycle transitions",
+        turns: 80,
+        max_turns: 100,
+        has_run_warnings: true,
+        pending_updates: width === 32 ? 12 : 1,
+      }),
+    );
+    const result = frame(rows, { width });
+    assert.equal(header(result, literal).split(" ")[2], literal);
+    const label = header(result, name).split(" ")[2];
+    assert.notEqual(label, literal);
+    assert.ok(label.endsWith(name.at(-1)), label);
+    if (width === 89) assert.match(result.lines[0], /Turns +Task$/);
+  });
+}
+
+for (const width of [55, 32]) {
+  test(`inline names leave unrelated pages' task budgets untouched at ${width} columns`, () => {
+    const names = ["probe-a", "probe-b", ...Array.from({ length: 6 }, (_, i) => `otter${i}`)];
+    const reads = new Set();
+    const rows = names.map((name) => {
+      const row = run(name, { name, status: "running", has_run_warnings: width === 32 });
+      return Object.defineProperty(row, "pending_updates", {
+        get() {
+          reads.add(name);
+          return width === 32 ? 12 : 1;
+        },
+      });
+    });
+    const result = frame(rows, { width, expanded: true, maxLines: 4 });
+    assert.equal(result.pagination.pages, 8);
+    const label = header(result, "probe-a").split(" ")[2];
+    assert.equal(label, width === 32 ? "p…a" : "probe-a");
+    if (width === 32) reads.delete("probe-b"); // A possible collision on the next page.
+    assert.deepEqual([...reads], ["probe-a"]);
+  });
+}
+
 test("a common ending must not erase the only difference between two nicknames", () => {
   for (const prefix of ["integration-", "integration-aa-"]) {
     const rows = ["x", "y"].map((id) =>

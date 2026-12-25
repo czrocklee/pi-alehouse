@@ -11,6 +11,7 @@ import {
   edgeLabel,
   selectedTab,
 } from "../../support/panel-rules.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 const piExecutable = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -22,8 +23,16 @@ const jiti = createJiti(import.meta.url, {
 const { StatsView } = await jiti.import(join(root, "packages/lantern/stats-view.ts"));
 const { applyPanelAppearance } = await jiti.import(join(root, "packages/joinery/controls.ts"));
 
+const inks = { border: 94, borderAccent: 34, borderMuted: 90, warning: 33 };
 const theme = {
-  fg: (color, text) => (color === "warning" ? `\x1b[33m${text}\x1b[39m` : text),
+  style(text, { fg }) {
+    return this.fg(fg, text);
+  },
+  fg(color, text) {
+    const paint = (value) => `\x1b[${inks[color]}m${value}\x1b[39m`;
+    if (color.startsWith("border")) return Array.from(text, paint).join("");
+    return inks[color] ? paint(text) : text;
+  },
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
   underline: (text) => `\x1b[4m${text}\x1b[24m`,
 };
@@ -91,9 +100,8 @@ const sources = {
 function open(value, { columns = 120, rows = 40, focused = true } = {}) {
   let closed = 0;
   const view = new StatsView({
-    tui: { terminal: { rows, columns }, requestRender() {} },
+    ...standaloneStatsHost({ terminal: { rows, columns }, requestRender() {} }, focused),
     theme,
-    isFocused: () => focused,
     snapshot: () => value,
     close: () => closed++,
   });
@@ -278,6 +286,38 @@ test("each state has its own mark, so color is never the only sign", () => {
     ["unknown", "○ no activity yet"],
   ])
     assert.ok(open(snapshot({ health })).plain()[0].includes(`${words} · open `), health);
+});
+
+test("Stats corners and scroll thumb reflect keyboard focus", (t) => {
+  for (const focused of [true, false]) {
+    const panel = open(snapshot(), { rows: 8, focused });
+    t.after(panel.dispose);
+    const rows = panel.paint();
+    const corner = focused ? "borderAccent" : "border";
+    for (const [row, left, right] of [
+      [rows[0], "╭─", "─╮"],
+      [rows.at(-1), "╰─", "─╯"],
+    ]) {
+      assert.ok(row.includes(theme.fg(corner, left)));
+      assert.ok(row.includes(theme.fg(corner, right)));
+    }
+    assert.ok(rows[1].includes(theme.fg(focused ? "borderAccent" : "borderMuted", "┃")));
+  }
+});
+
+test("a passive 20-column Stats dock can reach every tab and return to Overview", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    const panel = open(snapshot(), { columns: 20, focused: false });
+    t.after(panel.dispose);
+    for (const tab of ["M", "T", "O"]) {
+      panel.click(tab);
+      assert.equal(selectedTab(panel.paint()), tab);
+    }
+    panel.click("✕");
+    assert.equal(panel.closed(), 1);
+  }
 });
 
 test("a narrow unavailable panel never invents a session scope", (t) => {

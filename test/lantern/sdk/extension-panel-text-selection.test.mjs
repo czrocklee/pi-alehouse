@@ -28,6 +28,7 @@ import {
 import { applyPanelAppearance, panelChrome } from "../../../packages/joinery/controls.ts";
 import { selectedTab } from "../../support/panel-rules.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 const { layout: panelChromeLayout, textRect: panelTextRect } = panelChrome;
 
 // Source-loaded views: no generated runtime, sessions, providers or approval IO.
@@ -256,7 +257,7 @@ function contextPanel(fx, { snapshot = contextSnapshot, available = 30 } = {}) {
 
 function statsPanel(fx, { snapshot = statsSnapshot } = {}) {
   const component = new StatsView({
-    tui: fx.tui,
+    ...standaloneStatsHost(fx.tui),
     theme,
     snapshot,
     close: () => {},

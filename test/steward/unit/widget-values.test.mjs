@@ -194,9 +194,33 @@ test("prepared metric values are reused for layout and drawing, not sampled twic
   assert.equal(reads, 2);
   const columns = widgetColumns([row], 180);
   assert(columns);
-  const output = renderHeader(value, "✓", row.state, false, theme, 180, columns, row);
+  const output = renderHeader(row, "✓", false, theme, 180, columns);
   assert.match(output, /≥\$0\.29 +≥\$1\.25/);
   assert.equal(reads, 2, "geometry and painting reuse the prepared pair");
+});
+
+test("one turn sample drives the grid and inline warning priority", () => {
+  for (const width of [55, 160]) {
+    for (const turns of [79, 80]) {
+      const value = run("orca", {
+        name: "orca",
+        status: "running",
+        description: "Review lifecycle transitions",
+        cost: 0.27,
+      });
+      const reads = { turns: 0, max_turns: 0 };
+      for (const [key, count] of Object.entries({ turns, max_turns: 100 }))
+        Object.defineProperty(value, key, {
+          get() {
+            reads[key]++;
+            return count;
+          },
+        });
+      const [, line] = render([value], { width });
+      assert.equal(line.includes(`${turns}/100`), width === 160 || turns === 80, line);
+      assert.deepEqual(reads, { turns: 1, max_turns: 1 }, line);
+    }
+  }
 });
 
 test("invalid context is unknown; the widget rounds occupancy without capping it", () => {
@@ -210,7 +234,7 @@ test("invalid context is unknown; the widget rounds occupancy without capping it
     const row = prepareWidgetRow(
       run("invalid", { status: "completed", runtime: { activity: "idle", context } }),
     );
-    assert.equal(row.occupancy, undefined);
+    assert.equal(row.cells.context.elevated, false);
     if (context) assert.equal(row.cells.context.text, "?");
   }
   for (const [tokens, numeric, compact] of [

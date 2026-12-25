@@ -6,6 +6,7 @@ import { createJiti } from "jiti";
 import { TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { joinDock, stackedOverlayOptions } from "../../../packages/joinery/controls.ts";
 import { costBill } from "../../support/cost-bill.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 // Source-loaded views: no generated runtime, sessions, providers or approval IO.
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
@@ -118,6 +119,7 @@ function mount(kind, { supported = true, owner = false } = {}) {
   else if (kind === "Stats")
     view = new StatsView({
       ...options,
+      ...standaloneStatsHost(tui),
       snapshot: () => ({ health: "idle", models: [], tools: [], recentErrors: [] }),
     });
   else {
@@ -406,11 +408,8 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
     frames++;
     return doRender();
   };
-  tui.setLayoutRoot({
-    render: () => Array.from({ length: 50 }, () => "Transcript"),
-    invalidate() {},
-  });
-  const editor = editorRoot();
+  const editor = { ...editorRoot(), render: () => Array(50).fill("Transcript") };
+  tui.setLayoutRoot(editor);
   tui.setFocus(editor);
   const events = new EventEmitter(),
     listeners = new EventEmitter();
@@ -433,6 +432,7 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
     ui: {
       theme,
       setStatus() {},
+      onTerminalInput: (listener) => tui.addInputListener(listener),
       setWidget(_key, factory) {
         factory?.(tui, theme);
       },
@@ -472,6 +472,7 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
       tui,
       theme,
       place,
+      isFocused: () => view.focused,
       snapshot: () => stats,
       close() {},
     });
@@ -630,11 +631,18 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
 
 const KEYS = { Up: "\x1b[A", Down: "\x1b[B", Tab: "\t", Enter: "\r" };
 
+async function focusedContext(t) {
+  const h = nativeFixture(t, "Context", { below: true });
+  h.paint();
+  await Promise.resolve(); // The unmeasured lower dock delayed the initial focus request.
+  assert.equal(h.tui.getFocusedComponent(), h.view);
+  return h;
+}
+
 for (const change of ["growBelow", "removeBelow"]) {
   for (const key of Object.keys(KEYS)) {
-    test(`native Context: ${change} preserves first ${key} without hover or intermediate paint`, (t) => {
-      const h = nativeFixture(t, "Context", { below: true });
-      h.paint();
+    test(`native Context: ${change} preserves first ${key} without hover or intermediate paint`, async (t) => {
+      const h = await focusedContext(t);
       if (key === "Up") {
         h.input(KEYS.Down);
         h.paint();
@@ -799,9 +807,8 @@ for (const kind of ["Context", "Stats", "Cost"]) {
   });
 }
 
-test("native Context: pointer cleanup preserves true snapshot and data-epoch activation guards", (t) => {
-  const h = nativeFixture(t, "Context", { below: true });
-  h.paint();
+test("native Context: pointer cleanup preserves true snapshot and data-epoch activation guards", async (t) => {
+  const h = await focusedContext(t);
   h.snapshot = { ...h.snapshot };
   h.growBelow();
   for (const key of [KEYS.Down, KEYS.Tab, KEYS.Enter]) h.input(key);

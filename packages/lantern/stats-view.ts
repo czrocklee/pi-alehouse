@@ -8,7 +8,6 @@ import {
   fitKeyHints,
   fitPanelEdge,
   fitTabs,
-  joinGroups,
   movingKey,
   onPanelAppearanceChange,
   panelAppearance,
@@ -34,8 +33,9 @@ export { statsSummary, type StatsDashboardSnapshot } from "./stats-rows.ts";
 export interface StatsViewOptions {
   tui: TUI;
   theme: StatsTheme;
-  place?: StackMember;
-  isFocused?: () => boolean;
+  place: StackMember;
+  isFocused: () => boolean;
+  canInteract?: () => boolean;
   snapshot: () => StatsDashboardSnapshot;
   close: () => void;
 }
@@ -46,7 +46,9 @@ const TABS = [
   ["Tools", "Tool", "T"],
 ] as const;
 const VIEWS: readonly Tab[] = [0, 1, 2];
-const FULL_TABS_WIDTH = TABS.map(([label]) => label).join("  ").length;
+const TAB_SEPARATOR = " · ";
+const FULL_TAB_SPACE = TAB_SEPARATOR.length + TABS.map(([label]) => label).join("  ").length;
+const MIN_TAB_SPACE = TAB_SEPARATOR.length + TABS.map((labels) => labels.at(-1)).join(" ").length;
 const TITLE = "Stats";
 const MAIN_TITLE = `${TITLE} · main session`;
 const SOURCE_TITLE = `${MAIN_TITLE} + sources`;
@@ -58,11 +60,11 @@ export function statsTitle(snapshot: StatsDashboardSnapshot | undefined): string
 function dockTitle(snapshot: StatsDashboardSnapshot | undefined, room: number): string {
   if (!snapshot) return TITLE;
   const full = statsTitle(snapshot);
-  if (visibleWidth(full) + " · ".length + FULL_TABS_WIDTH <= room) return full;
+  if (visibleWidth(full) + FULL_TAB_SPACE <= room) return full;
   const short = snapshot.sources
     ? ["Stats · main + sources", "Stats · main+sources"]
     : ["Stats · main"];
-  return short.find((title) => visibleWidth(title) + " · O M T".length <= room) ?? TITLE;
+  return short.find((title) => visibleWidth(title) + MIN_TAB_SPACE <= room) ?? TITLE;
 }
 
 // At least a header and a figure must fit below the title tabs.
@@ -94,6 +96,7 @@ export class StatsView {
   private paintedWidth = 0;
   private paintedHeight = 0;
   private hasKeyboard = false;
+  onFocusChange?: (focused: boolean) => void;
 
   constructor(private readonly options: StatsViewOptions) {
     this.closeHover = createPanelCloseControl({
@@ -113,6 +116,7 @@ export class StatsView {
     return this.hasKeyboard;
   }
   set focused(value: boolean) {
+    if (this.hasKeyboard !== value) this.onFocusChange?.(value);
     if (this.hasKeyboard && !value) {
       this.closeHover.cancel();
       this.targets.cancel();
@@ -141,15 +145,14 @@ export class StatsView {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     const { tui, place } = this.options;
-    const bounds = place?.paintBounds();
+    const bounds = place.paintBounds();
     const blocked =
       dialogHasKeyboard(tui) ||
-      (bounds &&
-        (this.paintedPlacement !== dockPlacement(tui, bounds.bottom) ||
-          event.width !== this.paintedWidth ||
-          this.paintedHeight > bounds.room));
+      this.paintedPlacement !== dockPlacement(tui, bounds.bottom) ||
+      event.width !== this.paintedWidth ||
+      this.paintedHeight > bounds.room;
     if (blocked) this.resetPointer();
-    const active = !blocked && !this.disposed;
+    const active = !blocked && !this.disposed && this.options.canInteract?.() !== false;
     const { clicked } = this.targets.mouse(event, () => active);
     const close = this.closeHover.mouse(event, active);
     if (close) {
@@ -172,17 +175,17 @@ export class StatsView {
     if (this.disposed) return [];
     const { tui, place, theme } = this.options;
     const columns = size(width);
-    const focused = this.options.isFocused?.() ?? true;
+    const focused = this.options.isFocused();
     const { borderLabels } = panelAppearance();
     const layout = panelChrome.layout({ framed: true }, borderLabels);
     const tiny = columns < 5; // Even an unpadded frame would cut into Esc.
     const minimum = tiny ? 1 : statsMinRows(layout.rows);
     const rows = size(tui.terminal.rows);
-    const budget = Math.min(place?.available() ?? rows, Math.max(minimum, Math.floor(rows * 0.75)));
+    const budget = Math.min(place.available(), Math.max(minimum, Math.floor(rows * 0.75)));
     this.forgetPage();
     this.hasNotes = false;
     if (!columns || budget < minimum) {
-      place?.measure(0);
+      place.measure(0);
       this.resetPointer();
       return [];
     }
@@ -204,14 +207,14 @@ export class StatsView {
       }
     }
     const natural = tiny ? 1 : layout.rows + Math.min(limit, longest);
-    place?.measure(natural);
-    const bounds = place?.paintBounds();
-    const height = Math.min(natural, bounds?.room ?? natural);
+    place.measure(natural);
+    const bounds = place.paintBounds();
+    const height = Math.min(natural, bounds.room);
     if (height < minimum) {
       this.resetPointer();
       return [];
     }
-    const placement = bounds && dockPlacement(tui, bounds.bottom);
+    const placement = dockPlacement(tui, bounds.bottom);
     if (
       placement !== this.paintedPlacement ||
       columns !== this.paintedWidth ||
@@ -430,7 +433,11 @@ export class StatsView {
     const { theme } = this.options;
     const room = panelChrome.labelWidth(width, "top", true, borderLabels);
     const title = dockTitle(snapshot, room);
-    const tabX = visibleWidth(title) + " · ".length;
+    const name = theme.bold(title);
+    let prefix = focused ? theme.fg("accent", name) : name;
+    if (showTabs)
+      prefix += visibleWidth(title) + MIN_TAB_SPACE <= room ? theme.fg("dim", TAB_SEPARATOR) : "  ";
+    const tabX = visibleWidth(prefix);
     const tabs = fitTabs(
       theme,
       room - tabX,
@@ -444,8 +451,7 @@ export class StatsView {
       focused,
     );
     this.targets.add(panelChrome.labelColumn(borderLabels) + tabX, y, tabs.areas);
-    const name = theme.bold(title);
-    const left = joinGroups(theme, [focused ? theme.fg("accent", name) : name, tabs.text]);
+    const left = prefix + tabs.text;
     let right = "";
     if (snapshot) {
       const remaining = room - visibleWidth(left) - 3;

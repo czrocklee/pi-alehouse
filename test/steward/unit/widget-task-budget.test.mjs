@@ -7,7 +7,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 // Run with HOME/XDG/PI/TMP isolated in the invoking shell, before these imports.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
-const { renderHeader, prepareWidgetRow, headerState } = await jiti.import(
+const { renderHeader, prepareWidgetRow, inlineLayout } = await jiti.import(
   "../../../packages/steward/ui/widget-row.ts",
 );
 const plain = { fg: (_color, text) => text, bold: (text) => text };
@@ -62,17 +62,10 @@ const header = (result, id) => stripTerminalSequences(paintedHeader(result, id))
 const warningPending = { has_run_warnings: true, pending_updates: 1 };
 const question = () =>
   run("question", { ...warningPending, status: "needs_input", question: true });
-const rawHeader = (row, width) =>
-  renderHeader(
-    row,
-    "⠋",
-    headerState(row),
-    row.status === "running" || row.status === "stopping",
-    plain,
-    width,
-    null,
-    prepareWidgetRow(row, true),
-  );
+const rawHeader = (current, width) => {
+  const row = prepareWidgetRow(current, true);
+  return renderHeader(row, "⠋", true, plain, width, inlineLayout([row], width));
+};
 const legalGroups = /\((?:worker\/d3|123pend|123 pending|limit|turn limit reached)\)/g;
 const assertWholeGroups = (line, label) => {
   assert.doesNotMatch(line.replace(legalGroups, ""), /[()]/, `${label}: ${line}`);

@@ -5,6 +5,7 @@ import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
 import { readUsageAttribution } from "../../../src/shared/usage-attribution.mjs";
 import { cacheHitRate } from "../../../src/shared/usage-figures.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { SourceStatsObserver } = await jiti.import(
@@ -109,7 +110,7 @@ test("source Run outcomes cannot substitute for SDK activity settlement", () => 
   assert.match(busyRow(summary), /≥200ms$/u);
   assert.match(summary.join("\n"), /Source busy time is incomplete/u);
   const view = new StatsView({
-    tui: { terminal: { rows: 60, columns: 120 }, requestRender() {} },
+    ...standaloneStatsHost({ terminal: { rows: 60, columns: 120 }, requestRender() {} }),
     theme,
     snapshot: f.dashboard,
     close() {},
@@ -136,7 +137,7 @@ test("a source Run failing before SDK activity leaves Busy unknown, including af
     producer.endRun("error");
     const expected = observed ? "0ms" : "?";
     const view = new StatsView({
-      tui: { terminal: { rows: 60, columns: 120 }, requestRender() {} },
+      ...standaloneStatsHost({ terminal: { rows: 60, columns: 120 }, requestRender() {} }),
       theme,
       snapshot: f.dashboard,
       close() {},
