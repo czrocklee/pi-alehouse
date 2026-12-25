@@ -72,15 +72,14 @@ digit must not move the frame. At any height where a panel opens, both edges and
 
 Several docks can be on screen, but keys go to one. Make it obvious which:
 
-| Panel            | Top and bottom edges | Title        | Key hints                |
-| ---------------- | -------------------- | ------------ | ------------------------ |
-| Has the keyboard | `borderAccent`       | Accent, bold | Shown                    |
-| Does not         | Muted, see below     | Plain, bold  | Hidden, except `! notes` |
+| Panel            | Corners        | Scroll thumb   | Title        | Key hints                |
+| ---------------- | -------------- | -------------- | ------------ | ------------------------ |
+| Has the keyboard | `borderAccent` | `borderAccent` | Accent, bold | Shown                    |
+| Does not         | `border`       | `borderMuted`  | Plain, bold  | Hidden, except `! notes` |
 
-Without focus (Cost, or a passive Context or Delegation panel), use `borderMuted`
-for the frame. With Pi's theme, Joinery uses `border` only for the four corners
-and up to one horizontal stroke per corner (`╭─` `─╮` `╰─` `─╯`). Sides and dividers
-stay `borderMuted` with or without focus.
+Each corner includes up to one horizontal stroke (`╭─` `─╮` `╰─` `─╯`). The
+rest of the frame and all dividers stay `borderMuted` even with focus. If the
+theme lacks `border`, unfocused corners also use `borderMuted`.
 
 Content keeps its colors either way, so a pinned panel stays readable.
 Cost never takes the keyboard; `/cost close` closes it. Agent Detail, Stats and the save review
@@ -232,18 +231,17 @@ Use the host theme's names (`theme.fg`). Only explicit [usage color overrides](d
 may select indexed terminal colors (Base16) or sRGB (`theme.style`).
 Never look up private theme variables.
 
-| Color          | Use                                                                                                             |
-| -------------- | --------------------------------------------------------------------------------------------------------------- |
-| plain text     | Names, figures and prose the panel exists to show                                                               |
-| `muted`        | Column headers, unselected tabs, hint labels, guidance, empty states, and a provider that tells two names apart |
-| `dim`          | What can be overlooked: separators and caveats                                                                  |
-| `accent`       | Focused title, selection, current value, keys, changes and live work                                            |
-| `success`      | Something finished or was accepted                                                                              |
-| `warning`      | Needs a look: a question, high occupancy, a refused choice                                                      |
-| `error`        | Something failed or is blocked                                                                                  |
-| `borderAccent` | Top and bottom edges of the focused panel, scroll thumb                                                         |
-| `border`       | Outer corners of an unfocused frame when available (see [Focus](#focus))                                        |
-| `borderMuted`  | Sides, dividers and the rest of the unfocused frame                                                             |
+| Color      | Use                                                                                                             |
+| ---------- | --------------------------------------------------------------------------------------------------------------- |
+| plain text | Names, figures and prose the panel exists to show                                                               |
+| `muted`    | Column headers, unselected tabs, hint labels, guidance, empty states, and a provider that tells two names apart |
+| `dim`      | What can be overlooked: separators and caveats                                                                  |
+| `accent`   | Focused title, selection, current value, keys, changes and live work                                            |
+| `success`  | Something finished or was accepted                                                                              |
+| `warning`  | Needs a look: a question, high occupancy, a refused choice                                                      |
+| `error`    | Something failed or is blocked                                                                                  |
+
+For frame and scroll thumb colors, see [Focus](#focus).
 
 For known context occupancy and cache-read share, use the plugin's
 [usage colors](interface.md#usage-colors), not a fixed Joinery level. Choose

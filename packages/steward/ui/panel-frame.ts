@@ -4,13 +4,8 @@ import { panelChrome, type FrameEdges } from "../../joinery/controls.ts";
 export type { FrameEdges };
 
 /**
- * Rounded by default, with optional emphasis on selected outer edges. Top and
- * bottom edges are `borderAccent`; sides and dividers are `borderMuted`. A title
- * is `accent` and bold. The floating detail pane inlays its own title/footer
- * into the same outer edge rather than spending extra rows on bare rules.
- *
- * This module adapts Joinery's `panelChrome` helpers to Steward's detail pane
- * conventions. Other products use Joinery directly, never this Steward UI module.
+ * Agent Detail supplies its own title and footer. Joinery owns the frame
+ * around them, including corner colors and resize glyphs.
  */
 
 export type PanelFrameTheme = {

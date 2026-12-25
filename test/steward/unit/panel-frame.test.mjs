@@ -24,13 +24,13 @@ const record = () => {
   return { colors, theme };
 };
 
-test("panel chrome is a rounded accent frame with muted sides", () => {
+test("panel chrome has rounded accent corners with muted spans and sides", () => {
   const { colors, theme } = record();
   const top = panelTitleRows(theme, 24, "Worker routing")[0];
   assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h}`));
   assert.match(top, new RegExp(`${PANEL_FRAME.tr}$`));
   assert.ok(top.includes(" Worker routing "));
-  assert.deepEqual([...new Set(colors)], ["borderAccent", "accent"]);
+  assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted", "accent"]));
   assert.equal(visibleWidth(top), 24);
 
   colors.length = 0;
@@ -48,7 +48,7 @@ test("panel chrome is a rounded accent frame with muted sides", () => {
   colors.length = 0;
   const bottom = panelBottom(theme, 24);
   assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h}+${PANEL_FRAME.br}$`));
-  assert.deepEqual(colors, ["borderAccent"]);
+  assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted"]));
   assert.equal(panelSide(theme), PANEL_FRAME.v);
 });
 
@@ -64,7 +64,7 @@ test("an inlaid edge keeps the same outer colors and never leaves the box open",
     assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h} `));
     assert.doesNotMatch(top, / {3}/);
     assert.doesNotMatch(bottom, / {3}/);
-    assert.ok(colors.every((color) => color === "borderAccent"));
+    assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted"]));
   }
 });
 

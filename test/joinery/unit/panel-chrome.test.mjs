@@ -497,42 +497,55 @@ test("close hover changes only glyph emphasis in the inset row", () => {
   assert.deepEqual(hovered, idle);
 });
 
-test("an unfocused rule highlights only corners and the first stroke in from each end", () => {
-  const quiet = { focused: false };
-  const { fg } = piTheme;
-  for (const [width, expected] of [
-    [1, fg("borderMuted", "─")],
-    [2, fg("border", "╭╮")],
-    [3, fg("border", "╭─╮")],
-    [4, fg("border", "╭──╮")],
-    [7, fg("border", "╭─") + fg("borderMuted", "───") + fg("border", "─╮")],
-  ]) {
-    const row = panelChrome.rule(piTheme, width, "top", quiet);
-    assert.deepEqual(inkCells(row), inkCells(expected));
-    assert.equal(stripTerminalSequences(row), panelChrome.rule(theme, width, "top"));
+test("focus changes only the corners and their first stroke, never a divider", () => {
+  const muted = (text) => piTheme.fg("borderMuted", text);
+  for (const focused of [true, false]) {
+    const corner = (text) => piTheme.fg(focused ? "borderAccent" : "border", text);
+    const span = muted("─".repeat(20));
+    for (const [kind, width, expected] of [
+      ["top", 1, muted("─")],
+      ["top", 2, corner("╭╮")],
+      ["top", 3, corner("╭─╮")],
+      ["top", 4, corner("╭──╮")],
+      ["top", 7, corner("╭─") + muted("───") + corner("─╮")],
+      ["top", 24, corner("╭─") + span + corner("─╮")],
+      ["bottom", 1, muted("─")],
+      ["bottom", 2, corner("╰╯")],
+      ["bottom", 24, corner("╰─") + span + corner("─╯")],
+      ["divider", 1, muted("─")],
+      ["divider", 2, muted("├┤")],
+      ["divider", 24, muted("├" + "─".repeat(22) + "┤")],
+    ]) {
+      const row = panelChrome.rule(piTheme, width, kind, { focused });
+      assert.deepEqual(inkCells(row), inkCells(expected));
+      if (focused) assert.deepEqual(inkCells(panelRule(piTheme, width, kind)), inkCells(expected));
+      assert.equal(stripTerminalSequences(row), panelChrome.rule(theme, width, kind));
+    }
   }
 });
 
-test("quiet double edges leave split-label seams, sides and dividers muted", () => {
+test("double edges leave split-label seams, sides and dividers muted even with focus", () => {
   const edges = { top: false, bottom: true, left: true, right: false };
   const label = { left: "L", right: "R" };
+  const { fg } = piTheme;
   for (const borderLabels of [true, false]) {
-    const options = { focused: false, borderLabels, edges };
-    const rows = panelChrome.labelRows(piTheme, 12, label, "bottom", options);
-    const bottom = rows.at(-1);
-    const { fg } = piTheme;
     const middle = borderLabels
       ? " L " + fg("borderMuted", "══") + " R "
       : fg("borderMuted", "═".repeat(8));
-    const expected = fg("border", "╚═") + middle + fg("border", "═╛");
-    assert.deepEqual(inkCells(bottom), inkCells(expected));
-    assert.deepEqual(
-      rows.map((row) => stripTerminalSequences(row)),
-      panelChrome.labelRows(theme, 12, label, "bottom", options),
-    );
-    if (!borderLabels) {
-      assert.equal(painted(rows[0], "borderMuted"), "╟──────────┤");
-      assert.equal(painted(rows[1], "borderMuted"), "║│");
+    for (const focused of [true, false]) {
+      const options = { focused, borderLabels, edges };
+      const rows = panelChrome.labelRows(piTheme, 12, label, "bottom", options);
+      const color = focused ? "borderAccent" : "border";
+      const expected = fg(color, "╚═") + middle + fg(color, "═╛");
+      assert.deepEqual(inkCells(rows.at(-1)), inkCells(expected));
+      assert.deepEqual(
+        rows.map((row) => stripTerminalSequences(row)),
+        panelChrome.labelRows(theme, 12, label, "bottom", options),
+      );
+      if (!borderLabels) {
+        assert.equal(painted(rows[0], "borderMuted"), "╟──────────┤");
+        assert.equal(painted(rows[1], "borderMuted"), "║│");
+      }
     }
   }
 });
@@ -545,13 +558,15 @@ test("explicit flush choices override only the specified end of a split label", 
 });
 
 test("a flush label adds muted strokes just inside the corner highlights", () => {
-  const [row] = panelChrome.labelRows(piTheme, 7, "X", "bottom", {
-    focused: false,
-    flush: { start: true, end: true },
-  });
-  assert.equal(stripTerminalSequences(row), "╰──X──╯");
-  for (const side of row.split("X")) assert.equal(painted(side, "borderMuted"), "─");
-  assert.equal(painted(row, "border"), "╰──╯");
+  for (const focused of [true, false]) {
+    const [row] = panelChrome.labelRows(piTheme, 7, "X", "bottom", {
+      focused,
+      flush: { start: true, end: true },
+    });
+    assert.equal(stripTerminalSequences(row), "╰──X──╯");
+    for (const side of row.split("X")) assert.equal(painted(side, "borderMuted"), "─");
+    assert.equal(painted(row, focused ? "borderAccent" : "border"), "╰──╯");
+  }
 });
 
 test("quiet titles keep hover on the close glyph alone in either layout", () => {
@@ -568,27 +583,28 @@ test("quiet titles keep hover on the close glyph alone in either layout", () => 
   }
 });
 
-test("a quiet title tints a stroke before the corner but never the title padding", () => {
+test("title corners never tint the label padding, with or without focus", () => {
   for (const [width, corners, muted] of [
     [6, "╭─╮", ""],
     [9, "╭──╮", "──"],
   ]) {
-    const [row] = panelChrome.titleRows(piTheme, width, "X", { focused: false });
-    assert.ok(row.includes(ansi.bold(" X ")));
-    assert.equal(painted(row, "border"), corners);
-    assert.equal(painted(row, "borderMuted"), muted);
+    for (const focused of [true, false]) {
+      const [row] = panelChrome.titleRows(piTheme, width, "X", { focused });
+      assert.ok(row.includes(ansi.bold(" X ")));
+      assert.equal(painted(row, focused ? "borderAccent" : "border"), corners);
+      assert.equal(painted(row, "borderMuted"), muted);
+    }
   }
 });
 
-test("a bare closable rule keeps the entire edge bright only with focus", () => {
+test("focus changes only the corners of a bare closable rule", () => {
+  const { fg } = piTheme;
   for (const options of [{}, { focused: true }, { focused: false }]) {
     const row = panelChrome.rule(piTheme, 10, "top", { ...options, closable: true });
-    if (options.focused === false) {
-      assert.equal(painted(row, "border"), "╭──╮");
-      assert.equal(painted(row, "borderMuted"), "───");
-    } else {
-      assert.equal(painted(row, "borderAccent"), "╭─────╮");
-    }
+    const color = options.focused === false ? "border" : "borderAccent";
+    const expected =
+      fg(color, "╭─") + fg("borderMuted", "───") + ` ${fg("muted", "✕")} ` + fg(color, "─╮");
+    assert.deepEqual(inkCells(row), inkCells(expected));
   }
 });
 

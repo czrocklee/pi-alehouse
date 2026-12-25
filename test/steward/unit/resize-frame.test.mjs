@@ -50,8 +50,8 @@ test("glyph selection joins every corner to its two independently emphasized edg
 
 test("rules use themed one-cell glyphs and divider horizontals stay thin", () => {
   const styled = { fg: (role, text) => `${role}:${text}` };
-  assert.equal(panelRule(styled, 5, "top", edges), "borderAccent:╒═══╗");
-  assert.equal(panelRule(styled, 1, "top", edges), "borderAccent:═");
+  assert.equal(panelRule(styled, 5, "top", edges), "borderAccent:╒═borderMuted:═borderAccent:═╗");
+  assert.equal(panelRule(styled, 1, "top", edges), "borderMuted:═");
   assert.equal(panelRule(styled, 0, "top", edges), "");
   assert.equal(panelRule(styled, 5, "divider", edges), "borderMuted:├───╢");
   assert.equal(panelRule(styled, 1, "divider", edges), "borderMuted:─");

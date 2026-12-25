@@ -501,7 +501,7 @@ export function renderDetailFooter(input: {
       areas: [{ start: 0, end: columns, action: "tail" }],
     };
   };
-  const between = inlaid ? ` ${th.fg("borderAccent", stroke)} ` : "  ";
+  const between = inlaid ? ` ${th.fg("borderMuted", stroke)} ` : "  ";
   const right = (tail: string, room: number): FooterPart => {
     const parts = [...(tail ? [jump(tail)] : []), fitHints(room)].filter((part) => part.width > 0);
     let at = 0;
@@ -592,7 +592,7 @@ export function renderDetailFooter(input: {
   const filler = !actions.width
     ? ""
     : inlaid && gap - lead - 1 >= 1
-      ? " ".repeat(lead) + th.fg("borderAccent", stroke.repeat(gap - lead - 1)) + " "
+      ? " ".repeat(lead) + th.fg("borderMuted", stroke.repeat(gap - lead - 1)) + " "
       : " ".repeat(gap);
   const area = (action: FooterControl | "tail"): { from: number; to: number } | undefined => {
     const found = actions.areas.find((candidate) => candidate.action === action);

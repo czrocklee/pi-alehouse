@@ -426,14 +426,14 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
   ask while your panel takes typed text.
 - `scrollThumb(theme, { offset, height, total }, focused)` returns the `┃` to paint in
   place of the right side for each row that says where a scrolling text is. It
-  gives nothing while all of the text is in view.
-- `focused: false` on `titleRows`, `labelRows` and `rule` gives the panel a plain
-  bold title and a `borderMuted` frame. For each corner and up to one adjacent
-  stroke (`╭─` `─╮` `╰─` `─╯`), Joinery tries Pi's `style(text, { fg: "border" })`.
-  If unavailable or if it changes the glyphs, the corner stays `borderMuted`.
-  Your `fg` need not support `border`. With focus, the full top and bottom edges
-  use `borderAccent` and the bold title uses `accent`. Sides and dividers
-  stay `borderMuted`.
+  gives nothing while all of the text is in view. The thumb uses `borderAccent`
+  with focus and `borderMuted` without it.
+- `titleRows`, `labelRows` and `rule` use `borderAccent` only for the corners and
+  up to one horizontal stroke each (`╭─` `─╮` `╰─` `─╯`). The rest of the frame
+  and all dividers stay `borderMuted`. `titleRows` paints the title in bold `accent`.
+  Pass `focused: false` for a plain bold title and quieter corners. Joinery tries
+  Pi's `style(text, { fg: "border" })` for those corners. If unavailable or if it
+  changes the glyphs, they use `borderMuted`. Your `fg` need not support `border`.
 
 ### Figures
 
