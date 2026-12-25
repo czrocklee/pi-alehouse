@@ -38,9 +38,7 @@ function fixture(t) {
     openUrl: (value) => opened.push(value),
   });
   const nativeDispatch = tui.dispatchMouseToOverlay;
-  // Views with a backdrop that mount on the renderer itself, as Agent Detail
-  // and Stats do. Removing one is its settlement. Pi's own search overlay
-  // goes through the same method and is not counted.
+  // Track Agent Detail's backdrop, not Pi's search overlay or the Stats dock.
   const shown = new Set();
   const showOverlay = tui.showOverlay.bind(tui);
   tui.showOverlay = (component, options) => {
@@ -116,10 +114,9 @@ function fixture(t) {
     tui.doRender();
     return tui.getScreenLines().map(stripTerminalSequences);
   };
-  const releaseAcrossNativeSearch = async () => {
+  const crossNativeSearch = () => {
     const panel = tui.getFocusedComponent();
-    assert.ok(panel && panel !== root, "the panel has focus before the backdrop press");
-    press();
+    assert.ok(panel && panel !== root, "the panel has focus before search");
     input("\x1b[102;6u"); // Kitty Ctrl+Shift+F, Pi's default transcript search binding.
     const searchPainted = () => paint().some((line) => line.includes("Find in transcript"));
     assert.ok(searchPainted(), "Pi painted its native transcript search");
@@ -128,9 +125,6 @@ function fixture(t) {
     input("\x1b"); // Esc closes native search, not the panel.
     assert.equal(searchPainted(), false, "Esc closed native search");
     assert.equal(tui.getFocusedComponent(), panel, "Esc restored focus to the same panel");
-    release(); // Release on the original backdrop cell with no intervening press.
-    await tick(); // Let any owner settlement from the release propagate before a fresh click.
-    assert.deepEqual(opened, [], "the stale release did not activate the link underneath");
   };
   const visibleHandle = () => {
     assert.equal(shown.size, 1, "exactly one overlay is mounted");
@@ -163,12 +157,13 @@ function fixture(t) {
     press,
     release,
     click,
-    releaseAcrossNativeSearch,
+    crossNativeSearch,
     opened,
     settled,
     rootClicks,
     visibleHandle,
     assertDismissedLink,
+    nativeMouse: () => tui.dispatchMouseToOverlay === nativeDispatch,
   };
 }
 
@@ -236,10 +231,14 @@ for (const [scenario, sequence] of [
     const draftPainted = () => f.paint().some((line) => line.includes(draft));
     assert.ok(draftPainted(), "the pane is composing an unsent draft");
 
+    const interrupted = scenario === "interrupted" || scenario === "search";
+    if (interrupted) {
+      assert.ok(handle.isFocused(), "the panel has focus before the backdrop press");
+      f.press();
+    }
     if (scenario === "search") {
-      await f.releaseAcrossNativeSearch();
+      f.crossNativeSearch();
     } else if (scenario !== "direct") {
-      if (scenario === "interrupted") f.press();
       showApproval(f.bus, "fixture-ask");
       const answered = f.dialog();
       assert.equal(draftPainted(), false, "the draft is out of the way during the ask");
@@ -255,13 +254,11 @@ for (const [scenario, sequence] of [
       assert.ok(draftPainted(), "the draft returned with the same Run");
       await tick(); // The pane takes its keyboard back with the frame that shows it.
       assert.equal(f.visibleHandle(), handle, "the Details pane was restored in place");
-
-      if (scenario === "interrupted") {
-        f.release();
-        assert.deepEqual(f.opened, [], "the trailing release cannot click through either");
-      }
     }
-    if (scenario === "interrupted" || scenario === "search") {
+    if (interrupted) {
+      f.release();
+      await tick(); // Let any owner settlement propagate before a fresh click.
+      assert.deepEqual(f.opened, [], "the stale release did not activate the link underneath");
       assert.equal(f.settled.length, 0, "an interrupted gesture cannot close on release");
       assert.ok(draftPainted(), "the trailing release did not drop the draft");
       assert.equal(f.visibleHandle(), handle, "the same Details pane stays open");
@@ -283,11 +280,8 @@ for (const [scenario, sequence] of [
   });
 }
 
-for (const [description, crossSearch] of [
-  ["mounts and unwatches its own backdrop", false],
-  ["stays visible until a fresh backdrop click after native search", true],
-]) {
-  test(`Stats command ${description}`, async (t) => {
+for (const crossSearch of [false, true]) {
+  test(`Stats leaves links and root controls native ${crossSearch ? "after search" : "on open"}`, async (t) => {
     const f = fixture(t);
     const commands = new Map(),
       events = new EventEmitter();
@@ -313,10 +307,15 @@ for (const [description, crossSearch] of [
     const statsPainted = () => f.paint().some((line) => line.includes("Stats"));
     assert.ok(statsPainted(), "Stats was painted");
     if (crossSearch) {
-      await f.releaseAcrossNativeSearch();
-      assert.ok(statsPainted(), "the stale release did not close Stats");
+      f.crossNativeSearch();
+      assert.ok(statsPainted(), "Stats stayed pinned after search");
     }
+    assert.ok(f.nativeMouse(), "Stats did not install a backdrop watcher");
+    f.click(rootControl);
+    assert.deepEqual(f.rootClicks, [rootControl]);
+    assert.ok(statsPainted(), "the outside click did not dismiss Stats");
     f.click();
-    f.assertDismissedLink();
+    assert.deepEqual(f.opened, [url]);
+    assert.ok(statsPainted(), "opening the underlying link left Stats pinned");
   });
 }

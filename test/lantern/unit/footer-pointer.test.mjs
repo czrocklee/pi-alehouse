@@ -239,14 +239,14 @@ test("Pi footer activates one local action; Stats and other status claims preven
   assert.equal(h.overlays, 1);
   assert(h.paint().some((line) => line.includes("Stats")));
   h.click(health);
-  assert.deepEqual(h.hits, [HEALTH_INDICATOR], "open Stats owns its existing backdrop dismissal");
-  assert.equal(h.overlays, 0, "dismissing Stats does not open Cost");
+  assert.deepEqual(h.hits, [HEALTH_INDICATOR, HEALTH_INDICATOR], "the footer unpins Stats");
+  assert.equal(h.overlays, 0, "unpinning Stats does not open Cost");
 
   h.click(h.find("claimed status"));
-  assert.deepEqual(h.hits.slice(1), ["claimed"]);
+  assert.deepEqual(h.hits.slice(2), ["claimed"]);
   assert.equal(h.overlays, 0);
   h.click(h.find("free status"));
-  assert.deepEqual(h.hits.slice(2), ["ordinary"]);
+  assert.deepEqual(h.hits.slice(3), ["ordinary"]);
   assert(h.paint().some((line) => line.includes("─ Cost ")));
   h.click(h.find("↑"));
   assert.equal(h.overlays, 0, "Cost figures toggle the same panel");
@@ -260,7 +260,7 @@ test("Pi footer activates one local action; Stats and other status claims preven
   h.click(h.find("50/1.0k"));
   assert(h.paint().some((line) => /Context/.test(line)));
   assert.deepEqual(
-    h.hits.slice(2),
+    h.hits.slice(3),
     ["ordinary"],
     "Context does not claim a status or fall through",
   );

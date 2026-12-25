@@ -18,7 +18,7 @@ import {
   type SessionToolStats,
 } from "./session-stats.ts";
 import type { SourceStatsSnapshot } from "./source-stats.ts";
-import { sanitizeSingleLine as oneLine } from "./stats-model-projection.ts";
+import { sanitizeSingleLine } from "./stats-model-projection.ts";
 
 /** Main wall time and cumulative source time are deliberately separate. */
 export interface StatsDashboardSnapshot extends SessionStatsSnapshot {
@@ -119,6 +119,11 @@ const errorTone = (value: unknown): ThemeColor | undefined => {
   const errors = nonNegative(value);
   return errors === undefined ? undefined : errors > 0 ? "error" : "dim";
 };
+
+// Pi clips each ANSI run separately. Keep an orphan emoji modifier's two
+// cells inside its own run so it cannot borrow the gutter and shift the frame.
+const oneLine = (value: unknown): string =>
+  sanitizeSingleLine(value).replace(/^(\p{Emoji_Modifier})/u, "  $1");
 
 const padEnd = (text: string, size: number): string =>
   text + " ".repeat(Math.max(0, size - visibleWidth(text)));
@@ -734,13 +739,10 @@ function tools(palette: Palette, snapshot: StatsDashboardSnapshot, width: number
 export function statsStatus(
   theme: StatsTheme,
   snapshot: StatsDashboardSnapshot,
-  elapsed: "show" | "hide" | "measure" = "show",
+  elapsed: "show" | "hide" = "show",
 ): string {
-  const clock = formatClock(snapshot.elapsedMs);
   return joinGroups(theme, [
     healthLabel(theme, snapshot.health),
-    elapsed === "hide"
-      ? undefined
-      : theme.fg("dim", `open ${elapsed === "measure" ? clock.padStart(CLOCK_WIDTH) : clock}`),
+    elapsed === "show" ? theme.fg("dim", `open ${formatClock(snapshot.elapsedMs)}`) : undefined,
   ]);
 }

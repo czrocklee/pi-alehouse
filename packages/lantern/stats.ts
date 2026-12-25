@@ -5,7 +5,7 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import type { TUI } from "@earendil-works/pi-tui";
 import {
   FOOTER_INDICATOR_CLICK_EVENT,
   HEALTH_INDICATOR,
@@ -14,14 +14,21 @@ import {
 import { STATS_SOURCE_ATTACH } from "../../src/shared/stats-protocol.mjs";
 import { alehouseCommands } from "../../src/commands/entry.ts";
 import { approvalLedger, observeSdkPrompts } from "../../src/shared/ui-prompt-observer.mjs";
-import { dialogHasKeyboard, mountOverlay } from "../joinery/controls.ts";
+import { dialogHasKeyboard } from "../joinery/controls.ts";
+import { createInspectorDock } from "./monitor-dock.ts";
 import {
   bindStatsEvents,
   SessionStats,
   type SessionHealth,
   type SuccessfulRequestSample,
 } from "./session-stats.ts";
-import { StatsView, statsSummary, statsTitle, type StatsDashboardSnapshot } from "./stats-view.ts";
+import {
+  StatsView,
+  statsMinRows,
+  statsSummary,
+  statsTitle,
+  type StatsDashboardSnapshot,
+} from "./stats-view.ts";
 import { healthLabel } from "./stats-rows.ts";
 import { SourceStats } from "./source-stats.ts";
 import { compactionModelKey, sharedCompactionHistory } from "./compaction-progress.ts";
@@ -63,7 +70,7 @@ export function registerStats(
   let stats: SessionStats | undefined;
   let sources: SourceStats | undefined;
   let tui: TUI | undefined;
-  let open: { view: StatsView; handle: OverlayHandle; unwatchBackdrop?: () => void } | undefined;
+  let dock: ReturnType<typeof createInspectorDock> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let unbind: (() => void) | undefined;
   let off: (() => void)[] = [];
@@ -75,18 +82,7 @@ export function registerStats(
   let live = true;
   let lastStatus: string | undefined;
   let statusTouched = false;
-  let unmountWidget: (() => void) | undefined;
 
-  const close = (): void => {
-    const previous = open;
-    open = undefined;
-    if (!previous) return;
-    runCleanups([
-      () => previous.handle.hide(),
-      () => previous.view.dispose(),
-      previous.unwatchBackdrop,
-    ]);
-  };
   const snapshot = (main: SessionStats, group: SourceStats | undefined): StatsDashboardSnapshot => {
     const session = main.snapshot();
     const attached = group?.snapshot();
@@ -122,21 +118,21 @@ export function registerStats(
       () => {
         if (interval !== undefined) clearInterval(interval);
       },
-      close,
+      dock?.hide,
       unbind,
       ...off,
       () => retiredSources?.dispose(),
       statusTouched ? () => context?.ui.setStatus(HEALTH_INDICATOR, undefined) : undefined,
-      unmountWidget,
+      dock ? () => context?.ui.setWidget(WIDGET_KEY, undefined) : undefined,
     ];
     timer = undefined;
     sources = undefined;
     ctx = undefined;
     stats = undefined;
     tui = undefined;
+    dock = undefined;
     lastStatus = undefined;
     statusTouched = false;
-    unmountWidget = undefined;
     unbind = undefined;
     off = [];
     runCleanups(cleanups);
@@ -157,7 +153,7 @@ export function registerStats(
     if (!ctx || !stats || !ctx.hasUI) return;
     // Native inline dialogs take focus before the SDK prompt notification.
     const dialogFocused = tui && dialogHasKeyboard(tui);
-    if (open && !dialogFocused) return close();
+    if (dock?.current && !dialogFocused && (!requested || dock.isFocused())) return dock.hide();
     if (stats.approvalTrackingLost) {
       if (requested)
         summary(
@@ -171,36 +167,13 @@ export function registerStats(
       if (requested) summary(ctx, stats, "Answer the open dialog to see the full panel.");
       return;
     }
-    if (ctx.mode !== "tui" || tui?.mode !== "fullscreen") {
+    if (ctx.mode !== "tui" || tui?.mode !== "fullscreen" || !dock) {
       // Regular-mode overlays get baked into terminal scrollback. A non-modal
       // summary is safer than occupying the shared approval prompt queue.
       summary(ctx, stats, "Use fullscreen Pi to see the full panel.");
       return;
     }
-    const context = ctx;
-    const observed = stats;
-    const host = tui;
-    const view = new StatsView({
-      tui: host,
-      centeredResize: true,
-      get theme() {
-        return context.ui.theme;
-      },
-      snapshot: () => snapshot(observed, stats === observed ? sources : undefined),
-      close: () => {
-        if (open?.view === view) close();
-      },
-    });
-    try {
-      const handle = mountOverlay(host, view, view.overlayOptions());
-      open = { view, handle };
-      open.unwatchBackdrop = view.attachBackdrop(handle);
-      host.requestRender();
-    } catch (error) {
-      if (open?.view === view) close();
-      else view.dispose();
-      throw error;
-    }
+    dock.show(requested);
   };
   const toggleSafely = (requested = false): void => {
     try {
@@ -220,7 +193,18 @@ export function registerStats(
     stats = observed;
     const sessionId = context.sessionManager.getSessionId();
     const current = (): boolean => stats === observed;
-    unbind = bindStatsEvents(pi, () => (current() ? observed : undefined), paint, {
+    // A dialog can open and close between paints, before Joinery sees it.
+    const dialogOpened = () => runCleanups([dock?.cancelFocus]);
+    off.push(
+      promptWatch.subscribe((held) => {
+        if (held) dialogOpened();
+      }),
+    );
+    const healthChanged = () => {
+      if (observed.health === "waiting") dialogOpened();
+      paint();
+    };
+    unbind = bindStatsEvents(pi, () => (current() ? observed : undefined), healthChanged, {
       sessionId: () =>
         current() && context.sessionManager.getSessionId() === sessionId ? sessionId : undefined,
       // Clearing an idle source warning is a display change, not a delivery receipt.
@@ -274,22 +258,50 @@ export function registerStats(
       }),
     );
     if (context.mode === "tui" && context.hasUI) {
-      let ownsWidget = true;
-      unmountWidget = () => {
-        if (ownsWidget) context.ui.setWidget(WIDGET_KEY, undefined);
-      };
       context.ui.setWidget(WIDGET_KEY, (host) => {
-        if (current()) tui = host;
+        if (!current()) return { render: () => [], invalidate() {} };
+        dock?.hide();
+        tui = host;
+        let renderer = host.valueOf();
+        const attached = createInspectorDock({
+          name: "Stats",
+          ctx: context,
+          tui: host,
+          isCurrent: (): boolean => current() && dock === attached,
+          minRows: statsMinRows,
+          canFocus: () =>
+            !promptWatch.held && !observed.approvalTrackingLost && observed.health !== "waiting",
+          report: (note) => summary(context, observed, note),
+          create: (place, close, isFocused) => ({
+            view: new StatsView({
+              tui: host,
+              place,
+              close,
+              isFocused,
+              get theme() {
+                return context.ui.theme;
+              },
+              snapshot: () => snapshot(observed, current() ? sources : undefined),
+            }),
+          }),
+        });
+        dock = attached;
         return {
           render: () => [],
           invalidate: () => {
-            if (ownsWidget && current()) paint();
+            if (dock !== attached) return;
+            const next = host.valueOf();
+            if (renderer !== next) {
+              renderer = next;
+              attached.hide();
+            }
+            paint();
           },
           dispose: () => {
-            ownsWidget = false;
-            if (!current()) return;
+            if (dock !== attached) return;
             tui = undefined;
-            close();
+            dock = undefined;
+            attached.hide();
           },
         };
       });
@@ -297,7 +309,8 @@ export function registerStats(
         if (!current()) return;
         paint();
         try {
-          if (open) tui?.requestRender();
+          const member = dock?.current?.member;
+          if (member?.isPainted()) member.requestRender();
         } catch {
           /* TUI may be shutting down. */
         }
@@ -325,21 +338,19 @@ export function registerStats(
     // failure can't leave a command installed by this factory.
     (commands ?? alehouseCommands(pi)).registerCommand("stats", {
       description:
-        "Observed session performance: elapsed time, request latency, throughput and tools" +
-        (showFooterHelp ? "; /stats footer for footer setup" : ""),
+        "Inspect session performance; /stats close unpins the panel" +
+        (showFooterHelp ? "; /stats footer shows saved settings" : ""),
       handler: async (args, context) => {
-        if (args.trim() === "--help") {
+        const action = args.trim();
+        if (!action) toggleSafely(true);
+        else if (action === "close") dock?.hide();
+        else if (action === "footer" && showFooterHelp) {
+          if (live && context.hasUI) showFooterHelp(context);
+        } else
           context.ui.notify(
-            `Usage: /stats${showFooterHelp ? " [footer]" : ""}\nInspect performance in this session.`,
+            `Usage: /stats [${showFooterHelp ? "close|footer" : "close"}]\nInspect elapsed time, request latency, throughput and tools. /stats close unpins the panel.`,
             "info",
           );
-          return;
-        }
-        if (showFooterHelp && args.trim() === "footer") {
-          if (live && context.hasUI) showFooterHelp(context);
-          return;
-        }
-        toggleSafely(true);
       },
     });
   } catch (error) {

@@ -32,12 +32,20 @@ can be reused. Preserve the terminal-protocol filter and Unicode width
 behavior; an ASCII fast path is not valid for all styled text. UI caches never
 authorize a Stop or consume a notification.
 
-The [three-panel fixture](../test/repo/sdk/panel-column.test.mjs) opens Cost,
-Context and Delegation in all six orders with both border styles. For each
-stable input it drives one Pi paint, then allows at most four further render
-requests, counting deferred focus work and coalescing requests per pass. An
-extra paint must reproduce the screen without requesting another. This is a
-fixture bound, not a timing target or a guarantee for arbitrary extensions.
+Lantern refreshes Stats once a second only if the panel appeared in Pi's last
+frame. A clock tick alone lets fullscreen Pi reuse the transcript. The health
+indicator updates independently, even with Stats hidden or closed. Stats sizes
+the body to the longest table, stopping once a table fills the available rows
+or reaches the 16-row cap.
+
+The [panel column fixture](../test/repo/sdk/panel-column.test.mjs) opens Cost,
+Context and Delegation in all six orders, and those panels plus Stats in all
+24 orders. It checks both border styles and freezes the Stats clock and refresh
+timer during focus and resize tests. For each stable input it drives one Pi
+paint, then allows at most four further render requests, counting deferred
+focus work and coalescing requests per pass. An extra paint must reproduce the
+screen without requesting another. This is a fixture bound, not a timing target
+or a guarantee for arbitrary extensions.
 
 ## Reproducible offline benchmark
 

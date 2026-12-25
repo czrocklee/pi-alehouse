@@ -1,16 +1,22 @@
 // Two consumers, one Pi compositor. Observe the screen and render requests,
 // not Joinery's reservations or either plugin's internal view state.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
+import {
+  FOOTER_INDICATOR_CLICK_EVENT,
+  HEALTH_INDICATOR,
+} from "../../../src/shared/overlay-protocol.mjs";
 import { panelHost } from "../../support/panel-host.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { createMonitorPanels } = await jiti.import("../../../packages/lantern/monitor-panels.ts");
+const { registerStats } = await jiti.import("../../../packages/lantern/stats.ts");
 const label = "界e\u0301🍺";
 const long = label.repeat(20);
 const source = { rawTokens: 300, tokens: 300, count: 1 };
@@ -43,6 +49,26 @@ const model = (name) => ({
 });
 const names = ["Cost", "Context", "Delegation"];
 const wide = { rows: 80, columns: 140 };
+
+function attachStats(t, f) {
+  // Keep clock changes and periodic refreshes out of the stability checks.
+  t.mock.method(performance, "now", () => 0);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const session = new EventEmitter();
+  const ctx = { ...f.ctx, hasUI: true, ui: { ...f.ctx.ui, setStatus() {} } };
+  const commands = new Map();
+  registerStats({
+    events: f.bus,
+    on(name, handler) {
+      session.on(name, handler);
+      return () => session.off(name, handler);
+    },
+    registerCommand: (name, spec) => commands.set(name, spec),
+  });
+  t.after(() => session.emit("session_shutdown", {}));
+  session.emit("session_start", {}, ctx);
+  return () => commands.get("stats").handler("", ctx);
+}
 
 function column(t, borderLabels) {
   const previous = panelAppearance();
@@ -85,7 +111,11 @@ function column(t, borderLabels) {
   function open(name) {
     if (name === "Cost") monitors.inspectCost();
     else if (name === "Context") monitors.inspectContext(false);
-    else assert(f.panels.openDelegation(f.ctx));
+    else if (name === "Stats") {
+      const click = { key: HEALTH_INDICATOR, sessionId: f.ctx.sessionManager.getSessionId() };
+      f.bus.emit(FOOTER_INDICATOR_CLICK_EVENT, click);
+      assert.equal(click.handled, true);
+    } else assert(f.panels.openDelegation(f.ctx));
     components.set(name, f.overlays.at(-1).component);
   }
   function paint() {
@@ -155,6 +185,41 @@ function stacked({ boxes }, order, terminal) {
   return boxes.Cost.width;
 }
 
+async function checkStatsColumn(t, borderLabels, order) {
+  const f = column(t, borderLabels);
+  const focusStats = attachStats(t, f);
+  order.forEach(f.open);
+  const initial = await f.settle();
+  const width = stacked(initial, order, f.terminal);
+  assert(width > 96 && width < wide.columns, "Stats shares the wider Cost table");
+  assert.notEqual(f.focus(), f.components.get("Stats"), "the health click pins passively");
+  assert.match(initial.screen.join("\n"), /Last main request/u);
+
+  async function focusedFrame(owner) {
+    const frame = await f.settle();
+    assert.equal(stacked(frame, order, f.terminal), Math.min(width, f.terminal.columns));
+    assert.equal(f.focus(), f.components.get(owner));
+    return frame;
+  }
+  await focusStats();
+  for (const columns of [61, 62]) {
+    f.terminal.columns = columns;
+    await focusedFrame("Stats");
+  }
+  f.input("2"); // Switch to Models before handing the keyboard to Context.
+  f.monitors.inspectContext(true);
+  f.terminal.columns = 36;
+  const narrow = await focusedFrame("Context");
+  const top = order.at(-1);
+  f.terminal.rows -= narrow.boxes[top].row + 1;
+  const short = await focusedFrame("Context");
+  assert(short.boxes[top].height < narrow.boxes[top].height);
+  Object.assign(f.terminal, wide);
+  const restored = await focusedFrame("Context");
+  assert.deepEqual(restored.boxes, initial.boxes);
+  assert.match(restored.screen.join("\n"), /Model +Req/u);
+}
+
 for (const borderLabels of [true, false]) {
   const appearance = borderLabels ? "Inlaid" : "Inset";
   for (const first of names) {
@@ -197,6 +262,12 @@ for (const borderLabels of [true, false]) {
         f.usage.push(widest);
         assert.equal(stacked(await f.settle(), order, f.terminal), width);
       });
+
+      for (let i = 0; i <= order.length; i++) {
+        const four = order.toSpliced(i, 0, "Stats");
+        test(`${appearance}: ${four.join(" → ")} keeps focus across resizes`, (t) =>
+          checkStatsColumn(t, borderLabels, four));
+      }
     }
   }
 

@@ -99,8 +99,8 @@ as a dim `?` in the CHR column.
 
 ### Resize a centered panel
 
-In fullscreen, Joinery centered panels (such as **Stats** and **Agents**) can
-be resized without moving their center.
+In fullscreen, you can resize centered panels such as **Agents** without
+moving their center.
 Drag a bare left or right border to change width, a top or bottom border to
 change height, or a corner for both. Start on the frame itself, not on a label,
 button or scroll thumb. While the mouse is held, the grabbed edge turns double
@@ -116,9 +116,8 @@ button or scroll thumb. While the mouse is held, the grabbed edge turns double
 
 In **Agents**, adjusting only the width leaves an automatic height free to grow
 as transcript output arrives, and adjusting only the height leaves width
-responsive to the terminal. **Stats** fixes the other dimension at its current
-size when first resized. Sizes belong to the open
-panel, not to a saved setting; docked panels do not expose resize controls.
+responsive to the terminal. Sizes belong to the open panel, not to a saved
+setting. Docked panels do not expose resize controls.
 
 ### Panel text selection
 
@@ -209,7 +208,7 @@ for settled questions.
 
 In fullscreen Pi, `Alt+S`, `/alehouse-delegation` without arguments, or a click
 on the footer's `alehouse-delegation` status opens **Delegation** in the
-bottom-right [dock](#context-panel), so the conversation stays in view. It takes
+bottom-right [dock](#shared-dock), so the conversation stays in view. It takes
 the keyboard when it opens and when you click its title or one of its controls.
 Without the keyboard its edges are quiet, its `▸` is dim and no keys show.
 `Alt+S` or `Esc` closes it. If an approval leaves the panel on screen, edits
@@ -376,10 +375,11 @@ when the dialog is answered, and a panel the dialog took the keyboard from has
 it again. Pi gives a dialog the keyboard before it paints it, so until the next
 frame a key is dropped rather than sent to a dialog the screen does not show
 yet. A press on a panel meanwhile does nothing, and one a panel already held
-ends. Lantern's footer clicks neither pin nor unpin Context or Cost then;
+ends. Lantern's footer clicks do not pin or unpin Stats, Context or Cost then;
 `/context` and `/cost` pin their panel, which shows once the dialog is
-answered. In regular mode Pi shows the dialog in Agent Detail's place: Agent
-Detail closes for it and returns with its draft for the same Run.
+answered, while `/stats` prints a text summary. In regular mode Pi shows the
+dialog in Agent Detail's place: Agent Detail closes for it and returns with
+its draft for the same Run.
 
 When any permission integration emits [`pi-alehouse:shared:approval-ui:v1`](third-party-integrations.md#connecting-a-permission-plugin)
 on the foreground session, or a Pi dialog is pending, Agent Detail cancels any
@@ -408,19 +408,31 @@ running. Declining, or no UI, keeps the session. Idle Agents are released when
 the session shuts down. Never use Pi's `/reload` with an open Owner. See
 [lifecycle limits](limitations.md#lifecycle-and-stop).
 
+## Shared dock
+
+In fullscreen, Stats, Context, Cost and Steward's [Delegation panel](#delegation-panel)
+share the bottom-right column above the footer in opening order. Panels that
+don't fit wait for room. Replacing the footer leaves the monitoring panels
+pinned; switching Pi renderers retires those pins without resetting session
+observations.
+
+All three monitoring commands work without a custom footer. To unpin a hidden
+panel, add `close` to its [command](commands.md#shipped-plugin-commands),
+for example `/context close` or `/alehouse context close`.
+
 ## Footer and Cost panel
 
-Lantern leaves Pi's footer alone by default. Set the
-[user YAML footer recipe](joinery-footer.md) in `<agentDir>/alehouse.yaml` to
-mount a custom one-row footer, or `ui.footer: false` to keep it disabled; start
-a new interactive session to apply changes.
+Lantern leaves Pi's footer alone by default; the built-in footer is not
+interactive. Set the [user YAML footer recipe](joinery-footer.md) in
+`<agentDir>/alehouse.yaml` to mount a custom one-row footer, or `ui.footer: false`
+to keep it disabled; start a new interactive session to apply changes. Footer
+clicks require the corresponding part in the configured Lantern footer.
 
 In fullscreen, run `/cost` or click the footer's cost figures to pin the
 per-model **Cost** table without taking keyboard focus. Repeating `/cost` keeps
-it pinned. Click the figures again or `✕` to close it. `/cost close` and
-`/alehouse cost close` work even when the panel is hidden.
+it pinned. Click the figures again, click `✕` or run `/cost close` to close it.
 In regular mode `/cost` prints a text summary, adding the cache-read token count
-when positive. Both `/context` and `/cost` work without a custom footer.
+when positive.
 
 During compaction, the footer and Context indicator show elapsed time and, when
 reliable, elapsed time as a percentage of estimated duration (which can exceed
@@ -459,27 +471,33 @@ hint reads `! notes`, also without focus, when some sources could not be
 estimated. If occupancy is unknown after compaction, the footer omits
 the bar. Raw estimates in the text summary are not measured occupancy.
 
-In fullscreen, Joinery docks (such as Context, Cost and Steward's
-[Delegation panel](#delegation-panel)) share the bottom-right column above the
-footer in opening order. Replacing the footer leaves Context
-and Cost pinned; switching Pi renderers retires those pins without resetting
-session observations.
-
 ## Health and Stats
 
-Run `/stats` or click the footer's health indicator for **Overview**, **Models**
-and **Tools**. Switch with `Tab` / `Shift+Tab` or `1` / `2` / `3`, scroll with the
-[usual moving keys](#context-panel) and press `N` for notes. `Esc` leaves notes
-before closing the panel; `✕` closes it directly. In regular mode or while another
-dialog owns the UI, `/stats` gives a text summary. The indicator does nothing
-while a dialog is open.
+With a configured Lantern `ui.footer` showing `health`, click its health
+indicator to pin or unpin **Stats** without taking the keyboard from the
+editor. Click **Overview**, **Models** or **Tools** in the title to change
+views, and use the wheel to scroll. Clicking outside the panel leaves it pinned.
+
+Run `/stats` to open Stats with the keyboard or focus an existing pin. If Stats
+already has the keyboard, `/stats` closes it. Use `Tab` / `Shift+Tab` or
+`1` / `2` / `3` to switch views, the [usual moving keys](#context-panel) to
+scroll and `N` for notes. `Esc` leaves notes before closing the panel. Click
+the current tab to leave notes without taking focus. `✕` or `/stats close`
+closes the panel directly.
+
+If Stats is waiting for room, typing or opening a dialog cancels its request
+for the keyboard. Stats stays pinned and appears without focus when there is
+room, even if the dialog has already closed. In regular mode or while a dialog
+owns the UI, `/stats` gives a text summary. The health indicator does nothing
+while a dialog owns the UI.
 
 Stats covers the current session window, starting main-only
 until a compatible producer [attaches a source](../packages/lantern/README.md#attach-a-source).
-The title then reads **Stats · main session + sources** (short:
-**Stats · main + sources**), separating main activity from **Attached sources**
-(**Open connections** and **Active runs**). Disconnecting reduces the open
-count while keeping observed timings in the session window.
+The title then reads **Stats · main session + sources**. A narrow panel may
+show **Stats · main+sources** or omit the scope entirely. **Attached sources**
+shows **Open connections** and **Active runs** separately from main activity.
+Disconnecting reduces the open count while keeping observed timings in the
+session window.
 
 The notes page explains the figures of the current view. Its hint reads
 `! notes` when some observations are missing. `?` was not reported, `0` is an

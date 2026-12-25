@@ -1,6 +1,6 @@
 # Alehouse Lantern
 
-Lantern leaves Pi’s footer in place by default. It adds a health indicator and three monitoring commands:
+Lantern adds a health indicator and three monitoring commands without replacing Pi’s built-in footer by default:
 
 - `/stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
 - `/context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
@@ -8,7 +8,11 @@ Lantern leaves Pi’s footer in place by default. It adds a health indicator and
 
 `/alehouse` lists the available commands as `stats`, `context` and `cost` without opening a view. For example, `/alehouse stats footer` calls the same handler as `/stats footer`. If a name is missing, check Pi's command picker: Lantern yields to same-name prompt templates at startup, and Pi can suffix duplicate extension commands. `/alehouse` omits those names.
 
-In fullscreen, Context and Cost can stay pinned together. `/context` requests keyboard focus; `/cost` leaves the editor focused. Use `/cost close` or `/alehouse cost close` to unpin Cost even when hidden. In regular mode the commands report text instead of painting overlays into scrollback.
+In fullscreen, Stats, Context and Cost can stay pinned together in the bottom-right dock. `/stats` opens or focuses Stats. If Stats already has the keyboard, `/stats` closes it. `/context` requests keyboard focus; `/cost` pins Cost without taking focus. To pin or unpin Stats without moving focus, click `health` in a [configured Lantern footer](#optional-one-row-footer). Pi’s built-in footer does not handle these clicks. In regular mode the commands report text instead of painting overlays into scrollback.
+
+Use `✕` to close a panel. `/stats close`, `/context close` and `/cost close` work even when the panel is hidden and do nothing if it is absent. `--help` and invalid arguments show usage without changing the panel.
+
+While a dialog has the keyboard, footer clicks do nothing. `/stats` reports a text summary; `/context` and `/cost` pin their panels for after the dialog. If Stats is waiting for room, input or a dialog cancels its request for the keyboard, not the pin.
 
 Lantern creates no agents and registers no tools. The host supplies Pi AI, the coding agent SDK and TUI. Lantern uses the matching Joinery library for its fullscreen panels and `yaml@2.9.1` for settings. Neither Hearth, Steward nor a routing preset is required.
 

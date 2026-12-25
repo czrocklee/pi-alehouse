@@ -201,7 +201,7 @@ function bodyRect(kind, bounds) {
   if (kind === "Stats")
     return panelTextRect(bounds.width, bounds.height, {
       inset: 2,
-      top: layout.top.rows + 2,
+      top: layout.top.rows,
       bottom: layout.bottom.rows,
     });
   return panelTextRect(bounds.width, bounds.height, { inset: 2, bottom: 1 });
@@ -306,7 +306,7 @@ const PANELS = {
     // The totals/bar row is chrome and must stay out of the body.
     excludedBodyToken: "Estimates only",
   },
-  Stats: { title: "Stats", bodyToken: "Busy", mount: statsPanel },
+  Stats: { title: "Stats", bodyToken: "Busy", excludedBodyToken: "Overview", mount: statsPanel },
   Cost: { title: "Cost ─", bodyToken: "claude-x", mount: costPanel },
 };
 
@@ -861,8 +861,8 @@ for (const labels of [true, false]) {
     assert.ok(bounds, "the overlay painted visible bounds");
     const body = { x: bounds.col + 6, y: bounds.row + bounds.height - 4 };
     const chrome = [
-      locate(lines, "Stats"), // title edge
-      locate(lines, "Models"), // tab row
+      locate(lines, "Stats"),
+      locate(lines, "Models"),
       locate(lines, "Tab view"), // footer edge
     ];
     for (const point of chrome) {

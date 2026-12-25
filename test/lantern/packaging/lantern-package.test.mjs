@@ -361,9 +361,14 @@ async function observeInPi(
         assert(!row.includes(cwd), "the recipe omits the workspace location");
         if (configuredFooter === recipe) {
           assert.match(row, /^fixture-model · \d+\/1\.0k.*\s{2,}↑.*↓6.*\$0\.125 · ○$/u);
+          const editor = tui.getFocusedComponent();
           click("○");
           assert.match(paint(), /\bStats\b/u, "the right health control opens Stats");
+          assert.equal(tui.getFocusedComponent(), editor, "pinning leaves focus alone");
           await showStats();
+          assert.notEqual(tui.getFocusedComponent(), editor, "/stats focuses the pin");
+          assert.match(paint(), /Esc close/u);
+          click("○");
           assert.equal(tui.hasOverlay(), false);
         } else {
           assert.match(row, /^↑.*↓6.*\$0\.125\s{2,}\d+\/1\.0k.* · fixture-model$/u);

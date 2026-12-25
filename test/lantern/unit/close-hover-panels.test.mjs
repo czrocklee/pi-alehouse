@@ -306,13 +306,13 @@ test("Stats and Cost: narrow rules are inert, while compact/untitled visible clo
     const before = h.renders;
     h.move(3);
     assert.equal(h.renders, before);
-    if (kind === "Stats") h.tui.terminal.rows = 3;
+    if (kind === "Stats") h.tui.terminal.rows = 4;
     const normal = h.paint(9);
     assert.match(plain(normal[0]), /✕/);
     h.move(5);
     assert.notEqual(h.paint()[0], normal[0]);
     if (kind === "Stats") {
-      h.tui.terminal.rows = 0;
+      h.tui.terminal.rows = 3;
       assert.deepEqual(h.paint(), []);
       assert.equal(h.tui.handleViewportInput, h.original);
     }
@@ -467,13 +467,28 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
   ];
   const stats = { health: "idle", models: [], tools: [], recentErrors: [] };
   if (kind === "Stats") {
+    const place = joinDock(tui);
     view = new StatsView({
       tui,
       theme,
+      place,
       snapshot: () => stats,
       close() {},
     });
-    tui.showOverlay(view, { anchor: "center", width: 80, maxHeight: "75%" });
+    const handle = tui.showOverlay(
+      view,
+      stackedOverlayOptions(place, {
+        width: 80,
+        fitPainted: true,
+        nonCapturing: true,
+        onMove: () => view.resetPointer(),
+        onHide: () => view.resetPointer(),
+      }),
+    );
+    t.after(() => {
+      handle.hide();
+      place.leave();
+    });
   } else {
     panels = createMonitorPanels({
       pi,
@@ -837,7 +852,7 @@ test("native Cost: same-width usage growth clears hover before emitting its tran
   assert.ok(hasCloseAccent(h.header().raw), "unchanged repaint retains hover");
 });
 
-for (const kind of ["Context", "Cost"]) {
+for (const kind of ["Context", "Stats", "Cost"]) {
   test(`native ${kind}: lower pinned member growth/removal clears same-size translated hover`, (t) => {
     const h = nativeFixture(t, kind, { below: true });
     let before = h.hover();
@@ -859,7 +874,7 @@ for (const kind of ["Context", "Cost"]) {
   });
 }
 
-test("native Stats: centered content-height growth clears hover at the new top", (t) => {
+test("native Stats: docked content-height growth clears hover at the new top", (t) => {
   const h = nativeFixture(t, "Stats");
   const before = h.hover();
   h.stats.models = Array.from({ length: 40 }, (_, index) => ({
@@ -869,7 +884,7 @@ test("native Stats: centered content-height growth clears hover at the new top",
   const moved = h.header();
   assert.equal(moved.width, before.width);
   assert(moved.height > before.height);
-  assert(moved.y < before.y, "more model rows enlarge and translate the centered Stats panel");
+  assert.equal(moved.y + moved.height, before.y + before.height, "the bottom stays docked");
   assert.ok(moved.raw.includes("\x1b[90m✕"));
   h.hover();
 });

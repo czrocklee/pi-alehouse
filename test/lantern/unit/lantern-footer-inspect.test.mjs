@@ -178,5 +178,5 @@ test("registerStats without showFooterHelp does not opt into the standalone foot
   const f = await fixture(t, { extension: (pi) => registerStats(pi) });
   await f.stats("footer");
   assert.equal(f.notices.length, 1);
-  assert.match(f.notices[0].message, /^Stats · main session\n/u);
+  assert.match(f.notices[0].message, /^Usage: \/stats \[close\]\n/u);
 });

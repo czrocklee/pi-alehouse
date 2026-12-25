@@ -19,7 +19,9 @@ Check Pi's command picker first: a host command or prompt template can own the s
 | Steward          | `delegation`               | `/alehouse-delegation`        | Open the Delegation panel, toggle `on`/`off`, choose a preset, or inspect saved settings (`settings`). |
 | Lantern          | `context`, `cost`, `stats` | `/context`, `/cost`, `/stats` | Observe this session. `/stats footer` reports saved footer, label placement and usage colors.          |
 
-In fullscreen, `/cost` pins Cost without taking focus. `/cost close` or `/alehouse cost close` unpins it even when hidden. With either entry, `--help` or any argument other than `close` shows usage without changing focus, opening or closing the panel, or printing a cost summary.
+In fullscreen, `/stats` opens or focuses Stats. If Stats already has the keyboard, `/stats` closes it. `/context` requests keyboard focus; `/cost` pins Cost without taking focus.
+
+`/stats close`, `/context close` and `/cost close` unpin even a hidden panel and do nothing if it is absent. `--help` and invalid arguments show only usage, leaving panels and focus unchanged.
 
 Each plugin contributes to the same `/alehouse` list. Hearth and Joinery are libraries, not plugins; neither they nor shared helpers register commands on their own. [Install the prebuilt plugins](products.md#pack-and-install-locally) from verified local tarballs.
 

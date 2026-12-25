@@ -82,8 +82,8 @@ rest of the frame and all dividers stay `borderMuted` even with focus. If the
 theme lacks `border`, unfocused corners also use `borderMuted`.
 
 Content keeps its colors either way, so a pinned panel stays readable.
-Cost never takes the keyboard; `/cost close` closes it. Agent Detail, Stats and the save review
-are centered: they always have the keyboard while they show.
+Cost never takes the keyboard. Agent Detail and the save review are centered:
+they always have the keyboard while they show.
 
 ## Selection
 
@@ -280,7 +280,7 @@ heading. Titles, keys, the selection and totals also use bold.
 | Nothing yet   | `No … yet.`                              | `No usage yet.`                                     |
 | No match      | `No matching ….`                         | `No matching model.`                                |
 | Not available | `… is unavailable.`                      | `The transcript is unavailable.`                    |
-| Too small     | `Enlarge the terminal to ….`             | `Enlarge the terminal to see Stats.`                |
+| Too small     | `Enlarge the terminal to ….`             | `Enlarge the terminal to change this.`              |
 | Done          | What is true now                         | `New Agents use wide.`                              |
 | Refused       | `Cannot …: reason.` Then the way forward | `Cannot turn off: 2 unfinished. Wait or stop them.` |
 | Uncertain     | What is known, then what is not          | `Steer accepted, delivery unconfirmed`              |

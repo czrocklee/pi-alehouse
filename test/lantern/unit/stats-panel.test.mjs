@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import {
   assertHintsAct,
   assertPanelRules,
@@ -88,15 +88,16 @@ const sources = {
   recentErrors: [],
 };
 
-function open(value, { columns = 120, rows = 40 } = {}) {
+function open(value, { columns = 120, rows = 40, focused = true } = {}) {
   let closed = 0;
   const view = new StatsView({
     tui: { terminal: { rows, columns }, requestRender() {} },
     theme,
+    isFocused: () => focused,
     snapshot: () => value,
     close: () => closed++,
   });
-  const width = view.preferredWidth(Math.floor(columns * 0.85));
+  const width = Math.min(columns, view.preferredWidth(columns - 4));
   const paint = () => view.render(width);
   return {
     width,
@@ -179,14 +180,17 @@ test("every key Stats shows can be clicked, at any size", (t) => {
           for (const name of assertHintsAct(start, { borderLabels, where })) seen.add(name);
         }
   }
-  assert.deepEqual([...seen].sort(), ["Esc", "Tab", "n"]);
+  assert.deepEqual([...seen].sort(), ["Esc", "N", "Tab", "n"]);
 });
 
 test("Stats marks its tab without color or brackets, and any moving key switches it", () => {
   const panel = open(snapshot());
   const names = () => selectedTab(panel.paint());
   assert.equal(names(), "Overview");
-  assert.match(panel.plain()[1], /^│ Overview {2}Models {2}Tools {2,}● busy · open 3h02m │$/u);
+  assert.match(
+    panel.plain()[0],
+    /^╭─ Stats · main session · Overview {2}Models {2}Tools ─+ ● busy · open 3h02m ✕ ─╮$/u,
+  );
   for (const [key, expected] of [
     ["\t", "Models"],
     ["l", "Tools"],
@@ -198,7 +202,7 @@ test("Stats marks its tab without color or brackets, and any moving key switches
     panel.press(key);
     assert.equal(names(), expected, JSON.stringify(key));
   }
-  panel.click("Tools  ");
+  panel.click("Tools");
   assert.equal(names(), "Tools");
 });
 
@@ -210,7 +214,7 @@ test("the notes are one key or click away and Esc returns to the same rows", () 
   for (const enter of [() => panel.press("n"), () => panel.click("notes")]) {
     enter();
     const notes = panel.plain();
-    assert.equal(body(notes)[2], "Notes");
+    assert.equal(body(notes)[0], "Notes");
     assert.match(edgeLabel(notes, "bottom", true), /Esc back/u);
     assert.equal(notes.length, before.length + 2, "the frame does not move");
     panel.press("\x1b");
@@ -273,14 +277,78 @@ test("each state has its own mark, so color is never the only sign", () => {
     ["error", "✗ error"],
     ["unknown", "○ no activity yet"],
   ])
-    assert.ok(open(snapshot({ health })).plain()[1].includes(`${words} · open `), health);
+    assert.ok(open(snapshot({ health })).plain()[0].includes(`${words} · open `), health);
 });
 
-test("a panel that does not fit says how to see it and keeps Esc", () => {
-  const panel = open(snapshot(), { rows: 6 });
+test("a narrow unavailable panel never invents a session scope", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    for (let columns = 27; columns <= 39; columns++) {
+      const panel = open(undefined, { columns });
+      const title = edgeLabel(panel.plain(), "top", borderLabels);
+      assert.match(title, /Stats · O/u);
+      assert.doesNotMatch(title, /main|sources/u);
+      panel.dispose();
+    }
+  }
+});
+
+test("tiny panels drop the frame before clipping Esc and keep its click target", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    for (let columns = 1; columns <= 19; columns++) {
+      const panel = open(snapshot(), { columns });
+      const rows = panel.plain();
+      for (const row of rows) assert.equal(visibleWidth(row), columns);
+      if (columns < 5) {
+        const text = columns < 3 ? "…" : "Esc";
+        assert.deepEqual(rows, [text.padEnd(columns)]);
+        const passive = open(snapshot(), { columns, focused: false });
+        assert.deepEqual(passive.plain(), ["…".padEnd(columns)]);
+        passive.dispose();
+        if (columns === 4) {
+          panel.clickAt(3, 0);
+          assert.equal(panel.closed(), 0, "padding is not part of Esc");
+        }
+      }
+      if (columns >= 3) {
+        panel.click("Esc");
+        assert.equal(panel.closed(), 1, `${columns} columns, border labels: ${borderLabels}`);
+      }
+      panel.dispose();
+    }
+  }
+});
+
+test("a panel too narrow for figures says how to see them and keeps Esc", () => {
+  const panel = open(snapshot(), { columns: 19 });
   const rows = panel.plain();
-  assert.match(rows.join("\n"), /Enlarge the terminal to see Stats\./u);
+  assert.match(rows.join("\n"), /Enlarge/u);
   assert.match(edgeLabel(rows, "bottom", true), /^─ Esc close/u);
   panel.press("n", "\x1b");
   assert.equal(panel.closed(), 1, "there are no notes to go back from");
 });
+
+for (const borderLabels of [true, false])
+  test(`a passive Stats dock keeps tabs and ! notes clickable without key hints (border labels: ${borderLabels})`, (t) => {
+    applyPanelAppearance({ borderLabels });
+    t.after(() => applyPanelAppearance({ borderLabels: true }));
+    const panel = open(snapshot({ partial: true }), { focused: false });
+    t.after(panel.dispose);
+    const paint = () => {
+      const rows = panel.paint();
+      assertPanelRules(rows, { width: panel.width, borderLabels, focused: false, where: "pinned" });
+      return rows;
+    };
+    assert.match(edgeLabel(paint(), "bottom", borderLabels), /! notes/u);
+    panel.click("! notes");
+    assert.match(panel.plain().join("\n"), /│ Notes /u);
+    panel.click("Overview");
+    assert.match(panel.plain().join("\n"), /│ Time /u);
+    panel.click("Models");
+    assert.equal(selectedTab(paint()), "Models");
+    panel.click("✕");
+    assert.equal(panel.closed(), 1);
+  });

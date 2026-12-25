@@ -171,10 +171,10 @@ test("every Lantern panel follows the shared appearance live, in each runner", a
     for (const view of views) paint(view, name, false);
     if (name === "stats") {
       const { lines } = paint(views[0], name, false);
-      assert.match(lines[1], /□/u);
-      views[0].handleInput("\x1bOQ"); // F2: resize uses the same title row as the view.
-      assert.match(views[0].render(width).map(stripTerminalSequences)[1], /Resize/u);
-      views[0].handleInput("\x1b");
+      assert.match(lines[1], /Overview {2}Models {2}Tools/u);
+      click(views[0], lines.length, lines[1].indexOf("Models"), 1);
+      assert.match(paint(views[0], name, false).lines[3], /Model +Req/u);
+      assert.match(paint(views[1], name, false).lines[3], /Time +Main/u);
     }
     hosts.forEach((host, i) => expectClose(host, views[i], name, false));
   }
@@ -184,6 +184,7 @@ test("Lantern dock visibility uses the current chrome row budget", async (t) => 
   ambient(t, true);
   const host = await viewHost(t, SessionManager.inMemory("/synthetic/lantern-labels"));
   for (const [name, rows] of [
+    ["stats", 5],
     ["context", 9],
     ["cost", 5],
   ]) {
