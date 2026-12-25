@@ -12,7 +12,6 @@ const HOST_WIDGET = "lantern-monitor-host";
  * the two pinned panels; neither the commands nor the reader own a footer. */
 function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: UsageThresholds) {
   let active = true;
-  let widgetOwned = false;
   let panels: ReturnType<typeof createMonitorPanels> | undefined;
   let refresh: (() => void) | undefined;
   let contextFooter: { render: () => void; visible: () => boolean } | undefined;
@@ -34,9 +33,9 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: Us
   return {
     mount() {
       if (ctx.mode !== "tui" || !ctx.hasUI) return;
-      widgetOwned = true;
       ctx.ui.setWidget(HOST_WIDGET, (tui, theme) => {
         if (!active) return { render: () => [], invalidate() {} };
+        detach();
         const attached = createMonitorPanels({
           ctx,
           tui,
@@ -65,7 +64,6 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: Us
           dispose() {
             if (panels !== attached) return;
             // The host can displace this widget independently of the session.
-            widgetOwned = false;
             detach();
           },
         };
@@ -81,6 +79,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: Us
     compactionPainted,
     toggleContext: () => panels?.toggleContext(),
     toggleCost: () => panels?.toggleCost(),
+    closeContext: () => panels?.closeContext(),
     closeCost: () => panels?.closeCost(),
     inspectContext() {
       if (!active || !ctx.hasUI) return;
@@ -108,7 +107,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: Us
         reader.dispose();
       } finally {
         try {
-          if (widgetOwned) ctx.ui.setWidget(HOST_WIDGET, undefined);
+          if (panels) ctx.ui.setWidget(HOST_WIDGET, undefined);
         } finally {
           detach();
         }
@@ -158,11 +157,16 @@ export function registerMonitoring(
     const registrar = commands ?? alehouseCommands(pi);
     registrar.registerCommand("context", {
       description:
-        "Inspect current context composition (estimated); fullscreen panels can stay pinned",
+        "Inspect current context composition (estimated); /context close unpins the panel",
       handler: async (args, ctx) => {
-        if (args.trim() === "--help")
-          ctx.ui.notify("Usage: /context\nInspect current context composition.", "info");
-        else current?.inspectContext();
+        const action = args.trim();
+        if (!action) current?.inspectContext();
+        else if (action === "close") current?.closeContext();
+        else
+          ctx.ui.notify(
+            "Usage: /context [close]\nInspect current context composition. /context close unpins the panel.",
+            "info",
+          );
       },
     });
     registrar.registerCommand("cost", {

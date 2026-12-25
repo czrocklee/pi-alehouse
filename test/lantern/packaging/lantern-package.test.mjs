@@ -642,6 +642,7 @@ if (process.argv[2] === fixtureMode) {
           "footer-tray",
           "footer",
           "index",
+          "monitor-dock",
           "monitor-panels",
           "monitoring",
           "session-monitor",
@@ -702,7 +703,14 @@ if (process.argv[2] === fixtureMode) {
       yaml: yamlVersion,
     });
     assert.equal(manifest.dependencies[joineryName], joinery.version);
-    for (const name of ["footer", "stats-view", "context-view", "monitor-panels", "cost-view"])
+    for (const name of [
+      "footer",
+      "stats-view",
+      "context-view",
+      "monitor-dock",
+      "monitor-panels",
+      "cost-view",
+    ])
       assert.match(
         readFileSync(join(packageDir, `lib/packages/lantern/${name}.js`), "utf8"),
         /\bfrom\s+["']@pi-alehouse\/joinery\/controls["']/u,

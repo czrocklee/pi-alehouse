@@ -451,8 +451,8 @@ the editor, or run `/context` for keyboard inspection (`Tab` / `Shift+Tab` or
 `Enter` for source details, `N` for notes). `Esc` returns from details or notes
 before it closes the panel. Click the current tab to return to the same list
 position without taking focus from the editor. Another tab starts at the top
-of its list. `✕` closes the panel directly. `h` `j` `k` `l` work as the arrows do,
-and the hints on the bottom edge can be clicked. Context
+of its list. `✕` or `/context close` closes the panel directly. `h` `j` `k` `l`
+work as the arrows do, and the hints on the bottom edge can be clicked. Context
 shows estimated main-session occupancy, keeping its pre-compaction snapshot while
 compaction runs. The notes say how the estimates relate to Pi's own total; the
 hint reads `! notes`, also without focus, when some sources could not be
