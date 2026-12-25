@@ -405,6 +405,11 @@ test("room and mounted members share the concrete renderer behind Pi references"
   assert.equal(fresh.width, 1, "new members do not inherit the old renderer's width");
   assert.equal(lower.available(), 19, "a mounted member still reads the original rows");
   const before = original.renders();
+  const views = t.mock.method(original.tui, "requestViewRender", () => {}).mock;
+  lower.requestRender();
+  assert.equal(views.callCount(), 0, "a redirected reference cannot refresh the old view");
+  upper.requestRender();
+  assert.equal(views.callCount(), 1);
   lower.preferWidth(() => 60);
   assert.equal(upper.width, 60);
   assert.equal(original.renders(), before + 1);
@@ -434,6 +439,11 @@ test("a structural stack host with an unrelated valueOf keeps its own column and
   member.measure(4);
   assert.equal(dockRoom(host), 7);
   assert.equal(renders, 1);
+  member.requestRender();
+  assert.equal(renders, 2, "a host without view-only refresh falls back to a regular paint");
+  member.leave();
+  member.requestRender();
+  assert.equal(renders, 2, "a retired member cannot repaint");
 });
 
 // Controls can also drive a custom renderer with no Pi composition records.

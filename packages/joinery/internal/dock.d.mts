@@ -47,6 +47,8 @@ export function joinDock(host: StackHost): StackMember & {
   readonly predecessorsMeasured: boolean;
   /** This member has a nonempty frame not overwritten by a later-painted column sibling. */
   isPainted(): boolean | undefined;
+  /** Refresh overlay content only, falling back to a normal repaint on other hosts. */
+  requestRender(): void;
 };
 export function focusedComponent(host: object): unknown;
 /** Consult newly opened captures before the former focus owner on dialog reveal. */

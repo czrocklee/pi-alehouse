@@ -84,6 +84,9 @@
   observes terminal focus loss reported to fullscreen Pi without consuming input.
   It returns no observer if unsupported, and `current()` reports whether the
   observer still owns its registration on the current renderer.
+- For changes to a custom dock alone, `requestRender()` on the member returned by `joinDock`
+  refreshes the overlay, reusing the transcript when supported. It does nothing after `leave()`
+  or if Pi redirects the renderer reference.
 - A visible factory dock takes focus when opened; an offscreen dock must not take it on reveal.
   Docks on the same renderer share a column in opening order. Leave regular or headless fallback
   to the consumer; the factories must not start a renderer. Respect Pi's key interception and

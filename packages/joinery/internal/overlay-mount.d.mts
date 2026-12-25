@@ -1,3 +1,9 @@
+/** Refresh an overlay on its original renderer without invalidating the transcript if supported. */
+export function requestOverlayRender(
+  host: object | undefined,
+  renderer: object | undefined,
+  fallback: () => void,
+): void;
 /** Remove an overlay Pi inserted but never returned a handle for. */
 export function rollbackUnreturnedOverlay(
   renderer: object,

@@ -10,6 +10,7 @@
  * lives in a process-wide registry keyed by the renderer both draw into, not
  * the reference each caller happens to use.
  */
+import { requestOverlayRender } from "./overlay-mount.mjs";
 import { borderLabelsEnabled } from "./panel-chrome.mjs";
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
@@ -42,7 +43,7 @@ export const PANEL_MIN_ROWS = 3;
 /** @typedef {{ component?: object, options?: object, hidden?: boolean, bounds?: { row: number, height: number } }} PaintEntry */
 /** @typedef {{ [REVEAL_ENTRY]?(placement: object): PaintEntry | null | undefined, [DOCK_HOST]?: StackHost }} RevealProbe */
 /** @typedef {{ entry: PaintEntry, row: number, col: number, width: number, height: number }} ComposedEntry */
-/** @typedef {StackMember & { readonly predecessorsMeasured: boolean, isPainted(): boolean | undefined }} MountedStackMember */
+/** @typedef {StackMember & { readonly predecessorsMeasured: boolean, isPainted(): boolean | undefined, requestRender(): void }} MountedStackMember */
 
 /** @param {StackHost} host @returns {ComposedEntry[] | undefined} */
 function composedEntries(host) {
@@ -312,6 +313,9 @@ export function joinDock(host) {
         bottom += other.height;
       }
       return false;
+    },
+    requestRender() {
+      if (joined) requestOverlayRender(host, renderer, () => renderer.requestRender());
     },
     isPainted() {
       const layouts = composedEntries(renderer);

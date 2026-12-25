@@ -288,6 +288,13 @@ default; pass `nonCapturing: true` for a passive dock. During a dialog,
 `onDialog` runs on each layout to let you drop a pending focus request.
 It must not change focus or lifecycle.
 
+When only a dock's content changes, call `member.requestRender()` on the
+member returned by `joinDock`. Fullscreen Pi can reuse the transcript; other
+hosts fall back to a normal repaint. For a periodic refresh, `member.isPainted()`
+tells you whether the last frame showed that dock, or returns `undefined` if
+the host has no frame record. Use `tui.requestRender()` for changes to the
+underlying layout or content, including the footer.
+
 For a custom dock that shares the column with factory panels, pass
 `fitPainted: true` to `stackedOverlayOptions`. Use `member.available()` for the
 natural height you would reserve, and `member.paintBounds().room` for the space

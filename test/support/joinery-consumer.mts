@@ -512,8 +512,9 @@ function checkTypes(host: TUI, event: TuiMouseEvent) {
   };
   controls.panelChrome.rule(legacy, 38, "bottom");
 
-  const stack: StackMember = controls.joinDock(host);
+  const stack = controls.joinDock(host) satisfies StackMember;
   controls.stackedOverlayOptions(stack, { width: 38 });
+  if (stack.isPainted()) stack.requestRender();
   stack.leave();
   // @ts-expect-error custom frame layout uses a numeric minimum width
   controls.createCenteredPanel({ ...layout, minWidth: "30" });
