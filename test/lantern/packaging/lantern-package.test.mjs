@@ -395,6 +395,7 @@ async function observeInPi(
       ]) {
         await command(name, open);
         assert.match(paint(), /[─│] {1,2}Cost /u);
+        assert.match(paint(), /Model +↑ +CHR +↓ +Cost/u);
         assert.match(paint(), /\bfixture-model\b[^\n]*\$0\.125\b/u);
         await command(name, close);
         assert.doesNotMatch(paint(), /[─│] {1,2}Cost /u);

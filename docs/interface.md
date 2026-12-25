@@ -84,7 +84,7 @@ in a future interactive session.
 
 The [usage color settings](design/settings/README.md#usage-colors) apply wherever
 you see context occupancy or cache-read share: Lantern's footer, Context panel
-and **Cache** column in Cost, plus Steward's Subagents widget and Agent Detail.
+and **CHR** column in Cost, plus Steward's Subagents widget and Agent Detail.
 By default, normal, warning and critical levels use Pi's `success`, `warning`
 and `error` colors, respectively. You can change each color independently.
 These colors say nothing about prices or savings.
@@ -95,7 +95,7 @@ and cache share uses one decimal place. Neither rounds up across a threshold:
 with the defaults, 94.99% cached shows as `94.9%`, still a warning. At the
 extremes, `<0.1%` and `>99.9%` distinguish small differences from an actual
 `0.0%` or `100.0%` cache share. An unknown share disappears inline and shows
-as a dim `?` in the Cache column.
+as a dim `?` in the CHR column.
 
 ### Resize a centered panel
 
@@ -431,8 +431,8 @@ Cost groups responses and child usage entries by answering provider/model.
 Unattributed tool usage on the parent goes in `tools`. Hearth's child tool
 remainder stays separate as `unknown/tools`, not an answering model. The
 fullscreen table shortens it to `tools` only when that label is unambiguous.
-`↑` shows input tokens, cached ones included, **Cache** the share of them read
-from the cache, and `↓` output tokens.
+`↑` shows input tokens, cached ones included, **CHR** (cache-hit rate) the share
+of them read from the cache, and `↓` output tokens.
 `≥` marks a **partial observed cost**, rounded down. Complete costs round to
 the nearest thousandth of a dollar; `<$0.001` distinguishes a small positive
 amount that would round to zero from `$0.000`. `>$0.000` means a positive

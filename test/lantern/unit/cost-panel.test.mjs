@@ -169,7 +169,7 @@ test("Cost paints the price it measured once, then reads it again on the next pa
 test("Cost distinguishes its column labels even when muted and text look alike", () => {
   const table = costTable(bill, 10);
   const lines = paint(table, costWidth(table));
-  const heading = lines.find((line) => line.includes("Cache"));
+  const heading = lines.find((line) => line.includes("CHR"));
   const labels = stripTerminalSequences(heading).match(/Model.*Cost/u)[0];
   assert.ok(heading.includes(theme.bold(labels)), heading);
   assert.ok(!lines.find((line) => line.includes("opus")).includes("\x1b[1m"));
@@ -200,7 +200,7 @@ test("Cost shows every column at the width it asks for", () => {
   ]) {
     const width = costWidth(table);
     const lines = paint(table, width).map((line) => stripTerminalSequences(line));
-    assert.match(lines.join("\n"), /│ Model +↑ +Cache +↓ +Cost │/u, name);
+    assert.match(lines.join("\n"), /│ Model +↑ +CHR +↓ +Cost │/u, name);
     assert.doesNotMatch(lines.join("\n"), /…/u, name);
   }
 });
@@ -246,7 +246,7 @@ test("Cost shows a figure whole or not at all, inside its frame, at any width", 
     // The total uses 203k cache reads out of 288k prompt tokens, not the mean of the shares.
     const figures = {
       "↑": ["142k", "4.0k", "142k", "288k"],
-      Cache: ["71.1%", "25.0%", "71.1%", "70.5%"],
+      CHR: ["71.1%", "25.0%", "71.1%", "70.5%"],
       "↓": ["9.2k", "2.0k", "9.2k", "20k"],
       Cost: ["$2.104", "<$0.001", "$0.000", "$2.104"],
     };
@@ -299,10 +299,10 @@ test("Cost lines its figures up under their headings and keeps the total last", 
   // Counted from the right edge, which a wide character in a name cannot move.
   const right = (line, last) => line.length - line.lastIndexOf(last);
   const [, heading, ...body] = lines.slice(0, -1).filter((line) => !line.startsWith("├"));
-  assert.match(heading, /^│ Model +↑ +Cache +↓ +Cost │$/u);
+  assert.match(heading, /^│ Model +↑ +CHR +↓ +Cost │$/u);
   for (const line of body) {
     assert.match(line, /^│ \S.* +[\d.]+k +\d+\.\d% +[\d.]+k +[<≥]?\$\d+\.\d{3} │$/u);
-    assert.equal(right(line, "%"), right(heading, "e "), "Cache");
+    assert.equal(right(line, "%"), right(heading, "R "), "CHR");
   }
   assert.match(lines.at(-3), /^├─+┤$/u, "one divider, right above the total");
   assert.equal(lines.filter((line) => line.startsWith("├")).length, 1);

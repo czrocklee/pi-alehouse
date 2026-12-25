@@ -264,12 +264,13 @@ heading. Titles, keys, the selection and totals also use bold.
 ## Words
 
 - Short, calm, sentence case. Titles, tabs, section headings and column
-  headers start with a capital: `Cost`, `Presets`, `Model`. No all-capitals.
+  headers start with a capital: `Cost`, `Presets`, `Model`. Reserve all-caps
+  for abbreviations.
 - Field labels in a definition list, hint labels and states are lowercase:
   `effort`, `close`, `running`.
 - Whole sentences end with a period. Labels and states do not.
-- Use a familiar word before an abbreviation: `Cache`, not `CH`. `Err`, `Avg`
-  and `TTFT` are fine in a tight table.
+- Prefer familiar words. In a tight table, `Err`, `Avg`, `TTFT` and `CHR`
+  (cache-hit rate) are fine.
 - Say `panel`, never `pane`, and capitalize `Agent`.
 - Do not explain the implementation. Standing caveats and legends go on a page
   behind a **n**otes hint, not under the figures. If data is incomplete, the
@@ -299,7 +300,7 @@ Cost and Context, as docks:
 
 ```text
 ╭─ Cost ──────────────────────────── ✕ ─╮
-│ Model          ↑  Cache     ↓    Cost │
+│ Model          ↑    CHR     ↓    Cost │
 │ opus        422k  97.0%  8.0k  $1.234 │
 │ gpt          12k  25.0%  1.2k  $0.200 │
 ├───────────────────────────────────────┤

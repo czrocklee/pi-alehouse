@@ -4,7 +4,7 @@ Lantern leaves Pi’s footer in place by default. It adds a health indicator and
 
 - `/stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
 - `/context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
-- `/cost` shows Pi-accounted cost and tokens by model across **all branches** of the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. This is not an invoice; attached-source observations are not added again. `?` marks an unknown token count, `N+?` a partial count. Only a complete, nonempty prompt gives a cache hit percentage.
+- `/cost` shows Pi-accounted cost and tokens by model across **all branches** of the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. This is not an invoice; attached-source observations are not added again. `?` marks an unknown token count, `N+?` a partial count. Only a complete, nonempty prompt gives a cache-hit rate (`CHR`).
 
 `/alehouse` lists the available commands as `stats`, `context` and `cost` without opening a view. For example, `/alehouse stats footer` calls the same handler as `/stats footer`. If a name is missing, check Pi's command picker: Lantern yields to same-name prompt templates at startup, and Pi can suffix duplicate extension commands. `/alehouse` omits those names.
 

@@ -88,7 +88,7 @@ const heading = (text: string): Cell => ({ text, width: visibleWidth(text) });
 const COST_COLUMNS: readonly CostColumn[] = [
   { label: heading("↑"), drop: 2, value: formatPrompt },
   {
-    label: heading("Cache"),
+    label: heading("CHR"),
     drop: 1,
     value: (t, limits) => cacheHitFigure(t, limits.cacheHitRate) ?? { text: "?", color: "dim" },
   },
