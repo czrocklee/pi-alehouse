@@ -4,10 +4,14 @@ export const MAX_AGGREGATE_ROWS = 32;
 export const MAX_NUMBER = Number.MAX_SAFE_INTEGER;
 export const OVERFLOW = "(other)";
 
+export function nonNegative(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Cap collector counters, not derived display figures such as rates. */
 export function finiteNonNegative(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.min(value, MAX_NUMBER)
-    : undefined;
+  const amount = nonNegative(value);
+  return amount === undefined ? undefined : Math.min(amount, MAX_NUMBER);
 }
 
 export function addBounded(left: number, right: number): number {
@@ -29,8 +33,31 @@ export function label(value: unknown, fallback = "(unknown)", max = 160): string
   const clean = sanitizeSingleLine(value);
   if (!clean) return fallback;
   if (clean.length <= max) return clean;
-  const points = Array.from(clean);
+  const points = Array.from(clean.slice(0, 2 * max + 1));
   return points.length <= max ? clean : `${points.slice(0, max - 1).join("")}…`;
+}
+
+/** Tag only names that still collide after fitting. Reserve existing tags too:
+ * a model can itself be called e.g. `1·demo`. */
+export function collisionTags(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  const taken = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+    const tag = /^\d+·/u.exec(name);
+    if (tag) taken.add(tag[0]);
+  }
+  let ordinal = 0;
+  return names.map((name) => {
+    if (!repeated.has(name)) return "";
+    let tag: string;
+    do {
+      tag = `${++ordinal}·`;
+    } while (taken.has(tag));
+    return tag;
+  });
 }
 
 export interface SessionToolStats {
@@ -62,6 +89,10 @@ interface ModelCounters {
   /** SDK-turn end-to-end time from turn_start, including preflight and live time. */
   llmMs: number;
   ttftSamples: number;
+  /** Output tokens from reports with a positive corresponding request duration. */
+  timedOutputTokens: number;
+  /** Positive request durations corresponding exactly to timedOutputTokens. */
+  timedOutputMs: number;
   /** Requests contributing to both timed totals, including reported zero output. */
   tpsSamples: number;
   /** At least one request is unfinished, aborted, missing usage, or overflowed. */
@@ -71,70 +102,76 @@ interface ModelCounters {
 export interface SessionModelStats extends ModelCounters {
   /** Mean time to first non-empty effective output over observed samples. */
   ttftMs?: number;
-  /** Output tokens from reports with a positive corresponding request duration. */
-  timedOutputTokens: number;
-  /** Positive request durations corresponding exactly to timedOutputTokens. */
-  timedOutputMs: number;
   /** Reported timed output tokens / their corresponding end-to-end request time. */
   tps?: number;
 }
 
 export interface ModelAggregate extends ModelCounters {
   ttftTotalMs: number;
-  tpsTokens: number;
-  tpsMs: number;
 }
 
-function modelKey(provider: string | undefined, model: string): string {
-  return `${provider ?? ""}\u0000${model}`;
+export class SettledRows {
+  readonly models = new Map<string, ModelAggregate>();
+  readonly tools = new Map<string, SessionToolStats>();
+}
+
+export interface StatsName {
+  text: string;
+  id: string | undefined;
+}
+
+/** Keep exact identities privately, never group by a clipped display label.
+ * Names too large to retain count toward the partial overflow row. */
+export function statsName(value: unknown, fallback?: StatsName): StatsName {
+  const text = label(value, "");
+  if (!text || typeof value !== "string") return fallback ?? { text: "(unknown)", id: "" };
+  return { text, id: value.length <= 1024 ? value : undefined };
+}
+
+function aggregateKey(rows: ReadonlyMap<string, unknown>, ...ids: StatsName["id"][]): string {
+  if (ids.includes(undefined)) return OVERFLOW;
+  const key = JSON.stringify(ids);
+  // Overflow can appear before the first named row. It never takes a named slot.
+  const named = rows.size - Number(rows.has(OVERFLOW));
+  return named < MAX_AGGREGATE_ROWS - 1 || rows.has(key) ? key : OVERFLOW;
 }
 
 export function modelAggregate(
   values: Map<string, ModelAggregate>,
-  provider: string | undefined,
-  model: string,
+  provider: StatsName,
+  model: StatsName,
 ): { value: ModelAggregate; overflow: boolean } {
-  const key = modelKey(provider, model);
+  const key = aggregateKey(values, provider.id, model.id);
+  const overflow = key === OVERFLOW;
   const found = values.get(key);
-  if (found) return { value: found, overflow: found.model === OVERFLOW && !found.provider };
-
-  const overflow =
-    (model === OVERFLOW && provider === undefined) || values.size >= MAX_AGGREGATE_ROWS - 1;
-  const target = overflow ? modelKey(undefined, OVERFLOW) : key;
-  if (overflow) {
-    const other = values.get(target);
-    if (other) return { value: other, overflow };
-  }
+  if (found) return { value: found, overflow };
   const created: ModelAggregate = {
-    ...(!overflow && provider ? { provider } : {}),
-    model: overflow ? OVERFLOW : model,
+    ...(!overflow && provider.text ? { provider: provider.text } : {}),
+    model: overflow ? OVERFLOW : model.text,
     requests: 0,
     errors: 0,
     llmMs: 0,
     ttftTotalMs: 0,
     ttftSamples: 0,
-    tpsTokens: 0,
-    tpsMs: 0,
+    timedOutputTokens: 0,
+    timedOutputMs: 0,
     tpsSamples: 0,
     partial: overflow,
   };
-  values.set(target, created);
+  values.set(key, created);
   return { value: created, overflow };
 }
 
 export function toolAggregate(
   values: Map<string, SessionToolStats>,
-  tool: string,
+  tool: StatsName,
 ): { value: SessionToolStats; overflow: boolean } {
-  const found = values.get(tool);
-  if (found) return { value: found, overflow: found.tool === OVERFLOW };
-  const overflow = tool === OVERFLOW || values.size >= MAX_AGGREGATE_ROWS - 1;
-  if (overflow) {
-    const other = values.get(OVERFLOW);
-    if (other) return { value: other, overflow };
-  }
+  const key = aggregateKey(values, tool.id);
+  const overflow = key === OVERFLOW;
+  const found = values.get(key);
+  if (found) return { value: found, overflow };
   const created: SessionToolStats = {
-    tool: overflow ? OVERFLOW : tool,
+    tool: overflow ? OVERFLOW : tool.text,
     calls: 0,
     errors: 0,
     timedCalls: 0,
@@ -142,20 +179,20 @@ export function toolAggregate(
     maxMs: 0,
     partial: overflow,
   };
-  values.set(created.tool, created);
+  values.set(key, created);
   return { value: created, overflow };
 }
 
 /** Live observations are folded into a copy, never into the settled counters. */
-export function copyAggregates<T extends ModelAggregate | SessionToolStats>(
-  rows: ReadonlyMap<string, T>,
-): Map<string, T> {
-  const copy = new Map<string, T>();
+export function copyAggregates(
+  rows: ReadonlyMap<string, ModelAggregate>,
+): Map<string, ModelAggregate> {
+  const copy = new Map<string, ModelAggregate>();
   for (const [key, row] of rows) copy.set(key, { ...row });
   return copy;
 }
 
-/** Project detached snapshot rows in aggregate insertion order. */
+/** Keep snapshot fields in a fixed order, independent of when usage was reported. */
 export function projectModelRows(
   values: ReadonlyMap<string, Readonly<ModelAggregate>>,
 ): SessionModelStats[] {
@@ -169,10 +206,12 @@ export function projectModelRows(
     llmMs: value.llmMs,
     ...(value.ttftSamples > 0 ? { ttftMs: value.ttftTotalMs / value.ttftSamples } : {}),
     ttftSamples: value.ttftSamples,
-    timedOutputTokens: value.tpsTokens,
-    timedOutputMs: value.tpsMs,
+    timedOutputTokens: value.timedOutputTokens,
+    timedOutputMs: value.timedOutputMs,
     tpsSamples: value.tpsSamples,
-    ...(value.tpsMs > 0 ? { tps: value.tpsTokens / (value.tpsMs / 1_000) } : {}),
+    ...(value.timedOutputMs > 0
+      ? { tps: value.timedOutputTokens / (value.timedOutputMs / 1_000) }
+      : {}),
     partial: value.partial,
   }));
 }

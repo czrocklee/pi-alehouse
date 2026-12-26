@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -41,6 +42,43 @@ test("starting another request marks the model and its samples without moving or
     const [header] = rows(before, width);
     assert.equal(rows(live, width)[0], header, `request started at width ${width}`);
     assert.equal(rows(after, width)[0], header, `request finished at width ${width}`);
+  }
+});
+
+const plain = { theme: { fg: (_, text) => text, bold: String } };
+
+test("Tools distinguishes names clipped to make room for missing durations", () => {
+  const stats = new SessionStats(() => 0);
+  stats.startActivity();
+  for (const name of ["long_tool_idAlpha", "long_tool_idBeta"]) {
+    stats.toolStart(name, name);
+    stats.toolEnd(name, false);
+  }
+  const snapshot = stats.snapshot();
+  for (const width of [24, 25]) {
+    const rows = statsRows(plain, snapshot, 2, width).slice(2).map(stripVTControlCharacters);
+    assert.equal(rows.length, 2);
+    for (const row of rows) assert.match(row, / ! +\?$/u);
+    assert.notEqual(rows[0], rows[1], `inside width ${width}`);
+  }
+});
+
+test("Recent errors reserves the clipped foreground label even for a literal lookalike", () => {
+  const snapshot = new SessionStats(() => 0).snapshot();
+  const error = { message: "failed", ageMs: 0 };
+  const data = {
+    ...snapshot,
+    recentErrors: [error],
+    sources: { ...snapshot, recentErrors: [{ ...error, sourceId: "ma…" }] },
+  };
+  for (const [width, foreground] of [
+    [16, "ma…"],
+    [17, "main"],
+  ]) {
+    const rows = statsRows(plain, data, 0, width).slice(-2).map(stripVTControlCharacters);
+    assert.equal(rows[0].trim(), `! ${foreground}  failed`);
+    assert.match(rows[1], /^ +! .+ +failed$/u);
+    assert.notEqual(rows[0], rows[1]);
   }
 });
 

@@ -1,4 +1,3 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   ContextUsage,
   ExtensionAPI,
@@ -47,7 +46,7 @@ export interface FrameFields {
   model: boolean;
 }
 
-interface SessionFrame {
+export interface SessionFrame {
   totals: UsageSum | undefined;
   context: ContextUsage | undefined;
   route: PhysicalRoute | undefined;
@@ -81,11 +80,6 @@ function activeBranch(ctx: ExtensionContext): readonly SessionEntry[] | undefine
   }
 }
 
-function assistantMessage(entry: SessionEntry): AssistantMessage | undefined {
-  if (entry.type !== "message" || entry.message.role !== "assistant") return undefined;
-  return entry.message;
-}
-
 /** The latest context edit on this branch wins. Null drops the target from the live route. */
 function branchOmits(branch: readonly SessionEntry[], id: string): boolean {
   let omitted = false;
@@ -115,9 +109,8 @@ function physicalRoute(ctx: ExtensionContext): PhysicalRoute | undefined {
 
   for (let index = branch.length - 1; index > boundary; index -= 1) {
     const entry = branch[index];
-    if (!entry) continue;
-    const message = assistantMessage(entry);
-    if (!message) continue;
+    if (entry?.type !== "message" || entry.message.role !== "assistant") continue;
+    const message = entry.message;
     if (branchOmits(branch, entry.id)) return undefined;
     if (
       message.api === VIRTUAL_MODEL_API ||
@@ -277,13 +270,9 @@ export function createSessionReader(
     }
     clearContext();
   };
-  const readContext = (
-    ctx: ExtensionContext,
-    source: ContextSource,
-    usage?: ContextUsage,
-  ): ContextSnapshot => {
+  const readContext = (ctx: ExtensionContext, source: ContextSource): ContextSnapshot => {
     if (frozenContext) return frozenContext;
-    const total = usage ?? compactionUsage ?? currentUsage(ctx, source);
+    const total = compactionUsage ?? currentUsage(ctx, source);
     const key =
       source.key && JSON.stringify([source.key, total.tokens, total.contextWindow, total.percent]);
     return snapshotMemo.read(
@@ -379,7 +368,7 @@ export function createSessionReader(
       frozenContext = undefined;
       // An interactive /context can open after Pi has already changed the branch.
       // Freeze the composition now, whether or not a surface is currently visible.
-      frozenContext = readContext(ctx, source, compactionUsage);
+      frozenContext = readContext(ctx, source);
       compaction.start({
         modelKey: compactionModelKey(ctx.model, ctx.thinkingLevel),
         previousOutputTokens: previousSummaryTokens(

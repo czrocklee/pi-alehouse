@@ -10,14 +10,14 @@ import { cacheHitFigure, paintFigure, promptUsage } from "../../src/shared/usage
 import { panelAppearance, panelChrome } from "../joinery/controls.ts";
 import { formatCost, formatTokens } from "../joinery/format.ts";
 import {
-  TOOL_USAGE_KEY,
-  SUMMARY_USAGE_KEY,
+  bucketKey,
+  usageKind,
   type ModelUsage,
   type SessionUsage,
   type UsageSum,
 } from "./session-usage.ts";
 import { COMPACTION_MODEL_PREFIX } from "../../src/shared/usage-attribution.mjs";
-import { sanitizeSingleLine } from "./stats-model-projection.ts";
+import { collisionTags, sanitizeSingleLine } from "./stats-model-projection.ts";
 
 export function formatPrompt(totals: UsageSum): string {
   const prompt = promptUsage(totals);
@@ -40,12 +40,18 @@ export function usageFigures(t: UsageSum, thresholds = DEFAULT_USAGE_THRESHOLDS)
 
 /** Project a safe display label without altering the accounting key. Shorten
  * to the model ID only when the compact table can use an unambiguous label. */
-function rowLabel(key: string, qualified = false): string {
-  if (key === TOOL_USAGE_KEY || key === SUMMARY_USAGE_KEY) return key;
-  const compact = key.startsWith(COMPACTION_MODEL_PREFIX);
+function rowLabel(row: ModelUsage, qualified = false): string {
+  const { key } = row;
+  const kind = usageKind(row);
+  if (kind === "bucket") return boundedLabel(sanitizeSingleLine(key));
+  const compact = kind === "compaction";
   const model = sanitizeSingleLine(compact ? key.slice(COMPACTION_MODEL_PREFIX.length) : key);
   const label = (qualified ? model : model.slice(model.indexOf("/") + 1)).trim() || "unknown model";
   const name = compact ? `Agent compact · ${label}` : label;
+  return boundedLabel(name);
+}
+
+function boundedLabel(name: string): string {
   // Combining marks can cost no columns, so bound code points as well.
   const prefix = name.length <= 96 ? name : name.match(/^.{0,96}/u)![0];
   const bounded = prefix.length < name.length ? `${prefix}…` : prefix;
@@ -107,15 +113,16 @@ function fitName(name: string, width: number): string {
 
 const padStart = ({ text, width }: Cell, size: number): string => " ".repeat(size - width) + text;
 
-/** A legacy tool split can have no provider to distinguish it from Total.
- * Reserve the other full labels, even below the fold, before assigning aliases. */
+/** A legacy tool split can have no provider to distinguish it from Total or
+ * a bucket. Reserve full labels, even below the fold, before assigning aliases. */
 function qualifiedLabels(rows: readonly ModelUsage[]) {
   let taken: Set<string> | undefined;
   let number = 0;
-  return (key: string) => {
-    const label = rowLabel(key, true);
-    if (rows.length < 2 || label !== COST_TOTAL) return label;
-    taken ??= new Set(rows.map((row) => rowLabel(row.key, true)));
+  return (row: ModelUsage) => {
+    const label = rowLabel(row, true);
+    const reserved = bucketKey(label) || (rows.length > 1 && label === COST_TOTAL);
+    if (!reserved || usageKind(row) === "bucket") return label;
+    taken ??= new Set(rows.map((other) => rowLabel(other, true)));
     let alias: string;
     do {
       number++;
@@ -125,52 +132,51 @@ function qualifiedLabels(rows: readonly ModelUsage[]) {
   };
 }
 
+function distinctLabels(labels: string[]): string[] {
+  const tags = collisionTags(labels);
+  return labels.map((name, i) => (tags[i] ? boundedLabel(tags[i] + name) : name));
+}
+
 export function costTable(
   { rows, total }: SessionUsage,
   maxRows: number,
   thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): CostTable {
-  const limit = Math.max(1, maxRows);
   const hasTotal = rows.length > 1;
-  const body: CostRow[] = [];
-  const first = new Map<string, ModelUsage>();
-  const qualified = new Map<ModelUsage, string>();
-  const fullLabel = qualifiedLabels(rows);
-  const qualify = (usage: ModelUsage) => {
-    if (!qualified.has(usage)) qualified.set(usage, fullLabel(usage.key));
-  };
-  for (const usage of rows) {
-    const key = rowLabel(usage.key);
+  const first = new Map<string, number>();
+  const qualified = new Set<number>();
+  const labels = rows.map((usage, i) => {
+    const key = rowLabel(usage);
     const other = first.get(key);
-    if (other) {
-      qualify(other);
-      qualify(usage);
+    if (other !== undefined) {
+      qualified.add(other);
+      qualified.add(i);
     } else {
-      first.set(key, usage);
-      if (hasTotal && key === COST_TOTAL) qualify(usage);
+      first.set(key, i);
+      if ((hasTotal && key === COST_TOTAL) || (usageKind(usage) === "model" && bucketKey(key)))
+        qualified.add(i);
     }
-    if (body.length >= limit) continue;
-    body.push({
-      key,
-      usage,
-      kind: usage.key === TOOL_USAGE_KEY || usage.key === SUMMARY_USAGE_KEY ? "bucket" : "model",
-    });
-  }
+    return key;
+  });
   // A qualified name like openai/gpt can itself be a router's short ID.
-  // Map iteration visits newly qualified rows too, once each, even below the fold.
-  for (const name of qualified.values()) {
+  // Set iteration visits newly qualified rows too, once each, even below the fold.
+  const fullLabel = qualifiedLabels(rows);
+  for (const i of qualified) {
+    const name = fullLabel(rows[i]!);
+    labels[i] = name;
     const other = first.get(name);
-    if (other) qualify(other);
+    if (other !== undefined) qualified.add(other);
   }
-  const hidden = rows.length - body.length;
+  const names = distinctLabels(labels);
   let qualifiedWidth = 0;
-  for (const row of body) {
-    if (row.kind !== "model") continue;
-    const name = qualified.get(row.usage);
-    if (!name) continue;
-    row.key = name;
-    qualifiedWidth = Math.max(qualifiedWidth, visibleWidth(row.key));
-  }
+  const body: CostRow[] = rows.slice(0, Math.max(1, maxRows)).map((usage, i) => {
+    const key = names[i]!;
+    const kind = usageKind(usage) === "bucket" ? "bucket" : "model";
+    if (kind === "model" && qualified.has(i))
+      qualifiedWidth = Math.max(qualifiedWidth, visibleWidth(key));
+    return { key, usage, kind };
+  });
+  const hidden = rows.length - body.length;
   // The total covers every row, including the ones the viewport had no room for.
   if (hasTotal) body.push({ key: COST_TOTAL, usage: total, kind: "total" });
   return { body, hidden, qualifiedWidth, thresholds };
@@ -194,9 +200,10 @@ export function costSummary(
       totals.cacheRead > 0 && formatTokens(totals.cacheRead, { partial: totals.cacheReadPartial });
     return `↑${input}${share} ↓${output} ${cost}${read ? ` · cache read ${read}` : ""}`;
   };
-  const fullLabel = qualifiedLabels(rows);
-  for (const row of rows.slice(0, SUMMARY_ROWS)) {
-    lines.push(`${fullLabel(row.key)}: ${figures(row)}`);
+  const visible = rows.slice(0, SUMMARY_ROWS);
+  const labels = distinctLabels(visible.map(qualifiedLabels(rows)));
+  for (const [index, row] of visible.entries()) {
+    lines.push(`${labels[index]}: ${figures(row)}`);
   }
   if (rows.length > SUMMARY_ROWS) lines.push(`+${rows.length - SUMMARY_ROWS} more`);
   if (hasTotal) lines.push(`${COST_TOTAL}: ${figures(total)}`);
@@ -290,11 +297,18 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
       fitName(COST_NAMES, keyWidth) +
       columns.map(({ label, size }) => padStart(label, size)).join("");
     lines.push(row([theme.fg("muted", theme.bold(header))]));
+    const keys = table.body.map(({ key }) => fitName(key, keyWidth));
+    const tags = collisionTags(keys);
     for (const [index, entry] of table.body.entries()) {
       if (entry.kind === "total") lines.push(rule("divider"));
       const emphasize = (text: string): string =>
         entry.kind === "total" ? theme.bold(text) : text;
-      const key = fitName(entry.key, keyWidth);
+      const tag = tags[index];
+      const key = !tag
+        ? keys[index]!
+        : tag.length >= keyWidth
+          ? tag.slice(0, keyWidth)
+          : fitName(tag + entry.key, keyWidth);
       lines.push(
         row([
           emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),

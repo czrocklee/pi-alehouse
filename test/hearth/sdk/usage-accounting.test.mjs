@@ -528,6 +528,48 @@ test("a child model named compaction/unknown and a boundary summary stay separat
       ["subagent", "compaction", "unknown", "compaction", 2],
     ],
   );
+  const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
+  const { costSummary } = await jiti.import("../../../packages/lantern/cost-view.ts");
+  const bill = usageReader()({ manager: { getEntries: () => saved } });
+  assert.equal(bill.total.cost, 3);
+  assert.equal(bill.rows.length, 2);
+  const text = costSummary(bill);
+  assert.match(text, /^compaction\/unknown: .* \$1\.000$/mu);
+  assert.match(text, /^Agent compact · unknown: .* \$2\.000$/mu);
+});
+
+const legacyShare = (model, cost) => ({
+  model,
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  cost,
+});
+
+test("a bare compaction tool share stays distinct from the same-named summary on delivery", async (t) => {
+  const f = await longRunFixture(t, ({ index }) => (index === 1 ? blob : { text: "done" }), {
+    toolExecute: async () => ({
+      content: [],
+      usage: {
+        ...charge(0, 0, 0, 0, 12),
+        alehouseModels: [legacyShare("compaction", 4), legacyShare("compaction/compaction", 8)],
+      },
+    }),
+  });
+  const run = await f.end(await f.submit());
+  assert.equal(run.status, "completed");
+  const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
+  const { costSummary } = await jiti.import("../../../packages/lantern/cost-view.ts");
+  const direct = costSummary(usageReader()({ manager: f.manager }));
+  assert.match(direct, /^compaction: .* \$4\.000$/mu);
+  assert.match(direct, /^Agent compact · compaction: .* \$8\.000$/mu);
+
+  recordChildUsage(piAccepting(f.parent), f.controller, f.parent);
+  const manager = SessionManager.open(f.parent.getSessionFile());
+  const delivered = costSummary(usageReader()({ manager }));
+  assert.match(delivered, /^compaction\/compaction: .* \$4\.000$/mu);
+  assert.match(delivered, /^Agent compact · compaction: .* \$8\.000$/mu);
 });
 
 test("recordChildUsage delivers each row once and empties the Owner", async (t) => {
@@ -698,6 +740,30 @@ function uncertainAppend(controller, stored) {
     },
   );
 }
+
+test("an uncertain delivery for model unknown/tools does not mark the tool remainder partial", async (t) => {
+  const f = await longRunFixture(t, ({ index }) => (index === 1 ? blob : { text: "ok" }), {
+    provider: "unknown",
+    modelId: "tools",
+    toolExecute: async () => ({
+      content: [],
+      usage: { ...piUsage(8), alehouseModels: [legacyShare("/model/unknown/tools", 5)] },
+    }),
+  });
+  const run = await f.end(await f.submit());
+  assert.equal(run.status, "completed");
+  const pi = piAccepting(f.parent);
+  uncertainAppend(f.controller, pi);
+  recordChildUsage(pi, f.controller, f.parent);
+  const { usageReader } = await jiti.import("../../../packages/lantern/session-usage.ts");
+  const { costSummary } = await jiti.import("../../../packages/lantern/cost-view.ts");
+  const bill = usageReader()({ manager: f.parent });
+  assert.equal(bill.total.cost, 10);
+  const text = costSummary(bill);
+  assert.match(text, /^\/model\/unknown\/tools: .* \$5\.000$/mu);
+  assert.match(text, /^Model · unknown\/tools: .*≥\$2\.000$/mu);
+  assert.match(text, /^unknown\/tools: .* \$3\.000$/mu);
+});
 
 for (const stored of [true, false]) {
   test(`an uncertain ${stored ? "write" : "refusal"} warns only for that model without retrying its charge`, async (t) => {

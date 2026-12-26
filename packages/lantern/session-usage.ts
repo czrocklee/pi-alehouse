@@ -1,13 +1,19 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import { attributeUsage, type UsageTotals } from "../../src/shared/usage-attribution.mjs";
+import {
+  attributeUsage,
+  childUsageSource,
+  CHILD_TOOL_KEY,
+  COMPACTION_MODEL_PREFIX,
+  type UsageTotals,
+} from "../../src/shared/usage-attribution.mjs";
 import { usageWarnings, type UsageWarnings } from "../../src/shared/usage-figures.mjs";
 
 export type UsageSum = UsageTotals & UsageWarnings;
 
 /** One row of the Cost panel: what a single model, or one of the buckets below,
  * spent across the whole session. */
-export type ModelUsage = UsageSum & { key: string };
+export type ModelUsage = UsageSum & { key: string; kind?: "model" | "bucket" | "compaction" };
 export type SessionUsage = { rows: ModelUsage[]; total: UsageSum };
 
 /** Usage no assistant message of this session claims. `tools` is what an
@@ -21,6 +27,17 @@ export type SessionUsage = { rows: ModelUsage[]; total: UsageSum };
 export const TOOL_USAGE_KEY = "tools";
 export const SUMMARY_USAGE_KEY = "main · compact/summaries";
 
+export function bucketKey(key: string): boolean {
+  return key === TOOL_USAGE_KEY || key === SUMMARY_USAGE_KEY || key === CHILD_TOOL_KEY;
+}
+
+/** An explicit model overrides the historical meaning of a reserved key. */
+export function usageKind({ key, kind }: ModelUsage) {
+  if (kind) return kind;
+  if (bucketKey(key)) return "bucket";
+  return key.startsWith(COMPACTION_MODEL_PREFIX) ? "compaction" : "model";
+}
+
 function newTotals(): UsageSum {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 }
@@ -31,10 +48,8 @@ function addTotals(totals: UsageSum, other: UsageTotals, warnings: UsageWarnings
   totals.cacheRead += other.cacheRead;
   totals.cacheWrite += other.cacheWrite;
   totals.cost += other.cost;
-  if (warnings.costPartial) totals.costPartial = true;
-  if (warnings.promptPartial) totals.promptPartial = true;
-  if (warnings.cacheReadPartial) totals.cacheReadPartial = true;
-  if (warnings.outputPartial) totals.outputPartial = true;
+  // usageWarnings only sets true flags, so a later charge cannot clear one.
+  Object.assign(totals, warnings);
 }
 
 const tokenCount = (totals: UsageTotals): number =>
@@ -45,23 +60,36 @@ const hasAmount = (totals: UsageTotals): boolean => totals.cost > 0 || tokenCoun
 /** Sum Pi's flat charges in journal order. Regrouping or sorting model shares
  * before addition can change the last displayed decimal of a cost or floor. */
 function accrueEntries(
-  byKey: Map<string, UsageSum>,
+  byKey: Map<string, ModelUsage>,
   total: UsageSum,
   entries: readonly SessionEntry[],
 ): void {
-  const bucket = (key: string): UsageSum => {
-    const existing = byKey.get(key);
-    if (existing) return existing;
-    const totals = newTotals();
-    byKey.set(key, totals);
-    return totals;
-  };
-  const addUsage = (usage: Usage | undefined, model?: string): void => {
+  const addUsage = (
+    usage: Usage | undefined,
+    model?: string,
+    origin: "model" | "bucket" | "compaction" = "model",
+  ): void => {
     if (!usage) return;
-    const { rows, totals, partial } = attributeUsage(usage, model, TOOL_USAGE_KEY);
+    // Valid legacy shares always have nonempty names. Only a remainder gets "".
+    const { rows, totals, partial } = attributeUsage(usage, model, "");
     const warnings = usageWarnings(partial);
     addTotals(total, totals, warnings);
-    for (const row of rows) addTotals(bucket(row.model), row, warnings);
+    for (const row of rows) {
+      const key = row.model || TOOL_USAGE_KEY;
+      const kind = !row.model
+        ? "bucket"
+        : model === undefined && key.startsWith(COMPACTION_MODEL_PREFIX)
+          ? "compaction"
+          : origin;
+      const id = `${kind}:${key}`;
+      let bucket = byKey.get(id);
+      if (!bucket) {
+        bucket = { key, ...newTotals() };
+        if (usageKind(bucket) !== kind) bucket.kind = kind;
+        byKey.set(id, bucket);
+      }
+      addTotals(bucket, row, warnings);
+    }
   };
 
   for (const entry of entries) {
@@ -76,16 +104,18 @@ function accrueEntries(
       // SDK cache warming and Hearth's child usage (and future kinds) are
       // independently billed usage, not a conversation message or a second
       // copy of tool/summary usage.
-      addUsage(entry.usage, `${entry.provider}/${entry.model}`);
+      const key = `${entry.provider}/${entry.model}`;
+      const source = entry.kind === "subagent" ? childUsageSource(key, entry.usage) : "model";
+      addUsage(entry.usage, key, source === "tools" ? "bucket" : source);
     } else if (entry.type === "compaction" || entry.type === "branch_summary") {
-      addUsage(entry.usage, SUMMARY_USAGE_KEY);
+      addUsage(entry.usage, SUMMARY_USAGE_KEY, "bucket");
     }
   }
 }
 
-function usageRows(byKey: Map<string, UsageSum>, total: UsageSum): ModelUsage[] {
-  const rows = [...byKey]
-    .map(([key, totals]) => ({ key, ...totals }))
+function usageRows(byKey: Map<string, ModelUsage>, total: UsageSum): ModelUsage[] {
+  const rows = [...byKey.values()]
+    .map((row) => ({ ...row }))
     .filter((row) => hasAmount(row) || row.costPartial || row.promptPartial || row.outputPartial)
     .sort((a, b) => b.cost - a.cost || tokenCount(b) - tokenCount(a) || a.key.localeCompare(b.key));
   // A lone row doubles as Total, even when a split left a sub-epsilon remainder.
@@ -141,56 +171,61 @@ export function presentationMemo<T>() {
   };
 }
 
-/** Full-session accounting, not a branch projection. A parent walk is usable
- * only when it accounts for EVERY newly appended entry; otherwise rebuild from
- * all entries, including abandoned branches. No SDK-owned arrays are retained. */
+interface UsageIndex {
+  manager: SessionSource["manager"];
+  id: string;
+  count: number;
+  seen: Set<string>;
+  byKey: Map<string, ModelUsage>;
+  snapshot: SessionUsage;
+}
+
+/** A parent walk is usable only if it accounts for every newly appended entry,
+ * including abandoned branches. Return the suffix in journal order. */
+function journalSuffix(
+  { manager, seen }: UsageIndex,
+  leaf: string | null,
+  delta: number,
+): SessionEntry[] | undefined {
+  if (typeof manager.getEntry !== "function") return;
+  try {
+    const pending: SessionEntry[] = [];
+    let id = leaf;
+    while (id && !seen.has(id) && pending.length < delta) {
+      const entry = manager.getEntry(id);
+      if (!entry || entry.id !== id) return;
+      pending.push(entry);
+      id = entry.parentId;
+    }
+    if (pending.length === delta && (id === null || (id !== undefined && seen.has(id))))
+      return pending.reverse();
+  } catch {
+    /* Unknown traversal: use the complete public entry list. */
+  }
+}
+
+/** Without a full-journal revision the leaf cannot distinguish A → paid B → A
+ * from an unchanged session. Don't retain an index we can't reuse. */
 export function usageReader(): (source: SessionSource) => SessionUsage {
-  let manager: ExtensionContext["sessionManager"] | undefined;
-  let identity: string | undefined;
-  let count: number | undefined;
-  let snapshot: SessionUsage = { rows: [], total: newTotals() };
-  const seen = new Set<string>();
-  const byKey = new Map<string, UsageSum>();
-  return (source) => {
-    const { stamp } = source;
-    const sameSession = manager === source.manager && identity === stamp?.id;
+  let cached: UsageIndex | undefined;
+  return ({ manager, stamp }) => {
     let added: SessionEntry[] | undefined;
-    // Without a reliable full-journal revision, A → unobserved paid B → A
-    // cannot be detected from the leaf. Read all usage freshly in that case.
-    if (sameSession && stamp?.count !== undefined && count !== undefined && stamp.count >= count) {
-      const delta = stamp.count - count;
-      if (delta === 0) return snapshot; // Tree navigation never subtracts session usage.
-      if (typeof source.manager.getEntry === "function") {
-        try {
-          const pending: SessionEntry[] = [];
-          let id = stamp.leaf;
-          while (id && !seen.has(id) && pending.length < delta) {
-            const entry = source.manager.getEntry(id);
-            if (!entry || entry.id !== id) break;
-            pending.push(entry);
-            id = entry.parentId;
-          }
-          if (pending.length === delta && (id === null || (id !== undefined && seen.has(id)))) {
-            added = pending.reverse();
-          }
-        } catch {
-          /* Unknown traversal: use the complete public entry list. */
-        }
-      }
+    if (cached?.manager === manager && stamp?.count !== undefined && cached.id === stamp.id) {
+      const delta = stamp.count - cached.count;
+      if (delta === 0) return cached.snapshot;
+      if (delta > 0) added = journalSuffix(cached, stamp.leaf, delta);
     }
-    const total = added ? { ...snapshot.total } : newTotals();
-    if (!added) {
-      added = source.manager.getEntries();
-      byKey.clear();
-      seen.clear();
-    }
-    accrueEntries(byKey, total, added);
-    // Only a full-journal revision allows the next read to use this index.
-    if (stamp?.count !== undefined) for (const entry of added) seen.add(entry.id);
-    snapshot = { rows: usageRows(byKey, total), total };
-    manager = source.manager;
-    identity = stamp?.id;
-    count = stamp?.count;
+    const previous = added ? cached : undefined;
+    const entries = added ?? manager.getEntries();
+    const byKey = previous?.byKey ?? new Map<string, ModelUsage>();
+    const total = previous ? { ...previous.snapshot.total } : newTotals();
+    accrueEntries(byKey, total, entries);
+    const snapshot = { rows: usageRows(byKey, total), total };
+    if (stamp?.count !== undefined) {
+      const seen = previous?.seen ?? new Set<string>();
+      for (const entry of entries) seen.add(entry.id);
+      cached = { manager, id: stamp.id, count: stamp.count, seen, byKey, snapshot };
+    } else cached = undefined;
     return snapshot;
   };
 }

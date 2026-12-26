@@ -50,26 +50,17 @@ export function createMonitorPanels(options: {
   isCurrent: () => boolean;
 }) {
   const { ctx, tui, theme, usage, contextSnapshot, thresholds } = options;
-  const chromeLayout = () => panelChrome.layout({ framed: true });
-  const minContextRows = () => contextMinRows(chromeLayout().rows);
   let disposed = false;
   const isCurrent = () => !disposed && options.isCurrent();
 
-  /** Close-control geometry follows the latest paint, not event bounds. */
-  let paintedWidth = 0;
   const placement = (place: StackMember) => dockPlacement(tui, place.paintBounds().bottom);
   // Pi can deliver a captured release before layout hides the pin for a dialog.
   const pointerCurrent = (place: StackMember, painted: string | undefined) =>
     !dialogHasKeyboard(tui) && painted === placement(place);
-  let costPlacement: string | undefined;
-  let costPressed = false;
-  let suppressCostClick = false;
-  let costVisible: (() => boolean) | undefined;
-  const costPainter = createCostFramePainter();
   const costMinRows = (): number => {
     const place = costSlot.current?.member;
     if (!isCurrent() || !place) return 0;
-    const top = chromeLayout().top.rows;
+    const top = panelChrome.layout({ framed: true }).top.rows;
     // Header, one model, divider, total, overflow and bottom rule. When that
     // fits, visibility needs no accounting read or table construction.
     const withTotal = top + 6;
@@ -79,6 +70,7 @@ export function createMonitorPanels(options: {
     const count = usage().rows.length;
     return count > 1 ? withTotal : top + (count ? 3 : 2);
   };
+  let costVisible: (() => boolean) | undefined;
   const costSlot = createPinnedDockSlot<ReturnType<typeof createCost>>(tui, isCurrent, {
     mount(place, view) {
       const layout = stackedOverlayOptions(place, {
@@ -99,13 +91,17 @@ export function createMonitorPanels(options: {
       return mountOverlay(tui, view, layout);
     },
     beforeHide: () => {
-      paintedWidth = 0;
       costVisible = undefined;
     },
     cleanup: (view) => view.cleanup,
   });
   function createCost(place: StackMember) {
     const current = () => isCurrent() && costSlot.current?.member === place;
+    const painter = createCostFramePainter();
+    let paintedPlacement: string | undefined;
+    let closePainted = false;
+    let pressed = false;
+    let suppressClick = false;
     const hover = createPanelCloseControl({
       host: tui,
       requestRender: () => tui.requestRender(),
@@ -115,22 +111,22 @@ export function createMonitorPanels(options: {
       if (!current()) return;
       hover.reset(false);
       selection?.reset();
-      paintedWidth = 0;
-      if (costPressed) suppressCostClick = true;
+      closePainted = false;
+      if (pressed) suppressClick = true;
     };
     const component = {
-      cleanup: [() => hover.dispose(), () => selection?.dispose(), costPainter.clear],
+      cleanup: [() => hover.dispose(), () => selection?.dispose(), painter.clear],
       resetPointer,
       invalidate() {
         if (!current()) return;
-        costPainter.clear();
+        painter.clear();
         resetPointer();
       },
       render: (width: number): string[] => {
         if (!current()) return [];
         const closable = width > 0 && !!panelChrome.closeHit(width);
         const table = costTable(usage(), place.available() - costChromeRows(), thresholds);
-        const lines = width > 0 ? costPainter.paint(table, theme, width) : [];
+        const lines = width > 0 ? painter.paint(table, theme, width) : [];
         // The table has no second-sized paint: keep totals, footer and hit
         // geometry together, but reserve the full natural size for reflow.
         place.measure(lines.length <= place.available() ? lines.length : 0);
@@ -143,8 +139,8 @@ export function createMonitorPanels(options: {
           const title = costTitle(theme, width, true);
           lines.splice(0, title.length, ...title);
         }
-        paintedWidth = closable ? width : 0;
-        costPlacement = placement(place);
+        closePainted = closable;
+        paintedPlacement = placement(place);
         // Cost has a plain bottom rule and no scrolling viewport to key separately.
         selection?.paint(panelChrome.textRect(width, lines.length, { inset: 2, bottom: 1 }));
         return lines;
@@ -157,24 +153,24 @@ export function createMonitorPanels(options: {
           return event.type === "click" && event.button === "left" ? { handled: true } : undefined;
         const primaryPress = event.type === "press" && event.button === "left";
         if (primaryPress) {
-          costPressed = true;
-          suppressCostClick = false;
+          pressed = true;
+          suppressClick = false;
         }
-        const stale = !pointerCurrent(place, costPlacement);
+        const stale = !pointerCurrent(place, paintedPlacement);
         if (stale) resetPointer();
         // Eligibility is a flag, not a gate: the control still observes the event
         // so it can cancel an in-progress gesture the panel would reject.
-        const close = hover.mouse(event, !!paintedWidth && !suppressCostClick);
+        const close = hover.mouse(event, closePainted && !suppressClick);
         if (close) {
-          if (event.type === "click") costPressed = false;
+          if (event.type === "click") pressed = false;
           if (close.close) costSlot.hide();
           return { handled: true };
         }
         // A stale press must not start Pi's fallback selection on the old frame.
         if (stale && primaryPress) return { handled: true };
         if (event.type !== "click" || event.button !== "left") return undefined;
-        costPressed = false;
-        if (suppressCostClick) return undefined;
+        pressed = false;
+        if (suppressClick) return undefined;
         // Only the close control closes; clicks on the table leave it pinned.
         return { handled: true };
       },
@@ -184,7 +180,6 @@ export function createMonitorPanels(options: {
   }
   const showCost = () => {
     if (!isCurrent() || costSlot.current || tui.mode !== "fullscreen") return;
-    costPressed = suppressCostClick = false;
     costSlot.pin(createCost);
     costSlot.mount();
   };
@@ -196,7 +191,7 @@ export function createMonitorPanels(options: {
     ctx,
     tui,
     isCurrent,
-    minRows: minContextRows,
+    minRows: contextMinRows,
     report: reportContext,
     create(place, close, isFocused) {
       let paintedPlacement: string | undefined;

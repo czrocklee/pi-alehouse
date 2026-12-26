@@ -1,10 +1,16 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
-import { isKeyRelease } from "@earendil-works/pi-tui";
+import { isKeyRelease, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
+  createPanelCloseControl,
+  createPanelTextSelection,
   dialogHasKeyboard,
   joinDock,
   mountPassiveDock,
+  onPanelAppearanceChange,
+  panelChrome,
+  type ClickTarget,
+  type KeyHint,
   type StackMember,
 } from "../joinery/controls.ts";
 
@@ -19,6 +25,61 @@ export function runCleanups(...actions: Array<(() => void) | undefined>): void {
     }
   }
   if (failure) throw failure.error;
+}
+
+/** Stats must retire every observer without surfacing renderer failures. */
+export function bestEffort(...actions: Parameters<typeof runCleanups>): void {
+  try {
+    runCleanups(...actions);
+  } catch {
+    // All actions have run, even when the host has already shut down.
+  }
+}
+
+export const panelSize = (value: number): number =>
+  Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+
+/** Keep the theme live: Pi can change it between paints. */
+export function inspectorFrame<T>(
+  component: Pick<Component, "invalidate">,
+  options: { tui?: object; theme: Pick<Theme, "fg">; snapshot: () => T },
+  requestRender: () => void,
+  ellipsis: "" | "…",
+) {
+  const close = createPanelCloseControl({ host: options.tui, requestRender });
+  const selection = createPanelTextSelection({ host: options.tui, component });
+  const unwatch = onPanelAppearanceChange(() => component.invalidate());
+  const fit = (line: string, width: number): string => {
+    const text = truncateToWidth(line, width, ellipsis);
+    return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
+  };
+  return {
+    close,
+    selection,
+    cleanup: [unwatch, () => close.dispose(), () => selection.dispose()],
+    resetPointer() {
+      close.reset(false);
+      selection.reset();
+    },
+    fit,
+    row(content: string, width: number, right?: string): string {
+      const side = panelChrome.side(options.theme);
+      return `${side} ${fit(content, width - 4)} ${right ?? side}`;
+    },
+    read(): T | undefined {
+      try {
+        return options.snapshot();
+      } catch {
+        // Provider or tool exceptions can contain sensitive text.
+        return undefined;
+      }
+    },
+  };
+}
+
+export function escapeHint(back: boolean, run: () => void): KeyHint<ClickTarget> {
+  const label = back ? "back" : "close";
+  return { key: "Esc", label, role: "escape", action: { name: label, leaves: true, run } };
 }
 
 /** A captured release can arrive at the old position before the next paint. */

@@ -15,7 +15,7 @@ import { STATS_SOURCE_ATTACH } from "../../src/shared/stats-protocol.mjs";
 import { alehouseCommands } from "../../src/commands/entry.ts";
 import { approvalLedger, observeSdkPrompts } from "../../src/shared/ui-prompt-observer.mjs";
 import { dialogHasKeyboard } from "../joinery/controls.ts";
-import { createInspectorDock } from "./monitor-dock.ts";
+import { bestEffort, createInspectorDock } from "./monitor-dock.ts";
 import {
   bindStatsEvents,
   SessionStats,
@@ -43,16 +43,6 @@ function combinedHealth(main: SessionHealth, sources?: SessionHealth): SessionHe
   return main === "idle" || sources === "idle" ? "idle" : "unknown";
 }
 
-function runCleanups(cleanups: readonly ((() => void) | undefined)[]): void {
-  for (const cleanup of cleanups) {
-    try {
-      cleanup?.();
-    } catch {
-      /* Reach every cleanup even if the UI is gone. */
-    }
-  }
-}
-
 function recordThroughput(sample: SuccessfulRequestSample): void {
   const key = compactionModelKey(
     { provider: sample.provider, id: sample.model, api: sample.api },
@@ -72,8 +62,7 @@ export function registerStats(
   let tui: TUI | undefined;
   let dock: ReturnType<typeof createInspectorDock> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let unbind: (() => void) | undefined;
-  let off: (() => void)[] = [];
+  const off: (() => void)[] = [];
   // Pi's dialogs, and approval dialogs from load on: one open before a session
   // binds still refuses an open and counts toward its approval wait.
   const promptWatch = observeSdkPrompts(pi);
@@ -121,8 +110,7 @@ export function registerStats(
         if (interval !== undefined) clearInterval(interval);
       },
       dock?.hide,
-      unbind,
-      ...off,
+      ...off.splice(0),
       () => retiredSources?.dispose(),
       statusTouched ? () => context?.ui.setStatus(HEALTH_INDICATOR, undefined) : undefined,
       dock ? () => context?.ui.setWidget(WIDGET_KEY, undefined) : undefined,
@@ -135,13 +123,11 @@ export function registerStats(
     dock = undefined;
     lastStatus = undefined;
     statusTouched = false;
-    unbind = undefined;
-    off = [];
-    runCleanups(cleanups);
+    bestEffort(...cleanups);
   };
   const dispose = (): void => {
     live = false;
-    runCleanups(lifetime.splice(0));
+    bestEffort(...lifetime.splice(0));
     cleanup();
   };
   const summary = (context: ExtensionContext, observed: SessionStats, note: string): void => {
@@ -201,11 +187,11 @@ export function registerStats(
     const dialogOpened = () => {
       healthRevision++;
       const panel = dock?.current;
-      runCleanups([
+      bestEffort(
         dock?.cancelFocus,
         () => panel?.state.view.resetPointer(),
         () => panel?.member.requestRender(),
-      ]);
+      );
     };
     off.push(
       promptWatch.subscribe((held) => {
@@ -216,12 +202,14 @@ export function registerStats(
       if (observed.health === "waiting") dialogOpened();
       paint();
     };
-    unbind = bindStatsEvents(pi, () => (current() ? observed : undefined), healthChanged, {
-      sessionId: () =>
-        current() && context.sessionManager.getSessionId() === sessionId ? sessionId : undefined,
-      // Clearing an idle source warning is a display change, not a delivery receipt.
-      onSuccessfulSettlement: () => sources?.clearSettledFailures(),
-    });
+    off.unshift(
+      bindStatsEvents(pi, () => (current() ? observed : undefined), healthChanged, {
+        sessionId: () =>
+          current() && context.sessionManager.getSessionId() === sessionId ? sessionId : undefined,
+        // Clearing an idle source warning is a display change, not a delivery receipt.
+        onSuccessfulSettlement: () => sources?.clearSettledFailures(),
+      }),
+    );
     observed.restoreApprovals(openApprovals.snapshot(sessionId));
     // Retain each disposer as it arrives, including if a later subscription throws.
     off.push(
@@ -272,7 +260,7 @@ export function registerStats(
     if (context.mode === "tui" && context.hasUI) {
       context.ui.setWidget(WIDGET_KEY, (host) => {
         if (!current()) return { render: () => [], invalidate() {} };
-        runCleanups([dock?.hide]);
+        bestEffort(dock?.hide);
         tui = host;
         let renderer = host.valueOf();
         const attached = createInspectorDock({
@@ -305,7 +293,7 @@ export function registerStats(
             const next = host.valueOf();
             if (renderer !== next) {
               renderer = next;
-              runCleanups([attached.hide]);
+              bestEffort(attached.hide);
             }
             paint();
           },
@@ -313,7 +301,7 @@ export function registerStats(
             if (dock !== attached) return;
             tui = undefined;
             dock = undefined;
-            runCleanups([attached.hide]);
+            bestEffort(attached.hide);
           },
         };
       });

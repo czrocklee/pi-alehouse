@@ -7,7 +7,7 @@ import {
 import { contextFigure, usagePercent } from "../../src/shared/usage-figures.mjs";
 import { formatPercent, formatTokens as count } from "../joinery/format.ts";
 import type { ContextCategory, ContextItem, ContextSnapshot } from "./context-stats.ts";
-import { sanitizeSingleLine as safe } from "./stats-model-projection.ts";
+import { nonNegative, sanitizeSingleLine as safe } from "./stats-model-projection.ts";
 
 export const CATEGORIES: readonly ContextCategory[] = [
   "system",
@@ -27,8 +27,6 @@ const LABELS: Readonly<Record<ContextCategory, string>> = {
 export type ContextMetrics = { primary: number; secondary: number; kind: number };
 export type ContextCoverage = { missing: ReadonlySet<ContextCategory>; partial: boolean };
 
-const number = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 const pad = (text: string, width: number, right = false): string => {
   const spaces = " ".repeat(Math.max(0, width - visibleWidth(text)));
   return right ? spaces + text : text + spaces;
@@ -119,7 +117,7 @@ export function orderedContextItems(
   const proportional = snapshot.allocation === "proportional";
   const weight = (row: ContextItem): number => {
     if (row.rawState !== "estimate") return -1;
-    return number(proportional ? row.tokens : row.rawTokens) ?? -1;
+    return nonNegative(proportional ? row.tokens : row.rawTokens) ?? -1;
   };
   const compare = (a: ContextItem, b: ContextItem) => {
     // Other is an independent SDK ledger, never a raw-vs-SDK competitor.
@@ -137,8 +135,8 @@ export function orderedContextItems(
 }
 
 /** Tokens in use of the context window. */
-export function contextAmount(snapshot: ContextSnapshot): string {
-  const window = number(snapshot.usage.contextWindow);
+export function contextAmount(snapshot: Pick<ContextSnapshot, "usage">): string {
+  const window = nonNegative(snapshot.usage.contextWindow);
   // The collector uses zero as an unknown-window sentinel, not zero capacity.
   return `${count(snapshot.usage.tokens)}/${window ? count(window) : "?"}`;
 }
@@ -157,7 +155,7 @@ export function contextUsage(
   tint: (color: UsageColor, text: string) => string = (_color, text) => text,
   thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
-  const window = number(snapshot.usage.contextWindow);
+  const window = nonNegative(snapshot.usage.contextWindow);
   const amount = contextAmount(snapshot);
   const occupancy = contextOccupancy(snapshot.usage);
   if (!window || occupancy === null) return amount;
@@ -174,14 +172,14 @@ export function contextBar(
 ): string {
   const cells = Math.max(0, width - visibleWidth(figures) - 1);
   if (!cells) return pad(figures, width, true);
-  const total = number(snapshot.usage.tokens);
-  const window = number(snapshot.usage.contextWindow);
+  const total = nonNegative(snapshot.usage.tokens);
+  const window = nonNegative(snapshot.usage.contextWindow);
   if (total === undefined || !window)
     return pad(style(truncateToWidth("Usage unknown", cells, "")), cells) + " " + figures;
   const used = Math.round(cells * Math.min(1, total / window));
   const weights = CATEGORIES.map((id) => {
     const category = snapshot.categories.find((entry) => entry.id === id);
-    return number(category?.tokens) ?? 0;
+    return nonNegative(category?.tokens) ?? 0;
   });
   const sum = weights.reduce((a, b) => a + b, 0);
   // Cumulative rounding is deterministic and sums to exactly the occupied
@@ -199,7 +197,7 @@ export function contextBar(
 }
 
 function share(tokens: unknown, total: number | undefined): string {
-  const value = number(tokens);
+  const value = nonNegative(tokens);
   return formatPercent(total && value !== undefined ? (value / total) * 100 : undefined);
 }
 
@@ -214,7 +212,7 @@ function rawFigure(row: ContextItem, detail = false): string {
 export function contextColumns(snapshot: ContextSnapshot) {
   const { allocation } = snapshot;
   const proportional = allocation === "proportional";
-  const total = proportional ? number(snapshot.usage.tokens) : undefined;
+  const total = proportional ? nonNegative(snapshot.usage.tokens) : undefined;
   return {
     primaryHeader: proportional ? "≈Tokens" : "≈Raw",
     secondaryHeader: proportional ? "Share" : allocation === "unattributed" ? "SDK tokens" : "",

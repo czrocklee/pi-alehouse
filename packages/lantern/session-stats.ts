@@ -12,7 +12,10 @@ import {
   MAX_NUMBER,
   modelAggregate,
   projectModelRows,
+  SettledRows,
+  statsName,
   toolAggregate,
+  type StatsName,
   type ModelAggregate,
   type SessionModelStats,
   type SessionToolStats,
@@ -51,29 +54,34 @@ export function hasObservationGaps(scope?: ObservationStatus): boolean {
   return scope?.partial === true && !scope.pendingToolsOnly;
 }
 
-export interface SessionStatsSnapshot extends ObservationStatus {
-  elapsedMs: number;
-  /** Union of observed foreground activity intervals. */
-  busyMs: number;
-  /** A started interval lost its settlement; busyMs stops at the last observed boundary. */
+export interface ActivityStats extends ObservationStatus {
+  /** Whether an activity start was observed in this window. */
+  observedActivity: boolean;
+  /** At least one busy interval lost its settlement. */
   busyPartial?: true;
-  idleMs: number;
   /** Cumulative SDK-turn time from turn_start; includes preflight and is not transport-only. */
   llmMs: number;
   /** Sum of reported tool execution times; running calls are not included. */
   toolMs: number;
-  /** At least one start could not be matched reliably and is missing from the tool rows. */
+  /** Tool rows omit an unmatched start or an unavailable timing snapshot. */
   toolTrackingPartial?: true;
-  /** Union time across overlapping permission prompts. */
-  approvalMs: number;
   activeRequests: number;
   activeTools: number;
   /** Age including permission wait. Absent when no tool runs or the oldest start is ambiguous. */
   longestActiveToolMs?: number;
-  pendingApprovals: number;
   health: SessionHealth;
-  /** Whether an agent_start has established foreground lifecycle evidence. */
-  observedActivity: boolean;
+  models: SessionModelStats[];
+  tools: SessionToolStats[];
+}
+
+export interface SessionStatsSnapshot extends ActivityStats {
+  elapsedMs: number;
+  /** Union of observed foreground activity intervals, through the last boundary if partial. */
+  busyMs: number;
+  idleMs: number;
+  /** Union time across overlapping permission prompts. */
+  approvalMs: number;
+  pendingApprovals: number;
   /** Age of the most recent observed foreground event. */
   lastActivityMs?: number;
   /** Most recently completed request's effective-output latency. */
@@ -82,8 +90,6 @@ export interface SessionStatsSnapshot extends ObservationStatus {
   lastTextMs?: number;
   /** Most recently completed request's end-to-end reported-token rate. */
   lastTps?: number;
-  models: SessionModelStats[];
-  tools: SessionToolStats[];
   /** Newest first, at most MAX_RECENT_ERRORS. Counters keep the full totals. */
   recentErrors: SessionErrorStats[];
 }
@@ -105,8 +111,8 @@ export interface RequestStartOptions {
 
 interface ActiveRequest {
   readonly startedAt: number;
-  readonly model: string;
-  readonly provider?: string;
+  readonly model: StatsName;
+  readonly provider: StatsName;
   requested?: Omit<SuccessfulRequestSample, "outputTokens" | "elapsedMs">;
   clockReliable: boolean;
   firstOutputAt?: number;
@@ -115,7 +121,7 @@ interface ActiveRequest {
 
 interface ActiveTool {
   readonly startedAt: number;
-  readonly tool: string;
+  readonly tool: StatsName;
 }
 
 const MAX_ACTIVE_TOOLS = 128;
@@ -148,7 +154,7 @@ export function selectRecentErrors<T extends RecentError>(errors: T[]) {
   };
 }
 
-function identifier(value: unknown): string | undefined {
+export function identifier(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_ID_LENGTH
     ? value
     : undefined;
@@ -184,7 +190,6 @@ export class SessionStats {
   #busyMs = 0;
   #busyPartial = false;
   #hasActivityEvidence = false;
-  #errorLatched = false;
   /** Whether the latest finished response succeeded; an unfinished one did not. */
   #lastResponseSucceeded = false;
   /** stopReason of the current run's latest assistant message, inside a request or not. */
@@ -211,13 +216,14 @@ export class SessionStats {
   #lastTextMs?: number;
   #lastTps?: number;
   #partial = false;
-  readonly #models = new Map<string, ModelAggregate>();
-  readonly #tools = new Map<string, SessionToolStats>();
+  readonly #rows: SettledRows;
 
   constructor(
     now: () => number = () => performance.now(),
     onSuccessfulRequest?: (sample: SuccessfulRequestSample) => void,
+    rows = new SettledRows(),
   ) {
+    this.#rows = rows;
     this.#clock = now;
     this.#onSuccessfulRequest = onSuccessfulRequest;
     const openedAt = this.#readClock(0);
@@ -228,12 +234,9 @@ export class SessionStats {
   #readClock(fallback: number): number {
     try {
       const sampled = this.#clock();
-      this.#lastClockReliable =
-        typeof sampled === "number" &&
-        Number.isFinite(sampled) &&
-        sampled >= 0 &&
-        sampled <= MAX_NUMBER;
-      return finiteNonNegative(sampled) ?? fallback;
+      const now = finiteNonNegative(sampled);
+      this.#lastClockReliable = now !== undefined && now === sampled;
+      return now ?? fallback;
     } catch {
       this.#lastClockReliable = false;
       return fallback;
@@ -261,13 +264,19 @@ export class SessionStats {
   get health(): SessionHealth {
     return this.#pendingApprovals.size > 0
       ? "waiting"
-      : this.#errorLatched
+      : this.#recentErrors[0]?.cleared === false
         ? "error"
         : this.#activityStartedAt !== undefined
           ? "busy"
           : this.#hasActivityEvidence
             ? "idle"
             : "unknown";
+  }
+
+  get requestIdentity(): { provider?: string; model: string } | undefined {
+    if (!this.#request) return;
+    const { provider, model } = this.#request;
+    return { provider: provider.text || undefined, model: model.text };
   }
 
   /** Constant-time: whether the latest finished response succeeded. */
@@ -298,7 +307,6 @@ export class SessionStats {
   }
 
   #recover(): void {
-    this.#errorLatched = false;
     for (const error of this.#recentErrors) error.cleared = true;
   }
 
@@ -341,8 +349,8 @@ export class SessionStats {
     if (this.#request) this.#finishRequest(now);
     this.#request = {
       startedAt: now,
-      model: label(model),
-      ...(provider ? { provider: label(provider) } : {}),
+      model: statsName(model),
+      provider: statsName(provider, { text: "", id: "" }),
       clockReliable: this.#lastClockReliable,
     };
     // Reuse needs exact model IDs; the dashboard can still use display labels
@@ -431,7 +439,6 @@ export class SessionStats {
     model: string,
     message: string | undefined,
   ): void {
-    this.#errorLatched = true;
     this.#recentErrors.unshift({
       at,
       ...(provider ? { provider } : {}),
@@ -463,7 +470,7 @@ export class SessionStats {
       // it even after a slot opens. Resume admission at the next activity.
       this.#toolCapacityLost = this.#toolTrackingPartial = true;
     } else {
-      this.#activeTools.set(safeId, { startedAt: now, tool: label(name) });
+      this.#activeTools.set(safeId, { startedAt: now, tool: statsName(name) });
     }
   }
 
@@ -539,8 +546,8 @@ export class SessionStats {
     let malformed = false;
     if (response) {
       try {
-        provider = label(response.provider, provider ?? UNKNOWN);
-        model = label(response.responseModel ?? response.model, model);
+        provider = statsName(response.provider, provider);
+        model = statsName(response.responseModel ?? response.model, model);
         stopReason = response.stopReason;
         if (stopReason === "error")
           errorMessage = label(response.errorMessage, "", MAX_ERROR_LENGTH) || undefined;
@@ -557,18 +564,18 @@ export class SessionStats {
     const aborted = stopReason === "aborted";
     const missingUsage = outputTokens === undefined || cost === undefined;
     const partial = !response || malformed || aborted || isError || missingUsage;
-    const { value: aggregate, overflow } = modelAggregate(this.#models, provider, model);
+    const { value: aggregate, overflow } = modelAggregate(this.#rows.models, provider, model);
     aggregate.requests = addBounded(aggregate.requests, 1);
     aggregate.errors = addBounded(aggregate.errors, isError ? 1 : 0);
     aggregate.llmMs = addBounded(aggregate.llmMs, duration);
-    aggregate.partial ||= partial || overflow;
+    aggregate.partial ||= partial;
 
     this.#lastTps = undefined;
     if (outputTokens !== undefined) {
       aggregate.outputTokens = addBounded(aggregate.outputTokens ?? 0, outputTokens);
       if (duration > 0) {
-        aggregate.tpsTokens = addBounded(aggregate.tpsTokens, outputTokens);
-        aggregate.tpsMs = addBounded(aggregate.tpsMs, duration);
+        aggregate.timedOutputTokens = addBounded(aggregate.timedOutputTokens, outputTokens);
+        aggregate.timedOutputMs = addBounded(aggregate.timedOutputMs, duration);
         aggregate.tpsSamples = addBounded(aggregate.tpsSamples, 1);
         this.#lastTps = outputTokens / (duration / 1_000);
       }
@@ -593,7 +600,7 @@ export class SessionStats {
       typeof stopReason === "string" && SUCCESSFUL_STOPS.has(stopReason);
     // A later success, e.g. the SDK's auto-retry of this very request, clears it.
     if (this.#lastResponseSucceeded) this.#recover();
-    if (isError) this.#latch(now, provider, model, errorMessage);
+    if (isError) this.#latch(now, provider.text, model.text, errorMessage);
     if (partial || overflow) this.#partial = true;
 
     // Publish only after all panel counters/health have settled, using this very
@@ -634,7 +641,7 @@ export class SessionStats {
     // Time since toolStart includes the permission gate, so it never stands
     // in for an unknown execution time, such as a call cut short at settlement.
     const unknown = executionMs === undefined;
-    const { value: aggregate, overflow } = toolAggregate(this.#tools, active.tool);
+    const { value: aggregate, overflow } = toolAggregate(this.#rows.tools, active.tool);
     aggregate.calls = addBounded(aggregate.calls, 1);
     aggregate.errors = addBounded(aggregate.errors, isError ? 1 : 0);
     if (!unknown) {
@@ -643,7 +650,7 @@ export class SessionStats {
       aggregate.maxMs = Math.max(aggregate.maxMs, executionMs);
       this.#toolMs = addBounded(this.#toolMs, executionMs);
     }
-    aggregate.partial ||= unknown || overflow;
+    aggregate.partial ||= unknown;
     // Nonzero shell exits, denied permissions and fixable builds are tool
     // outcomes, not provider/Run failures. Retain their counts without red health.
     if (unknown || overflow) this.#partial = true;
@@ -655,27 +662,28 @@ export class SessionStats {
     this.#approvalStartedAt = undefined;
   }
 
-  snapshot(): SessionStatsSnapshot {
+  /** Attached sources project their shared rows once, after every connection
+   * has added its own unfinished request to the same snapshot copy. */
+  snapshot(sourceModels?: Map<string, ModelAggregate>): SessionStatsSnapshot {
     const now = this.#now();
     const elapsedMs = this.#duration(this.#openedAt, now);
     const liveBusyMs =
       this.#activityStartedAt === undefined ? 0 : this.#duration(this.#activityStartedAt, now);
     const busyMs = Math.min(elapsedMs, addBounded(this.#busyMs, liveBusyMs));
     let llmMs = this.#llmMs;
-    let modelValues: ReadonlyMap<string, Readonly<ModelAggregate>> = this.#models;
+    let modelValues = this.#rows.models;
     if (this.#request) {
       const duration = this.#duration(this.#request.startedAt, now);
       llmMs = addBounded(llmMs, duration);
-      const liveModels = copyAggregates(this.#models);
+      modelValues = sourceModels ?? copyAggregates(modelValues);
       const { value: aggregate } = modelAggregate(
-        liveModels,
+        modelValues,
         this.#request.provider,
         this.#request.model,
       );
       aggregate.requests = addBounded(aggregate.requests, 1);
       aggregate.llmMs = addBounded(aggregate.llmMs, duration);
       aggregate.partial = true;
-      modelValues = liveModels;
     }
 
     // Running calls stay out of the execution totals: their time so far
@@ -697,8 +705,10 @@ export class SessionStats {
       this.#approvalStartedAt === undefined
         ? this.#approvalMs
         : addBounded(this.#approvalMs, this.#duration(this.#approvalStartedAt, now));
-    const models = projectModelRows(modelValues);
-    const tools = Array.from(this.#tools.values(), (value) => ({ ...value }));
+    const models = sourceModels ? [] : projectModelRows(modelValues);
+    const tools = sourceModels
+      ? []
+      : Array.from(this.#rows.tools.values(), (value) => ({ ...value }));
 
     return {
       elapsedMs,

@@ -106,6 +106,48 @@ test("a failed timings snapshot does not erase reported active runs", (t) => {
   assert.equal(snapshot.activeRuns, 1);
 });
 
+test("failed source snapshots keep settled totals and rows together, even on disconnect", (t) => {
+  const c = clock();
+  const sources = new SourceStats(c.now);
+  const live = sources.attach("live");
+  const settled = sources.attach("settled");
+  settled.beginRun();
+  settled.startActivity();
+  settled.requestStart("m", "p");
+  c.advance(50);
+  settled.messageEnd(assistant());
+  settled.toolStart("done", "bash");
+  settled.toolEnd("done", false, 12);
+  finishRun(settled);
+  live.beginRun();
+  live.startActivity();
+  live.requestStart("pending", "p");
+  c.advance(30);
+
+  const snapshot = t.mock.method(SessionStats.prototype, "snapshot");
+  const fail = () => {
+    throw new Error("missing timings");
+  };
+  snapshot.mock.mockImplementationOnce(fail, 1); // After the first connection added its live row.
+  const fallback = sources.snapshot();
+  assert.equal(fallback.partial, true);
+  assert.equal(fallback.activeRuns, 1);
+  assert.equal(model(fallback, "pending"), undefined);
+  assert.equal(model(fallback, "m").llmMs, 50);
+  assert.equal(tool(fallback, "bash").totalMs, 12);
+  assert.equal(fallback.llmMs, 50);
+  assert.equal(fallback.toolMs, 12);
+
+  snapshot.mock.mockImplementationOnce(fail);
+  settled.dispose();
+  const recovered = sources.snapshot();
+  assert.equal(recovered.attached, 1);
+  assert.equal(recovered.partial, true);
+  assert.equal(model(recovered, "pending").llmMs, 30);
+  assert.equal(recovered.llmMs, 80);
+  assert.equal(recovered.toolMs, 12);
+});
+
 test("source tool totals are execution-only; the oldest running call's age is separate", () => {
   const c = clock();
   const sources = new SourceStats(c.now);
@@ -222,6 +264,35 @@ test("same model merges by provider with sample-weighted TTFT and raw timed TPS"
   const mixed = sources.snapshot();
   assert.equal(mixed.attached, 1);
   assert.deepEqual(model(mixed, "m", "p"), row, "archiving preserves both TTFT weights and TPS");
+});
+
+test("providerless requests share one model row through completion, interruption and disconnect", () => {
+  const sources = new SourceStats(() => 0);
+  const sink = sources.attach("worker");
+  sink.beginRun();
+  sink.startActivity();
+  sink.requestStart("m");
+  sink.messageEnd({
+    role: "assistant",
+    stopReason: "toolUse",
+    usage: { output: 7, cost: { total: 1 } },
+  });
+  sink.requestStart("m");
+  const live = sources.snapshot();
+  assert.equal(live.activeRequests, 1);
+  assert.equal(live.models.length, 1);
+  const [row] = live.models;
+  assert.equal(row.provider, undefined);
+  assert.equal(row.model, "m");
+  assert.equal(row.requests, 2);
+  assert.equal(row.outputTokens, 7);
+  assert.equal(row.partial, true);
+
+  finishRun(sink, undefined, "aborted");
+  assert.equal(sources.snapshot().activeRequests, 0);
+  assert.deepEqual(sources.snapshot().models, live.models);
+  sink.dispose();
+  assert.deepEqual(sources.snapshot().models, live.models);
 });
 
 test("source model rows preserve explicit zero, omit unknowns, and detach snapshots", () => {
@@ -467,6 +538,28 @@ test("tool errors do not poison attached health or request token-by-token paints
   assert.equal(sources.snapshot().health, "idle");
   sink.dispose();
   assert.equal(sources.snapshot().tools[0].errors, 3, "disconnection preserves tool errors");
+});
+
+test("source errors use only the current request to fill missing response identity", () => {
+  const sources = new SourceStats(() => 0);
+  const sink = sources.attach("worker");
+  sink.beginRun();
+  sink.startActivity();
+  const failure = { role: "assistant", stopReason: "error", errorMessage: "Request failed" };
+  sink.requestStart("fast", "partner");
+  sink.messageEnd(failure);
+  sink.requestStart("alias", "other");
+  sink.messageEnd({ ...failure, responseModel: "actual" });
+  sink.messageEnd(failure);
+
+  assert.deepEqual(
+    sources.snapshot().recentErrors.map(({ provider, model }) => [provider, model]),
+    [
+      [undefined, undefined],
+      ["other", "actual"],
+      ["partner", "fast"],
+    ],
+  );
 });
 
 test("source failures name the source; a retry, a successful Run or clearing settled failures clears them", () => {

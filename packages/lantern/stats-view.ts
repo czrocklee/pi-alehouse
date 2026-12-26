@@ -1,15 +1,12 @@
 import type { TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 import {
   createClickTargets,
-  createPanelCloseControl,
-  createPanelTextSelection,
   dialogHasKeyboard,
   fitKeyHints,
   fitPanelEdge,
   fitTabs,
   movingKey,
-  onPanelAppearanceChange,
   panelAppearance,
   panelChrome,
   scrollThumb,
@@ -17,7 +14,13 @@ import {
   type KeyHint,
   type StackMember,
 } from "../joinery/controls.ts";
-import { dockPlacement } from "./monitor-dock.ts";
+import {
+  bestEffort,
+  dockPlacement,
+  escapeHint,
+  inspectorFrame,
+  panelSize as size,
+} from "./monitor-dock.ts";
 import {
   statsHaveGaps,
   statsNotes,
@@ -75,8 +78,6 @@ export function statsMinRows(chromeRows = panelChrome.layout({ framed: true }).r
 const MAX_BODY_ROWS = 16;
 // Seven cells each for a name and age, their gap, frame and padding.
 const MIN_TABLE_WIDTH = 20;
-const size = (value: number): number =>
-  Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 
 export class StatsView {
   private tab: Tab = 0;
@@ -86,25 +87,16 @@ export class StatsView {
   private notesOffset = 0;
   private hasNotes = false;
   private disposed = false;
-  private readonly closeHover: ReturnType<typeof createPanelCloseControl>;
-  private readonly selection: ReturnType<typeof createPanelTextSelection>;
-  private readonly unwatchBorderLabels: () => void;
   private readonly targets = createClickTargets();
   private paintedViewport = 0;
   private paintedMaxScroll = 0;
-  private paintedPlacement?: string;
-  private paintedWidth = 0;
-  private paintedHeight = 0;
+  private readonly frame;
+  private painted?: { placement: string; width: number; height: number };
   private hasKeyboard = false;
   onFocusChange?: (focused: boolean) => void;
 
   constructor(private readonly options: StatsViewOptions) {
-    this.closeHover = createPanelCloseControl({
-      host: options.tui,
-      requestRender: () => options.tui.requestRender(),
-    });
-    this.selection = createPanelTextSelection({ host: options.tui, component: this });
-    this.unwatchBorderLabels = onPanelAppearanceChange(() => this.invalidate());
+    this.frame = inspectorFrame(this, options, () => options.tui.requestRender(), "…");
   }
 
   /** Match Context on wide screens. Pi clamps the preferred minimum on narrow ones. */
@@ -118,7 +110,7 @@ export class StatsView {
   set focused(value: boolean) {
     if (this.hasKeyboard !== value) this.onFocusChange?.(value);
     if (this.hasKeyboard && !value) {
-      this.closeHover.cancel();
+      this.frame.close.cancel();
       this.targets.cancel();
     }
     this.hasKeyboard = value;
@@ -148,13 +140,13 @@ export class StatsView {
     const bounds = place.paintBounds();
     const blocked =
       dialogHasKeyboard(tui) ||
-      this.paintedPlacement !== dockPlacement(tui, bounds.bottom) ||
-      event.width !== this.paintedWidth ||
-      this.paintedHeight > bounds.room;
+      this.painted?.placement !== dockPlacement(tui, bounds.bottom) ||
+      event.width !== this.painted.width ||
+      this.painted.height > bounds.room;
     if (blocked) this.resetPointer();
     const active = !blocked && !this.disposed && this.options.canInteract?.() !== false;
     const { clicked } = this.targets.mouse(event, () => active);
-    const close = this.closeHover.mouse(event, active);
+    const close = this.frame.close.mouse(event, active);
     if (close) {
       if (close.close) this.finish();
       return { handled: true };
@@ -192,7 +184,7 @@ export class StatsView {
 
     const inner = columns - 4;
     const compact = columns < MIN_TABLE_WIDTH;
-    const snapshot = compact ? undefined : this.readSnapshot();
+    const snapshot = compact ? undefined : this.frame.read();
     const table = (tab: Tab) => statsRows(this.options, snapshot, tab, inner);
     const current = compact || this.showingNotes ? undefined : table(this.tab);
     // Notes scroll within the same reservation as the tables. Once a table fills
@@ -216,21 +208,20 @@ export class StatsView {
     }
     const placement = dockPlacement(tui, bounds.bottom);
     if (
-      placement !== this.paintedPlacement ||
-      columns !== this.paintedWidth ||
-      height !== this.paintedHeight
-    )
+      placement !== this.painted?.placement ||
+      columns !== this.painted.width ||
+      height !== this.painted.height
+    ) {
       this.resetPointer();
-    this.paintedPlacement = placement;
-    this.paintedWidth = columns;
-    this.paintedHeight = height;
+      this.painted = { placement, width: columns, height };
+    }
     this.hasNotes = !!snapshot;
-    this.closeHover.paint(columns, !tiny && !!panelChrome.closeHit(columns, borderLabels), height);
+    this.frame.close.paint(columns, !tiny && !!panelChrome.closeHit(columns, borderLabels), height);
     if (tiny) {
-      this.selection.paint(undefined);
+      this.frame.selection.paint(undefined);
       const hint = fitKeyHints(theme, columns, this.hints(undefined, false, focused));
       this.targets.add(0, 0, hint.areas);
-      return [this.fit(hint.text || theme.fg("muted", "…"), columns)];
+      return [this.frame.fit(hint.text || theme.fg("muted", "…"), columns)];
     }
     const lines = this.topRows(
       columns,
@@ -242,15 +233,15 @@ export class StatsView {
     );
     const viewport = height - layout.rows;
     if (compact) {
-      this.selection.paint(undefined);
-      lines.push(this.row(theme.fg("muted", "Enlarge"), columns));
+      this.frame.selection.paint(undefined);
+      lines.push(this.frame.row(theme.fg("muted", "Enlarge"), columns));
       // Very narrow edges cannot fit even the three cells of Esc.
       if (focused && panelChrome.labelWidth(columns, "bottom", false, borderLabels) < 3) {
         const hint = fitKeyHints(theme, columns - 2, this.hints(undefined, false, true));
         this.targets.add(1, lines.length, hint.areas);
         const side = panelChrome.side(theme);
-        lines.push(side + this.fit(hint.text, columns - 2) + side);
-      } else lines.push(this.row(theme.fg("muted", "terminal."), columns));
+        lines.push(side + this.frame.fit(hint.text, columns - 2) + side);
+      } else lines.push(this.frame.row(theme.fg("muted", "terminal."), columns));
     } else {
       const content = current ?? statsNotes(this.options, snapshot, this.tab, inner);
       const maxScroll = Math.max(0, content.length - viewport);
@@ -264,8 +255,8 @@ export class StatsView {
         focused,
       );
       for (let index = 0; index < viewport; index++)
-        lines.push(this.row(content[offset + index] ?? "", columns, thumb(index)));
-      this.selection.paint(
+        lines.push(this.frame.row(content[offset + index] ?? "", columns, thumb(index)));
+      this.frame.selection.paint(
         panelChrome.textRect(columns, height, { inset: 2 }, borderLabels),
         `${this.tab}:${this.showingNotes}:${offset}`,
       );
@@ -283,13 +274,12 @@ export class StatsView {
     lines.push(
       ...panelChrome.labelRows(theme, columns, label, "bottom", { focused, borderLabels }),
     );
-    return lines.map((line) => this.fit(line, columns));
+    return lines.map((line) => this.frame.fit(line, columns));
   }
 
   resetPointer(): void {
-    this.paintedPlacement = undefined;
-    this.closeHover.reset(false);
-    this.selection.reset();
+    this.painted = undefined;
+    this.frame.resetPointer();
     this.targets.clear();
     this.targets.cancel();
   }
@@ -304,17 +294,7 @@ export class StatsView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const retire of [
-      () => this.unwatchBorderLabels(),
-      () => this.closeHover.dispose(),
-      () => this.selection.dispose(),
-    ]) {
-      try {
-        retire();
-      } catch {
-        // A retiring renderer may reject redraw. Still detach every observer.
-      }
-    }
+    bestEffort(...this.frame.cleanup);
     this.forgetPage();
   }
 
@@ -380,15 +360,6 @@ export class StatsView {
     this.options.tui.requestRender();
   }
 
-  private readSnapshot(): StatsDashboardSnapshot | undefined {
-    try {
-      return this.options.snapshot();
-    } catch {
-      // A provider/tool may have put sensitive text in the exception.
-      return undefined;
-    }
-  }
-
   private hints(
     snapshot: StatsDashboardSnapshot | undefined,
     scrolls: boolean,
@@ -410,15 +381,7 @@ export class StatsView {
           action: { name: "notes", run: () => this.openNotes() },
         });
     }
-    if (focused) {
-      const label = this.showingNotes ? "back" : "close";
-      hints.push({
-        key: "Esc",
-        label,
-        role: "escape",
-        action: { name: label, leaves: true, run: () => this.back() },
-      });
-    }
+    if (focused) hints.push(escapeHint(this.showingNotes, () => this.back()));
     return hints;
   }
 
@@ -465,19 +428,9 @@ export class StatsView {
     }
     return panelChrome.labelRows(theme, width, { left, right }, "top", {
       closable: true,
-      closeHovered: this.closeHover.hovered,
+      closeHovered: this.frame.close.hovered,
       focused,
       borderLabels,
     });
-  }
-
-  private row(content: string, width: number, right?: string): string {
-    const side = panelChrome.side(this.options.theme);
-    return `${side} ${this.fit(content, width - 4)} ${right ?? side}`;
-  }
-
-  private fit(line: string, width: number): string {
-    const clipped = truncateToWidth(line, width, "…");
-    return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
   }
 }

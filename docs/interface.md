@@ -465,8 +465,10 @@ and pausing redraws while fully covered in fullscreen.
 
 Cost groups responses and child usage entries by answering provider/model.
 Unattributed tool usage on the parent goes in `tools`. Hearth's child tool
-remainder stays separate as `unknown/tools`, not an answering model. The
-fullscreen table shortens it to `tools` only when that label is unambiguous.
+remainder stays separate as `unknown/tools`, not an answering model. A model
+named `tools` keeps its provider or gets a `Model ·` prefix. When names still
+look alike after clipping, numeric prefixes distinguish the displayed rows
+where space permits.
 `↑` shows input tokens, cached ones included, **CHR** (cache-hit rate) the share
 of them read from the cache, and `↓` output tokens.
 `≥` marks a **partial observed cost**, rounded down. Complete costs round to
@@ -528,7 +530,13 @@ The notes page explains the figures of the current view. Its hint reads
 `! notes` when some observations are missing. `?` was not reported, `0` is an
 observed zero and `—` does not apply. `≈` marks a mean or rate based on only
 some requests or calls. A model or tool marked `!` misses some of its data.
-Before a recent error, `!` marks a warning that is still active.
+Before a recent error, `!` marks a warning that is still active. `main` is the
+foreground session; `source:main` is an attached source named `main`.
+
+Stats keeps up to 31 named rows per table for the main session and 31 for
+attached sources together. Additional names, or provider, model or tool names
+longer than 1,024 UTF-16 units, contribute to `(other)`. Numeric prefixes
+distinguish rows whose labels would otherwise look the same.
 
 In **Models**, `tok/s` divides reported output tokens by the corresponding total
 SDK turn time, including preflight. Only requests with a positive duration and
