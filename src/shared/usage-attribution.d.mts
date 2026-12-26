@@ -10,6 +10,10 @@ export interface UsageTotals {
 type Share = UsageTotals & { model: string };
 /** Model key prefix for a child's compaction usage. */
 export const COMPACTION_MODEL_PREFIX: "compaction/";
+export const CHILD_TOOL_KEY: "unknown/tools";
+export const CHILD_USAGE_SOURCE: "pi-alehouse:shared:usage-source:v1";
+export type ChildUsageSource = "model" | "compaction" | "tools";
+export function childUsageSource(key: string, usage?: unknown): ChildUsageSource;
 /** Claims before rounding adjustment, not extra amounts on top of totals. */
 export function readUsageAttribution(usage: unknown): {
   totals: UsageTotals;

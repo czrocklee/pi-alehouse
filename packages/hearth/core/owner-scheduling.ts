@@ -2,14 +2,19 @@ import { terminal, type AgentSpec, type RunView } from "./contracts.ts";
 
 interface ScheduledRun {
   readonly record: Readonly<
-    Pick<RunView, "name" | "status" | "execution_exited" | "stop_reason">
+    Pick<RunView, "name" | "status" | "phase" | "execution_exited" | "stop_reason">
   > & {
     readonly spec: Readonly<Pick<AgentSpec, "provider" | "role">>;
     readonly after?: readonly string[];
   };
-  readonly active: boolean;
   readonly announcing?: true;
 }
+
+/** Stop changes status, not phase. The slot stays occupied until execution exits. */
+export function occupiesSlot({ record }: ScheduledRun): boolean {
+  return record.phase === "initializing" || record.phase === "executing";
+}
+
 type Lookup = (id: string) => ScheduledRun;
 type ProviderLimit = (provider: string) => number;
 export type ProviderActivity = ReadonlyMap<
@@ -38,7 +43,7 @@ export function providerActivity(
     }
     return row;
   };
-  for (const run of runs) if (run.active) rowFor(run).active++;
+  for (const run of runs) if (occupiesSlot(run)) rowFor(run).active++;
   for (const id of queue) rowFor(lookup(id)).queued++;
   return providers;
 }

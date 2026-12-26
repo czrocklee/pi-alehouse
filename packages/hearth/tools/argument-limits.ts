@@ -1,3 +1,4 @@
+import { TASK_LIMITS } from "../core/contracts.ts";
 import { OrchestrationError } from "../core/ports.ts";
 import { userSteerLead } from "../presentation/user-steer-text.ts";
 
@@ -5,10 +6,10 @@ import { userSteerLead } from "../presentation/user-steer-text.ts";
 export const MODEL_TASK_TITLE_UNITS = 72;
 export const PARENT_TEXT_LIMITS = Object.freeze({
   label: MODEL_TASK_TITLE_UNITS,
-  prompt: 131072,
+  prompt: TASK_LIMITS.prompt,
   continues: 512,
-  message: 16384,
-  answer: 16384,
+  message: TASK_LIMITS.message,
+  answer: TASK_LIMITS.answer,
   cursor: 1024,
 });
 

@@ -9,8 +9,27 @@ const components = /** @type {const} */ ({
 const fields = /** @type {(keyof typeof components)[]} */ (Object.keys(components));
 const partialKeys = Object.values(components);
 /** Model key prefix for a child's compaction usage: `compaction/<provider>/<id>`,
- * or `compaction/unknown` when the child model could not be read. */
+ * or `compaction/unknown` when no summary model is known. */
 export const COMPACTION_MODEL_PREFIX = "compaction/";
+export const CHILD_TOOL_KEY = "unknown/tools";
+export const CHILD_USAGE_SOURCE = "pi-alehouse:shared:usage-source:v1";
+
+/** Only a subagent record can override the historical meaning of these keys.
+ * An absent or inconsistent marker leaves the old interpretation intact.
+ * @param {string} key
+ * @param {unknown} [usage]
+ * @returns {"model" | "compaction" | "tools"} */
+export function childUsageSource(key, usage) {
+  if (key !== CHILD_TOOL_KEY && !key.startsWith(COMPACTION_MODEL_PREFIX)) return "model";
+  if (
+    usage &&
+    typeof usage === "object" &&
+    Object.getOwnPropertyDescriptor(usage, CHILD_USAGE_SOURCE)?.value === "model"
+  )
+    return "model";
+  return key === CHILD_TOOL_KEY ? "tools" : "compaction";
+}
+
 const CLAIM_EPSILON = 1e-9;
 const empty = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
 /** @param {unknown} value @returns {value is number} */

@@ -1,15 +1,19 @@
-import { modelOutcomeReason, type ThinTaskEntry } from "./communication-envelope.ts";
+import type { ThinTaskEntry } from "./communication-envelope.ts";
 import type { TaskSnapshot } from "./communication-snapshot.ts";
-import { isSettledRecord, type CommunicationAgent } from "./communication-state.ts";
-import { terminal, type ResultRef, type RunView } from "./contracts.ts";
+import {
+  finalizationPending,
+  isSettledRecord,
+  taskOutcomeReason,
+  type CommunicationAgent,
+} from "./communication-state.ts";
+import type { ResultRef, RunView } from "./contracts.ts";
 import { taskMetadata } from "./task-metadata.ts";
 import { reported } from "./usage-ledger.ts";
 
 /** Read-only structural inputs, not another Run store. The Owner resolves
  * originals, health, queue occupancy, lease and clocks before calling these
  * projections. No ports, lifecycle transitions or retained caches live here. */
-type TaskState = Pick<RunView, "status" | "phase" | "execution_exited" | "outcome">;
-type TaskRecord = TaskState &
+type TaskRecord = Pick<RunView, "status" | "phase" | "execution_exited" | "outcome"> &
   Pick<RunView, "run_id" | "name" | "description" | "stop_source" | "user_steered">;
 interface TaskSource {
   readonly record: TaskRecord & { readonly limit_reached: boolean };
@@ -35,18 +39,17 @@ interface ViewSource<Extra extends object = object> {
     | "discarded_inputs"
     | "after"
     | "delivered_updates"
-  > & { readonly result?: RunView["result_ref"] };
+  > & { readonly limit_reached: boolean; readonly result?: RunView["result_ref"] };
   readonly specView: RunView<Extra>["spec"];
   readonly runtime?: RunView["runtime"];
 }
 const usageOf = (run: ViewSource) => run.record.usage ?? run.runtime?.usage;
-const finalizationPending = (record: TaskState) =>
-  record.execution_exited && !terminal(record.status);
 
-/** A Run may already carry an Outcome during finalization. Neither model
- * projection may show its reason before settlement. */
-export function taskOutcomeReason(record: TaskState & { readonly finalization_pending?: boolean }) {
-  return isSettledRecord(record) ? modelOutcomeReason(record.outcome?.reason) : undefined;
+export function taskAttribution(record: Pick<TaskRecord, "stop_source" | "user_steered">) {
+  return {
+    ...(record.stop_source ? { stop_source: record.stop_source } : {}),
+    ...(record.user_steered ? { user_steered: true as const } : {}),
+  };
 }
 
 /** One ephemeral, enqueue-ordered fold per Agent. A live cumulative snapshot
@@ -130,13 +133,13 @@ export function projectRun<Extra extends object>(
     turn_elapsed_ms: facts.turn_elapsed_ms,
     turns: record.turns,
     max_turns: record.max_turns,
+    ...(record.limit_reached ? { limit_reached: true as const } : {}),
     execution_elapsed_ms: facts.execution_elapsed_ms,
     runtime: run.runtime,
     stop_reason: record.stop_reason,
     model_stop_reason: record.model_stop_reason,
     outcome: record.outcome,
-    ...(record.stop_source ? { stop_source: record.stop_source } : {}),
-    ...(record.user_steered ? { user_steered: true as const } : {}),
+    ...taskAttribution(record),
     usage: usageOf(run),
     ...(facts.agent_cost ? { agent_cost: facts.agent_cost } : {}),
     result_ref: projectResultRef(record.result),
@@ -190,8 +193,7 @@ export function communicationTask(
     ...(facts.question_id ? { question_id: facts.question_id } : {}),
     ...(run.question !== undefined && (historical || settled) ? { question: run.question } : {}),
     result: facts.result,
-    ...(run.record.stop_source ? { stop_source: run.record.stop_source } : {}),
-    ...(run.record.user_steered ? { user_steered: true as const } : {}),
+    ...taskAttribution(run.record),
     diagnostics: facts.diagnostics,
   };
 }

@@ -372,11 +372,13 @@ test("diagnostic truncation preserves pairs; only actual byte pressure sets resp
   assert.deepEqual(packed.envelope.tasks, complete.envelope.tasks);
   assert.equal(packed.envelope.response_limit_reached, true);
   assert.equal(bytes(packed.envelope), 65536);
-  const partial = maximalSnapshot("\0".repeat(8192));
-  partial.updates = partial.updates.slice(0, 1);
-  partial.tasks[0].diagnostics = { error: "\0".repeat(2048) };
-  const entry = pack(partial).envelope.tasks[0];
-  assert(entry.error.length > 0 && entry.error.length < 512);
+  for (const field of ["error", "host_error"]) {
+    const partial = maximalSnapshot("\0".repeat(8192));
+    partial.updates = partial.updates.slice(0, 1);
+    partial.tasks[0].diagnostics = { [field]: "\0".repeat(2048) };
+    const entry = pack(partial).envelope.tasks[0];
+    assert(entry[field].length > 0 && entry[field].length < 512);
+  }
 });
 
 test("ready wait reasons reserve a whole FIFO head even when question text must yield", () => {

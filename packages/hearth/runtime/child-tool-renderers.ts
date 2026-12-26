@@ -1,6 +1,7 @@
 import type { AgentSession, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { discardNativePromise } from "../core/discard-async-result.ts";
 import { parentToolNames } from "../tools/tool-names.ts";
+import { observe } from "./callbacks.ts";
 
 /** Public read methods only; the UI never receives this or the session. */
 export type ChildRendererSessionPort = Pick<AgentSession, "getToolDefinition" | "extensionRunner">;
@@ -35,24 +36,11 @@ export function createChildToolRendererLookup(
 ): (name: string) => ToolRenderers | undefined {
   return (name: string): ToolRenderers | undefined => {
     if (parentToolNames.includes(name)) return undefined;
-    try {
-      // The registered definition is the resolver chain's lazy base: extension
-      // resolvers may override it, and it is read only if the chain reaches it.
-      const base = (): ToolRenderers | undefined => {
-        // A missing definition API throws here and is caught: same raw
-        // fallback as any other missing piece of the public read surface.
-        try {
-          return projectToolRenderers(session.getToolDefinition(name));
-        } catch {
-          return undefined;
-        }
-      };
-      // A missing resolver API throws the same way: the whole public chain is
-      // absent, so the result is the UI's raw fallback, never a partial one.
-      const runner = session.extensionRunner;
-      return projectToolRenderers(runner.resolveToolRenderers(name, base));
-    } catch {
-      return undefined;
-    }
+    // Keep the definition lazy: a resolver can override it or recover from a
+    // missing base. If the chain itself fails, never bypass it with the base.
+    const base = () => observe(() => projectToolRenderers(session.getToolDefinition(name)));
+    return observe(() =>
+      projectToolRenderers(session.extensionRunner.resolveToolRenderers(name, base)),
+    );
   };
 }

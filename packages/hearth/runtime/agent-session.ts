@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
+import type { Usage } from "@earendil-works/pi-ai";
 import type {
   AgentSession,
   AgentSessionEventListener,
@@ -22,10 +23,18 @@ import {
 } from "../core/ports.ts";
 import { boundedOutput, OutputBuffer } from "../core/result-text.ts";
 import { addToLedger, USAGE_COMPONENTS, type UsageLedger } from "../core/usage-ledger.ts";
-import { COMPACTION_MODEL_PREFIX, attributeUsage } from "../../../src/shared/usage-attribution.mjs";
+import {
+  CHILD_TOOL_KEY,
+  COMPACTION_MODEL_PREFIX,
+  attributeUsage,
+  childUsageSource,
+  type ChildUsageSource,
+} from "../../../src/shared/usage-attribution.mjs";
 import { assertUnsubscribe, checkSync, observe } from "./callbacks.ts";
+import { requireChildRoute, type ChildRoute } from "./child-spec.ts";
 import { DiscardedSteering } from "./discarded-steering.ts";
 import { InputOriginCapture } from "./input-origin.ts";
+import { physicalModelKey } from "./usage-delivery.ts";
 
 interface Ticket {
   prefix: string;
@@ -75,12 +84,19 @@ export class ChildRunGate {
     this.checkCurrent = checkCurrent;
   }
 
+  get open(): boolean {
+    return this.accepting && !this.stopped;
+  }
+
+  stop(): void {
+    this.accepting = false;
+    this.stopped = true;
+  }
+
   private allows(): boolean {
-    if (!this.accepting || this.stopped) return false;
     // A previous async SDK hook can outlive the binding. Check after it,
     // and refuse if that synchronous check sealed the gate itself.
-    if (this.checkCurrent?.() === false) return false;
-    return this.accepting && !this.stopped;
+    return this.open && this.checkCurrent?.() !== false && this.open;
   }
 
   readonly extension: ExtensionFactory = (pi) => {
@@ -115,7 +131,7 @@ export class ChildRunGate {
     });
     pi.on("input", (event) => {
       const ticket = [...this.tickets].find((t) => event.text.startsWith(t.prefix));
-      if (!ticket || !this.accepting || this.stopped) return { action: "handled" };
+      if (!ticket || !this.open) return { action: "handled" };
       try {
         if (!ticket.valid() || !this.allows()) return { action: "handled" };
       } catch {
@@ -185,6 +201,27 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     }
   }
 
+  /** Pi can change the route after input admission. Check the final projection
+   * for every conversational request, not summaries, which use their own effort. */
+  bindRoute(expected: ChildRoute): void {
+    const { agent } = this.options.session;
+    const prepare = agent.prepareRequest;
+    const check = (model: AgentSession["model"], thinking: string) => {
+      if (this.unavailable) throw this.unavailable;
+      try {
+        requireChildRoute(model, thinking, expected);
+      } catch (cause) {
+        // Pi can turn the rejection into a message. Keep the failure through drain.
+        throw this.quarantine("readiness_failed", cause);
+      }
+    };
+    agent.prepareRequest = async function (request, signal) {
+      const update = await prepare?.call(this, request, signal);
+      check(update?.model ?? request.model, update?.thinkingLevel ?? request.thinkingLevel);
+      return update ?? undefined;
+    };
+  }
+
   private abortTracked(): void {
     // Resolve first: a synchronous throw from the SDK abort would otherwise
     // escape before the rejection handler below can mark the gate uncertain,
@@ -201,10 +238,8 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     this.deliveries.add(stopping);
     // Abort rejection already marks uncertainty above; observe settlement
     // without creating an unhandled rejection through a detached finally().
-    void stopping.then(
-      () => this.deliveries.delete(stopping),
-      () => this.deliveries.delete(stopping),
-    );
+    const settled = () => this.deliveries.delete(stopping);
+    void stopping.then(settled, settled);
   }
   private assertReady(): void {
     if (this.unavailable) throw this.unavailable;
@@ -212,8 +247,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       checkSync(this.options.readiness(), "Readiness");
     } catch (cause) {
       this.unavailable = new SessionUnavailableError("readiness_failed", cause);
-      this.options.gate.accepting = false;
-      this.options.gate.stopped = true;
+      this.options.gate.stop();
       if (this.active) this.abortTracked();
       throw this.unavailable;
     }
@@ -223,8 +257,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       return (
         !this.unavailable &&
         this.active &&
-        this.options.gate.accepting &&
-        !this.options.gate.stopped &&
+        this.options.gate.open &&
         this.options.session.isStreaming
       );
     } catch (cause) {
@@ -263,7 +296,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     literal = text,
   ): Promise<boolean> {
     const { session, gate } = this.options;
-    if (!valid() || !gate.accepting || gate.stopped) return false;
+    if (!valid() || !gate.open) return false;
     this.assertReady();
     const ticket: Ticket = {
       prefix: `[alehouse-input:${randomUUID()}]\n`,
@@ -294,7 +327,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
           ? this.origins.deliver({ origin, text, steer, admitted }, invoke)
           : invoke();
       await (steering ? steering.run(deliver) : deliver());
-      if (steer && ticket.passed && (!gate.accepting || gate.stopped)) gate.uncertain = true;
+      if (steer && ticket.passed && !gate.open) gate.uncertain = true;
       return ticket.passed;
     } finally {
       steering?.seal();
@@ -325,8 +358,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
   async stop(): Promise<void> {
     if (this.disposal) throw new Error("SESSION_DISPOSING");
     const errors: unknown[] = [];
-    this.options.gate.accepting = false;
-    this.options.gate.stopped = true;
+    this.options.gate.stop();
     // A queue failure must neither suppress abort nor erase another failure.
     const clear = () => {
       try {
@@ -376,8 +408,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
           )
         : cause,
     );
-    this.options.gate.accepting = false;
-    this.options.gate.stopped = true;
+    this.options.gate.stop();
     return this.unavailable;
   }
 
@@ -393,17 +424,21 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     this.clearInputs(); // Check previous Run, never silently revive a quarantined port.
     const cap = this.options.outputChars ?? 1_048_576;
     let revision = 0;
-    let output: Output = { text: "", total_chars: 0, truncated: false, revision };
     let stream = new OutputBuffer(cap, revision);
+    let output: Output = stream;
     let lastReason: string | undefined, lastError: string | undefined;
     let inputEntered = false;
     let usage: UsageLedger | undefined;
     let compaction: { model: string; retried: boolean } | undefined;
     let retrying = false;
-    const tools = new Set<string>();
-    const accrue = (raw: unknown, model?: string): void => {
-      const { rows, partial } = attributeUsage(raw, model, "unknown/tools");
+    const tools = new Map<string, number>();
+    const accrue = (raw: unknown, model?: string, source: ChildUsageSource = "model"): void => {
+      const { rows, partial } = attributeUsage(raw, model, "");
       for (const row of rows) {
+        // Legacy tool splits encode compaction in the name. Only an unnamed
+        // remainder belongs to the child tool bucket.
+        const legacySummary = model === undefined && row.model.startsWith(COMPACTION_MODEL_PREFIX);
+        const key = source === "model" && !legacySummary ? physicalModelKey(row.model) : row.model;
         usage = addToLedger(
           usage,
           {
@@ -413,13 +448,13 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
             cache_write: row.cacheWrite,
             cost: row.cost,
           },
-          row.model,
+          key || CHILD_TOOL_KEY,
           partial,
         );
       }
     };
-    // Pi stores standalone usage before notifying listeners. Keep live updates,
-    // then reconcile just this Run's appends in case an earlier listener threw.
+    // Pi stores entries before notifying listeners. Reconcile this Run's
+    // appends after drain in case an earlier listener threw.
     const journal = session.sessionManager;
     let firstEntry: number | undefined;
     try {
@@ -428,9 +463,24 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       // Without a boundary we can report a floor, never replay a previous Run.
     }
     const seenUsage = new Set<string>();
-    const accrueStandalone = (entry: SessionEntry): boolean => {
-      if (entry.type !== "usage" || seenUsage.has(entry.id)) return false;
-      accrue(entry.usage, `${entry.provider}/${entry.model}`);
+    // Pi 1.10.0 gives compaction_end the journal's usage object but not its ID.
+    // Count occurrences: separate summaries can reuse the very same object.
+    const billedSummaries = new Map<Usage, number>();
+    const accrueEntry = (entry: SessionEntry, source: "live" | "journal"): boolean => {
+      if (seenUsage.has(entry.id)) return false;
+      if (entry.type === "usage") {
+        const model = `${entry.provider}/${entry.model}`;
+        const origin = entry.kind === "subagent" ? childUsageSource(model, entry.usage) : "model";
+        accrue(entry.usage, model, origin);
+      } else if (entry.type === "compaction" && entry.usage) {
+        const billed = source === "journal" && billedSummaries.get(entry.usage);
+        if (billed) {
+          billedSummaries.set(entry.usage, billed - 1);
+          return false;
+        }
+        // Extension boundary drafts have no start/end pair or model identity.
+        accrue(entry.usage, `${COMPACTION_MODEL_PREFIX}unknown`, "compaction");
+      } else return false;
       seenUsage.add(entry.id);
       return true;
     };
@@ -524,7 +574,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
           this.steering.observe(event.steering);
           return;
         case "entry_appended":
-          if (!accrueStandalone(event.entry)) return;
+          if (!accrueEntry(event.entry, "live")) return;
           break;
         case "message_start":
           if (event.message.role === "assistant") {
@@ -533,8 +583,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
             retrying = false;
             publish();
             // A new attempt replaces the previous candidate, not a transcript.
-            output = { text: "", total_chars: 0, truncated: false, revision: ++revision };
-            stream = new OutputBuffer(cap, revision);
+            output = stream = new OutputBuffer(cap, ++revision);
             lastReason = lastError = undefined;
             control(() => callbacks.outputDelta({ type: "reset", revision, max_chars: cap }));
           } else if (event.message.role === "user" && !gate.accepting) {
@@ -576,8 +625,12 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
           // Success combines both split summaries. Retried attempts can have
           // hidden usage. An unpaired end made no summary call.
           if (compaction) {
-            accrue(event.result?.usage, compaction.model);
-            if (compaction.retried && event.result?.usage) accrue(undefined, compaction.model);
+            const summary = event.result?.usage;
+            accrue(summary, compaction.model, "compaction");
+            if (summary) {
+              billedSummaries.set(summary, (billedSummaries.get(summary) ?? 0) + 1);
+              if (compaction.retried) accrue(undefined, compaction.model, "compaction");
+            }
             compaction = undefined;
             retrying = false;
           }
@@ -597,11 +650,14 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
           retrying = false;
           break;
         case "tool_execution_start":
-          tools.add(event.toolCallId);
+          tools.set(event.toolCallId, (tools.get(event.toolCallId) ?? 0) + 1);
           break;
-        case "tool_execution_end":
-          tools.delete(event.toolCallId);
+        case "tool_execution_end": {
+          const count = tools.get(event.toolCallId) ?? 0;
+          if (count > 1) tools.set(event.toolCallId, count - 1);
+          else tools.delete(event.toolCallId);
           break;
+        }
         case "turn_start":
           turnEnded = gate.toolsContinue = false;
           control(() => callbacks.turnStart());
@@ -642,12 +698,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     };
     try {
       publish();
-      await this.send(
-        prompt,
-        () => this.active && gate.accepting && !gate.stopped,
-        false,
-        "parent",
-      );
+      await this.send(prompt, () => this.active && gate.open, false, "parent");
     } catch (caught) {
       // An unexpected SDK rejection may leave its in-memory log ahead of disk.
       // Do not retry the writer or call it a known filesystem fault; quarantine.
@@ -657,69 +708,64 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       // agent_end alone is insufficient (SDK retry/post-run loops can continue).
       gate.accepting = false;
       // A failed queue clear is diagnostic, never execution-exit evidence.
-      try {
-        this.clear();
-      } catch (caught) {
-        this.quarantine("sdk_drain_failed", caught);
-      }
+      const clearForDrain = () => {
+        try {
+          this.clear();
+        } catch (caught) {
+          this.quarantine("sdk_drain_failed", caught);
+        }
+      };
+      clearForDrain();
       let waitingFor: DrainWait | undefined;
       const reportDrain = (next: DrainWait): void => {
         if (waitingFor === next) return;
         waitingFor = next;
         observe(() => callbacks.drain?.(next));
       };
-      while (this.deliveries.size) {
-        reportDrain("deliveries");
-        await Promise.allSettled([...this.deliveries]);
-      }
-      reportDrain("sdk_idle");
-      try {
-        await session.waitForIdle();
-      } catch (caught) {
-        this.quarantine("sdk_drain_failed", caught);
-      }
+      let waitedForIdle = false;
       let idleErrorReported = false;
-      const idle = (): boolean => {
-        try {
-          return session.isIdle;
-        } catch (caught) {
-          if (!idleErrorReported) this.quarantine("sdk_drain_failed", caught);
-          idleErrorReported = true;
-          return false;
-        }
-      };
-      // If the SDK wait itself fails, keep the Run, controls and usage listener
-      // alive until public idle state proves exit. This observes a quarantined
-      // session; it does not retry execution, disposal or owner release.
       for (;;) {
-        // Tracked aborts/input can arrive during waitForIdle(). They are our
-        // drain obligation, not evidence that the SDK's idle wait was wrong.
-        while (this.deliveries.size) {
+        // Tracked aborts/input can arrive during waitForIdle() or a drain observer.
+        if (this.deliveries.size) {
           reportDrain("deliveries");
           await Promise.allSettled([...this.deliveries]);
-        }
-        reportDrain("sdk_idle");
-        // A diagnostic observer may reenter; its new work must also drain.
-        if (this.deliveries.size) continue;
-        if (idle()) {
-          if (!this.deliveries.size) break;
           continue;
         }
-        if (!idleErrorReported)
-          this.quarantine("sdk_drain_failed", new Error("SDK_IDLE_NOT_CONFIRMED"));
-        idleErrorReported = true;
+        reportDrain("sdk_idle");
+        if (!waitedForIdle) {
+          waitedForIdle = true;
+          try {
+            await session.waitForIdle();
+          } catch (caught) {
+            this.quarantine("sdk_drain_failed", caught);
+          }
+          continue;
+        }
+        // Even if the SDK wait failed, retain controls and usage observation
+        // until public idle state proves exit. Never retry the SDK wait.
+        if (this.deliveries.size) continue;
+        let idleFailure: unknown;
+        try {
+          if (session.isIdle) {
+            if (!this.deliveries.size) break;
+            continue;
+          }
+          if (!idleErrorReported) idleFailure = new Error("SDK_IDLE_NOT_CONFIRMED");
+        } catch (caught) {
+          idleFailure = caught;
+        }
+        if (!idleErrorReported) {
+          this.quarantine("sdk_drain_failed", idleFailure);
+          idleErrorReported = true;
+        }
         await pause(25);
       }
       try {
-        try {
-          this.clear();
-        } catch (caught) {
-          this.quarantine("sdk_drain_failed", caught);
-        }
+        clearForDrain();
       } finally {
         // A rejected SDK operation may leave no terminal compaction event.
         if (compaction) {
-          accrue(undefined, compaction.model);
+          accrue(undefined, compaction.model, "compaction");
           compaction = undefined;
           retrying = false;
           publish();
@@ -738,12 +784,12 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
       }
     }
     // After input and SDK drain, even on failure. Branch changes move the leaf,
-    // not the append boundary. Messages and compactions keep their own accounting.
+    // not the append boundary. Messages are billed only at message_end.
     let reconciled = false;
     try {
       if (firstEntry !== undefined && session.sessionId === this.session_id) {
         const entries = journal.getEntries();
-        for (let i = firstEntry; i < entries.length; i++) accrueStandalone(entries[i]!);
+        for (let i = firstEntry; i < entries.length; i++) accrueEntry(entries[i]!, "journal");
         reconciled = entries.length >= firstEntry;
       }
     } catch {
@@ -776,8 +822,7 @@ export class PiAgentSessionAdapter implements AgentSessionPort {
     if (!this.disposal) {
       const { session, gate } = this.options;
       if (!session.isIdle) throw new Error("EXECUTION_NOT_EXITED");
-      gate.accepting = false;
-      gate.stopped = true;
+      gate.stop();
       // Publish before calling the owner of disposal; even a failure is not retried.
       this.disposal = Promise.resolve().then(async () => {
         const { shutdownExited, errors } = await this.options.dispose();

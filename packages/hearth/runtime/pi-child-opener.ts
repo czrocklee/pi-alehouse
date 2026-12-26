@@ -499,13 +499,16 @@ export function createPiChildOpener(ctx: ExtensionContext, host: PiChildHost): C
     };
     const resources = await prepare(Object.freeze({ ...request, runGate }));
     const { resourceLoader, settingsManager, tools } = resources;
+    const assertSkills = () => {
+      if (!request.childSkills && resourceLoader.getSkills().skills.length)
+        throw new Error("Pi child skills were not disabled");
+    };
     const { provided, definitions, manager, childId, model, thinking, runtime } =
       withPreparedLoader(resources, marker, witness, (loaded) => {
         const { model, thinking } = currentModel();
         if (settingsManager.isProjectTrusted() !== parentRoute.projectTrusted)
           throw new Error("Pi child settings have different project trust");
-        if (!request.childSkills && resourceLoader.getSkills().skills.length)
-          throw new Error("Pi child skills were not disabled");
+        assertSkills();
         const provided = [...tools];
         const definitions = toolBindings(request, loaded.extensions, provided);
         const manager = SessionManager.inMemory(parentRoute.cwd, {
@@ -553,8 +556,7 @@ export function createPiChildOpener(ctx: ExtensionContext, host: PiChildHost): C
           built.session.extensionRunner.getMessageRenderer(marker) !== witness
         )
           throw new Error("Pi child resource binding changed");
-        if (!request.childSkills && resourceLoader.getSkills().skills.length)
-          throw new Error("Pi child skills were not disabled");
+        assertSkills();
         for (const { name, definition, execute } of definitions) {
           if (
             built.session.getToolDefinition(name) !== definition ||

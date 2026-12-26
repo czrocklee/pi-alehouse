@@ -8,6 +8,7 @@ import {
   NEXT_WAIT_REMINDER,
   isOutcomeReason,
   isQueueWait,
+  presentsCommunication,
   type CommunicationAction,
   type CommunicationEnvelope,
   type CommunicationReason,
@@ -57,26 +58,21 @@ export function packIndependentCommunication(
   if (communicationEnvelopeBytes(value) <= COMMUNICATION_LIMITS.envelope_bytes)
     return toolResult(value);
   value.response_limit_reached = true;
-  const rows = Array.isArray(value.agents) ? (value.agents as Record<string, unknown>[]) : [value];
-  optionalFields: for (const field of [
-    "error",
-    "host_error",
-    "unavailable_reason",
-    "label",
-  ] as const) {
-    for (const row of [...rows].reverse()) {
-      if (communicationEnvelopeBytes(value) <= COMMUNICATION_LIMITS.envelope_bytes)
-        break optionalFields;
+  const rows = Array.isArray(value.agents)
+    ? (value.agents as Record<string, unknown>[]).toReversed()
+    : [value];
+  for (const field of [...diagnostics, "label"]) {
+    for (const row of rows) {
       if (row[field] === undefined) continue;
       delete row[field];
+      if (communicationEnvelopeBytes(value) <= COMMUNICATION_LIMITS.envelope_bytes)
+        return toolResult(value);
     }
   }
-  if (communicationEnvelopeBytes(value) > COMMUNICATION_LIMITS.envelope_bytes)
-    throw new OrchestrationError("COMMUNICATION_REPLY_TOO_LARGE", {
-      resolution:
-        "Read one Agent/task instead of the roster. Required lifecycle facts could not fit; do not repeat a management command blindly.",
-    });
-  return toolResult(value);
+  throw new OrchestrationError("COMMUNICATION_REPLY_TOO_LARGE", {
+    resolution:
+      "Read one Agent/task instead of the roster. Required lifecycle facts could not fit; do not repeat a management command blindly.",
+  });
 }
 
 const flags = [
@@ -86,18 +82,23 @@ const flags = [
   "question_truncated",
   "result_truncated",
 ] as const;
+const thinFields: readonly string[] = [
+  "agent",
+  "task",
+  "status",
+  "queued_for",
+  "outcome_reason",
+  ...flags,
+];
 const diagnostics = ["error", "host_error", "unavailable_reason"] as const;
 /** Private captured summary fields -> fixed public output keys. The private
  * core-domain vocabulary (stop_source) is validated as captured and
  * never emitted. */
-const summaryFields: readonly {
-  readonly captured: "stop_source" | "user_steered" | "label";
-  readonly shown: "stopped_by" | "user_steered" | "label";
-}[] = [
+const summaryFields = [
   { captured: "stop_source", shown: "stopped_by" },
   { captured: "user_steered", shown: "user_steered" },
   { captured: "label", shown: "label" },
-];
+] as const;
 const statuses: Readonly<Record<TaskStatus, true>> = {
   queued: true,
   running: true,
@@ -138,15 +139,8 @@ function copyRow(row: ThinTaskEntry): MutableRow {
     !Object.hasOwn(statuses, row.status)
   )
     invalid("Invalid thin task identity or status");
-  const allowed: readonly string[] = [
-    "agent",
-    "task",
-    "status",
-    "queued_for",
-    "outcome_reason",
-    ...flags,
-  ];
-  if (Object.keys(row).some((key) => !allowed.includes(key))) invalid("Unexpected thin task field");
+  if (Object.keys(row).some((key) => !thinFields.includes(key)))
+    invalid("Unexpected thin task field");
   const result: MutableRow = { agent: row.agent, task: row.task, status: row.status };
   // Mandatory thin control, not optional metadata: a present wait reason is
   // reserved before any body or diagnostic can yield. Provider ids and counts
@@ -416,7 +410,7 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
       ...(update.source === undefined ? {} : { source: update.source }),
     };
   });
-  const suppressPresentation = snapshot.reason === "aborted" || snapshot.reason === "timeout";
+  const present = presentsCommunication(snapshot.reason);
   const finishedKeys = new Set<string>();
   const presented = new Set<number>();
   const finished = snapshot.finished.map((candidate, index) => {
@@ -446,7 +440,7 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
         task.row.status !== row.status
       )
         invalid("Finished task index does not identify the exact bound settled task");
-      if (!suppressPresentation) presented.add(index);
+      if (present) presented.add(index);
     }
     return row;
   });
@@ -463,12 +457,11 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
       : {}),
     response_limit_reached: true,
   };
-  let limited = false;
   // Waits must advance the scoped FIFO even when a repeating question wins
   // readiness. Snapshots and non-waiting actions keep question text first so a
   // named read can recover it.
   if (
-    !suppressPresentation &&
+    present &&
     snapshot.reason !== "snapshot" &&
     snapshot.reason !== "not_waited" &&
     updates.length > 0
@@ -480,6 +473,16 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
     );
   }
   if (!communicationBudget(envelope).fits) tooLarge();
+
+  let limited = false;
+  const tryOptional = (candidate: CommunicationEnvelope): boolean => {
+    if (!communicationBudget(candidate).fits) {
+      limited = true;
+      return false;
+    }
+    envelope = candidate;
+    return true;
+  };
 
   // Tokens and empty question fields were reserved in the control layer. All
   // question text is allocated before non-required updates or any result pages.
@@ -504,18 +507,14 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
     if (fitted.shown.length < task.question.length) limited = true;
   }
 
-  if (!suppressPresentation) {
+  if (present) {
     for (let index = envelope.updates?.length ?? 0; index < updates.length; index++) {
       const candidate = withCount(
         { ...envelope, updates: updates.slice(0, index + 1) },
         "updates_pending",
         updates.length - index - 1,
       );
-      if (!communicationBudget(candidate).fits) {
-        limited = true;
-        break;
-      }
-      envelope = candidate;
+      if (!tryOptional(candidate)) break;
     }
   }
 
@@ -528,8 +527,7 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
         ...envelope.tasks[index]!,
         [field.shown]: value,
       });
-      if (communicationBudget(candidate).fits) envelope = candidate;
-      else limited = true;
+      tryOptional(candidate);
     }
   }
 
@@ -570,8 +568,7 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
       envelope = fitted.envelope;
       if (fitted.shown.length < window.text.length) limited = true;
     } else {
-      const omitted = build("");
-      if (communicationBudget(omitted).fits) envelope = omitted;
+      tryOptional(build(""));
       limited = true;
     }
   }
@@ -587,7 +584,9 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
       // fit this bounded projection sets the response-limit flag.
       const bounded = boundedOutput(text, 512).text;
       const base = envelope.tasks[index]!;
-      const fitted = fitPrefix(bounded, bounded.length, 1, (shown) =>
+      // A prefix of a local reason can look like a different code, e.g. agent_busy.
+      const minimum = key === "unavailable_reason" ? bounded.length : 1;
+      const fitted = fitPrefix(bounded, bounded.length, minimum, (shown) =>
         replaceRow(envelope, index, { ...base, [key]: shown }),
       );
       if (fitted) envelope = fitted.envelope;
@@ -595,38 +594,30 @@ export function packCommunication(snapshot: CommunicationSnapshot): PackedCommun
     }
   }
 
-  if (!suppressPresentation) {
-    const listed: FinishedEntry[] = [];
+  if (present) {
     for (let index = 0; index < finished.length; index++) {
       if (presented.has(index)) continue;
+      const listed = envelope.also_finished ?? [];
       if (listed.length === COMMUNICATION_LIMITS.finished) {
         limited = true;
         break;
       }
+      let row: FinishedEntry = finished[index]!;
       const candidate = withCount(
-        { ...envelope, also_finished: [...listed, finished[index]!] },
+        { ...envelope, also_finished: [...listed, row] },
         "also_finished_pending",
         finished.length - presented.size - 1,
       );
-      if (!communicationBudget(candidate).fits) {
-        limited = true;
-        break;
-      }
+      if (!tryOptional(candidate)) break;
       // Attribute only after the thin row fits. If metadata cannot fit, still
       // present/commit that original Run; no second reminder/ACK is invented.
-      let row: FinishedEntry = finished[index]!;
-      envelope = candidate;
       for (const field of summaryFields) {
         const value = snapshot.finished[index]![field.captured];
         if (value === undefined) continue;
         const attributed = { ...row, [field.shown]: value };
         const withMetadata = { ...envelope, also_finished: [...listed, attributed] };
-        if (communicationBudget(withMetadata).fits) {
-          envelope = withMetadata;
-          row = attributed;
-        } else limited = true;
+        if (tryOptional(withMetadata)) row = attributed;
       }
-      listed.push(row);
       presented.add(index);
     }
   }

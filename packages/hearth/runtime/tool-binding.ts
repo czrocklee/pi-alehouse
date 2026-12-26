@@ -26,6 +26,15 @@ function notify(ctx: ExtensionContext, message: string, level: "info" | "warning
 const codeOf = (error: unknown): unknown =>
   typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 
+function parentSessionId(ctx: ExtensionContext): string | undefined {
+  try {
+    return ctx.sessionManager.getSessionId();
+  } catch {
+    // A stale context cannot identify the parent for reminders or a retry.
+    return undefined;
+  }
+}
+
 /** Bind one Owner to one Pi extension lifetime and publish its parent tools as
  * a group, without reserving registry names. Shared by plugin delegation and any
  * host that registers the tools of an open session. */
@@ -71,11 +80,6 @@ export function bindAgentTools(
         .filter(owns)
         .map(({ name }) => name),
     );
-  /** A peer took one of our names: the group can never be complete again. */
-  const replaced = () => {
-    const ours = ownedNames();
-    return [...definitions.keys()].some((name) => !ours.has(name));
-  };
 
   function withdraw(): void {
     if (definitions.size === 0) return;
@@ -134,7 +138,7 @@ export function bindAgentTools(
   function reconcile(ctx: ExtensionContext): boolean {
     if (sealed || !published) return false;
     try {
-      if (replaced()) {
+      if (ownedNames().size !== definitions.size) {
         close(ctx).catch(() => notify(ctx, unconfirmed));
         notify(ctx, "An agent_* tool was replaced by another extension; delegation is closed.");
         return false;
@@ -309,20 +313,11 @@ export function bindAgentTools(
       const result = await open(ctx);
       if (result.state === "open") {
         owner = result;
-        try {
-          boundParentId = ctx.sessionManager.getSessionId();
-        } catch {
-          boundParentId = undefined;
-        }
+        boundParentId = parentSessionId(ctx);
       }
     } catch (error) {
       const code = codeOf(error);
-      let parentId: string | undefined;
-      try {
-        parentId = ctx.sessionManager.getSessionId();
-      } catch {
-        // A stale context cannot be waited for.
-      }
+      const parentId = parentSessionId(ctx);
       if (code === "HOST_RESERVED") {
         // A host that holds the parent is working as intended. One that
         // reserved it without an Owner failed; say why no tools appear.

@@ -1,11 +1,16 @@
 import { AGENT_EXISTS_RESOLUTION, isModelAgentName } from "./communication-envelope.ts";
-import { validSpec, type AgentSpec, type RunView, type SubmitRequest } from "./contracts.ts";
+import {
+  TASK_LIMITS,
+  validSpec,
+  type AgentSpec,
+  type RunView,
+  type SubmitRequest,
+} from "./contracts.ts";
 import { synchronousObservationPort } from "./observation-scheduler.ts";
 import { positive, specView, stable } from "./owner-helpers.ts";
 import { OrchestrationError } from "./ports.ts";
 import { sha256 } from "./result-text.ts";
 
-const DEPENDENCY_LIMIT = 4;
 export type AdmissionState = { enabled: boolean; revision: number };
 
 /** The Owner guards this read and decides whether failure means a refused
@@ -116,7 +121,7 @@ export function validateSubmit(
     throw new OrchestrationError("UNSUPPORTED_PARAMETER", { key, allowed });
   }
   for (const [key, value, required, max] of [
-    ["prompt", request.prompt, true, 131072],
+    ["prompt", request.prompt, true, TASK_LIMITS.prompt],
     ["description", request.description, !reuse, 4096],
     ["name", reuse ? undefined : request.name, false, 256],
   ] as const) {
@@ -128,7 +133,7 @@ export function validateSubmit(
   }
   if (
     request.max_turns !== undefined &&
-    (!positive(request.max_turns) || request.max_turns > 10000)
+    (!positive(request.max_turns) || request.max_turns > TASK_LIMITS.maxTurns)
   )
     throw new OrchestrationError("INVALID_PARAMETERS", { key: "max_turns" });
   if (!reuse && (!validSpec(request.spec) || !plainSpecData(request.spec)))
@@ -138,13 +143,13 @@ export function validateSubmit(
     ids !== undefined &&
     (!Array.isArray(ids) ||
       !ids.length ||
-      ids.length > DEPENDENCY_LIMIT ||
+      ids.length > TASK_LIMITS.dependencies ||
       new Set(ids).size !== ids.length ||
       ids.some((id) => typeof id !== "string" || !id))
   )
     throw new OrchestrationError("INVALID_PARAMETERS", {
       key: "after",
-      resolution: `after must contain 1-${DEPENDENCY_LIMIT} unique task dependencies; remove duplicate entries.`,
+      resolution: `after must contain 1-${TASK_LIMITS.dependencies} unique task dependencies; remove duplicate entries.`,
     });
 }
 

@@ -46,8 +46,10 @@ any trusted host without Pi.
   list). An optional `HearthRouter` can filter roles, contribute validated
   `agent_spawn` fields and choose each new Agent's physical model and thinking
   level. Without a router, Hearth uses the parent's current model and thinking
-  level. An optional `HearthPolicy` controls admission, tool visibility and
-  work guidance. Disabling admission does not stop accepted work, and guidance
+  level. Hearth checks both again after Pi prepares each conversational request.
+  A mismatch blocks the request and prevents reuse of that child session.
+  An optional `HearthPolicy` controls admission, tool visibility and work
+  guidance. Disabling admission does not stop accepted work, and guidance
   grants no authority. Hearth never reads `alehouse.yaml` or chooses a preset.
 
 ## Allowed interactions

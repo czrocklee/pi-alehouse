@@ -17,7 +17,8 @@ It has two entries; internal files are not package entry points.
 - **`@pi-alehouse/hearth/core`** is the SDK-free Owner itself, for a host with
   its own executor. It needs none of those peers.
 
-[Steward](../steward/README.md) is one caller: it reads saved roles and
+[Steward](https://github.com/czrocklee/pi-alehouse/blob/main/packages/steward/README.md)
+is one caller: it reads saved roles and
 presets and gives Hearth a router. Hearth itself never reads `alehouse.yaml`
 or chooses a preset.
 
@@ -30,9 +31,9 @@ so an explicit host can open first, and registers the returned parent tools.
 opens an Owner with plain children. Each loads the extensions Pi loads for
 every session in that directory, except those of the npm packages listed in
 `parentOnlyPackages` (list your own plugin, so a child does not delegate
-again; Steward lists Alehouse's plugins), so an
-installed guard binds it as it binds the parent (extensions passed with `-e`
-stay with the parent). The files are found once, when the Owner opens; a child
+again; Steward lists Alehouse's plugins). A guard must support child sessions
+to enforce its rules there. Extensions passed with `-e` stay with the parent.
+The files are found once, when the Owner opens; a child
 whose recorded file changed, is gone or fails to load is refused. A role picks from the parent's active tools; a child
 gets each from Pi or from its own copy of the same extension. Every child,
 plain or host-bound, also gets `tell_parent` and `ask_parent`; roles never list
@@ -320,7 +321,9 @@ mode, consumes no notifications and never stops work on timeout or abort.
 for `any`, that every Run settled. Invalid IDs or wait options reject the
 promise; illegal reentry during a read-only observation throws synchronously
 before argument inspection. A view can expose `outcome` early for diagnostics;
-use `phase === "settled"` before relying on it as final.
+use `phase === "settled"` before relying on it as final. `RunView.limit_reached`
+appears as `true` when the Run reaches its turn budget. The Run may still be
+wrapping up; the flag alone does not mean it stopped.
 
 `reader.getResult(run_id)` previews live output without a cursor. For a settled
 Run, follow `next_cursor` until absent to read all retained text. `page.truncated`

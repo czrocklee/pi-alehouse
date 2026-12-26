@@ -57,7 +57,7 @@ export function taskReply(view: RunView, nameOf: NameOf) {
       : {}),
     ...(view.user_steered ? { user_steered: true as const } : {}),
     // Qualifies `status`: a turn-capped task still settles as "completed".
-    ...(view.outcome?.limit_reached ? { turn_budget_reached: true } : {}),
+    ...(view.limit_reached || view.outcome?.limit_reached ? { turn_budget_reached: true } : {}),
     ...(view.outcome?.error ? { error: utf16Prefix(view.outcome.error, 512) } : {}),
     ...(view.owner_error ? { host_error: utf16Prefix(view.owner_error, 512) } : {}),
     // Dependency names stay; queued_for is only the reason, not a replacement.

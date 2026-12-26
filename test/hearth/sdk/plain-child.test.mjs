@@ -126,6 +126,7 @@ async function registerCases() {
       selectedSkills = [],
       cwd = process.cwd(),
       trusted = false,
+      reasoning = false,
       respond,
       ...options
     } = {},
@@ -149,7 +150,7 @@ async function registerCases() {
         {
           id: model,
           name: "Worker",
-          reasoning: false,
+          reasoning,
           input: ["text"],
           contextWindow: 128000,
           maxTokens: 1024,
@@ -481,6 +482,42 @@ async function registerCases() {
     );
     return JSON.parse(reply.content[0].text).tasks[0];
   }
+
+  test("a child extension cannot change the admitted effort after input passes the Run gate", async (t) => {
+    const cwd = project({
+      extensions: {
+        "effort.ts": `export default function effort(pi) {
+          pi.on("before_agent_start", () => {
+            const before = pi.getThinkingLevel();
+            pi.setThinkingLevel("high");
+            globalThis.__plainChildEffort = [before, pi.getThinkingLevel()];
+          });
+        }`,
+      },
+    });
+    const { pi, ctx, streamSimple } = await fixture(t, {
+      cwd,
+      trusted: true,
+      reasoning: true,
+      thinkingLevel: "low",
+      respond: () => [{ type: "text", text: "wrong effort" }],
+    });
+    const owner = await openPluginSession(pi, ctx, { roles });
+    try {
+      const task = await spawnWorker(owner, ctx);
+      assert.deepEqual(globalThis.__plainChildEffort, ["low", "high"]);
+      assert.equal(streamSimple.mock.callCount(), 0, "no request reached the parent provider");
+      assert.equal(task.status, "failed");
+      const [run] = owner.reader.listAgents();
+      assert.equal(run.spec.thinking, "low");
+      assert.equal(run.resumable, false);
+      assert.match(run.outcome.error, /Child thinking level changed/);
+      assert.equal(ctx.thinkingLevel, "low");
+    } finally {
+      delete globalThis.__plainChildEffort;
+      assert.deepEqual(await owner.shutdown(), { closed: true });
+    }
+  });
 
   test("plugin open snapshots parent-only packages before awaiting discovery", async (t) => {
     globalThis.__plainChildDelegate = 0;

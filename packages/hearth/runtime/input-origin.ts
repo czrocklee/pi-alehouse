@@ -9,8 +9,13 @@ interface Delivery {
   readonly admitted: () => boolean;
   active: boolean;
   started: boolean;
-  consumed: boolean;
 }
+
+// Never invoke message accessors just to label the input.
+const ownValue = (target: unknown, key: string): unknown =>
+  target && typeof target === "object"
+    ? Object.getOwnPropertyDescriptor(target, key)?.value
+    : undefined;
 
 /** Presentation-only SDK compatibility seam. Input events carry no message
  * identity. Observe the exact objects the SDK passes to its public Agent
@@ -53,7 +58,7 @@ export class InputOriginCapture {
     input: Pick<Delivery, "origin" | "text" | "steer" | "admitted">,
     invoke: (started: () => void) => Promise<T>,
   ): Promise<T> {
-    const scope: Delivery = { ...input, active: true, started: false, consumed: false };
+    const scope: Delivery = { ...input, active: true, started: false };
     return this.context.run(scope, async () => {
       try {
         return await invoke(() => {
@@ -68,34 +73,25 @@ export class InputOriginCapture {
   private observe(method: "prompt" | "steer", input: unknown): void {
     try {
       const scope = this.context.getStore();
-      if (!scope?.active || scope.consumed) return;
+      if (!scope?.active) return;
       // Pi calls preflightResult('started') immediately before agent.prompt,
       // with no intervening await. Queued input uses agent.steer before its
       // 'queued' notification instead. Follow-ups are not adapter deliveries.
       if (method === "prompt" ? !scope.started : !scope.steer || scope.started) return;
       if (!scope.admitted()) return;
-      scope.consumed = true;
+      scope.active = false;
       const messages: unknown[] = method === "prompt" && Array.isArray(input) ? input : [input];
       const users = messages.filter(
-        (message): message is { role: "user"; content: unknown } =>
-          !!message &&
-          typeof message === "object" &&
-          Object.getOwnPropertyDescriptor(message, "role")?.value === "user",
+        (message): message is object => ownValue(message, "role") === "user",
       );
       if (users.length !== 1) return;
       const message = users[0]!;
-      const content: unknown = Object.getOwnPropertyDescriptor(message, "content")?.value;
+      const content = ownValue(message, "content");
       // An integrity guard, not an origin lookup: only this admitted delivery
       // can supply the origin, and identity (not text) keys the retained fact.
       if (!Array.isArray(content) || content.length !== 1) return;
       const part: unknown = content[0];
-      if (
-        !part ||
-        typeof part !== "object" ||
-        Object.getOwnPropertyDescriptor(part, "type")?.value !== "text" ||
-        Object.getOwnPropertyDescriptor(part, "text")?.value !== scope.text
-      )
-        return;
+      if (ownValue(part, "type") !== "text" || ownValue(part, "text") !== scope.text) return;
       this.record(message, scope.origin);
     } catch {
       // Reflection or an optional presentation observer must never alter the

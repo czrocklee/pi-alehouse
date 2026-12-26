@@ -143,13 +143,23 @@ history: a Run's transcript and result last only while its Owner retains them.
 
 Observed child usage sets a floor. The Pi adapter counts responses,
 compactions, standalone usage entries and tool results from this Run through
-drain, never a reused child's earlier journal. Standalone notifications update
-live usage. After drain, Hearth checks entries appended since the Run began,
-across branches, and counts any missed standalone entries by ID. If the journal
-cannot be checked, Hearth marks the reported figures incomplete.
+drain, never a reused child's earlier journal. Standalone usage and compactions
+submitted by extensions at turn or activity boundaries update live usage. Those
+compactions report no model, so their charges go to `compaction/unknown`.
+After drain, Hearth checks entries appended since the Run began across branches.
+It counts missed notifications by entry ID and excludes each summary already
+billed at `compaction_end` by matching Pi 1.10.0's usage object once per charge.
+If the journal cannot be checked, Hearth marks the reported figures incomplete.
 Tool results already include nested calls. Hearth counts each result once,
 assigning validated model shares and recording the remainder as `unknown/tools`.
-Totals derive from model shares.
+Totals derive from model shares. Before adding charges, Hearth prefixes a
+physical model key with `/model/` if it starts with `compaction/` or `/model/`
+or equals `unknown/tools`. This keeps replies separate from summaries and tool
+remainders even across Runs. Hearth removes that escape on delivery and marks
+[the source](development.md#compatibility-index) on ambiguous records. Older
+child records without a marker still count `compaction/…` as summaries and
+`unknown/tools` as tool usage. Charges already combined cannot be split again.
+
 If the executor reports no usage, the Owner marks the roll-up incomplete
 without inventing a model share or charge. A Run that never reached the
 executor adds no such marker.

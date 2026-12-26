@@ -145,7 +145,7 @@ test("compaction rows keep their display key and degenerate keys stay on both si
     childUsageRecords(unknown).map(({ record }) => [record.provider, record.model]),
     [["compaction", "unknown"]],
   );
-  // Only a custom host's unusual port can produce a key without a separator.
+  // A custom port or a legacy tool share can supply a bare name.
   const bare = childUsageRecords({
     ...ledger(1, 1, 0, 0, 0.5),
     byModel: { degenerate: components(1, 1, 0, 0, 0.5) },
@@ -487,6 +487,47 @@ const piAccepting = (manager) => ({
   appendUsage({ kind, provider, model, usage }) {
     manager.appendUsage(kind, provider, model, usage);
   },
+});
+
+test("a child model named compaction/unknown and a boundary summary stay separate through delivery", async (t) => {
+  const { controller, parent, submit, end } = await longRunFixture(t, () => ({ text: "done" }), {
+    provider: "compaction",
+    modelId: "unknown",
+    extensions: [
+      (pi) => {
+        pi.on("agent_before_settle", () => ({
+          entries: [
+            { type: "compaction", summary: "extra", firstKeptEntryId: null, usage: piUsage(2) },
+          ],
+        }));
+      },
+    ],
+  });
+  const run = await end(await submit());
+  assert.equal(run.status, "completed");
+  assert.equal(run.usage.total.cost, 3);
+  assert.deepEqual(
+    Object.values(run.usage.byModel).map((share) => share.cost),
+    [1, 2],
+  );
+
+  recordChildUsage(piAccepting(parent), controller, parent);
+  const saved = SessionManager.open(parent.getSessionFile())
+    .getEntries()
+    .filter((entry) => entry.type === "usage");
+  assert.deepEqual(
+    saved.map(({ kind, provider, model, usage }) => [
+      kind,
+      provider,
+      model,
+      usage["pi-alehouse:shared:usage-source:v1"],
+      usage.cost.total,
+    ]),
+    [
+      ["subagent", "compaction", "unknown", "model", 1],
+      ["subagent", "compaction", "unknown", "compaction", 2],
+    ],
+  );
 });
 
 test("recordChildUsage delivers each row once and empties the Owner", async (t) => {

@@ -87,18 +87,18 @@ test("creation and reuse diagnostics expose detached, immutable public fields on
 });
 
 function queued(provider, fields) {
-  return { active: false, record: { status: "queued", spec: { provider }, ...fields } };
+  return { record: { status: "queued", phase: "queued", spec: { provider }, ...fields } };
 }
 
 test("queue selection skips saturated providers and pending dependencies without moving either", () => {
   const runs = {
-    live: { active: true, record: { status: "stopping", spec: { provider: "a" } } },
+    live: { record: { status: "stopping", phase: "executing", spec: { provider: "a" } } },
     announcing: { ...queued("b"), announcing: true },
     stopped: queued("b", { after: ["live"], stop_reason: "stop_requested" }),
     full: queued("a"),
     waiting: queued("b", { after: ["live"] }),
     ready: queued("b"),
-    finalizing: queued("a", { execution_exited: true }),
+    finalizing: queued("a", { phase: "finalizing", execution_exited: true }),
   };
   const lookup = (id) => runs[id];
   const queue = Object.freeze(["announcing", "stopped", "full", "waiting", "ready"]);
@@ -141,10 +141,10 @@ test("send decisions cannot join a new Run or answer a question, and spend no in
   // Three legal messages, one UTF-16 unit short of the inbox limit.
   const inbox = Object.freeze(["a".repeat(16_384), "😀", "b".repeat(16_381)]);
   const agent = { current: "r", inbox };
-  const run = { record: { agent_id: "a", run_id: "r", status: "running" } };
+  const run = { record: { agent_id: "a", run_id: "r", status: "running", phase: "initializing" } };
   assert.equal(sendPath(agent, run, "x"), "join");
   assert.throws(() => sendPath(agent, run, "xx"), { code: "UPDATE_LIMIT" });
-  const composed = { ...run, promptComposed: true };
+  const composed = { record: { ...run.record, phase: "executing" } };
   assert.equal(sendPath(agent, composed, "xx"), "steer");
   assert.equal(sendPath(agent, { ...composed, question: "Why?" }, "xx"), "closed");
   const unsafe = { ...composed, quarantine: "history_error" };
@@ -157,7 +157,7 @@ test("send decisions cannot join a new Run or answer a question, and spend no in
 
 test("stop and execution exit close an uncomposed prompt before the full inbox check", () => {
   const agent = { current: "r", inbox: Object.freeze(Array(8).fill("update")) };
-  const record = { agent_id: "a", run_id: "r", status: "queued" };
+  const record = { agent_id: "a", run_id: "r", status: "queued", phase: "queued" };
   const send = (state) => sendPath(agent, { record: { ...record, ...state } }, "next");
   assert.throws(() => send({}), { code: "UPDATE_LIMIT" });
   assert.equal(send({ stop_reason: "stop_requested" }), "closed");

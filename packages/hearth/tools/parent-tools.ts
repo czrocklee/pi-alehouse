@@ -1,5 +1,5 @@
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { TSchema } from "typebox";
+import type { Static, TSchema } from "typebox";
 import { terminal, type AgentSpec, type RunView, type SubmitRequest } from "../core/contracts.ts";
 import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
@@ -88,13 +88,11 @@ type AgentLookup = ReturnType<typeof agentLookup>;
 
 function agentLookup(controller: Pick<OwnerController, "view" | "listAgents" | "findAgent">) {
   const nameOf = (run_id: string) => controller.view(run_id).name;
-  const knownNames = () =>
-    controller
+  const notFound = (name: string, key = "agent") => {
+    const allowed = controller
       .listAgents()
       .map((view) => view.name)
       .filter(Boolean);
-  const notFound = (name: string, key = "agent") => {
-    const allowed = knownNames();
     return new OrchestrationError("AGENT_NOT_FOUND", {
       agent: name,
       key,
@@ -117,9 +115,11 @@ function agentLookup(controller: Pick<OwnerController, "view" | "listAgents" | "
     if (!found) throw notFound(name, key);
     return found;
   };
-  const afterRuns = (self: string, agents: string[] | undefined) =>
-    agents?.map((name) => {
-      if (name === self)
+  const prepareTask = (
+    input: Pick<Static<typeof runSchema>, "agent" | "prompt" | "label" | "after" | "max_turns">,
+  ) => {
+    const after = input.after?.map((name) => {
+      if (name === input.agent)
         throw new OrchestrationError("INVALID_PARAMETERS", {
           key: "after",
           resolution: "An Agent cannot wait for itself.",
@@ -141,7 +141,14 @@ function agentLookup(controller: Pick<OwnerController, "view" | "listAgents" | "
       }
       return run_id;
     });
-  return { nameOf, find, notFound, afterRuns } as const;
+    return {
+      prompt: input.prompt,
+      description: input.label,
+      ...(input.max_turns === undefined ? {} : { max_turns: input.max_turns }),
+      ...(after ? { after } : {}),
+    };
+  };
+  return { nameOf, find, notFound, prepareTask };
 }
 
 function registerAdmissionTools<Spec extends AgentToolSpec>(
@@ -152,7 +159,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
   roles: RoleChoices,
   lookup: AgentLookup,
 ): ToolDefinition<TSchema, undefined, unknown>[] {
-  const { afterRuns, notFound } = lookup;
+  const { prepareTask, notFound } = lookup;
   const publishAction = (
     action: Extract<ModelPublicationRequest, { kind: "action" }>["action"],
     run_id: string,
@@ -172,6 +179,10 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       throw error;
     });
   };
+  const deliveryOptions = (ctx: ExtensionContext, signal?: AbortSignal) => ({
+    signal,
+    prepare: () => controller.validateObservationEntry(() => bound.assertPrepared(ctx, signal)),
+  });
   const routeFields = spawnFieldNames(options.spawnFields);
   const defineSpawn = () =>
     bound.define(
@@ -218,7 +229,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
                 });
               if (capture.kind === "failed") throw capture.error;
               const { parentThinking, parentModel, messages } = capture;
-              const after = afterRuns(input.agent, input.after);
+              const task = prepareTask(input);
               const role = input.role;
               if (!Object.hasOwn(roles, role))
                 throw new OrchestrationError("INVALID_ROLE", {
@@ -258,14 +269,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
                   throw new OrchestrationError("CONTEXT_SNAPSHOT_TOO_LARGE");
                 }
               }
-              return {
-                prompt: input.prompt,
-                description: input.label,
-                name: input.agent,
-                ...(input.max_turns === undefined ? {} : { max_turns: input.max_turns }),
-                ...(after ? { after } : {}),
-                spec,
-              };
+              return { ...task, name: input.agent, spec };
             }),
           { signal },
         );
@@ -301,14 +305,7 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
                   resolution:
                     "Read its question_id with agent_wait or agent_read, then answer with agent_answer.",
                 });
-              const after = afterRuns(input.agent, input.after);
-              return {
-                resume: target.agent_id,
-                prompt: input.prompt,
-                description: input.label,
-                ...(input.max_turns === undefined ? {} : { max_turns: input.max_turns }),
-                ...(after ? { after } : {}),
-              };
+              return { resume: target.agent_id, ...prepareTask(input) };
             }),
           { signal, settle: target && { agent_id: target.agent_id } },
         );
@@ -322,10 +319,8 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       async ({ agent, message, wait }, ctx, id, signal) => {
         const { delivery, view } = await address(agent, (agentId) =>
           controller.send(`tool:agent_send:${callIdDigest(id)}`, agentId, message, {
-            signal,
+            ...deliveryOptions(ctx, signal),
             deferIfUpdates: true,
-            prepare: () =>
-              controller.validateObservationEntry(() => bound.assertPrepared(ctx, signal)),
           }),
         );
         if (delivery === "updates_pending")
@@ -339,11 +334,13 @@ function registerAdmissionTools<Spec extends AgentToolSpec>(
       answerSchema,
       async ({ agent, question_id, answer, wait }, ctx, id, signal) => {
         const view = await address(agent, (agentId) =>
-          controller.answer(`tool:agent_answer:${callIdDigest(id)}`, agentId, question_id, answer, {
-            signal,
-            prepare: () =>
-              controller.validateObservationEntry(() => bound.assertPrepared(ctx, signal)),
-          }),
+          controller.answer(
+            `tool:agent_answer:${callIdDigest(id)}`,
+            agentId,
+            question_id,
+            answer,
+            deliveryOptions(ctx, signal),
+          ),
         );
         return publishAction({ type: "agent_answer" }, view.run_id, wait, ctx, signal);
       },
@@ -377,7 +374,7 @@ function registerObservationTools(
       "agent_read",
       agentReadDescription,
       readSchema,
-      ({ agent, task, cursor, max_chars = 16384 }, ctx, _id, signal) =>
+      ({ agent, task, cursor, max_chars }, ctx, _id, signal) =>
         publish(
           { kind: "read", agent_id: find(agent).agent_id, task, cursor, max_chars },
           ctx,

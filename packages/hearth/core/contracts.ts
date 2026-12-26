@@ -28,6 +28,17 @@ export interface AgentSpec {
 /** Detached execution facts shared with views and the host's history writer. */
 export type AgentSpecSnapshot = Pick<AgentSpec, "provider" | "cwd" | "role">;
 
+/** Shared by Owner validation and parent tool schemas. Text lengths are UTF-16 units. */
+export const TASK_LIMITS = Object.freeze({
+  prompt: 131_072,
+  message: 16_384,
+  answer: 16_384,
+  resultPage: 16_384,
+  dependencies: 4,
+  defaultTurns: 256,
+  maxTurns: 10_000,
+});
+
 export type SubmitRequest =
   | {
       prompt: string;
@@ -146,6 +157,8 @@ export interface RunView<Extra extends object = object> {
   drain?: { waiting_for: DrainWait; elapsed_ms: number };
   turns: number;
   max_turns: number;
+  /** The turn budget was reached; the Run may still be wrapping up, not stopped. */
+  limit_reached?: true;
   runtime?: RunTelemetry;
   stop_reason?: StopReason;
   stop_source?: StopSource;
