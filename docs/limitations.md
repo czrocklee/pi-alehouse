@@ -205,5 +205,9 @@ notification; Lantern's compaction display clears on the next observed
 confirmed idle. The percentage compares elapsed time with an estimate of the
 total duration, not tokens processed. If a change of model or thinking level
 leaves the native request's identity uncertain, Lantern shows elapsed time
-only and skips that timing sample. Native compaction timings can include
-retry delays that Pi does not identify in its extension hooks.
+only and skips that timing sample.
+
+Native compaction timings can include retry delays that Pi does not identify
+in its extension hooks. If a `session_before_compact` handler runs after
+Lantern's hook and leaves the summary to Pi without [announcing progress](../packages/lantern/README.md#announce-compaction-progress),
+its runtime can also lengthen the sample and future estimates.

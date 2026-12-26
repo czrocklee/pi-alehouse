@@ -373,13 +373,13 @@ export function createSessionReader(
     return cycle;
   }
   function startClock(current: CompactionCycle) {
-    // Pi 1.10.0 captures the native model before the hooks, but reads effort after them.
+    // Pi 1.10.0 captures the native model before the hooks and reads the thinking level afterward.
     const { nativeModel, attempt, previousOutputTokens } = current;
     const target = attempt?.target;
-    const effort =
+    const thinkingLevel =
       target?.thinkingLevel ?? (nativeModel?.reasoning === false ? "off" : host.thinkingLevel);
     compaction.start({
-      modelKey: compactionModelKey(target ?? nativeModel, effort),
+      modelKey: compactionModelKey(target ?? nativeModel, thinkingLevel),
       previousOutputTokens,
     });
     stopCompactionTimer();

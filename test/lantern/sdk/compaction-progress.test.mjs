@@ -12,7 +12,7 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
   const channel = "pi-alehouse:lantern:compaction-progress:v1";
   const marker = "pi-alehouse:lantern:compaction-attempt:v1";
 
-  async function fixture(t, producerFirst, producer, last) {
+  async function fixture(t, producerFirst, producer, ...laterExtensions) {
     const cwd = process.cwd();
     const history = sdk.SessionManager.inMemory(cwd);
     const modelRuntime = await sdk.ModelRuntime.create({
@@ -26,6 +26,7 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
       provider: "main",
       models: [
         { id: "chat", reasoning: true },
+        { id: "plain", reasoning: false },
         { id: "next", reasoning: true },
       ],
     });
@@ -59,7 +60,7 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
         extensionFactories: [
           reminder,
           ...(producerFirst ? [producer, observer] : [observer, producer]),
-          last,
+          ...laterExtensions,
         ],
       },
     });
@@ -176,6 +177,49 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
       ]);
     });
 
+    for (const [nativeId, initialLevel, expectedLevel] of [
+      ["chat", "low", "high"],
+      ["plain", "off", "off"],
+    ]) {
+      test(`switch to next/high before fallback to ${nativeId} with the ${order}`, async (t) => {
+        let now = 0;
+        t.mock.method(performance, "now", () => now);
+        const producer = (pi) => {
+          pi.on("session_before_compact", async ({ signal }, ctx) => {
+            const sessionId = ctx.sessionManager.getSessionId();
+            const attempt = { signal, sessionId, attemptId: "one" };
+            const target = { provider: "main", id: "next", api: main.api, thinkingLevel: "low" };
+            pi.events.emit(channel, { ...attempt, kind: "start", target });
+            await session.setModel(main.getModel("next"));
+            session.setThinkingLevel("high");
+            now += 3000;
+            pi.events.emit(channel, { ...attempt, kind: "fallback" });
+          });
+        };
+        const { main, session, compact, samples } = await fixture(t, producerFirst, producer);
+        if (nativeId !== session.model.id) await session.setModel(main.getModel(nativeId));
+        assert.equal(session.thinkingLevel, initialLevel);
+        const requests = [];
+        main.setResponses([
+          (_, options, _state, model) => {
+            requests.push([model.id, options.reasoning ?? "off"]);
+            now += 4000;
+            return ai.fauxAssistantMessage("native");
+          },
+        ]);
+        await compact();
+        assert.deepEqual([session.model.id, session.thinkingLevel], ["next", "high"]);
+        assert.deepEqual(requests, [[nativeId, expectedLevel]]);
+        assert.deepEqual(samples(), [
+          {
+            modelKey: JSON.stringify(["main", nativeId, main.api, expectedLevel]),
+            outputTokens: 2,
+            elapsedMs: 4000,
+          },
+        ]);
+      });
+    }
+
     test(`native fallback across selection changes with the ${order}`, async (t) => {
       let now = 0;
       t.mock.method(performance, "now", () => now);
@@ -194,9 +238,9 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
           pi.events.emit(channel, { ...attempt, kind: "fallback" });
         });
       };
-      const changeEffort = (pi) => {
+      const changeThinkingLevel = (pi) => {
         pi.on("session_before_compact", ({ customInstructions }) => {
-          if (customInstructions !== "effort") return;
+          if (customInstructions !== "after-fallback") return;
           assert.equal(reader.progress().percent, 0, "the first fallback trained chat/low");
           session.setThinkingLevel("high");
         });
@@ -205,7 +249,7 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
         t,
         producerFirst,
         producer,
-        changeEffort,
+        changeThinkingLevel,
       );
       const requests = [];
       const respond = (_, options, _state, model) => {
@@ -225,12 +269,12 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
       };
       assert.deepEqual(samples(), [expected]);
       await session.setModel(main.getModel("chat"));
-      await compact("effort");
+      await compact("after-fallback");
       assert.deepEqual(requests, [
         ["chat", "low", "4s", undefined],
         ["chat", "high", "4s", undefined],
       ]);
-      assert.deepEqual(samples(), [expected], "ambiguous effort cannot train either level");
+      assert.deepEqual(samples(), [expected], "skip samples with an ambiguous thinking level");
     });
   }
 });
