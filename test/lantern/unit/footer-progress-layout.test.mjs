@@ -21,7 +21,7 @@ test("an active estimate falls back to a clickable frame and clock when the perc
   observer.start({ modelKey, previousOutputTokens: 50 }); // A 500 ms estimate.
   now = 5_001;
   const progress = observer.snapshot();
-  assert.equal(progress.text, "⣿ ≈1000% 5s");
+  assert.equal(progress.text, "⠛ ≈1000% 5s");
 
   const width = 4 + visibleWidth(" ↑2.1k (95.2%) ↓80 $0.000 · manual · ●");
   const { row, hits } = paintFooter(
@@ -45,7 +45,7 @@ test("an active estimate falls back to a clickable frame and clock when the perc
     TEST_FOOTER,
   );
   assert.equal(visibleWidth(row), width);
-  assert.match(stripVTControlCharacters(row), /^⣿ 5s ↑/);
+  assert.match(stripVTControlCharacters(row), /^⠛ 5s ↑/);
   // The exact painted span is clickable; the adjoining gutter (x=4) is
   // excluded and the next glyph starts the distinct usage hit (x=5).
   assert.deepEqual(
@@ -60,8 +60,44 @@ const active = {
   context: { tokens: 100, contextWindow: 200, percent: 50 },
   cwd: "/" + "project".repeat(8),
   statuses: [["build", "OK"]],
-  progress: { frame: "⣾", duration: "1s", text: "⣾ 1s" },
+  progress: { frame: "⢀", duration: "1s", text: "⢀ 1s", barText: "  ||   1s" },
 };
+
+test("the fold replaces occupancy, downshifts at one cell short and keeps its clock on resize", () => {
+  let now = 0;
+  const history = new CompactionHistory();
+  history.recordCompaction("brief", 115, 1_000);
+  const observer = new CompactionProgress(() => now, history);
+  const context = { tokens: 96_000, contextWindow: 128_000, percent: 75 };
+  const recipe = { left: ["context"], right: ["status:build"] };
+  const paint = (width) =>
+    paintFooter(
+      { ...active, context, width, progress: observer.snapshot(), summaryModel: "brief" },
+      recipe,
+    );
+  const wide = "96k/128k >====< ≈12% 0s";
+  const exact = visibleWidth(`${wide} OK`);
+  const width = exact + visibleWidth(" → brief");
+  const idle = paint(width);
+  assert.match(idle.row, /^96k\/128k █████░ 75% +OK$/u);
+  observer.start({ modelKey: "brief", previousOutputTokens: 500 });
+  now = 625;
+  assert.equal(paint(exact).row, `${wide} OK`);
+  assert.equal(paint(exact - 1).row, "96k/128k ⣀ ≈12% 0s     OK");
+  const first = paint(width);
+  assert.equal(first.row, `${wide} → brief OK`);
+  assert.deepEqual(first.hits, [
+    { x: 0, width: width - 3, context: true },
+    { x: width - 2, width: 2, key: "build" },
+  ]);
+  now = 1_000;
+  assert.equal(paint(exact - 1).row, "96k/128k ⢀ ≈20% 1s     OK");
+  const later = paint(width);
+  assert.equal(later.row, "96k/128k   ||   ≈20% 1s → brief OK");
+  assert.deepEqual(later.hits, first.hits, "fold padding cannot move either click target");
+  observer.finish(false);
+  assert.deepEqual(paint(width), idle);
+});
 
 test("a summary label never crowds either side and belongs to the context hit", () => {
   for (const recipe of [
@@ -75,7 +111,7 @@ test("a summary label never crowds either side and belongs to the context hit", 
     assert.ok(row.includes(active.cwd));
     const [{ x, width, context }] = hits;
     assert.ok(context);
-    assert.match(row.slice(x, x + width), /⣾ 1s → summary$/);
+    assert.equal(row.slice(x, x + width), "100/200   ||   1s → summary");
   }
 });
 
@@ -91,8 +127,8 @@ test("summary labels are plain, independent cells and leave the next status clic
   for (const unsafe of ["\u0301model", "🏻model", "model\u0600", "\x1b[32m\u202e"]) {
     assert.deepEqual(paint(unsafe), paint());
   }
-  const { row, hits } = paint("\x1b[32m摘要\x1b[0m\n\u202emodel");
-  assert.match(row, /⣾ 1s → 摘要 model · OK/);
+  const { row, hits } = paint("\x1b[32mＡＩ\x1b[0m\n\u202emodel");
+  assert.ok(row.includes("100/200   ||   1s → ＡＩ model · OK"), row);
   const end = visibleWidth(row.split(" · OK")[0]);
   assert.equal(hits[0].width, end);
   assert.equal(hits[1].x, end + 3);

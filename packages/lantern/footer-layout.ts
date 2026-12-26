@@ -62,30 +62,32 @@ function contextControl(
   thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
   const fraction = contextAmount({ usage });
-  // After compaction Pi may know the window but not the current occupancy.
-  // An empty bar would claim a known zero, even beside a progress animation.
   const occupancy = contextOccupancy(usage);
-  const readings = [fraction];
-  if (occupancy !== null) {
-    const filled = Math.max(0, Math.min(6, Math.round((occupancy / 100) * 6)));
-    readings.unshift(`${fraction} ${"█".repeat(filled)}${"░".repeat(6 - filled)}`);
-  }
   const fits = (text: string) => visibleWidth(text) <= width;
   const { text, color: tone } = contextFigure(occupancy, thresholds.contextUsage, formatPercent);
   if (progress) {
     const accent = (text: string) => theme.fg("accent", text);
-    const full = accent(progress.text);
+    const amount = paintFigure(theme, tone, fraction);
+    const compact = accent(progress.text);
     const { frame, duration, percent } = progress;
     const estimate = percent === undefined ? undefined : `≈${percent}%`;
     const candidates = [
-      ...readings.map((reading) => `${paintFigure(theme, tone, reading)} ${full}`),
-      full,
+      `${amount} ${accent(progress.barText)}`,
+      `${amount} ${compact}`,
+      compact,
       ...(estimate === undefined
         ? []
         : [accent(`${frame} ${estimate}`), accent(estimate), accent(`${frame} ${duration}`)]),
       accent(frame),
     ];
     return candidates.find(fits) ?? "";
+  }
+  // After compaction Pi may know the window but not the current occupancy.
+  // An empty bar would claim a known zero.
+  const readings = [fraction];
+  if (occupancy !== null) {
+    const filled = Math.max(0, Math.min(6, Math.round((occupancy / 100) * 6)));
+    readings.unshift(`${fraction} ${"█".repeat(filled)}${"░".repeat(6 - filled)}`);
   }
   return (
     [

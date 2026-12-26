@@ -2,7 +2,24 @@ import type { OverlayBounds, TUI } from "@earendil-works/pi-tui";
 
 export const COMPACTION_FRAME_MS = 125;
 
-const FRAMES = ["⣿", "⣾", "⣶", "⣴", "⣤", "⣠", "⣀", "⣇"] as const;
+// The spaces inside the fold are painted cells, including at either edge.
+const BAR_FRAMES = [
+  "-    -",
+  "--  --",
+  "------",
+  "======",
+  "[====]",
+  ">====<",
+  " >==< ",
+  " >||< ",
+  "  ||  ",
+  "  ||  ",
+  "  ::  ",
+  "  ..  ",
+  "  ..  ",
+  "- .. -",
+] as const;
+const COMPACT_FRAMES = ["⠛", "⠛", "⠛", "⠶", "⣤", "⣀", "⣀", "⢀", "⢀", "⠠", "⠐", "⠘", "⠙"] as const;
 
 /** Milliseconds until the next elapsed frame boundary, rounded up for timers. */
 export function nextCompactionFrameDelay(elapsedMs: number): number {
@@ -11,8 +28,9 @@ export function nextCompactionFrameDelay(elapsedMs: number): number {
   return Math.max(1, Math.ceil(COMPACTION_FRAME_MS - phase));
 }
 
-export function compactionFrame(elapsedMs: number): string {
-  return FRAMES[Math.floor(elapsedMs / COMPACTION_FRAME_MS) % FRAMES.length] ?? FRAMES[0];
+export function compactionFrame(elapsedMs: number, size: "bar" | "compact"): string {
+  const frames = size === "bar" ? BAR_FRAMES : COMPACT_FRAMES;
+  return frames[Math.floor(elapsedMs / COMPACTION_FRAME_MS) % frames.length] ?? frames[0];
 }
 
 export type ProgressSpan = Pick<OverlayBounds, "row" | "col" | "width">;

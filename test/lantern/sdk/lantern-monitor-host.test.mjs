@@ -133,7 +133,7 @@ const beforeCompact = (runner) =>
   });
 const compactFailed = (runner) =>
   runner.emit({ type: "session_compact_failed", aborted: false, reason: "manual" });
-const compactGlyph = /[⣿⣾⣶⣴⣤⣠⣀⣇]/u;
+const compactGlyph = /[⠛⠶⣤⣀⢀⠠⠐⠘⠙]/u;
 
 function animationClock(t, renderer) {
   let elapsed = 0;
@@ -701,7 +701,7 @@ if (process.argv[2] === "--rpc-fixture") {
       const reprojection = t.mock.method(manager, "buildSessionProjection").mock;
       await command(runner, "context");
       const frozen = f.text().join("\n");
-      assert.match(frozen, /250\/1\.0k.*⣀ 0s/u);
+      assert.match(frozen, /█+░+ 250\/1\.0k · ⣀ 0s/u);
       assert.doesNotMatch(frozen, summary);
       assert.equal(
         reprojection.callCount(),
@@ -709,14 +709,16 @@ if (process.argv[2] === "--rpc-fixture") {
         "mid-compaction paint does not read the changed branch",
       );
       assert.equal(advance(), 1, "a mid-compaction panel becomes an animation consumer");
-      assert.match(f.text().join("\n"), /250\/1\.0k.*⣇ 0s/u);
+      assert.match(f.text().join("\n"), /250\/1\.0k.*⢀ 0s/u);
 
       if (outcome === "failure") {
         f.host.ui.terminal.rows = 4;
-        assert.doesNotMatch(f.text().join("\n"), /\bContext\b|[⣿⣾⣶⣴⣤⣠⣀⣇]/u);
+        const hidden = f.text().join("\n");
+        assert.doesNotMatch(hidden, /\bContext\b/u);
+        assert.doesNotMatch(hidden, compactGlyph);
         assert.equal(advance(750), 0, "a still-pinned but off-screen panel cannot animate");
         f.host.ui.terminal.rows = 32;
-        assert.match(f.text().join("\n"), /250\/1\.0k.*⣠ 1s/u);
+        assert.match(f.text().join("\n"), /250\/1\.0k.*⠛ 1s/u);
         assert.equal(
           advance(),
           1,
@@ -757,13 +759,17 @@ if (process.argv[2] === "--rpc-fixture") {
     t.after(() => backdrop.hide());
     await command(runner, "context");
     const initial = f.text();
-    assert.match(initial.join("\n"), /⣿ 0s/u);
+    assert.match(initial.join("\n"), /⠛ 0s/u);
+    for (let hold = 1; hold <= 2; hold++) {
+      assert.equal(advance(), 1, "the opening hold still requests each frame");
+      assert.match(f.text().join("\n"), /⠛ 0s/u);
+    }
     assert.equal(advance(), 1, "a painted overlay underneath Context does not conceal it");
     const frame = f.text();
-    const row = frame.findIndex((line) => line.includes("⣾ 0s"));
+    const row = frame.findIndex((line) => line.includes("⠶ 0s"));
     assert.ok(row >= 0);
-    const col = visibleWidth(frame[row].split("⣾", 1)[0]);
-    const width = visibleWidth("⣾ 0s");
+    const col = visibleWidth(frame[row].split("⠶", 1)[0]);
+    const width = visibleWidth("⠶ 0s");
     const cover = (offset) =>
       f.host.renderer.showOverlay(component("X"), {
         row,
@@ -773,9 +779,9 @@ if (process.argv[2] === "--rpc-fixture") {
       });
     const partial = cover(1);
     t.after(() => partial.hide());
-    assert.match(f.text()[row], /⣾X/u);
+    assert.match(f.text()[row], /⠶X/u);
     assert.equal(advance(), 1, "an uncovered spinner cell keeps the animation live");
-    assert.match(f.text()[row], /⣶X/u);
+    assert.match(f.text()[row], /⣤X/u);
     partial.hide();
 
     const opaque = cover(0);
@@ -788,10 +794,11 @@ if (process.argv[2] === "--rpc-fixture") {
     opaque.hide();
     assert.match(
       f.paintOnce().join("\n"),
-      /⣶ 1s/u,
+      /⠙ 1s/u,
       "the first uncovered paint has current elapsed time",
     );
     assert.equal(advance(), 1, "the first uncovered paint rearms animation");
+    assert.match(f.text()[row], /⠛ 1s/u);
     assert.deepEqual(errors, []);
   });
 
@@ -809,16 +816,25 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.match(f.footerLine(), /250\/1\.0k/u);
     const advance = animationClock(t, f.host.renderer);
     await beforeCompact(runner);
-    assert.match(f.footerLine(), /⣿ 0s/u);
+    runner.getContextUsageFn = () => ({ tokens: 125, contextWindow: 1000, percent: 12.5 });
+    assert.match(f.footerLine(), /^250\/1\.0k -    - 0s +Fixture build done\s*$/u);
     assert.equal(advance(), 1);
-    assert.match(f.footerLine(), /⣾ 0s/u);
+    assert.match(f.footerLine(), /^250\/1\.0k --  -- 0s +Fixture build done\s*$/u);
+
+    f.host.ui.terminal.columns = status.length + 1 + visibleWidth("250/1.0k ⠛ 0s");
+    assert.equal(f.footerLine().trimEnd(), `250/1.0k ⠛ 0s ${status}`);
+    assert.equal(advance(), 1);
+    assert.equal(f.footerLine().trimEnd(), `250/1.0k ⠛ 0s ${status}`);
+    assert.equal(advance(), 1);
+    assert.equal(f.footerLine().trimEnd(), `250/1.0k ⠶ 0s ${status}`);
 
     f.host.ui.terminal.columns = status.length + 1;
     assert.equal(f.footerLine().trim(), status);
     assert.equal(advance(875), 0, "the layout omitted Context");
     f.host.ui.terminal.columns = 120;
-    assert.match(f.footerLine(), /⣿ 1s/u);
+    assert.match(f.footerLine(), /^250\/1\.0k   ::   1s +Fixture build done\s*$/u);
     assert.equal(advance(), 1, "restored footer geometry starts animation again");
+    assert.match(f.footerLine(), /^250\/1\.0k   \.\.   1s +Fixture build done\s*$/u);
     const cover = f.host.renderer.showOverlay(
       component(...Array(f.host.ui.terminal.rows).fill("FULL COVER")),
       { anchor: "top-left", width: "100%", nonCapturing: true },
@@ -827,8 +843,9 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.match(f.footerLine(), /^FULL COVER\s*$/u);
     assert.equal(advance(1000), 0, "whole-viewport cover conceals footer progress");
     cover.hide();
-    assert.match(f.paintOnce().at(-1), /⣾ 2s/u);
+    assert.match(f.paintOnce().at(-1), /^250\/1\.0k >====< 2s +Fixture build done\s*$/u);
     assert.equal(advance(), 1, "the first uncovered footer paint resumes animation");
+    assert.match(f.footerLine(), /^250\/1\.0k  >==<  2s +Fixture build done\s*$/u);
     ui.setFooter(() => component("Replacement fixture footer"));
     assert.match(f.footerLine(), /Replacement fixture footer/u);
     assert.equal(advance(750), 0, "the displaced footer has no timer-driven renders");

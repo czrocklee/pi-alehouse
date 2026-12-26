@@ -229,15 +229,19 @@ test("bar cells use the remaining width and fixed SDK figures take priority", ()
     counts.slice(1).map((value, index) => value - counts[index]),
     [16, 16, 29],
   );
-  const compact = mount({ compaction: () => "auto compact" });
-  assert.match(paint(compact)[1], /5\.0k\/10k 50% · auto compact │$/);
+  let progress = "⠶ ≈42% 8s";
+  const compact = mount({ compaction: () => progress });
+  assert.match(paint(compact)[1], /█+░+ 5\.0k\/10k · ⠶ ≈42% 8s │$/);
   assert.equal(paint(compact).length, 9);
   tab(compact, "Tools");
+  progress = "⣤ 8s";
   assert.match(
     paint(compact)[1],
-    /auto compact/,
-    "global compaction status remains visible on every category",
+    /5\.0k\/10k · ⣤ 8s │$/,
+    "global compaction status remains visible on every category without an estimate",
   );
+  progress = undefined;
+  assert.match(paint(compact)[1], /5\.0k\/10k 50% │$/);
 });
 
 test("selection changes only bar styling and item list, not segment lengths or total denominator", () => {

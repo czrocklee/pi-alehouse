@@ -168,12 +168,14 @@ export class ContextView {
     this.paintedSnapshot = snapshot;
     const inner = columns - 4;
     const { theme } = this.options;
-    const figures = this.usage(snapshot);
     const compact = safe(this.options.compaction?.());
+    const amount = compact ? contextAmount(snapshot) : "";
     const progress =
-      compact && visibleWidth(figures) + visibleWidth(compact) + 10 <= inner
+      compact && visibleWidth(amount) + visibleWidth(compact) + 10 <= inner
         ? truncateToWidth(compact, 20, "…")
         : "";
+    // Keep the category bar, but never present two percentages in its readout.
+    const figures = progress ? amount : this.usage(snapshot);
     const lines = [
       ...this.topRows(columns, height, layout.top.labelY, borderLabels),
       this.frame.row(

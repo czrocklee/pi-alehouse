@@ -12,6 +12,7 @@ export interface CompactionProgressStart {
 }
 
 export interface CompactionProgressSnapshot {
+  barText: string;
   text: string;
   frame: string;
   duration: string;
@@ -217,10 +218,12 @@ export class CompactionProgress {
       if (Number.isFinite(estimatedPercent)) percent = Math.max(0, estimatedPercent);
       else active.estimateMs = undefined;
     }
-    const frame = compactionFrame(elapsedMs);
+    const frame = compactionFrame(elapsedMs, "compact");
     const duration = formatClock(elapsedMs);
+    const timing = percent === undefined ? duration : `≈${percent}% ${duration}`;
     return {
-      text: `${frame} ${percent === undefined ? "" : `≈${percent}% `}${duration}`,
+      barText: `${compactionFrame(elapsedMs, "bar")} ${timing}`,
+      text: `${frame} ${timing}`,
       frame,
       duration,
       percent,
