@@ -676,7 +676,7 @@ if (process.argv[2] !== "--worker") {
       clock += 10000;
       currentUsage = { tokens: 10000, contextWindow: 500000, percent: 2 };
       const compacting = paintFooter();
-      assert.match(compacting, /357k\/500k   ::   10s/);
+      assert.ok(compacting.includes("357k/500k   ::   10s"), compacting);
       fireTimer(); // A delayed initial wakeup realigns at the 10s boundary.
       clock += 124.5;
       const beforeEarlyTick = renders;
@@ -685,7 +685,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(renders, beforeEarlyTick, "an early wakeup does not request a repaint");
       assert.equal(hostIdleReads, beforeIdlePoll + 1, "a wakeup polls host idle exactly once");
       assert.equal(scheduledTimer().milliseconds, 1, "retry a fractional remainder after 1ms");
-      assert.match(paintFooter(), /357k\/500k   ::   10s/);
+      assert.equal(paintFooter(), compacting, "an early wakeup retains the same painted row");
 
       for (const [advance, delay, text] of [
         [0.5, 125, "357k/500k   ..   10s"],
@@ -830,7 +830,7 @@ if (process.argv[2] !== "--worker") {
       await emit("message_start", { message: mainResponse() }); // active request, not a settled route
       currentUsage = { tokens: 10000, contextWindow: 500000, percent: 2 };
       clock += 100; // no timer callback
-      assert.match(paintFooter(), /357k\/500k -    - 0s/);
+      assert.ok(paintFooter().includes("357k/500k -    - 0s"));
       const pendingPanel = paintPanel(contextPanel);
       assert.match(pendingPanel, /357k\/500k · ⠛ 0s/);
       assert.equal(timers.size, 1, "unknown settlement and busy start do not thaw the snapshot");
@@ -909,9 +909,8 @@ if (process.argv[2] !== "--worker") {
       await emit("session_before_compact", previousSummary);
       const regressionStart = clock;
       clock += 124.5;
-      assert.match(
-        paintFooter(),
-        /357k\/500k -    - ≈0% 0s/,
+      assert.ok(
+        paintFooter().includes("357k/500k -    - ≈0% 0s"),
         "the trained estimate is visible before regression",
       );
       clock = regressionStart + 124;
@@ -922,9 +921,8 @@ if (process.argv[2] !== "--worker") {
         beforeRegression + 1,
         "a regressed clock repaints without a frame change",
       );
-      assert.match(
-        paintFooter(),
-        /357k\/500k -    - 0s/,
+      assert.ok(
+        paintFooter().includes("357k/500k -    - 0s"),
         "the same frame immediately drops the unreliable estimate",
       );
       assert.equal(scheduledTimer().milliseconds, 125, "an invalid clock waits a full frame");
@@ -954,9 +952,8 @@ if (process.argv[2] !== "--worker") {
         "retain the frame if neither estimate nor clock fits",
       );
       clock += 138000;
-      assert.match(
-        paintFooter(),
-        /357k\/500k   \.\.   ≈50% 2m18s/,
+      assert.ok(
+        paintFooter().includes("357k/500k   ..   ≈50% 2m18s"),
         "10350 estimated output / observed TPS = 276s",
       );
       assert.match(
@@ -1281,9 +1278,8 @@ if (process.argv[2] !== "--worker") {
       assert.equal(timers.size, 1, "main observations create no extra compaction/Stats timers");
       assert.match(paintFooter(), /≈53% 1m51s/, "active207s estimate is frozen despite main100TPS");
       clock += 248500; // total native compaction time:360000ms, output9000=>25TPS
-      assert.match(
-        paintFooter(),
-        /357k\/500k   ::   ≈173% 6m00s/,
+      assert.ok(
+        paintFooter().includes("357k/500k   ::   ≈173% 6m00s"),
         "the frozen estimate continues past 100%",
       );
       await complete(reportedSummary());

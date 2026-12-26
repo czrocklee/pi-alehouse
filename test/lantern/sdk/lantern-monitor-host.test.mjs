@@ -817,24 +817,26 @@ if (process.argv[2] === "--rpc-fixture") {
     const advance = animationClock(t, f.host.renderer);
     await beforeCompact(runner);
     runner.getContextUsageFn = () => ({ tokens: 125, contextWindow: 1000, percent: 12.5 });
-    assert.match(f.footerLine(), /^250\/1\.0k -    - 0s +Fixture build done\s*$/u);
+    const expectedFooter = (progress) =>
+      `250/1.0k ${progress}`.padEnd(f.host.ui.terminal.columns - status.length) + status;
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("-    - 0s"));
     assert.equal(advance(), 1);
-    assert.match(f.footerLine(), /^250\/1\.0k --  -- 0s +Fixture build done\s*$/u);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("--  -- 0s"));
 
     f.host.ui.terminal.columns = status.length + 1 + visibleWidth("250/1.0k ⠛ 0s");
-    assert.equal(f.footerLine().trimEnd(), `250/1.0k ⠛ 0s ${status}`);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("⠛ 0s"));
     assert.equal(advance(), 1);
-    assert.equal(f.footerLine().trimEnd(), `250/1.0k ⠛ 0s ${status}`);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("⠛ 0s"));
     assert.equal(advance(), 1);
-    assert.equal(f.footerLine().trimEnd(), `250/1.0k ⠶ 0s ${status}`);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("⠶ 0s"));
 
     f.host.ui.terminal.columns = status.length + 1;
     assert.equal(f.footerLine().trim(), status);
     assert.equal(advance(875), 0, "the layout omitted Context");
     f.host.ui.terminal.columns = 120;
-    assert.match(f.footerLine(), /^250\/1\.0k   ::   1s +Fixture build done\s*$/u);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("  ::   1s"));
     assert.equal(advance(), 1, "restored footer geometry starts animation again");
-    assert.match(f.footerLine(), /^250\/1\.0k   \.\.   1s +Fixture build done\s*$/u);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter("  ..   1s"));
     const cover = f.host.renderer.showOverlay(
       component(...Array(f.host.ui.terminal.rows).fill("FULL COVER")),
       { anchor: "top-left", width: "100%", nonCapturing: true },
@@ -843,9 +845,9 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.match(f.footerLine(), /^FULL COVER\s*$/u);
     assert.equal(advance(1000), 0, "whole-viewport cover conceals footer progress");
     cover.hide();
-    assert.match(f.paintOnce().at(-1), /^250\/1\.0k >====< 2s +Fixture build done\s*$/u);
+    assert.equal(f.paintOnce().at(-1).trimEnd(), expectedFooter(">====< 2s"));
     assert.equal(advance(), 1, "the first uncovered footer paint resumes animation");
-    assert.match(f.footerLine(), /^250\/1\.0k  >==<  2s +Fixture build done\s*$/u);
+    assert.equal(f.footerLine().trimEnd(), expectedFooter(" >==<  2s"));
     ui.setFooter(() => component("Replacement fixture footer"));
     assert.match(f.footerLine(), /Replacement fixture footer/u);
     assert.equal(advance(750), 0, "the displaced footer has no timer-driven renders");
