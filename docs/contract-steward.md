@@ -418,8 +418,8 @@ rule.
 
 - **Plugin preview:** the [plugin entry](../packages/steward/index.ts)
   is Steward's only Pi autoload. The read-only
-  [`/alehouse-delegation settings`](commands.md#alehouse-delegation) (also
-  `/alehouse delegation settings`) form reads fresh YAML on request and prints
+  [`/alehouse-delegation settings`](commands.md#alehouse-delegation) command
+  reads fresh YAML on request and prints
   a text report including both usage color groups and their validation messages.
   `--json` reports
   `{ state: "no_roles" | "configured", enabled, roles, preset?, rolePresets? }`

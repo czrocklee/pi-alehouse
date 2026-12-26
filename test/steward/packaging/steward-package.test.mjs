@@ -95,7 +95,7 @@ async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-se
         commands = record.data.commands
           .filter(({ source }) => source === "extension")
           .map(({ name }) => name);
-        assert.deepEqual(commands.sort(), ["alehouse", delegationName]);
+        assert.deepEqual(commands, [delegationName]);
         statusStart = records.length;
         send(statusRequest);
       } else if (record.id === statusRequest.id) {

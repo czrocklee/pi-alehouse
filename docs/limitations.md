@@ -34,7 +34,7 @@ provider acceptance, human terminal acceptance or a hosted service.
   `@pi-alehouse/steward/host`, and to own parent tool registration and
   `shutdown()`. A passing explicit-host fixture does not establish Pi
   delegation or external permission-plugin behavior.
-- **Settings scope:** `/alehouse-delegation settings` and `/stats footer`
+- **Settings scope:** `/alehouse-delegation settings` and `/alehouse-stats footer`
   inspect YAML on demand and never write it. Users can edit `alehouse.yaml`
   directly. Only the Steward plugin offers a [gated save](interface.md#save-startup-defaults)
   in fullscreen Pi 1.10.0, for mode, default preset and changed slots, never

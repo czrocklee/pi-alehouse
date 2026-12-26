@@ -2,19 +2,21 @@
 
 Lantern adds a health indicator and three monitoring commands without replacing Pi’s built-in footer by default:
 
-- `/stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
-- `/context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
-- `/cost` shows Pi-accounted cost and tokens by model across **all branches** of the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. This is not an invoice; attached-source observations are not added again. `?` marks an unknown token count, `N+?` a partial count. Only a complete, nonempty prompt gives a cache-hit rate (`CHR`).
+- `/alehouse-stats` shows foreground model and tool timings observed since the session opened. There is no historical timing backfill; missing measurements are not zero.
+- `/alehouse-context` shows Pi’s current main-session occupancy and an estimated breakdown. During compaction it keeps the pre-compaction snapshot.
+- `/alehouse-cost` shows Pi-accounted cost and tokens by model across **all branches** of the session journal, including recorded child usage, summaries and unattributed tool usage left by third-party extensions or older sessions. This is not an invoice; attached-source observations are not added again. `?` marks an unknown token count, `N+?` a partial count. Only a complete, nonempty prompt gives a cache-hit rate (`CHR`).
 
-`/alehouse` lists the available commands as `stats`, `context` and `cost` without opening a view. For example, `/alehouse stats footer` calls the same handler as `/stats footer`. If a name is missing, check Pi's command picker: Lantern yields to same-name prompt templates at startup, and Pi can suffix duplicate extension commands. `/alehouse` omits those names.
+Type `/alehouse-` in Pi and look for **Lantern** in the picker description. Use the full command name, but don't hard-code a `:N` suffix in scripts: it can change during the session. Lantern does not register bare aliases or `/alehouse`.
 
-In fullscreen, Stats, Context and Cost can stay pinned together in the bottom-right dock. `/stats` opens or focuses Stats. If Stats already has the keyboard, `/stats` closes it. `/context` requests keyboard focus; `/cost` pins Cost without taking focus. Click `health` in a [configured Lantern footer](#optional-one-row-footer) to pin Stats without requesting focus, or click again to unpin it. Pi’s built-in footer does not handle these clicks. In regular mode the commands report text instead of painting overlays into scrollback.
+Lantern skips a command if Pi lists a prompt template with its exact unsuffixed name at session start. Even `--help` on a template can send a prompt to the model. Avoid template names like `alehouse-stats:2.md`: if Pi assigns that name to an extension, selecting the template runs the command instead.
 
-Use `✕` to close a panel. `/stats close`, `/context close` and `/cost close` work even when the panel is hidden and do nothing if it is absent. `--help` and invalid arguments show usage without changing the panel.
+In fullscreen, Stats, Context and Cost can stay pinned together in the bottom-right dock. `/alehouse-stats` opens or focuses Stats. If Stats already has the keyboard, `/alehouse-stats` closes it. `/alehouse-context` requests keyboard focus; `/alehouse-cost` pins Cost without taking focus. Click `health` in a [configured Lantern footer](#optional-one-row-footer) to pin Stats without requesting focus, or click again to unpin it. Pi’s built-in footer does not handle these clicks. In regular mode the commands report text instead of painting overlays into scrollback.
 
-While a dialog replaces the editor and has the keyboard, footer clicks do nothing. `/stats` reports a text summary; `/context` and `/cost` pin their panels for after the dialog.
+Use `✕` to close a panel. `/alehouse-stats close`, `/alehouse-context close` and `/alehouse-cost close` work even when the panel is hidden and do nothing if it is absent. `--help` and invalid arguments show usage without changing the panel.
 
-Stats also ignores health clicks during a reported Pi prompt or foreground approval. An interruption cancels a held click and any pending focus request, not the pin. `/stats close` still works. Typing while Stats waits for room also cancels delayed focus.
+While a dialog replaces the editor and has the keyboard, footer clicks do nothing. `/alehouse-stats` reports a text summary; `/alehouse-context` and `/alehouse-cost` pin their panels for after the dialog.
+
+Stats also ignores health clicks during a reported Pi prompt or foreground approval. An interruption cancels a held click and any pending focus request, not the pin. `/alehouse-stats close` still works. Typing while Stats waits for room also cancels delayed focus.
 
 Lantern creates no agents and registers no tools. The host supplies Pi AI, the coding agent SDK and TUI. Lantern uses the matching Joinery library for its fullscreen panels and `yaml@2.9.1` for settings. Neither Hearth, Steward nor a routing preset is required.
 
@@ -22,7 +24,7 @@ Lantern starts with the main session only. A compatible in-process producer, suc
 
 ## Optional one-row footer
 
-Run `/stats footer` to print a read-only report of saved `ui.footer`, `ui.borderLabels` and usage colors, including validation messages and the path to user `alehouse.yaml`. This inspection never writes or applies settings.
+Run `/alehouse-stats footer` to print a read-only report of saved `ui.footer`, `ui.borderLabels` and usage colors, including validation messages and the path to user `alehouse.yaml`. This inspection never writes or applies settings.
 
 To mount the footer, put this recipe in `alehouse.yaml` in the Pi agent directory (usually `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) and start a new interactive session:
 
@@ -42,7 +44,7 @@ Set `ui.footer: false` or omit the key to keep your existing footer. `ui.footer`
 
 ## Panel label placement
 
-Lantern also reads `ui.borderLabels` when an interactive session starts and applies it to every Joinery panel in the process; Steward applies the same value when it opens an Owner. The default is `true` (Inlaid); `false` selects Inset, and an invalid value warns and leaves the current placement. A trusted workspace value can override the user value. Edit the YAML to change it; `/stats footer` shows the saved value and its source. Start a new interactive session to apply it: there is no watcher or live reload, and Lantern never writes settings.
+Lantern also reads `ui.borderLabels` when an interactive session starts and applies it to every Joinery panel in the process; Steward applies the same value when it opens an Owner. The default is `true` (Inlaid); `false` selects Inset, and an invalid value warns and leaves the current placement. A trusted workspace value can override the user value. Edit the YAML to change it; `/alehouse-stats footer` shows the saved value and its source. Start a new interactive session to apply it: there is no watcher or live reload, and Lantern never writes settings.
 
 ## Usage colors
 

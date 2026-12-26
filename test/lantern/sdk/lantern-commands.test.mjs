@@ -13,7 +13,7 @@ const sdkModule = (path) =>
 const { loadExtensions, loadExtensionFromFactory } = await sdkModule("core/extensions/loader.js");
 const { AuthStorage } = await sdkModule("core/auth-storage.js");
 const lantern = fileURLToPath(new URL("../../../packages/lantern/index.ts", import.meta.url));
-const leaves = ["context", "cost", "stats"];
+const lanternCommands = ["alehouse-context", "alehouse-cost", "alehouse-stats"];
 
 async function fixture(t, { templateNames = [], peer } = {}) {
   const network = t.mock.method(globalThis, "fetch", () => assert.fail("Network is disabled"));
@@ -21,7 +21,8 @@ async function fixture(t, { templateNames = [], peer } = {}) {
   const loaded = await loadExtensions([lantern], cwd, events);
   assert.deepEqual(loaded.errors, []);
   if (peer) {
-    loaded.extensions.push(await loadExtensionFromFactory(peer, cwd, events, loaded.runtime));
+    const register = (pi) => pi.registerCommand(peer.name, { handler: peer.handler });
+    loaded.extensions.push(await loadExtensionFromFactory(register, cwd, events, loaded.runtime));
   }
   const templates = templateNames.map((name) => ({
     name,
@@ -84,7 +85,7 @@ async function fixture(t, { templateNames = [], peer } = {}) {
       .sort();
   assert.deepEqual(
     commands(),
-    peer ? ["stats"] : [],
+    peer ? [peer.name] : [],
     "Lantern registers no commands at factory load",
   );
   await session.bindExtensions({
@@ -108,46 +109,26 @@ async function fixture(t, { templateNames = [], peer } = {}) {
   return { commands, notices, prompt, session };
 }
 
-async function expectList(f, names) {
-  assert.deepEqual(await f.prompt("/alehouse"), ["handled"]);
-  const [help, ...rows] = f.notices.splice(0, 1)[0].split("\n");
-  assert.match(help, /^Usage: \/alehouse /u);
-  assert.deepEqual(
-    rows.map((row) => row.trim().split(/\s/u)[0]),
-    names,
-  );
-  const completion = f.session.extensionRunner.getCommand("alehouse").getArgumentCompletions("");
-  assert.deepEqual(
-    completion.map(({ value }) => value),
-    names,
-  );
+async function expectHelp(f, invocation) {
+  assert.deepEqual(await f.prompt(`/${invocation} --help`), ["handled"]);
+  const help = f.notices.shift();
+  assert.ok(help?.startsWith(`Usage: /${invocation} `), help);
+  return help;
 }
 
-async function expectHelp(f, input, name) {
-  assert.deepEqual(await f.prompt(input), ["handled"]);
-  assert.ok(f.notices.shift()?.startsWith(`Usage: /${name}`));
-}
-
-test("Lantern registers each unclaimed leaf both directly and under /alehouse", async (t) => {
+test("Lantern registers only its three prefixed commands", async (t) => {
   const f = await fixture(t);
-  assert.deepEqual(f.commands(), ["alehouse", ...leaves]);
-  await expectList(f, leaves);
-  for (const name of leaves) {
-    await expectHelp(f, `/${name} --help`, name);
-    await expectHelp(f, `/alehouse ${name} --help`, name);
-  }
+  assert.deepEqual(f.commands(), lanternCommands);
+  for (const name of lanternCommands) await expectHelp(f, name);
   assert.deepEqual(f.notices, []);
 });
 
-for (const name of leaves) {
+for (const name of lanternCommands) {
   test(`Lantern leaves an existing /${name} prompt template to Pi`, async (t) => {
     const f = await fixture(t, { templateNames: [name] });
-    const remaining = leaves.filter((leaf) => leaf !== name);
-    assert.deepEqual(f.commands(), ["alehouse", ...remaining]);
-    await expectList(f, remaining);
-    assert.deepEqual(await f.prompt(`/alehouse ${name} --help`), ["handled"]);
-    assert.match(f.notices.shift(), /^Unknown or unavailable Alehouse subcommand\./u);
-    for (const leaf of remaining) await expectHelp(f, `/alehouse ${leaf} --help`, leaf);
+    const remaining = lanternCommands.filter((command) => command !== name);
+    assert.deepEqual(f.commands(), remaining);
+    for (const command of remaining) await expectHelp(f, command);
 
     // Use Pi's queueing path to observe the actual template expansion without
     // starting a run or providing a model, credential, tool or network access.
@@ -160,21 +141,34 @@ for (const name of leaves) {
   });
 }
 
-test("an existing /alehouse template leaves Lantern's direct commands usable", async (t) => {
-  const f = await fixture(t, { templateNames: ["alehouse"] });
-  assert.deepEqual(f.commands(), leaves);
-  for (const name of leaves) await expectHelp(f, `/${name} --help`, name);
-  assert.deepEqual(f.notices, []);
-});
-
-test("Pi still suffixes extension-extension duplicates and /alehouse omits that leaf", async (t) => {
+test("bare host names do not collide with Lantern commands", async (t) => {
   const foreign = t.mock.fn(async () => {});
-  const f = await fixture(t, { peer: (pi) => pi.registerCommand("stats", { handler: foreign }) });
-  assert.deepEqual(f.commands(), ["alehouse", "context", "cost", "stats:1", "stats:2"]);
-  await expectList(f, ["context", "cost"]);
-  await expectHelp(f, "/stats:1 --help", "stats");
+  const f = await fixture(t, {
+    peer: { name: "stats", handler: foreign },
+    templateNames: ["alehouse", "context", "cost"],
+  });
+  assert.deepEqual(f.commands(), [...lanternCommands, "stats"]);
+  for (const name of lanternCommands) await expectHelp(f, name);
   assert.equal(foreign.mock.callCount(), 0);
-  assert.deepEqual(await f.prompt("/stats:2"), ["handled"]);
+  assert.deepEqual(await f.prompt("/stats"), ["handled"]);
   assert.equal(foreign.mock.callCount(), 1);
   assert.deepEqual(f.notices, []);
 });
+
+for (const name of lanternCommands) {
+  test(`/${name} help keeps Pi's suffix and leaves the other extension callable`, async (t) => {
+    const foreign = t.mock.fn(async () => {});
+    const f = await fixture(t, { peer: { name, handler: foreign } });
+    const ours = `${name}:1`;
+    const theirs = `${name}:2`;
+    const remaining = lanternCommands.filter((command) => command !== name);
+    assert.deepEqual(f.commands(), [...remaining, ours, theirs].sort());
+    const help = await expectHelp(f, ours);
+    const { description } = f.session.extensionRunner.getCommand(ours);
+    for (const text of [help, description]) assert.ok(!text.includes(`/${name} `), text);
+    assert.equal(foreign.mock.callCount(), 0);
+    assert.deepEqual(await f.prompt(`/${theirs}`), ["handled"]);
+    assert.equal(foreign.mock.callCount(), 1);
+    assert.deepEqual(f.notices, []);
+  });
+}

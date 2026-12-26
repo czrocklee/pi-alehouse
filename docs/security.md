@@ -100,7 +100,7 @@ permission grants.
   In Pi 1.10.0, `.pi/alehouse.yaml` alone does not trigger a project-trust
   prompt; pass `pi --no-approve` to withhold workspace settings for a session.
 - **Settings inspection and writes:** `/alehouse-delegation settings` and
-  Lantern's `/stats footer` only inspect YAML; live session choices and the
+  Lantern's `/alehouse-stats footer` only inspect YAML; live session choices and the
   explicit host entry never write it. Users can edit `alehouse.yaml` directly.
   Only the Steward plugin's [fullscreen save review](contract-steward.md#settings-changes)
   can write its limited routing fields (never `delegation.enabled`). Current

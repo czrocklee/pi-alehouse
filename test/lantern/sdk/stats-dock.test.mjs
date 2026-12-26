@@ -92,7 +92,7 @@ function fixture(
     undefined,
     {
       registerCommand(name, spec) {
-        assert.equal(name, "stats");
+        assert.equal(name, "alehouse-stats");
         command = spec;
       },
     },
@@ -158,7 +158,7 @@ function fixture(
         },
       };
     },
-    /** Run /stats and return the notices it gave. */
+    /** Run /alehouse-stats and return the notices it gave. */
     async open() {
       const before = notices.length;
       await command.handler("", ctx);
@@ -205,7 +205,7 @@ test("Stats inherits a startup prompt, ignores a late start, and refuses opens d
   f.session.emit("ui_prompt_start");
   f.session.emit("ui_prompt_start");
   assert.equal(f.visible(), true, "a prompt span does not close an open view");
-  assert.deepEqual(await f.open(), [], "/stats closes it");
+  assert.deepEqual(await f.open(), [], "/alehouse-stats closes it");
   assert.equal(f.visible(), false);
   f.session.emit("ui_prompt_end");
   assert.match((await f.open()).join("\n"), HELD);
@@ -236,7 +236,7 @@ test("Stats keeps approval-ui settlement separate from SDK prompt holds after re
   );
   f.approval("open", "served-child");
   assert.equal(f.visible(), true, "an approval report does not close an open view");
-  assert.deepEqual(await f.open(), [], "/stats closes it");
+  assert.deepEqual(await f.open(), [], "/alehouse-stats closes it");
   assert.match((await f.open()).join("\n"), HELD);
   assert.equal(
     f.visible(),
@@ -441,7 +441,7 @@ for (const label of ["Models", "✕"]) {
   }
 }
 
-test("health clicks pin and unpin passively; /stats focuses the same dock, then closes it", async (t) => {
+test("health clicks pin and unpin passively; /alehouse-stats focuses the same dock, then closes it", async (t) => {
   const f = fixture(t);
   f.healthClick();
   f.paint();
@@ -572,7 +572,7 @@ for (const labels of [true, false]) {
     assert.equal(f.visible(), false);
   });
 
-  test(`/stats automatically focuses the waiting pin once the ${placement} minimum fits`, async (t) => {
+  test(`/alehouse-stats automatically focuses the waiting pin once the ${placement} minimum fits`, async (t) => {
     const f = fixture(t, { labels, rows: 3 });
     assert.ok((await f.open()).join("\n").includes(`needs at least ${chrome + 2} free rows`));
     const pinned = f.handle();

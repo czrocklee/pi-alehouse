@@ -232,7 +232,7 @@ test("changing renderers retires pins stepped aside for a dialog", (t) => {
   panels.hostChanged();
   panels.inspectCost();
   assert.match(h.notices[0], /shows once the open dialog is answered/);
-  assert.equal(h.overlays.length, 3, "/cost pins on the replacement renderer");
+  assert.equal(h.overlays.length, 3, "/alehouse-cost pins on the replacement renderer");
   const entry = h.overlays.at(-1);
   assert.equal(entry.options.visible(), false, "where it steps aside for the dialog too");
   h.dialog(false);
@@ -247,7 +247,7 @@ for (const [labels, minFreeRows] of [
   [true, 4], // An inlaid title, header, one model row and bottom rule.
   [false, 6], // The inset top band adds two rows.
 ]) {
-  test(`/cost reports an off-screen pin with border labels ${labels ? "on" : "off"}`, (t) => {
+  test(`/alehouse-cost reports an off-screen pin with border labels ${labels ? "on" : "off"}`, (t) => {
     const previous = panelAppearance().borderLabels;
     applyPanelAppearance({ borderLabels: labels });
     const h = fixture({ rows: minFreeRows }); // The dock uses one more row.

@@ -1,4 +1,8 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ResolvedCommand,
+} from "@earendil-works/pi-coding-agent";
 import { alehouseCommands } from "../../src/commands/entry.ts";
 import { bindAgentTools, openPluginSession } from "../hearth/index.ts";
 import { observeDisplay } from "./presentation/observe-display.ts";
@@ -19,17 +23,17 @@ import { cantTurnOff } from "./ui/delegation-layout.ts";
  * draws Alehouse UI. */
 const ALEHOUSE_PLUGINS = ["@pi-alehouse/steward", "@pi-alehouse/lantern"];
 
-const delegationUsage =
-  "Usage: /alehouse-delegation [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings inspects saved alehouse.yaml values (--json prints machine-readable status).";
+const delegationUsage = (command: string) =>
+  `Usage: ${command} [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings inspects saved alehouse.yaml values (--json prints machine-readable status).`;
 
-const settingsUsage =
-  "Usage: /alehouse-delegation settings [--json]\nInspect saved delegation settings in alehouse.yaml without starting work or checking live permissions. --json prints machine-readable status JSON.";
+const settingsUsage = (command: string) =>
+  `Usage: ${command} settings [--json]\nInspect saved delegation settings in alehouse.yaml without starting work or checking live permissions. --json prints machine-readable status JSON.`;
 
 const rolePresetsOnly =
   "Every role in this session uses its own role preset; the default changes no route.";
 
 /** The Delegation panel's choices as text, where the panel cannot open. */
-function delegationSummary(routing: SessionRouting): string {
+function delegationSummary(routing: SessionRouting, command: string): string {
   const named = (name: string) => `${name}${routing.edited(name) ? "*" : ""}`;
   const { preset, followsDefault } = routing;
   const choices = followsDefault ? "on, off or a preset name" : "on or off";
@@ -41,7 +45,7 @@ function delegationSummary(routing: SessionRouting): string {
     `presets: ${routing.presets.map(named).join(", ")}`,
     ...(!followsDefault ? [rolePresetsOnly] : []),
     "",
-    `Change it with /alehouse-delegation ${choices}. Use fullscreen Pi to see the full panel.`,
+    `Change it with ${command} ${choices}. Use fullscreen Pi to see the full panel.`,
   ].join("\n");
 }
 
@@ -213,10 +217,9 @@ export default function steward(pi: ExtensionAPI): void {
         );
     }
   });
-  const commands = alehouseCommands(pi, { yieldToPromptTemplates: true });
-  commands.registerCommand("alehouse-delegation", {
+  alehouseCommands(pi).registerCommand("alehouse-delegation", {
     description:
-      "Control delegation for this session (panel, on/off, preset) or inspect saved settings (settings [--json])",
+      "Steward: control delegation (panel, on/off, preset) or inspect saved settings (settings [--json])",
     getArgumentCompletions: (prefix) => {
       if (/^settings\s+/u.test(prefix)) {
         const rest = prefix.replace(/^settings\s+/u, "");
@@ -234,11 +237,12 @@ export default function steward(pi: ExtensionAPI): void {
         .filter((choice) => choice.startsWith(prefix))
         .map((value) => ({ value, label: value }));
     },
-    handler: async (args, ctx) => {
+    async handler(this: ResolvedCommand | undefined, args, ctx) {
+      const command = `/${this?.invocationName ?? "alehouse-delegation"}`;
       const trimmed = args.trim();
       const tokens = trimmed ? trimmed.split(/\s+/u) : [];
       if (tokens.length === 1 && tokens[0] === "--help") {
-        notify(ctx, delegationUsage, "info");
+        notify(ctx, delegationUsage(command), "info");
         return;
       }
       if (tokens[0] === "settings") {
@@ -258,7 +262,7 @@ export default function steward(pi: ExtensionAPI): void {
         }
         notify(
           ctx,
-          settingsUsage,
+          settingsUsage(command),
           tokens.length === 2 && tokens[1] === "--help" ? "info" : "warning",
         );
         return;
@@ -268,18 +272,18 @@ export default function steward(pi: ExtensionAPI): void {
         notify(
           ctx,
           unavailable ??
-            "Delegation is not open in this session; run /alehouse-delegation settings for its settings.",
+            `Delegation is not open in this session. To inspect saved settings, run ${command} settings.`,
           unavailable ? "warning" : "info",
         );
         return;
       }
       if (tokens.length === 0) {
         if (ctx.hasUI && supervision.openDelegation(ctx)) return;
-        notify(ctx, delegationSummary(live.routing), "info");
+        notify(ctx, delegationSummary(live.routing, command), "info");
         return;
       }
       if (tokens.length > 1) {
-        notify(ctx, delegationUsage);
+        notify(ctx, delegationUsage(command));
         return;
       }
       chooseDelegation(ctx, live.routing, live.unfinished, tokens[0]!);

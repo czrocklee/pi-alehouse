@@ -104,7 +104,7 @@ function fixture(t, { fullscreen = false } = {}) {
     failSubscription(channel) {
       failedChannel = channel;
     },
-    open: (args = "") => commands.get("stats").handler(args, context),
+    open: (args = "") => commands.get("alehouse-stats").handler(args, context),
     start(id = sessionId) {
       sessionId = id;
       session.emit("session_start", {}, context);
@@ -154,7 +154,7 @@ function rejectInvalidAttachments(t, events) {
 }
 
 for (const [name, extension] of entries) {
-  test(`${name} /stats attaches only a request with both identity fields`, async (t) => {
+  test(`${name} /alehouse-stats attaches only a request with both identity fields`, async (t) => {
     const f = fixture(t);
     extension(f.pi);
     f.start();
@@ -180,7 +180,7 @@ for (const [name, extension] of entries) {
     assert.ok(f.notices.at(-1).includes(connectionNote(1)));
   });
 
-  test(`${name} /stats summary follows actual source observations in this session`, async (t) => {
+  test(`${name} /alehouse-stats summary follows actual source observations in this session`, async (t) => {
     const f = fixture(t);
     extension(f.pi);
     f.start();
@@ -227,7 +227,7 @@ for (const [name, extension] of entries) {
     assert.doesNotMatch(fresh, /\b250\s*ms\b/u);
   });
 
-  test(`${name} fullscreen /stats updates the open view when a source attaches and disconnects`, async (t) => {
+  test(`${name} fullscreen /alehouse-stats updates the open view when a source attaches and disconnects`, async (t) => {
     const f = fixture(t, { fullscreen: true });
     extension(f.pi);
     f.start();
@@ -324,7 +324,7 @@ test("source gaps warn on Models, but a running tool alone belongs to Overview a
   assert.doesNotMatch(notes, /running calls/u);
 });
 
-test("regular /stats distinguishes live tools from unrelated gaps in archived sources", async (t) => {
+test("regular /alehouse-stats distinguishes live tools from unrelated gaps in archived sources", async (t) => {
   const f = fixture(t);
   statsOnly(f.pi);
   f.start();
@@ -346,7 +346,7 @@ test("regular /stats distinguishes live tools from unrelated gaps in archived so
   assert.match(await summary(), /Some observations are incomplete/u);
 });
 
-test("regular /stats distinguishes unreported source time from measured zero and mixed totals", async (t) => {
+test("regular /alehouse-stats distinguishes unreported source time from measured zero and mixed totals", async (t) => {
   const f = fixture(t);
   lanternExtension(f.pi);
   f.start();
@@ -386,7 +386,7 @@ test("regular /stats distinguishes unreported source time from measured zero and
   assert.match(mixed, /≥ is a lower bound/u);
 });
 
-test("/stats qualifies tool totals after the tracking cap, even after a source disconnects", async (t) => {
+test("/alehouse-stats qualifies tool totals after the tracking cap, even after a source disconnects", async (t) => {
   const f = fixture(t);
   lanternExtension(f.pi);
   f.start();
@@ -429,7 +429,7 @@ test("/stats qualifies tool totals after the tracking cap, even after a source d
   assert.doesNotMatch(f.notices.at(-1), /123ms/u, "never invent a matching start");
 });
 
-test("fullscreen /stats averages only timed samples across attached and disconnected sources", async (t) => {
+test("fullscreen /alehouse-stats averages only timed samples across attached and disconnected sources", async (t) => {
   const f = fixture(t, { fullscreen: true });
   lanternExtension(f.pi);
   f.start();
@@ -468,7 +468,7 @@ test("fullscreen /stats averages only timed samples across attached and disconne
   assert.match(tools(), /mixed !\s+4\s+0\s+≥120ms\s+≈60ms\s+≥120ms/u);
 });
 
-test("/stats explains a dialog that holds the UI; a footer click stays quiet", async (t) => {
+test("/alehouse-stats explains a dialog that holds the UI; a footer click stays quiet", async (t) => {
   const f = fixture(t, { fullscreen: true });
   lanternExtension(f.pi);
   f.start();
@@ -701,6 +701,28 @@ test("SDK abort after a final answer does not clear an idle source's failure", a
   assert.equal(readContent.mock.callCount(), 0);
 });
 
+test("Lantern retries only unregistered commands after unavailable discovery or a prompt collision", (t) => {
+  const f = fixture(t);
+  f.pi.getCommands = () => {
+    throw new Error("discovery not bound");
+  };
+  lanternExtension(f.pi);
+  f.start();
+  assert.equal(f.commands.size, 0);
+
+  f.pi.getCommands = () => [{ name: "alehouse-stats", source: "prompt" }];
+  f.start();
+  assert.deepEqual([...f.commands.keys()].sort(), ["alehouse-context", "alehouse-cost"]);
+
+  f.pi.getCommands = () => [];
+  f.start();
+  assert.deepEqual([...f.commands.keys()].sort(), [
+    "alehouse-context",
+    "alehouse-cost",
+    "alehouse-stats",
+  ]);
+});
+
 test("factory and session subscription failures roll back preceding Stats listeners", async (t) => {
   const f = fixture(t);
   f.failSubscription("session_shutdown");
@@ -728,18 +750,15 @@ test("factory and session subscription failures roll back preceding Stats listen
   f.failSubscription(undefined);
   f.start();
   assert.equal(f.events.listenerCount(STATS_SOURCE_ATTACH), 1);
-  assert.deepEqual([...f.commands.keys()].sort(), ["alehouse", "context", "cost", "stats"]);
   await f.open();
   assert.match(f.notices[0], /^Stats · main session\n/u);
   f.shutdown();
   assert.deepEqual(f.events.eventNames(), []);
-  // Only the shared command registrar's runner-lifetime listeners remain.
-  assert.deepEqual(f.session.eventNames().sort(), ["session_shutdown", "session_start"]);
-  for (const name of f.session.eventNames()) assert.equal(f.session.listenerCount(name), 1);
+  assert.deepEqual(f.session.eventNames(), []);
   assert.equal(f.widgets.size, 0);
   const before = f.notices.length;
   await f.open();
-  assert.equal(f.notices.length, before, "a retired /stats command cannot notify");
+  assert.equal(f.notices.length, before, "a retired /alehouse-stats command cannot notify");
 });
 
 test("a failed interval setup clears Stats status, widget and session subscriptions", (t) => {

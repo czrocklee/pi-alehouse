@@ -77,5 +77,5 @@ rejects the words under **Not**.
 | **preferred width**  | The width a panel asks for when it shares a column. Layout only; never saved.                                                                                        | width preference  |
 | **usage**            | Tokens and cost that responses report, summed per model, Run, Agent or session (`UsageLedger`, `ModelUsage`).                                                        | spend             |
 | **cost**             | The money part of usage, in USD; a floor while some usage is unpriced (`cost_partial`, `costPartial`).                                                               | spend             |
-| **Cost panel**       | Lantern's per-model table of Pi-accounted cost and tokens (`/cost`, or a click on the footer's `cost` figures).                                                      | Usage panel       |
+| **Cost panel**       | Lantern's per-model table of Pi-accounted cost and tokens (`/alehouse-cost`, or a click on the footer's `cost` figures).                                             | Usage panel       |
 | **footer**           | Lantern's optional one-row footer, from user `ui.footer`.                                                                                                            |                   |

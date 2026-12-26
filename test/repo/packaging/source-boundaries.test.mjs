@@ -819,12 +819,7 @@ test("Steward rejects unshipped implementation types and undeclared packages", (
 
 const commandEntry = "src/commands/entry.ts";
 const sdkPackage = "@earendil-works/pi-coding-agent";
-const commandConsumers = new Set([
-  "packages/lantern/index.ts",
-  "packages/lantern/stats.ts",
-  "packages/lantern/monitoring.ts",
-  `${steward}/index.ts`,
-]);
+const commandConsumers = new Set(["packages/lantern/index.ts", `${steward}/index.ts`]);
 const isCommandEntryImport = (area, name, edge) =>
   commandConsumers.has(`${area}/${name}`) &&
   localTarget(area, name, edge.specifier) === commandEntry &&

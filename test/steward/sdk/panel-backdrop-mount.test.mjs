@@ -303,7 +303,7 @@ for (const crossSearch of [false, true]) {
       sessionManager: { getSessionId: () => "fixture-session" },
     };
     events.emit("session_start", {}, ctx);
-    await commands.get("stats").handler("", ctx);
+    await commands.get("alehouse-stats").handler("", ctx);
     const statsPainted = () => f.paint().some((line) => line.includes("Stats"));
     assert.ok(statsPainted(), "Stats was painted");
     if (crossSearch) {

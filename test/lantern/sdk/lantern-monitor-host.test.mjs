@@ -111,7 +111,11 @@ async function newRunner({
   return { runner, errors, events };
 }
 
-function command(runner, name, args = "") {
+function command(runner, panel, args = "") {
+  return piCommand(runner, `alehouse-${panel}`, args);
+}
+
+function piCommand(runner, name, args = "") {
   const spec = runner.getCommand(name);
   assert.ok(spec, `/${name} is registered`);
   return spec.handler(args, runner.createCommandContext());
@@ -357,8 +361,8 @@ if (process.argv[2] === "--rpc-fixture") {
       prompt(message, { preflightResult }) {
         // RPC can receive the next request while this fixture awaits injected hooks.
         commands = commands.then(async () => {
-          assert.ok(["/context", "/cost", "/stats"].includes(message));
-          if (message === "/context") {
+          assert.ok(["/alehouse-context", "/alehouse-cost", "/alehouse-stats"].includes(message));
+          if (message === "/alehouse-context") {
             if (contextReads++ === 0) {
               runner.isIdleFn = () => false;
               await beforeCompact(runner);
@@ -369,7 +373,7 @@ if (process.argv[2] === "--rpc-fixture") {
               });
             } else await compactFailed(runner);
           }
-          await command(runner, message.slice(1));
+          await piCommand(runner, message.slice(1));
           preflightResult("handled");
         });
         return commands;
@@ -870,36 +874,33 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.deepEqual(errors, []);
   });
 
-  test("/cost close unpins without a mouse, including off-screen, and allows regular mode", async (t) => {
+  test("/alehouse-cost close unpins without a mouse, including off-screen, and allows regular mode", async (t) => {
     const { f, runner, errors } = await tuiRunner(t);
     await start(runner);
     f.paintOnce(); // Establish the native footer bounds before checking pin visibility.
-    for (const name of ["cost", "alehouse"]) {
-      const cost = (arg = "") =>
-        command(runner, name, name === "cost" ? arg : `cost ${arg}`.trim());
-      await cost("close");
-      for (const pinned of [false, true]) {
-        if (pinned) {
-          await cost();
-          await cost();
-          assert.equal(f.host.renderer.overlayStack.length, 1);
-          assert.match(f.text().join("\n"), /─ Cost /);
-        }
-        const [overlay] = f.host.renderer.overlayStack;
-        for (const arg of ["--help", "clsoe", "close extra"]) {
-          await cost(arg);
-          assert.equal(f.notices.length, 1);
-          const { message } = f.notices.pop();
-          assert.match(message, /^Usage: \/cost \[close\]/);
-          assert.doesNotMatch(message, /^Cost\n|Total:/);
-          assert.equal(f.host.renderer.overlayStack.length, Number(pinned));
-          assert.equal(f.host.renderer.overlayStack[0], overlay);
-          assert.equal(f.host.ui.getFocusedComponent(), f.editor);
-        }
+    const cost = (arg) => command(runner, "cost", arg);
+    await cost("close");
+    for (const pinned of [false, true]) {
+      if (pinned) {
+        await cost();
+        await cost();
+        assert.equal(f.host.renderer.overlayStack.length, 1);
+        assert.match(f.text().join("\n"), /─ Cost /);
       }
-      await cost("close");
-      assert.equal(f.host.renderer.hasOverlayEntries, false);
+      const [overlay] = f.host.renderer.overlayStack;
+      for (const arg of ["--help", "clsoe", "close extra"]) {
+        await cost(arg);
+        assert.equal(f.notices.length, 1);
+        const { message } = f.notices.pop();
+        assert.match(message, /^Usage: \/alehouse-cost \[close\]/);
+        assert.doesNotMatch(message, /^Cost\n|Total:/);
+        assert.equal(f.host.renderer.overlayStack.length, Number(pinned));
+        assert.equal(f.host.renderer.overlayStack[0], overlay);
+        assert.equal(f.host.ui.getFocusedComponent(), f.editor);
+      }
     }
+    await cost("close");
+    assert.equal(f.host.renderer.hasOverlayEntries, false);
     f.host.ui.terminal.rows = 3;
     f.paintOnce();
     await command(runner, "cost");
@@ -915,42 +916,45 @@ if (process.argv[2] === "--rpc-fixture") {
   });
 
   for (const name of ["stats", "context"])
-    test(`/${name} close unpins even off-screen; help and typos leave the pin alone`, async (t) => {
+    test(`/alehouse-${name} close unpins even off-screen; help and typos leave the pin alone`, async (t) => {
       const { f, runner, errors } = await tuiRunner(t);
       await start(runner);
       const { renderer } = f.host;
-      const usage = name === "stats" ? "Usage: /stats [close|footer]" : "Usage: /context [close]";
-      for (const run of [
-        (arg) => command(runner, name, arg),
-        (arg) => command(runner, "alehouse", `${name} ${arg}`),
-      ]) {
-        await run("close");
-        assert.equal(renderer.hasOverlayEntries, false);
-        for (const rows of [3, 32]) {
-          renderer.terminal.rows = rows;
-          f.paintOnce();
-          await run("");
-          const [pin] = renderer.overlayStack;
-          assert.ok(pin);
-          if (rows === 3) {
-            const { message } = f.notices.pop();
-            assert.match(message, /pinned but needs at least/);
-            assert.match(message, /picker.*close/u);
-            assert.doesNotMatch(message, /\/(stats|context) close/u, "Pi may suffix the command");
-          }
-          const owner = rows === 3 ? f.editor : pin.component;
-          for (const arg of ["--help", "clsoe", "close extra"]) {
-            await run(arg);
-            assert.equal(f.notices.pop()?.message.split("\n")[0], usage);
-            assert.equal(renderer.overlayStack.length, 1);
-            assert.equal(renderer.overlayStack[0], pin);
-            assert.equal(renderer.getFocusedComponent(), owner);
-          }
-          await run(" close ");
-          assert.equal(renderer.hasOverlayEntries, false);
-          assert.equal(renderer.getFocusedComponent(), f.editor);
-          assert.equal(f.host.extensionTerminalInputSubscriptions.size, 0);
+      const usage =
+        name === "stats"
+          ? "Usage: /alehouse-stats [close|footer]"
+          : "Usage: /alehouse-context [close]";
+      const run = (arg) => command(runner, name, arg);
+      await run("close");
+      assert.equal(renderer.hasOverlayEntries, false);
+      for (const rows of [3, 32]) {
+        renderer.terminal.rows = rows;
+        f.paintOnce();
+        await run("");
+        const [pin] = renderer.overlayStack;
+        assert.ok(pin);
+        if (rows === 3) {
+          const { message } = f.notices.pop();
+          assert.match(message, /pinned but needs at least/);
+          assert.match(message, /picker.*close/u);
+          assert.doesNotMatch(
+            message,
+            /\/(?:alehouse-)?(stats|context) close/u,
+            "Pi may suffix the command",
+          );
         }
+        const owner = rows === 3 ? f.editor : pin.component;
+        for (const arg of ["--help", "clsoe", "close extra"]) {
+          await run(arg);
+          assert.equal(f.notices.pop()?.message.split("\n")[0], usage);
+          assert.equal(renderer.overlayStack.length, 1);
+          assert.equal(renderer.overlayStack[0], pin);
+          assert.equal(renderer.getFocusedComponent(), owner);
+        }
+        await run(" close ");
+        assert.equal(renderer.hasOverlayEntries, false);
+        assert.equal(renderer.getFocusedComponent(), f.editor);
+        assert.equal(f.host.extensionTerminalInputSubscriptions.size, 0);
       }
       assert.equal(f.host.switchTuiMode("regular"), true);
       await command(runner, name, "close");
@@ -982,7 +986,7 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.deepEqual(errors, []);
   });
 
-  test("regular /cost, fullscreen /cost and the footer agree on unknown and partial Pi-accounted costs", async (t) => {
+  test("regular /alehouse-cost, fullscreen /alehouse-cost and the footer agree on unknown and partial Pi-accounted costs", async (t) => {
     configure(t, "version: 1\nui: { footer: { left: [cost], right: [] } }\n");
     const { f, runner, errors, events } = await tuiRunner(t, { empty: true });
     const manager = runner.sessionManager;
@@ -1225,7 +1229,7 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.equal(statsWidget(), foreign);
     assert.equal(f.host.renderer.hasOverlayEntries, false, "displacement closes Stats");
     await command(runner, "stats");
-    assert.equal(f.host.renderer.hasOverlayEntries, false, "/stats cannot reuse the old host");
+    assert.equal(f.host.renderer.hasOverlayEntries, false, "/alehouse-stats cannot reuse the host");
     assert.equal(f.notices.length, 1);
     assertSummary(
       f.notices[0],
@@ -1351,7 +1355,7 @@ if (process.argv[2] === "--rpc-fixture") {
   for (const first of ["context", "stats"]) {
     const second = first === "context" ? "stats" : "context";
     for (const scenario of ["room", "typing", "resize", "close lower"])
-      test(`/${second} waits for /${first} to paint (${scenario})`, async (t) => {
+      test(`/alehouse-${second} waits for /alehouse-${first} to paint (${scenario})`, async (t) => {
         configure(t, example);
         const { f, runner, errors } = await tuiRunner(t);
         await start(runner);
@@ -1387,7 +1391,13 @@ if (process.argv[2] === "--rpc-fixture") {
       });
   }
 
-  for (const exit of ["Escape", "✕", "/stats close", "/stats", "after another popup"])
+  for (const exit of [
+    "Escape",
+    "✕",
+    "/alehouse-stats close",
+    "/alehouse-stats",
+    "after another popup",
+  ])
     test(`Stats returns the keyboard to the editor selected after pinning (${exit})`, async (t) => {
       configure(t, example);
       const { f, runner, errors } = await tuiRunner(t);
@@ -1414,7 +1424,7 @@ if (process.argv[2] === "--rpc-fixture") {
         f.terminalInput("\x1b");
       } else if (exit === "Escape") f.terminalInput("\x1b");
       else if (exit === "✕") f.click("✕");
-      else await command(runner, "stats", exit === "/stats" ? "" : "close");
+      else await command(runner, "stats", exit === "/alehouse-stats" ? "" : "close");
       assert.deepEqual(renderer.overlayStack, [context]);
       f.terminalInput("z");
       assert.deepEqual(keys, ["z"]);
@@ -1433,7 +1443,7 @@ if (process.argv[2] === "--rpc-fixture") {
       ["swap during dialog", "close under popup"],
       ["swap during dialog", "hide both docks"],
     ])
-      test(`/${name} never routes input to a replaced editor (${scenario}, ${exit})`, async (t) => {
+      test(`/alehouse-${name} never routes input to a replaced editor (${scenario}, ${exit})`, async (t) => {
         configure(t, example);
         const { f, runner, errors } = await tuiRunner(t);
         const { renderer } = f.host;
@@ -1503,7 +1513,7 @@ if (process.argv[2] === "--rpc-fixture") {
       });
 
     for (const scenario of ["direct", "second pin", "failed reveal paint"])
-      test(`/${name} returns focus to the popup it displaced (${scenario})`, async (t) => {
+      test(`/alehouse-${name} returns focus to the popup it displaced (${scenario})`, async (t) => {
         configure(t, example);
         const { f, runner, errors } = await tuiRunner(t);
         const { renderer } = f.host;
@@ -1558,7 +1568,7 @@ if (process.argv[2] === "--rpc-fixture") {
   }
 
   for (const name of ["context", "stats"])
-    test(`a /${name} pin waits for the first native base frame before acquiring focus`, async (t) => {
+    test(`a /alehouse-${name} pin waits for the first native base frame before acquiring focus`, async (t) => {
       const f = inertHost(t);
       const { runner, errors } = await newRunner();
       runner.setUIContext(f.host.createExtensionUIContext(), "tui");
@@ -1746,7 +1756,7 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.deepEqual(f.notices, [], "the footer stays quiet");
       const request = command(runner, "stats");
       assert.equal(reported(), false);
-      assert.deepEqual(overlays(), before, "/stats leaves the original overlay state alone");
+      assert.deepEqual(overlays(), before, "/alehouse-stats leaves overlays unchanged");
       assert.equal(renderer.getFocusedComponent(), dialogFocus);
       assert.deepEqual(renderer.renderedOverlayLayouts, [], "no overlay covers the native dialog");
       await request;
@@ -1952,9 +1962,12 @@ if (process.argv[2] === "--rpc-fixture") {
       checkPinFocus(t, origin));
 
   test("RPC ignores malformed footer settings and sends only local non-modal summaries", () => {
-    const prompts = ["/context", "/context", "/cost", "/stats"].map((message, id) =>
-      JSON.stringify({ type: "prompt", id: String(id), message }),
-    );
+    const prompts = [
+      "/alehouse-context",
+      "/alehouse-context",
+      "/alehouse-cost",
+      "/alehouse-stats",
+    ].map((message, id) => JSON.stringify({ type: "prompt", id: String(id), message }));
     const child = spawnSync(process.execPath, [import.meta.filename, "--rpc-fixture"], {
       input: `${prompts.join("\n")}\n`,
       encoding: "utf8",

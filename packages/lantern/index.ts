@@ -8,7 +8,7 @@ import { readLanternSettingsReport } from "./settings-report.ts";
 
 export default function lanternExtension(pi: ExtensionAPI): void {
   registerLanternSettings(pi, (settings) => {
-    const commands = alehouseCommands(pi, { yieldToPromptTemplates: true });
+    const commands = alehouseCommands(pi);
     const healthRevision = registerStats(
       pi,
       (ctx) => {

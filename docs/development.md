@@ -14,9 +14,9 @@ repository. Public release remains **PENDING**.
 | ------------------- | ------------------------------------------------------------------------------------------------------ |
 | `packages/hearth/`  | Pi subagent runtime (`@pi-alehouse/hearth`) and SDK-free Owner core (`/core`).                         |
 | `packages/steward/` | Role/preset router, delegation plugin, `/host`, settings report and supervision TUI.                   |
-| `packages/lantern/` | Standalone Pi monitoring plugin (`/stats`, `/context`, `/cost`, optional footer).                      |
+| `packages/lantern/` | Pi monitoring plugin (`/alehouse-stats`, `/alehouse-context`, `/alehouse-cost`, optional footer).      |
 | `packages/joinery/` | Non-autoloading centered and docked panels and controls for Pi TUI.                                    |
-| `src/commands/`     | Shared `/alehouse` slash-command registrar compiled into contributing plugins.                         |
+| `src/commands/`     | Per-plugin slash-command registration and base name checks for templates.                              |
 | `src/settings/`     | Shared YAML envelope, appearance and report helpers, and Steward's gated source editor and save logic. |
 | `src/shared/`       | Neutral cross-product protocols and helpers (`.mjs` + checked `.d.mts` pairs).                         |
 | `scripts/`          | Offline local `dist/` build, preview stager and packer, type checks and benchmarks.                    |
@@ -210,8 +210,8 @@ point tests at real auth, live providers or personal session journals.
 - **One namespace:** every name Alehouse defines on a shared channel (events on
   Pi's bus, session message and record types, and `Symbol.for` keys) is
   `pi-alehouse:<owner>:<name>:v<N>`. The owner is the package that defines the
-  shape, `shared` for a neutral protocol in `src/shared`, or `commands` for the
-  shared command entry. A shape change takes a new version. Two values are
+  shape or `shared` for a neutral protocol in `src/shared`. A shape change
+  takes a new version. Two values are
   not new names: `kind: "subagent"` is Pi's documented `appendUsage` example
   for child usage, and usage records may carry the existing session-file
   `alehousePartial` annotation from `src/shared/usage-attribution`. The one
@@ -271,22 +271,27 @@ point tests at real auth, live providers or personal session journals.
     [choices](contract-steward.md#session-handoff). Steward instances share
     the choices behind it on `pi-alehouse:steward:session-choices:v1` (same
     file), which is Steward's own.
-  - `pi-alehouse:commands:scopes:v1` (`src/commands/entry.ts`).
 - **Owner guard inventory:** when adding an `OwnerController`, `ModelPublisher`
   or `RunCallbacks` member, update the AST inventory, explicit
   effect/gate/projection classification and invocation cases in
   `test/hearth/unit/owner-guard-coverage.test.mjs`.
 
-### Shared slash-command entry
+### Slash-command registration
 
-`src/commands/entry.ts` is compiled into each contributing plugin. It binds the
-`/alehouse` list to the identity of Pi's `session_start` context; the pinned SDK
-passes the same object to each extension in that dispatch. When upgrading Pi,
-verify this in the installed multi-plugin RPC tests in **both** load orders, and
-check that registrations made during `session_start` are visible immediately in
-`pi.getCommands()` and that duplicate direct names are suffixed rather than
-invoked by `/alehouse`. See the [command index](commands.md) and the
-fullscreen TUI seam tests in `test/joinery/sdk/` and `test/steward/sdk/`.
+Each plugin uses its own copy of `src/commands/entry.ts` to register its
+[commands](commands.md) at `session_start`. If `pi.getCommands()` is unavailable
+or lists a prompt template with the exact unsuffixed command name, the plugin
+retries pending registrations on a later start. Pi assigns `:N` suffixes as it
+resolves extension commands, without checking templates. The plugin does not
+predict suffixes or unregister commands for templates added later by
+`resources_discover`.
+
+Pi 1.10.0 calls `command.handler(args, ctx)` on the resolved command. Keep
+handlers that display usage as methods: `this.invocationName` includes Pi's
+suffix for duplicate names. When upgrading Pi, check the names in `--help`
+as well as dispatch in both plugin load orders. The SDK tests also verify
+that a matching unsuffixed template still expands when no other extension
+claims the name.
 
 ## Formatting and local commit checks
 

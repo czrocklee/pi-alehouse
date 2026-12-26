@@ -32,7 +32,7 @@ function footerSideRows(side: "left" | "right", parts: readonly string[]): strin
   ];
 }
 
-/** Format parsed YAML layers for `/stats footer` (read-only ASCII report). */
+/** Format parsed YAML layers for `/alehouse-stats footer` (read-only ASCII report). */
 function formatLanternSettingsReport({
   admitted,
   lines,
@@ -84,7 +84,7 @@ function formatLanternSettingsReport({
   return { message: lines.join("\n"), level: hasError || usage.hasError ? "error" : "info" };
 }
 
-/** Read alehouse.yaml on demand for `/stats footer` without echoing unsafe errors. */
+/** Read alehouse.yaml on demand for `/alehouse-stats footer` without echoing unsafe errors. */
 export function readLanternSettingsReport(
   ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
 ): SettingsReport {

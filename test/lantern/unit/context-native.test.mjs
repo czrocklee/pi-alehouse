@@ -221,7 +221,7 @@ if (process.argv[2] !== "--worker") {
         openCost: () => clickFooter("↑"),
         openContext: () => clickFooter("357k/500k"),
         async command() {
-          await commands.get("context").handler("", ctx);
+          await commands.get("alehouse-context").handler("", ctx);
           paint();
           return opened.at(-1);
         },

@@ -289,7 +289,8 @@ test("Context pinned under a dialog shows once it is answered, and steps aside f
   );
   try {
     await runner.emit({ type: "session_start", reason: "startup" });
-    const context = () => runner.getCommand("context").handler("", runner.createCommandContext());
+    const context = () =>
+      runner.getCommand("alehouse-context").handler("", runner.createCommandContext());
     await context();
     assert.equal(tui.overlayStack.length, 1, "Context is pinned");
     assert.equal(tui.hasOverlay(), false, "and stays aside for the dialog that predates it");

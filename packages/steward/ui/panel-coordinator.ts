@@ -227,13 +227,15 @@ export class PanelCoordinator {
     const delegation = this.delegation;
     if (!host || !delegation || !this.options.ready()) {
       notice(
-        "Delegation is not open in this session; run /alehouse-delegation settings for its settings.",
+        `Delegation is not open in this session. If Pi's picker lists Steward's Delegation command, select it and add "settings" to inspect the saved configuration.`,
       );
       return false;
     }
     const tui = this.floatingTui();
     if (!tui) {
-      notice("The Delegation panel needs fullscreen Pi. Use /alehouse-delegation <on|off|name>.");
+      notice(
+        `The Delegation panel needs fullscreen Pi. If Pi's picker lists Steward's Delegation command, select it and add "on", "off" or a preset name.`,
+      );
       return false;
     }
     if (this.inputBlocked(tui)) {

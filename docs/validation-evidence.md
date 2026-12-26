@@ -46,12 +46,10 @@ foreground and background indices. This does not verify the RGB palette of a
 physical terminal.
 
 Fresh Pi RPC processes load Steward and Lantern from their manifests in both
-orders. The first plugin
-must own the single `/alehouse` menu. `/alehouse delegation settings --json`
-and `/alehouse stats footer` must match the respective direct commands
-without starting work, changing the session or appending history. Separate
-sessions check that a host keeps `/alehouse` and that duplicate `/stats`
-commands remain callable by their Pi suffixes but absent from the menu.
+orders. Direct `/alehouse-delegation settings --json` and `/alehouse-stats footer`
+reports must work without starting work, changing the session or appending history.
+Separate sessions check that a host keeps `/alehouse` and that duplicate
+`/alehouse-stats` commands remain callable by their Pi `:N` suffixes.
 Both plugins' text reports must show user overrides for the usage figures.
 The delegation report covers no roles, saved Off, invalid settings and an
 explicit role preset equal to the default. Saving settings outside Pi and

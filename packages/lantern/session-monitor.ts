@@ -366,7 +366,7 @@ export function createSessionReader(
       const source = captureSource(ctx);
       compactionUsage = currentUsage(ctx, source);
       frozenContext = undefined;
-      // An interactive /context can open after Pi has already changed the branch.
+      // The Context panel can open after Pi has already changed the branch.
       // Freeze the composition now, whether or not a surface is currently visible.
       frozenContext = readContext(ctx, source);
       compaction.start({

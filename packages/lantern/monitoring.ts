@@ -1,5 +1,8 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { alehouseCommands } from "../../src/commands/entry.ts";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ResolvedCommand,
+} from "@earendil-works/pi-coding-agent";
 import { contextSummary } from "./context-view.ts";
 import { createMonitorPanels, SEE_PANEL } from "./monitor-panels.ts";
 import { createSessionReader, type FrameFields } from "./session-monitor.ts";
@@ -119,7 +122,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: Us
 /** Installed once by the Lantern plugin. */
 export function registerMonitoring(
   pi: ExtensionAPI,
-  commands?: Pick<ExtensionAPI, "registerCommand">,
+  commands: Pick<ExtensionAPI, "registerCommand"> = pi,
   settings?: () => { thresholds?: UsageThresholds } | undefined,
 ) {
   let current: ReturnType<typeof monitorSession> | undefined;
@@ -154,30 +157,28 @@ export function registerMonitoring(
         }
       }),
     );
-    const registrar = commands ?? alehouseCommands(pi);
-    registrar.registerCommand("context", {
-      description:
-        "Inspect current context composition (estimated); /context close unpins the panel",
-      handler: async (args, ctx) => {
+    commands.registerCommand("alehouse-context", {
+      description: 'Lantern: inspect estimated context composition; add "close" to unpin',
+      async handler(this: ResolvedCommand | undefined, args, ctx) {
         const action = args.trim();
         if (!action) current?.inspectContext();
         else if (action === "close") current?.closeContext();
         else
           ctx.ui.notify(
-            "Usage: /context [close]\nInspect current context composition. /context close unpins the panel.",
+            `Usage: /${this?.invocationName ?? "alehouse-context"} [close]\nInspect current context composition. Add "close" to unpin the panel.`,
             "info",
           );
       },
     });
-    registrar.registerCommand("cost", {
-      description: "Inspect Pi-accounted cost and tokens by model; /cost close unpins the panel",
-      handler: async (args, ctx) => {
+    commands.registerCommand("alehouse-cost", {
+      description: 'Lantern: inspect Pi-accounted cost and tokens by model; add "close" to unpin',
+      async handler(this: ResolvedCommand | undefined, args, ctx) {
         const action = args.trim();
         if (!action) current?.inspectCost();
         else if (action === "close") current?.closeCost();
         else
           ctx.ui.notify(
-            "Usage: /cost [close]\nInspect Pi-accounted cost and tokens by model for this session. In fullscreen, /cost pins the panel without taking focus; /cost close unpins it.",
+            `Usage: /${this?.invocationName ?? "alehouse-cost"} [close]\nInspect Pi-accounted cost and tokens by model for this session. In fullscreen, this pins the panel without taking focus. Add "close" to unpin it.`,
             "info",
           );
       },
