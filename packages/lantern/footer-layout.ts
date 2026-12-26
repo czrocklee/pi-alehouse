@@ -272,7 +272,7 @@ export function paintFooter(
   const leftRoom = width - rightFit.width - (rightGroups.length ? 1 : 0);
   const leftFit = fitSide(groupsFor(recipe.left, input, statuses, named), leftRoom, input);
 
-  // Spend only the gap left after fitting both sides, before translating hits.
+  // Fit the label in the remaining gap so it never displaces either side.
   const arrow = " → ";
   const room = Math.min(36, leftRoom - leftFit.width - arrow.length);
   if (input.progress && input.summaryModel && room > 0) {
