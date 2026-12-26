@@ -460,10 +460,19 @@ it pinned. Click the figures again, click `✕` or run `/alehouse-cost close` to
 In regular mode `/alehouse-cost` prints a text summary, adding the cache-read token count
 when positive.
 
-During compaction, the footer and Context indicator show elapsed time and, when
-reliable, elapsed time as a percentage of estimated duration (which can exceed
-100% until compaction ends), cycling `⣿ → ⣶ → ⣤ → ⣀ → ⣿` at 250 ms per frame
-and pausing redraws while fully covered in fullscreen.
+During compaction the footer and Context indicator show elapsed time. The
+animation cycles `⣿ → ⣾ → ⣶ → ⣴ → ⣤ → ⣠ → ⣀ → ⣇` at 125 ms per frame and pauses
+redraws while fully covered in fullscreen. `≈` compares elapsed time with the
+estimated duration, so it can exceed 100%. An estimate needs a previous summary
+and observed throughput for the requested provider, model, API and thinking
+level. Virtual routes show elapsed time without a percentage.
+
+If a [summary extension](../packages/lantern/README.md#announce-compaction-progress)
+announces a different model, the footer adds its name when both sides still
+fit, for example `⣴ ≈42% 8s → brief`. A matching model ID on another provider
+appears as `provider/id`. Click the name to open Context. If the extension
+hands back to Pi, the name disappears and the clock restarts for the session
+model. Context keeps its original snapshot throughout.
 
 Cost groups responses and child usage entries by answering provider/model.
 Unattributed tool usage on the parent goes in `tools`. Hearth's child tool

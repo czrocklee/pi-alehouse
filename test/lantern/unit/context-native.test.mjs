@@ -653,7 +653,7 @@ if (process.argv[2] !== "--worker") {
         globalThis.performance = { now: () => clock };
         let timer;
         globalThis.setTimeout = (callback, delay) => {
-          assert.equal(delay, 250);
+          assert.equal(delay, 125);
           assert.equal(timer, undefined, "only one compaction timeout is armed");
           timer = { callback, unref() {} };
           return timer;
@@ -667,6 +667,7 @@ if (process.argv[2] !== "--worker") {
           await h.emit("session_before_compact", {
             preparation: { tokensBefore: 357421 },
             reason: "manual",
+            signal: new AbortController().signal,
           });
           const baseline = h.state.entriesReads,
             projected = h.state.projectionReads;
@@ -674,7 +675,7 @@ if (process.argv[2] !== "--worker") {
             usageReads = h.state.usageReads;
           assert.match(plain(h.footer.render(120)[0]), /\$0\.300/);
           for (let i = 0; i < 10; i++) {
-            clock += 250;
+            clock += 125;
             const { callback } = timer;
             timer = undefined;
             callback();

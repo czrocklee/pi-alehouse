@@ -4,6 +4,7 @@ import type {
   ExtensionContext,
   ExtensionEvent,
   ExtensionHandler,
+  SessionBeforeCompactEvent,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_FRAME_MS } from "./compaction-animation.ts";
@@ -13,9 +14,9 @@ import {
   compactionModelKey,
   previousSummaryTokens,
   sharedCompactionHistory,
-  summaryOutputTokens,
   type CompactionProgressSnapshot,
 } from "./compaction-progress.ts";
+import { COMPACTION_PROGRESS, readProgress, savedOutputTokens } from "./compaction-protocol.ts";
 import {
   collectContextSnapshot,
   type ContextModelIdentity,
@@ -51,6 +52,7 @@ export interface SessionFrame {
   context: ContextUsage | undefined;
   route: PhysicalRoute | undefined;
   progress: CompactionProgressSnapshot | undefined;
+  summaryModel?: string;
 }
 
 export interface SessionReader {
@@ -80,21 +82,13 @@ function activeBranch(ctx: ExtensionContext): readonly SessionEntry[] | undefine
   }
 }
 
-/** Pi 1.10.0 reports the first matching summary text across all branches, not
- * necessarily the entry just saved. Later hooks can also append non-summary entries. */
-function savedCheckpoint(ctx: ExtensionContext, beforeLeaf: string | null | undefined) {
-  if (!beforeLeaf) return;
-  const branch = activeBranch(ctx);
-  if (!branch) return;
-  let saved;
-  for (let i = branch.length - 1; i >= 0; i--) {
-    const entry = branch[i]!;
-    if (entry.id === beforeLeaf) return saved;
-    if (entry.type === "compaction") {
-      if (saved) return; // More than one new checkpoint: the timing is ambiguous.
-      saved = entry;
-    }
-  }
+interface CompactionCycle {
+  signal: AbortSignal;
+  beforeLeaf: string | null | undefined;
+  previousOutputTokens: number | undefined;
+  hookSeen: boolean;
+  seen: Set<string>;
+  attempt?: { id: string; label?: string };
 }
 
 /** The latest context edit on this branch wins. Null drops the target from the live route. */
@@ -158,6 +152,7 @@ function contextUsage(ctx: ExtensionContext): ContextUsage {
  * changes, mounted Context surfaces, and visible compaction frames. */
 export function createSessionReader(
   pi: ExtensionAPI,
+  host: ExtensionContext,
   getRender: (target: "session" | "context" | "animation") => (() => void) | undefined,
 ): SessionReader {
   let disposed = false;
@@ -180,7 +175,8 @@ export function createSessionReader(
   const compaction = new CompactionProgress(undefined, sharedCompactionHistory());
   let compactionTimer: ReturnType<typeof setTimeout> | undefined;
   let compactionUsage: ContextUsage | undefined;
-  let beforeLeaf: string | null | undefined;
+  let cycle: CompactionCycle | undefined;
+  const retired = new WeakSet<AbortSignal>();
   let frozenContext: ContextSnapshot | undefined;
   let effectivePrompt: string | undefined;
   // Foreground assistant events observe a request; they never predict a route.
@@ -262,12 +258,7 @@ export function createSessionReader(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    stopCompactionTimer();
-    // Drop the unfinished observation only: timing samples describe the model,
-    // not the session, so a new or resumed session keeps them.
-    compaction.finish(false);
-    compactionUsage = undefined;
-    frozenContext = undefined;
+    finishCompaction();
     effectivePrompt = undefined;
     observedReplayModel = undefined;
     usageLedger = undefined;
@@ -329,20 +320,85 @@ export function createSessionReader(
     observedReplayModel = undefined;
     invalidateContext();
   };
-  const finishCompaction = (success: boolean, outputTokens?: number) => {
-    beforeLeaf = undefined;
-    compaction.finish(success, outputTokens);
+  const aborted = () => {
+    try {
+      finishCompaction();
+    } catch {
+      // Pi dispatches abort outside the hook runner. Never let a failed repaint escape.
+    }
+  };
+  function retireCycle() {
+    if (!cycle) return;
+    retired.add(cycle.signal);
+    cycle.signal.removeEventListener("abort", aborted);
+    cycle = undefined;
+  }
+  function finishCompaction(outputTokens?: number) {
+    retireCycle();
+    compaction.finish(outputTokens !== undefined, outputTokens);
     stopCompactionTimer();
     compactionUsage = undefined;
     frozenContext = undefined;
     observedReplayModel = undefined;
-    invalidateContext();
-  };
+    if (!disposed) invalidateContext();
+  }
+  // The first observation freezes the branch. A later dispatch or handoff
+  // changes the clock and its model, never the pre-compaction composition.
+  function freeze(signal: AbortSignal, hook?: SessionBeforeCompactEvent): CompactionCycle {
+    retireCycle();
+    clearContext();
+    const source = captureSource(host);
+    compactionUsage = currentUsage(host, source);
+    frozenContext = undefined;
+    frozenContext = readContext(host, source);
+    const branch = hook?.branchEntries ?? activeBranch(host) ?? [];
+    const previous = hook
+      ? hook.preparation.previousSummary
+      : branch.findLast((entry) => entry.type === "compaction")?.summary;
+    cycle = {
+      signal,
+      beforeLeaf: source.stamp?.leaf,
+      previousOutputTokens: previousSummaryTokens(previous, branch),
+      hookSeen: !!hook,
+      seen: new Set(),
+    };
+    signal.addEventListener("abort", aborted, { once: true });
+    return cycle;
+  }
+  function startClock(current: CompactionCycle, modelKey: string | undefined) {
+    compaction.start({ modelKey, previousOutputTokens: current.previousOutputTokens });
+    stopCompactionTimer();
+    if (getRender("animation")) startCompactionTimer(host);
+    getRender("context")?.();
+  }
+  function announce(raw: unknown, sessionId: string) {
+    const message = readProgress(raw, sessionId);
+    if (!message || retired.has(message.signal) || (cycle && cycle.signal !== message.signal))
+      return;
+    const { signal, attemptId } = message;
+    if (message.kind === "fallback") {
+      if (cycle?.attempt?.id !== attemptId) return;
+      cycle.attempt = undefined;
+      startClock(cycle, compactionModelKey(host.model, host.thinkingLevel));
+      return;
+    }
+    if (!cycle && hostReportsIdle(host)) return;
+    const current = cycle ?? freeze(signal);
+    if (current.seen.has(attemptId)) return;
+    current.seen.add(attemptId);
+    const { target } = message;
+    const model = host.model;
+    let label: string | undefined;
+    if (target.id !== model?.id) label = target.id;
+    else if (target.provider !== model.provider) label = `${target.provider}/${target.id}`;
+    current.attempt = { id: attemptId, label };
+    startClock(current, compactionModelKey(target, target.thinkingLevel));
+  }
   function reconcileIdleCompaction(ctx: ExtensionContext): boolean {
     if (!compactionUsage || !hostReportsIdle(ctx)) return false;
     // Overlapping manual compacts in Pi 1.10.0 can lose a terminal hook.
     // Idle thaws the display; it cannot supply a successful timing sample.
-    finishCompaction(false);
+    finishCompaction();
     return true;
   }
 
@@ -379,37 +435,43 @@ export function createSessionReader(
     });
     on("session_tree", resetContextSource);
     on("model_select", resetContextSource);
+    if (host.hasUI) {
+      const sessionId = host.sessionManager.getSessionId();
+      off.push(
+        pi.events.on(COMPACTION_PROGRESS, (raw) => {
+          try {
+            if (!disposed) announce(raw, sessionId);
+          } catch {
+            // A malformed announcement or retired host must not interrupt the producer.
+          }
+        }),
+      );
+    }
     on("session_before_compact", (event, ctx) => {
-      if (!ctx.hasUI) return;
-      clearContext();
-      const source = captureSource(ctx);
-      beforeLeaf = source.stamp?.leaf;
-      compactionUsage = currentUsage(ctx, source);
-      frozenContext = undefined;
-      // The Context panel can open after Pi has already changed the branch.
-      // Freeze the composition now, whether or not a surface is currently visible.
-      frozenContext = readContext(ctx, source);
-      compaction.start({
-        modelKey: compactionModelKey(ctx.model, ctx.thinkingLevel),
-        previousOutputTokens: previousSummaryTokens(
-          event.preparation.previousSummary,
-          event.branchEntries,
-        ),
-      });
-      stopCompactionTimer();
-      if (getRender("animation")) startCompactionTimer(ctx);
-      getRender("context")?.();
+      if (!ctx.hasUI || event.signal.aborted || retired.has(event.signal)) return;
+      if (cycle?.signal === event.signal) {
+        cycle.hookSeen = true;
+        return;
+      }
+      startClock(freeze(event.signal, event), compactionModelKey(ctx.model, ctx.thinkingLevel));
     });
     on("input", (_event, ctx) => {
       // Before the next run becomes busy, check even if no frame has ticked yet.
       reconcileIdleCompaction(ctx);
     });
     on("session_compact", (event, ctx) => {
-      const saved = savedCheckpoint(ctx, beforeLeaf);
-      const native = !event.fromExtension && saved?.fromHook === false;
-      finishCompaction(native, summaryOutputTokens(saved));
+      const output =
+        cycle?.hookSeen && !cycle.signal.aborted
+          ? savedOutputTokens(
+              activeBranch(ctx),
+              cycle.beforeLeaf,
+              event.fromExtension,
+              cycle.attempt?.id,
+            )
+          : undefined;
+      finishCompaction(output);
     });
-    on("session_compact_failed", () => finishCompaction(false));
+    on("session_compact_failed", () => finishCompaction());
   } catch (error) {
     dispose();
     throw error;
@@ -435,6 +497,7 @@ export function createSessionReader(
         context,
         route,
         progress: fields.context ? compaction.snapshot() : undefined,
+        summaryModel: fields.context ? cycle?.attempt?.label : undefined,
       };
     },
     progress: () => compaction.snapshot(),

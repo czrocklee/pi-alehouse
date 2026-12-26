@@ -82,7 +82,10 @@ if (process.argv[2] !== "--worker") {
     let hostIdle = true;
     let hostIdleReads = 0;
     const emit = async (event, payload = {}) => {
-      if (event === "session_before_compact") hostIdle = false;
+      if (event === "session_before_compact") {
+        hostIdle = false;
+        payload = { signal: new AbortController().signal, ...payload };
+      }
       if (["session_compact", "session_compact_failed", "session_start"].includes(event))
         hostIdle = true;
       for (const handler of [...(handlers.get(event) ?? [])]) await handler(payload, ctx);
@@ -411,7 +414,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(hostIdleReads, beforeOldPoll, "a retired factory timer cannot poll host idle");
       assert.equal(timers.size, 0, "fresh factory inherits no active observation or timer");
       assert.equal(live().length, 0, "fresh factory inherits no pinned UI");
-      assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]|≈\d+%/);
+      assert.doesNotMatch(paintFooter(), /[⣿⣾⣶⣴⣤⣠⣀⣇]|≈\d+%/);
     };
     // Separate registrations and a headless context exercise Stats' real event
     // binding without adding its UI refresh interval to the footer timer counts.
@@ -655,7 +658,7 @@ if (process.argv[2] !== "--worker") {
         preparation: { tokensBefore: 357421 },
         reason: "manual",
       });
-      assert.equal(scheduledTimer().milliseconds, 250, "first wakeup targets the 250ms boundary");
+      assert.equal(scheduledTimer().milliseconds, 125, "first wakeup targets the 125ms boundary");
       assert(scheduledTimer().unrefed, "animation does not hold the process open");
       const frozenReads = projectionReads;
       // A later projection change before the first paint cannot rewrite the frozen composition.
@@ -673,7 +676,7 @@ if (process.argv[2] !== "--worker") {
       assert.match(compacting, /357k\/500k/);
       assert.match(compacting, /⣿ 10s/);
       fireTimer(); // A delayed initial wakeup realigns at the 10s boundary.
-      clock += 249.5;
+      clock += 124.5;
       const beforeEarlyTick = renders;
       const beforeIdlePoll = hostIdleReads;
       fireTimer();
@@ -683,10 +686,11 @@ if (process.argv[2] !== "--worker") {
       assert.ok(paintFooter().includes("⣿ 10s"));
 
       for (const [advance, delay, text] of [
-        [0.5, 250, "⣶ 10s"],
-        [267, 233, "⣤ 10s"],
-        [233, 250, "⣀ 10s"],
-        [250, 250, "⣿ 11s"],
+        [0.5, 125, "⣾ 10s"],
+        [125, 125, "⣶ 10s"],
+        [267, 108, "⣤ 10s"],
+        [233, 125, "⣀ 10s"],
+        [250, 125, "⣿ 11s"],
       ]) {
         clock += advance;
         const beforeTick = renders;
@@ -719,7 +723,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(timers.size, 0, "a completed timer cannot rearm");
       assert.equal(renders, afterCompletion, "a completed timer cannot repaint");
       assert.match(paintFooter(), /\?\/500k/);
-      assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]/);
+      assert.doesNotMatch(paintFooter(), /[⣿⣾⣶⣴⣤⣠⣀⣇]/);
       assert.doesNotMatch(paintPanel(contextPanel), /0\.0%/);
 
       // A stalled or invalid clock must not spin near a fractional boundary.
@@ -729,13 +733,13 @@ if (process.argv[2] !== "--worker") {
       fireTimer();
       assert.equal(scheduledTimer().milliseconds, 1);
       fireTimer();
-      assert.equal(scheduledTimer().milliseconds, 250, "a stalled clock backs off");
+      assert.equal(scheduledTimer().milliseconds, 125, "a stalled clock backs off");
       clock = NaN;
       fireTimer();
-      assert.equal(scheduledTimer().milliseconds, 250, "an unavailable clock backs off");
+      assert.equal(scheduledTimer().milliseconds, 125, "an unavailable clock backs off");
       clock = cadenceStart + 249;
       fireTimer();
-      assert.equal(scheduledTimer().milliseconds, 250, "a regressed clock backs off");
+      assert.equal(scheduledTimer().milliseconds, 125, "a regressed clock backs off");
       clock = cadenceStart + 400;
       fireTimer();
       const replacedTimer = scheduledTimer();
@@ -743,7 +747,7 @@ if (process.argv[2] !== "--worker") {
       await emit("session_before_compact", previousSummary);
       const replacementTimer = scheduledTimer();
       assert.notEqual(replacementTimer, replacedTimer);
-      assert.equal(replacementTimer.milliseconds, 250, "a new start resets the animation epoch");
+      assert.equal(replacementTimer.milliseconds, 125, "a new start resets the animation epoch");
       const beforeStaleWakeup = renders;
       const beforeStalePoll = hostIdleReads;
       replacedTimer.callback();
@@ -772,7 +776,7 @@ if (process.argv[2] !== "--worker") {
         await emit("session_compact_failed", { aborted });
         assert.equal(timers.size, 0, "active failure/cancel retires the animation timer");
         assert.match(paintFooter(), /10k\/500k/);
-        assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]/);
+        assert.doesNotMatch(paintFooter(), /[⣿⣾⣶⣴⣤⣠⣀⣇]/);
         assert.match(paintPanel(contextPanel), /10k\s*\/\s*500k/);
       }
       // Pinned Pi can report before:first, failed:first, before:second, then
@@ -796,7 +800,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(timers.size, 0, "idle retires the orphan animation");
       assert.match(paintFooter(), /10k\/500k/);
       assert.match(paintPanel(contextPanel), /10k\s*\/\s*500k/);
-      assert.doesNotMatch(paintFooter() + paintPanel(contextPanel), /[⣿⣶⣤⣀]/);
+      assert.doesNotMatch(paintFooter() + paintPanel(contextPanel), /[⣿⣾⣶⣴⣤⣠⣀⣇]/);
       // A terminal hook that can no longer be paired with reliable timing can't train.
       await emit("session_compact", reportedSummary());
       assert.equal(throughputHistory().compaction.length, samplesBeforeRecovery);
@@ -807,7 +811,7 @@ if (process.argv[2] !== "--worker") {
       hostIdle = true;
       await emit("input", { text: "new turn", source: "interactive" });
       assert.equal(timers.size, 0, "input preflight sees idle before the new run becomes busy");
-      assert.doesNotMatch(paintFooter() + paintPanel(contextPanel), /[⣿⣶⣤⣀]/);
+      assert.doesNotMatch(paintFooter() + paintPanel(contextPanel), /[⣿⣾⣶⣴⣤⣠⣀⣇]/);
 
       // A new run can begin without input preflight or an idle animation tick.
       // Only its confirmed-idle settlement should retire the orphaned observation.
@@ -828,7 +832,7 @@ if (process.argv[2] !== "--worker") {
       assert.match(paintFooter(), /357k\/500k/);
       const pendingPanel = paintPanel(contextPanel);
       assert.match(pendingPanel, /357k\s*\/\s*500k/);
-      assert.match(pendingPanel, /[⣿⣶⣤⣀] 0s/);
+      assert.match(pendingPanel, /[⣿⣾⣶⣴⣤⣠⣀⣇] 0s/);
       assert.equal(timers.size, 1, "unknown settlement and busy start do not thaw the snapshot");
       hostIdle = true;
       await emit("agent_settled", { aborted: true });
@@ -842,7 +846,7 @@ if (process.argv[2] !== "--worker") {
         /replay: selected/,
         "the unfinished request is no longer observed",
       );
-      assert.doesNotMatch(settledFooter + settledPanel, /[⣿⣶⣤⣀]/);
+      assert.doesNotMatch(settledFooter + settledPanel, /[⣿⣾⣶⣴⣤⣠⣀⣇]/);
       contextPanel.component.handleInput("\x1b"); // leave the note, keep the context panel pinned
       await emit("session_compact", reportedSummary()); // late, no reliable start remains
       await emit("session_before_compact", previousSummary);
@@ -904,9 +908,9 @@ if (process.argv[2] !== "--worker") {
 
       await emit("session_before_compact", previousSummary);
       const regressionStart = clock;
-      clock += 249.5;
+      clock += 124.5;
       assert.match(paintFooter(), /⣿ ≈0% 0s/, "the trained estimate is visible before regression");
-      clock = regressionStart + 249;
+      clock = regressionStart + 124;
       const beforeRegression = renders;
       fireTimer();
       assert.equal(
@@ -919,15 +923,15 @@ if (process.argv[2] !== "--worker") {
         /⣿ 0s/,
         "the same frame immediately drops the unreliable estimate",
       );
-      assert.equal(scheduledTimer().milliseconds, 250, "an invalid clock waits a full frame");
+      assert.equal(scheduledTimer().milliseconds, 125, "an invalid clock waits a full frame");
       fireTimer();
       assert.equal(renders, beforeRegression + 2, "a stalled wakeup requests only one repaint");
-      assert.equal(scheduledTimer().milliseconds, 250, "continued regression keeps the backoff");
+      assert.equal(scheduledTimer().milliseconds, 125, "continued regression keeps the backoff");
       clock = regressionStart + 400;
       fireTimer();
       assert.match(
         paintFooter(),
-        /⣶ 0s/,
+        /⣴ 0s/,
         "clock recovery advances the frame but cannot revive the estimate",
       );
       assert.equal(scheduledTimer().milliseconds, 100, "recovery realigns the next wakeup");
@@ -960,8 +964,8 @@ if (process.argv[2] !== "--worker") {
         clickFooterCell(visibleWidth(row.slice(0, start) + progress) - 1);
       };
       for (const [elapsed, text, fitted, bare] of [
-        [262_200, "⣿ ≈95% 4m22s"],
-        [275_999, "⣀ ≈99% 4m35s", "⣀ ≈99% 4m35s", "≈99%"],
+        [262_200, "⣾ ≈95% 4m22s"],
+        [275_999, "⣇ ≈99% 4m35s", "⣇ ≈99% 4m35s", "≈99%"],
         [276_000, "⣿ ≈100% 4m36s", "⣿ ≈100%", "≈100%"],
         [278_760, "⣀ ≈101% 4m38s", "⣀ ≈101%", "≈101%"],
         [345_000, "⣿ ≈125% 5m45s", "⣿ ≈125%", "≈125%"],
@@ -1022,8 +1026,8 @@ if (process.argv[2] !== "--worker") {
       }
       await emit("session_compact_failed", { aborted: true });
       assert.equal(timers.size, 0);
-      assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]|≈\d+%/);
-      assert.doesNotMatch(paintPanel(contextPanel), /[⣿⣶⣤⣀] ≈\d+%/);
+      assert.doesNotMatch(paintFooter(), /[⣿⣾⣶⣴⣤⣠⣀⣇]|≈\d+%/);
+      assert.doesNotMatch(paintPanel(contextPanel), /[⣿⣾⣶⣴⣤⣠⣀⣇] ≈\d+%/);
 
       // Missing usage, failures, and extension results cannot pollute a valid sample.
       for (const outcome of ["unreported", "failed", "extension"]) {

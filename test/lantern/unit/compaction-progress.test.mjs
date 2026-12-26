@@ -40,33 +40,35 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   }
 
   assert.equal(progress.snapshot(), undefined);
-  assert.equal(COMPACTION_FRAME_MS, 250);
+  assert.equal(COMPACTION_FRAME_MS, 125);
   for (const [elapsedMs, delay] of [
-    [0, 250],
-    [249.5, 1],
-    [250, 250],
-    [517, 233],
-    [750, 250],
-    [-1, 250],
-    [NaN, 250],
+    [0, 125],
+    [124.5, 1],
+    [250, 125],
+    [517, 108],
+    [750, 125],
+    [-1, 125],
+    [NaN, 125],
   ]) {
     assert.equal(nextCompactionFrameDelay(elapsedMs), delay);
   }
   progress.start({});
   for (const [elapsedMs, frame] of [
     [0, "⣿"],
-    [249, "⣿"],
+    [124, "⣿"],
+    [125, "⣾"],
     [250, "⣶"],
-    [499, "⣶"],
+    [375, "⣴"],
     [500, "⣤"],
-    [749, "⣤"],
+    [625, "⣠"],
     [750, "⣀"],
-    [999, "⣀"],
+    [875, "⣇"],
+    [999, "⣇"],
     [1000, "⣿"],
     [1250, "⣶"],
   ]) {
     clock = elapsedMs;
-    assert.equal(compactionFrame(elapsedMs), frame, `downward squeeze at ${elapsedMs}ms`);
+    assert.equal(compactionFrame(elapsedMs), frame, `compaction frame at ${elapsedMs}ms`);
     assert.deepEqual(progress.snapshot(), {
       text: `${frame} ${Math.floor(elapsedMs / 1000)}s`,
       frame,

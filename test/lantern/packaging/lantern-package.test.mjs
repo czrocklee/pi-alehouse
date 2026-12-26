@@ -373,6 +373,27 @@ async function observeInPi(
           assert.match(row, /^↑.*↓6.*\$0\.125\s{2,}\d+\/1\.0k.* · fixture-model$/u);
           assert.doesNotMatch(row, /[●○]/u, "the alternate recipe omits health");
         }
+        const controller = new AbortController();
+        const signal = controller.signal;
+        await runner.emit({
+          type: "session_before_compact",
+          preparation: {},
+          signal,
+          branchEntries: sessionManager.getBranch(),
+        });
+        const start = {
+          kind: "start",
+          signal,
+          attemptId: "summary-request",
+          target: { provider: "fixture", id: "brief", api: "fixture-api", thinkingLevel: "off" },
+        };
+        const channel = "pi-alehouse:lantern:compaction-progress:v1";
+        eventBus.emit(channel, { ...start, sessionId: "other" });
+        assert.doesNotMatch(paint(), /→ brief/u);
+        eventBus.emit(channel, { ...start, sessionId: sessionManager.getSessionId() });
+        assert.match(paint(), /→ brief/u);
+        controller.abort();
+        assert.doesNotMatch(paint(), /→ brief/u);
         click("/1.0k");
         assert.match(paint(), /\bContext\b/u, "the painted context control opens Context");
         click("↑");
@@ -632,6 +653,7 @@ if (process.argv[2] === fixtureMode) {
           "compaction-animation",
           "compaction-host-idle",
           "compaction-progress",
+          "compaction-protocol",
           "context-rows",
           "context-stats",
           "context-view",

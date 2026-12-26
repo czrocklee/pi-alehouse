@@ -98,7 +98,7 @@ function outputRate(samples: readonly CompactionSample[], modelKey: string): num
 }
 
 /**
- * Prefer native compactions: ordinary turns can spend more time waiting per
+ * Prefer matching compactions: ordinary turns can spend more time waiting per
  * output token, so their end-to-end rates are only a cold-start fallback.
  * Separate bounds keep frequent turns from evicting compaction samples.
  * Neither source measures decoding speed. No sessions or text are retained.
@@ -116,7 +116,7 @@ export class CompactionHistory {
     return positive(estimate) ? estimate : undefined;
   }
 
-  /** A successful native compaction: the request shape being estimated. */
+  /** A successful compaction attributed to the requested model. */
   recordCompaction(modelKey: string, outputTokens: number, elapsedMs: number): void {
     appendSample(this.data.compaction, { modelKey, outputTokens, elapsedMs });
   }

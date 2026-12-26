@@ -16,7 +16,7 @@ const oneLine = (text: string): string => text.replace(/[\t\n\v\f\r\u0085\u2028\
 
 /** A leading combining mark or trailing prepend character can turn the gap
  * itself into part of an item. Such a label has no independent click span. */
-function independentLabel(text: string): boolean {
+export function independentLabel(text: string): boolean {
   if (!/\P{ASCII}/u.test(text)) return true;
   const plain = stripTerminalSequences(text);
   if (plain.charCodeAt(0) <= 127 && plain.charCodeAt(plain.length - 1) <= 127) return true;

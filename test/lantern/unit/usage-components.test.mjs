@@ -90,7 +90,7 @@ for (const [total, shares, alehousePartial, label, updated] of [
       getEntries: () => entries,
       getEntry: (id) => entries.find((entry) => entry.id === id),
     };
-    const reader = createSessionReader({ on() {} }, () => undefined);
+    const reader = createSessionReader({ on() {} }, { hasUI: false }, () => undefined);
     t.after(() => reader.dispose());
     const ctx = { sessionManager: manager };
     const check = (bill, amount, price) => {

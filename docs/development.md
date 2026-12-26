@@ -228,6 +228,10 @@ point tests at real auth, live providers or personal session journals.
   [default preset override](contract-steward.md#session-preset) for one Pi
   session: `{ sessionId, preset }`, with `null` for a reset. It is a custom
   entry, not a model message.
+- **Compaction progress:** [summary extensions](../packages/lantern/README.md#announce-compaction-progress)
+  can emit `pi-alehouse:lantern:compaction-progress:v1` on Pi's bus and put
+  `pi-alehouse:lantern:compaction-attempt:v1` in checkpoint `details` for
+  timing attribution (`packages/lantern/compaction-protocol.ts`).
 - **Parent messages:** `pi-alehouse:steward:user-stop:v1` lives in
   `packages/steward/runtime/`; `pi-alehouse:hearth:compaction-reminder:v1` lives
   in `packages/hearth/runtime/`.
