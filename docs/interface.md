@@ -478,7 +478,9 @@ announces a different model, the footer adds its name when both sides still
 fit, for example `96k/128k >====< ≈42% 8s → brief`. A matching model ID on
 another provider appears as `provider/id`. Click the name to open Context.
 If the extension hands back to Pi, the name disappears and the clock restarts
-for the session model. Context keeps its original snapshot throughout.
+for the model selected when compaction began. Switching models mid-request
+changes the label comparison, not Pi's choice for that fallback. Context keeps
+its original snapshot throughout.
 
 Cost groups responses and child usage entries by answering provider/model.
 Unattributed tool usage on the parent goes in `tools`. Hearth's child tool

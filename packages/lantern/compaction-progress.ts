@@ -182,6 +182,13 @@ export class CompactionProgress {
     };
   }
 
+  /** Keep the running clock but neither show nor train a model-specific estimate. */
+  discardAttribution(): void {
+    if (!this.active) return;
+    this.active.modelKey = undefined;
+    this.active.estimateMs = undefined;
+  }
+
   /** `outputTokens` is the finished summary's size; without it nothing is learned. */
   finish(success: boolean, outputTokens?: number): void {
     const active = this.active;
@@ -245,8 +252,7 @@ export class CompactionProgress {
       current !== undefined && active.startedAt !== undefined ? current - active.startedAt : NaN;
     if (!Number.isFinite(elapsed) || elapsed < active.elapsedMs) {
       // Later samples can advance the display, but never revive an estimate or train TPS.
-      active.estimateMs = undefined;
-      active.modelKey = undefined;
+      this.discardAttribution();
       return false;
     }
     active.elapsedMs = elapsed;

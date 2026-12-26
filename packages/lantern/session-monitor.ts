@@ -88,7 +88,13 @@ interface CompactionCycle {
   previousOutputTokens: number | undefined;
   hookSeen: boolean;
   seen: Set<string>;
-  attempt?: { id: string; label?: string };
+  nativeModel: ExtensionContext["model"];
+  attempt?: { id: string; target: ContextModelIdentity & { thinkingLevel: string } };
+}
+
+function summaryLabel(target: ContextModelIdentity, selected: ExtensionContext["model"]) {
+  if (target.id !== selected?.id) return target.id;
+  if (target.provider !== selected.provider) return `${target.provider}/${target.id}`;
 }
 
 /** The latest context edit on this branch wins. Null drops the target from the live route. */
@@ -359,14 +365,23 @@ export function createSessionReader(
       signal,
       beforeLeaf: source.stamp?.leaf,
       previousOutputTokens: previousSummaryTokens(previous, branch),
-      hookSeen: !!hook,
+      hookSeen: false,
       seen: new Set(),
+      nativeModel: host.model,
     };
     signal.addEventListener("abort", aborted, { once: true });
     return cycle;
   }
-  function startClock(current: CompactionCycle, modelKey: string | undefined) {
-    compaction.start({ modelKey, previousOutputTokens: current.previousOutputTokens });
+  function startClock(current: CompactionCycle) {
+    // Pi 1.10 captures the native model before the hooks, but reads effort after them.
+    const { nativeModel, attempt, previousOutputTokens } = current;
+    const target = attempt?.target;
+    const effort =
+      target?.thinkingLevel ?? (nativeModel?.reasoning === false ? "off" : host.thinkingLevel);
+    compaction.start({
+      modelKey: compactionModelKey(target ?? nativeModel, effort),
+      previousOutputTokens,
+    });
     stopCompactionTimer();
     if (getRender("animation")) startCompactionTimer(host);
     getRender("context")?.();
@@ -379,20 +394,15 @@ export function createSessionReader(
     if (message.kind === "fallback") {
       if (cycle?.attempt?.id !== attemptId) return;
       cycle.attempt = undefined;
-      startClock(cycle, compactionModelKey(host.model, host.thinkingLevel));
+      startClock(cycle);
       return;
     }
     if (!cycle && hostReportsIdle(host)) return;
     const current = cycle ?? freeze(signal);
     if (current.seen.has(attemptId)) return;
     current.seen.add(attemptId);
-    const { target } = message;
-    const model = host.model;
-    let label: string | undefined;
-    if (target.id !== model?.id) label = target.id;
-    else if (target.provider !== model.provider) label = `${target.provider}/${target.id}`;
-    current.attempt = { id: attemptId, label };
-    startClock(current, compactionModelKey(target, target.thinkingLevel));
+    current.attempt = { id: attemptId, target: message.target };
+    startClock(current);
   }
   function reconcileIdleCompaction(ctx: ExtensionContext): boolean {
     if (!compactionUsage || !hostReportsIdle(ctx)) return false;
@@ -435,6 +445,10 @@ export function createSessionReader(
     });
     on("session_tree", resetContextSource);
     on("model_select", resetContextSource);
+    on("thinking_level_select", () => {
+      // The hooks don't tell us whether native dispatch preceded this change.
+      if (cycle && !cycle.attempt) compaction.discardAttribution();
+    });
     if (host.hasUI) {
       const sessionId = host.sessionManager.getSessionId();
       off.push(
@@ -449,11 +463,21 @@ export function createSessionReader(
     }
     on("session_before_compact", (event, ctx) => {
       if (!ctx.hasUI || event.signal.aborted || retired.has(event.signal)) return;
-      if (cycle?.signal === event.signal) {
-        cycle.hookSeen = true;
-        return;
+      const announced = cycle?.signal === event.signal ? cycle : undefined;
+      const current = announced ?? freeze(event.signal, event);
+      current.hookSeen = true;
+      // If another hook wrote entries before our first observation, verify that
+      // the observed model still matches the one Pi prepared the request for.
+      const preparedLeaf = event.branchEntries?.at(-1)?.id;
+      if (preparedLeaf && preparedLeaf !== current.beforeLeaf) {
+        const prior = event.branchEntries.findLast((entry) => entry.type === "model_change");
+        const model = current.nativeModel;
+        if (!prior || prior.modelId !== model?.id || prior.provider !== model.provider) {
+          current.nativeModel = undefined;
+          if (!current.attempt) compaction.discardAttribution();
+        }
       }
-      startClock(freeze(event.signal, event), compactionModelKey(ctx.model, ctx.thinkingLevel));
+      if (!announced) startClock(current);
     });
     on("input", (_event, ctx) => {
       // Before the next run becomes busy, check even if no frame has ticked yet.
@@ -497,7 +521,10 @@ export function createSessionReader(
         context,
         route,
         progress: fields.context ? compaction.snapshot() : undefined,
-        summaryModel: fields.context ? cycle?.attempt?.label : undefined,
+        summaryModel:
+          fields.context && cycle?.attempt
+            ? summaryLabel(cycle.attempt.target, ctx.model)
+            : undefined,
       };
     },
     progress: () => compaction.snapshot(),

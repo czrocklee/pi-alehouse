@@ -202,6 +202,8 @@ See [dialog priority](interface.md#approval-dialog-yield).
 
 After rapid consecutive manual `/compact` calls, Pi 1.10.0 can omit an end
 notification; Lantern's compaction display clears on the next observed
-confirmed idle. The percentage compares elapsed time with an estimate of the total duration, not tokens processed.
-Native compaction timings can include retry delays that Pi does not identify
-in its extension hooks.
+confirmed idle. The percentage compares elapsed time with an estimate of the
+total duration, not tokens processed. If a change of model or thinking level
+leaves the native request's identity uncertain, Lantern shows elapsed time
+only and skips that timing sample. Native compaction timings can include
+retry delays that Pi does not identify in its extension hooks.

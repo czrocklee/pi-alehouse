@@ -11,22 +11,94 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
   );
   const channel = "pi-alehouse:lantern:compaction-progress:v1";
   const marker = "pi-alehouse:lantern:compaction-attempt:v1";
-  for (const producerFirst of [true, false]) {
-    test(`same-text checkpoints with the producer ${producerFirst ? "before" : "after"} Lantern`, async (t) => {
-      const cwd = process.cwd();
-      const history = sdk.SessionManager.inMemory(cwd);
-      const sessionId = history.getSessionId();
-      const modelRuntime = await sdk.ModelRuntime.create({
-        credentials: new ai.InMemoryCredentialStore(),
-        modelsStore: new ai.InMemoryModelsStore(),
-        modelsPath: null,
-        allowModelNetwork: false,
-        refreshOnCreate: false,
+
+  async function fixture(t, producerFirst, producer, last) {
+    const cwd = process.cwd();
+    const history = sdk.SessionManager.inMemory(cwd);
+    const modelRuntime = await sdk.ModelRuntime.create({
+      credentials: new ai.InMemoryCredentialStore(),
+      modelsStore: new ai.InMemoryModelsStore(),
+      modelsPath: null,
+      allowModelNetwork: false,
+      refreshOnCreate: false,
+    });
+    const main = ai.fauxProvider({
+      provider: "main",
+      models: [
+        { id: "chat", reasoning: true },
+        { id: "next", reasoning: true },
+      ],
+    });
+    modelRuntime.registerNativeProvider(main.provider);
+    let reader;
+    const observer = (pi) => {
+      pi.on("session_start", (_, ctx) => {
+        reader = createSessionReader(pi, ctx, () => undefined);
       });
-      const main = ai.fauxProvider({ provider: "main", models: [{ id: "chat" }] });
-      modelRuntime.registerNativeProvider(main.provider);
-      let reader,
-        now = 0;
+    };
+    const reminder = (pi) => {
+      pi.on("session_compact", ({ fromExtension }) => {
+        if (!fromExtension) pi.appendEntry("note", {});
+      });
+    };
+    const services = await sdk.createAgentSessionServices({
+      cwd,
+      agentDir: process.env.PI_CODING_AGENT_DIR,
+      modelRuntime,
+      settingsManager: sdk.SettingsManager.inMemory({
+        cacheWarming: "off",
+        retry: { enabled: false },
+        compaction: { enabled: false, keepRecentTokens: 1 },
+      }),
+      resourceLoaderOptions: {
+        noSkills: true,
+        noExtensions: true,
+        noThemes: true,
+        noContextFiles: true,
+        noPromptTemplates: true,
+        extensionFactories: [
+          reminder,
+          ...(producerFirst ? [producer, observer] : [observer, producer]),
+          last,
+        ],
+      },
+    });
+    const { session } = await sdk.createAgentSessionFromServices({
+      services,
+      sessionManager: history,
+      model: main.getModel("chat"),
+      thinkingLevel: "low",
+      tools: [],
+    });
+    t.after(() => {
+      reader?.dispose();
+      session.dispose();
+    });
+    const errors = [];
+    await session.bindExtensions({
+      mode: "tui",
+      uiContext: {},
+      onError: (error) => errors.push(error),
+    });
+    const samples = globalThis[Symbol.for("pi-alehouse:lantern:compaction-history:v1")].compaction;
+    const initial = samples.length;
+    const append = () =>
+      history.appendMessage({ role: "user", content: "test", timestamp: Date.now() });
+    append();
+    const compact = async (attempt) => {
+      append();
+      const result = await session.compact(attempt);
+      assert.deepEqual(errors, []);
+      assert.equal(reader.progress(), undefined);
+      return result;
+    };
+    return { history, main, session, reader, compact, samples: () => samples.slice(initial) };
+  }
+
+  for (const producerFirst of [true, false]) {
+    const order = `producer ${producerFirst ? "before" : "after"} Lantern`;
+    test(`same-text checkpoints with the ${order}`, async (t) => {
+      let now = 0;
       t.mock.method(performance, "now", () => now);
       const target = {
         provider: "other",
@@ -38,16 +110,14 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
       const producer = (pi) => {
         pi.on(
           "session_before_compact",
-          async ({ signal, preparation, customInstructions: attemptId }) => {
+          async ({ signal, preparation, customInstructions: attemptId }, ctx) => {
             if (attemptId === "native") return;
             now += 500;
+            const sessionId = history.getSessionId();
             pi.events.emit(channel, { kind: "start", sessionId, signal, attemptId, target });
             await Promise.resolve();
             now += attemptId === "first" ? 2000 : 30000;
-            const { summaryModel, progress } = reader.frame(
-              { sessionManager: history },
-              { context: true },
-            );
+            const { summaryModel, progress } = reader.frame(ctx, { context: true });
             pending.push([summaryModel, progress?.duration]);
             const { firstKeptEntryId, tokensBefore } = preparation;
             return {
@@ -62,11 +132,6 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
           },
         );
       };
-      const observer = (pi) => {
-        pi.on("session_start", (_, ctx) => {
-          reader = createSessionReader(pi, ctx, () => undefined);
-        });
-      };
       const competitor = (pi) => {
         pi.on("session_before_compact", ({ customInstructions, preparation }) => {
           if (customInstructions !== "replace") return;
@@ -77,55 +142,12 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
           };
         });
       };
-      const reminder = (pi) => {
-        pi.on("session_compact", ({ fromExtension }) => {
-          if (!fromExtension) pi.appendEntry("note", {});
-        });
-      };
-      const services = await sdk.createAgentSessionServices({
-        cwd,
-        agentDir: process.env.PI_CODING_AGENT_DIR,
-        modelRuntime,
-        settingsManager: sdk.SettingsManager.inMemory({
-          cacheWarming: "off",
-          retry: { enabled: false },
-          compaction: { enabled: false, keepRecentTokens: 1 },
-        }),
-        resourceLoaderOptions: {
-          noSkills: true,
-          noExtensions: true,
-          noThemes: true,
-          noContextFiles: true,
-          noPromptTemplates: true,
-          extensionFactories: [
-            reminder,
-            ...(producerFirst ? [producer, observer] : [observer, producer]),
-            competitor,
-          ],
-        },
-      });
-      const { session } = await sdk.createAgentSessionFromServices({
-        services,
-        sessionManager: history,
-        model: main.getModel(),
-        tools: [],
-      });
-      t.after(() => {
-        reader?.dispose();
-        session.dispose();
-      });
-      const errors = [];
-      await session.bindExtensions({
-        mode: "tui",
-        uiContext: {},
-        onError: (error) => errors.push(error),
-      });
-      const samples =
-        globalThis[Symbol.for("pi-alehouse:lantern:compaction-history:v1")].compaction;
-      const initial = samples.length;
-      const append = () =>
-        history.appendMessage({ role: "user", content: "test", timestamp: Date.now() });
-      append();
+      const { history, main, session, reader, compact, samples } = await fixture(
+        t,
+        producerFirst,
+        producer,
+        competitor,
+      );
       main.setResponses([
         () => {
           now += 4000;
@@ -133,12 +155,9 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
         },
       ]);
       for (const attempt of ["first", "second", "replace", "native"]) {
-        append();
-        const result = await session.compact(attempt);
+        const result = await compact(attempt);
         assert.equal(result.summary, "same");
         assert.equal(history.getLeafEntry().type, attempt === "native" ? "custom" : "compaction");
-        assert.equal(reader.progress(), undefined);
-        assert.deepEqual(errors, []);
       }
       assert.deepEqual(pending, [
         [target.id, "2s"],
@@ -146,15 +165,72 @@ await offlineSdkSuite(import.meta.filename, "Lantern compaction attribution", as
         [target.id, "30s"],
       ]);
       const key = JSON.stringify([target.provider, target.id, target.api, target.thinkingLevel]);
-      assert.deepEqual(samples.slice(initial), [
+      assert.deepEqual(samples(), [
         { modelKey: key, outputTokens: 20, elapsedMs: 2000 },
         { modelKey: key, outputTokens: 30, elapsedMs: 30000 },
         {
-          modelKey: JSON.stringify(["main", "chat", main.getModel().api, session.thinkingLevel]),
+          modelKey: JSON.stringify(["main", "chat", main.api, session.thinkingLevel]),
           outputTokens: 1,
           elapsedMs: 4000,
         },
       ]);
+    });
+
+    test(`native fallback across selection changes with the ${order}`, async (t) => {
+      let now = 0;
+      t.mock.method(performance, "now", () => now);
+      const labels = [];
+      const producer = (pi) => {
+        pi.on("session_before_compact", async ({ signal, customInstructions: attemptId }, ctx) => {
+          const attempt = { signal, attemptId, sessionId: history.getSessionId() };
+          const target = { provider: "main", id: "next", api: main.api, thinkingLevel: "low" };
+          pi.events.emit(channel, { ...attempt, kind: "start", target });
+          if (attemptId === "model") {
+            labels.push(reader.frame(ctx, { context: true }).summaryModel);
+            await session.setModel(main.getModel("next"));
+            labels.push(reader.frame(ctx, { context: true }).summaryModel);
+          }
+          now += 3000;
+          pi.events.emit(channel, { ...attempt, kind: "fallback" });
+        });
+      };
+      const changeEffort = (pi) => {
+        pi.on("session_before_compact", ({ customInstructions }) => {
+          if (customInstructions !== "effort") return;
+          assert.equal(reader.progress().percent, 0, "the first fallback trained chat/low");
+          session.setThinkingLevel("high");
+        });
+      };
+      const { history, main, session, reader, compact, samples } = await fixture(
+        t,
+        producerFirst,
+        producer,
+        changeEffort,
+      );
+      const requests = [];
+      const respond = (_, options, _state, model) => {
+        now += 4000;
+        const { duration, percent } = reader.progress();
+        requests.push([model.id, options.reasoning, duration, percent]);
+        return ai.fauxAssistantMessage("native");
+      };
+      main.setResponses([respond, respond]);
+      await compact("model");
+      assert.equal(session.model.id, "next");
+      assert.deepEqual(labels, ["next", undefined]);
+      const expected = {
+        modelKey: JSON.stringify(["main", "chat", main.api, "low"]),
+        outputTokens: 2,
+        elapsedMs: 4000,
+      };
+      assert.deepEqual(samples(), [expected]);
+      await session.setModel(main.getModel("chat"));
+      await compact("effort");
+      assert.deepEqual(requests, [
+        ["chat", "low", "4s", undefined],
+        ["chat", "high", "4s", undefined],
+      ]);
+      assert.deepEqual(samples(), [expected], "ambiguous effort cannot train either level");
     });
   }
 });

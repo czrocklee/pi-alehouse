@@ -56,8 +56,8 @@ function fixture(t) {
   const common = { sessionId: "current", signal, attemptId: "one" };
   const start = { ...common, kind: "start", target };
   const fallback = { ...common, kind: "fallback" };
-  const hook = () =>
-    hooks.get("session_before_compact")({ signal, preparation: {}, branchEntries: branch }, host);
+  const hook = (branchEntries = branch) =>
+    hooks.get("session_before_compact")({ signal, preparation: {}, branchEntries }, host);
   const complete = (fromExtension, details) => {
     const compactionEntry = {
       type: "compaction",
@@ -82,6 +82,12 @@ function fixture(t) {
     controller,
     off,
     frame: () => reader.frame(host, { context: true }),
+    select(model, level) {
+      host.model = model;
+      host.thinkingLevel = level;
+      hooks.get("thinking_level_select")({}, host);
+      hooks.get("model_select")({}, host);
+    },
     advance: (ms) => {
       now += ms;
     },
@@ -132,6 +138,47 @@ for (const hookFirst of [true, false]) {
     f.receive(f.start);
     assert.equal(f.reader.progress(), undefined);
     assert.equal(getEventListeners(f.start.signal, "abort").length, 0);
+  });
+}
+
+test("selection changes requalify the label without retargeting an extension sample", (t) => {
+  const f = fixture(t);
+  f.hook();
+  f.receive(f.start);
+  assert.equal(f.frame().summaryModel, "other/chat");
+  f.advance(1000);
+  f.select(target, "low");
+  assert.equal(f.frame().summaryModel, undefined);
+  f.select({ ...target, id: "next" }, "medium");
+  assert.equal(f.frame().summaryModel, "chat");
+  assert.equal(f.frame().context.tokens, 1);
+  f.advance(1000);
+  f.complete(true, { [marker]: "one" });
+  assert.deepEqual(f.samples(), [
+    {
+      modelKey: JSON.stringify(["other", "chat", "fixture", "low"]),
+      outputTokens: 12,
+      elapsedMs: 2000,
+    },
+  ]);
+});
+
+for (const changed of [true, false]) {
+  test(`an earlier hook appends a ${changed ? "model selection" : "note"} before announcing`, (t) => {
+    const f = fixture(t);
+    f.branch.push({ type: "model_change", id: "initial", provider: "session", modelId: "chat" });
+    const prepared = f.branch.slice();
+    if (changed) {
+      f.select(target, "low");
+      f.branch.push({ type: "model_change", id: "switch", provider: "other", modelId: "chat" });
+    } else f.branch.push({ type: "custom", id: "note" });
+    f.receive(f.start);
+    f.receive(f.fallback);
+    f.hook(prepared);
+    f.advance(1000);
+    assert.equal(f.frame().progress.duration, "1s");
+    f.complete(false);
+    assert.equal(f.samples().length, changed ? 0 : 1);
   });
 }
 
