@@ -80,6 +80,23 @@ function activeBranch(ctx: ExtensionContext): readonly SessionEntry[] | undefine
   }
 }
 
+/** Pi 1.10.0 reports the first matching summary text across all branches, not
+ * necessarily the entry just saved. Later hooks can also append non-summary entries. */
+function savedCheckpoint(ctx: ExtensionContext, beforeLeaf: string | null | undefined) {
+  if (!beforeLeaf) return;
+  const branch = activeBranch(ctx);
+  if (!branch) return;
+  let saved;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i]!;
+    if (entry.id === beforeLeaf) return saved;
+    if (entry.type === "compaction") {
+      if (saved) return; // More than one new checkpoint: the timing is ambiguous.
+      saved = entry;
+    }
+  }
+}
+
 /** The latest context edit on this branch wins. Null drops the target from the live route. */
 function branchOmits(branch: readonly SessionEntry[], id: string): boolean {
   let omitted = false;
@@ -163,6 +180,7 @@ export function createSessionReader(
   const compaction = new CompactionProgress(undefined, sharedCompactionHistory());
   let compactionTimer: ReturnType<typeof setTimeout> | undefined;
   let compactionUsage: ContextUsage | undefined;
+  let beforeLeaf: string | null | undefined;
   let frozenContext: ContextSnapshot | undefined;
   let effectivePrompt: string | undefined;
   // Foreground assistant events observe a request; they never predict a route.
@@ -312,6 +330,7 @@ export function createSessionReader(
     invalidateContext();
   };
   const finishCompaction = (success: boolean, outputTokens?: number) => {
+    beforeLeaf = undefined;
     compaction.finish(success, outputTokens);
     stopCompactionTimer();
     compactionUsage = undefined;
@@ -364,6 +383,7 @@ export function createSessionReader(
       if (!ctx.hasUI) return;
       clearContext();
       const source = captureSource(ctx);
+      beforeLeaf = source.stamp?.leaf;
       compactionUsage = currentUsage(ctx, source);
       frozenContext = undefined;
       // The Context panel can open after Pi has already changed the branch.
@@ -384,9 +404,11 @@ export function createSessionReader(
       // Before the next run becomes busy, check even if no frame has ticked yet.
       reconcileIdleCompaction(ctx);
     });
-    on("session_compact", (event) =>
-      finishCompaction(!event.fromExtension, summaryOutputTokens(event.compactionEntry)),
-    );
+    on("session_compact", (event, ctx) => {
+      const saved = savedCheckpoint(ctx, beforeLeaf);
+      const native = !event.fromExtension && saved?.fromHook === false;
+      finishCompaction(native, summaryOutputTokens(saved));
+    });
     on("session_compact_failed", () => finishCompaction(false));
   } catch (error) {
     dispose();

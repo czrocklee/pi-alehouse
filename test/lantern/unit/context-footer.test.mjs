@@ -363,6 +363,20 @@ if (process.argv[2] !== "--worker") {
       fromExtension: false,
       compactionEntry: { type: "compaction", summary: "REPORTED_SUMMARY", usage: { output } },
     });
+    const complete = async ({ compactionEntry, fromExtension }, reported = compactionEntry) => {
+      // Simulate the save, then restore the same pre-compaction journal for the next scenario.
+      entries.push({
+        ...compactionEntry,
+        id: "saved",
+        parentId: entries.at(-1).id,
+        fromHook: fromExtension,
+      });
+      try {
+        await emit("session_compact", { fromExtension, compactionEntry: reported });
+      } finally {
+        entries.pop();
+      }
+    };
     const replaceFooterFactory = async (reloadModule = false) => {
       const oldHandlers = handlers,
         oldEvents = events,
@@ -847,7 +861,7 @@ if (process.argv[2] !== "--worker") {
           reason: "manual",
         });
         clock += 10000;
-        await emit("session_compact", { ...reportedSummary(), fromExtension: true });
+        await complete({ ...reportedSummary(), fromExtension: true });
       }
       await emit("session_before_compact", {
         preparation: { tokensBefore: 357421 },
@@ -868,7 +882,7 @@ if (process.argv[2] !== "--worker") {
         const result = reportedSummary(output);
         if (output === undefined) delete result.compactionEntry.usage;
         result.compactionEntry.summary = "UNREPORTED_SUMMARY".repeat(1000);
-        await emit("session_compact", result);
+        await complete(result);
       }
       await emit("session_before_compact", previousSummary);
       clock += 138000;
@@ -884,7 +898,8 @@ if (process.argv[2] !== "--worker") {
         "without an estimate, keep the clock when it fits",
       );
       clock += 240000;
-      await emit("session_compact", reportedSummary());
+      // Pi can report an older entry with identical summary text and different usage.
+      await complete(reportedSummary(), reportedSummary(1).compactionEntry);
       assert.equal(timers.size, 0);
 
       await emit("session_before_compact", previousSummary);
@@ -1021,7 +1036,7 @@ if (process.argv[2] !== "--worker") {
             delete result.compactionEntry.usage;
             result.compactionEntry.summary = "UNREPORTED_SUMMARY".repeat(1000);
           } else result.fromExtension = true;
-          await emit("session_compact", result);
+          await complete(result);
         }
         assert.equal(timers.size, 0);
       }
@@ -1065,7 +1080,7 @@ if (process.argv[2] !== "--worker") {
       clock += 276000;
       assert.doesNotMatch(paintFooter(), /≈\d+%/, "another model cannot borrow completed TPS");
       clock += 204000;
-      await emit("session_compact", reportedSummary()); // 9000 / 480s = 18.75 TPS.
+      await complete(reportedSummary()); // 9000 / 480s = 18.75 TPS.
       await emit("session_before_compact", previousSummary);
       clock += 276000;
       assert.match(
@@ -1251,7 +1266,7 @@ if (process.argv[2] !== "--worker") {
       assert.match(paintFooter(), /≈53% 1m51s/, "active207s estimate is frozen despite main100TPS");
       clock += 248500; // total native compaction time:360000ms, output9000=>25TPS
       assert.match(paintFooter(), /⣿ ≈173% 6m00s/, "the frozen estimate continues past 100%");
-      await emit("session_compact", reportedSummary());
+      await complete(reportedSummary());
       assert.equal(timers.size, 0);
       // The native completion is kept apart from ordinary turns and takes over:
       // 9000 tokens / 360s = 25 TPS gives a 414s estimate, not the 100 TPS turns.
