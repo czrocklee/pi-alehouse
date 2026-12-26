@@ -8,7 +8,13 @@ import {
 } from "./panel-chrome.mjs";
 import { createResizeClicks } from "./centered-dismiss.mjs";
 import { watchPanelCapture } from "./panel-close-hover.mjs";
-import { paintedButtonTarget, sameButtonTarget } from "./tui-renderer-identity.mjs";
+import { isInteger } from "./selection-geometry.mjs";
+import { requestOverlayRender } from "./overlay-mount.mjs";
+import {
+  paintedButtonTarget,
+  resolveTuiRenderer,
+  sameButtonTarget,
+} from "./tui-renderer-identity.mjs";
 import { frameGlyphs, PANEL_CLOSE_COLUMNS } from "./panel-frame.mjs";
 
 /** @typedef {import("./panel-frame.mjs").FrameEdges} FrameEdges */
@@ -74,12 +80,11 @@ export function centeredPanelTitleWidth(width) {
  * @property {(text: string) => string} stripTerminalSequences
  * @property {(text: string, start: number, length: number) => string} sliceByColumn
  * @property {(text: string, width: number, ellipsis: string, pad: boolean) => string} truncateToWidth
- * @property {ResizeHints} hints
+ * @property {(theme: CenteredPanelLayout["theme"]) => ResizeHints} hints
  */
 /** @typedef {{ width?: number, height?: number }} RequestedSize */
 /** @typedef {{ normal: RequestedSize, maximized: boolean }} SizeSnapshot */
 /** @typedef {{ w: number, h: number, rows: number, columns: number, titleY: number, titleEnd: number, lines: string[], glyphs: ReturnType<typeof frameGlyphs> }} PaintedBox */
-/** @typedef {{ x: number, y: number, screenX: number, screenY: number }} PressPoint */
 /** @typedef {{ side: -1 | 0 | 1, edge: -1 | 0 | 1 }} ResizeAxes */
 /**
  * @typedef {{ kind: "button", owner: import('./tui-renderer-identity.mjs').ButtonTarget } |
@@ -87,22 +92,20 @@ export function centeredPanelTitleWidth(width) {
  *   ({ kind: "drag", box: PaintedBox, edges: FrameEdges, screenX: number, screenY: number } & ResizeAxes & SizeSnapshot)} ResizeGesture
  */
 
-/** @param {number | undefined} value @returns {value is number} */
-const isCell = (value) => typeof value === "number" && Number.isInteger(value);
-
 /** Per-open sizing for a centered overlay. The host still owns placement,
  * capture and key decoding. Never infer a drag delta from local coordinates:
  * Pi retargets captured input against the bounds of the original press.
  * @param {CenteredPanelLayout} options
  * @param {ResizeToolkit} toolkit
- * @param {() => void} [repaintFrame] Host override for frame-only repaint.
  * @returns {CenteredResize}
  */
-export function createCenteredResize(
-  options,
-  { resizeKey, truncateToWidth, sliceByColumn, stripTerminalSequences, visibleWidth, hints },
-  repaintFrame = () => options.requestRender(),
-) {
+export function createCenteredResize(options, toolkit) {
+  const { host } = options;
+  const renderer = resolveTuiRenderer(host);
+  const repaintFrame = () => requestOverlayRender(host, renderer, () => options.requestRender());
+  const { resizeKey, truncateToWidth, sliceByColumn, stripTerminalSequences, visibleWidth } =
+    toolkit;
+  const hints = toolkit.hints(options.theme);
   /** @type {RequestedSize} */
   let normal = {};
   let maximized = false;
@@ -128,10 +131,13 @@ export function createCenteredResize(
   let fresh = false;
   /** @type {ResizeMouseHandled} */
   const handled = { handled: true, render: false }; // changed()/requestRender() own the repaint.
-  /** @param {number} value @param {number} min @param {number} max */
-  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   /** @param {number} value */
   const extent = (value) => Math.max(1, Math.floor(value) - 2);
+  /** @param {number} size @param {number} delta @param {number} min @param {number} available */
+  function resized(size, delta, min, available) {
+    const max = Math.max(size, extent(available));
+    return Math.min(max, Math.max(Math.min(size, min), size + 2 * delta));
+  }
   const width = () => dimension(normal.width, options.terminal().columns);
   const height = () => dimension(normal.height, options.terminal().rows, options.minHeight);
   const inlaid = () => options.borderLabels ?? borderLabelsEnabled();
@@ -178,12 +184,8 @@ export function createCenteredResize(
    */
   function adjust(w, h, dx, dy, start = { normal, maximized }) {
     const { columns, rows } = options.terminal();
-    const nextWidth = dx
-      ? clamp(w + 2 * dx, Math.min(w, options.minWidth), Math.max(w, extent(columns)))
-      : w;
-    const nextHeight = dy
-      ? clamp(h + 2 * dy, Math.min(h, options.minHeight), Math.max(h, extent(rows)))
-      : h;
+    const nextWidth = dx ? resized(w, dx, options.minWidth, columns) : w;
+    const nextHeight = dy ? resized(h, dy, options.minHeight, rows) : h;
     if (nextWidth === w && nextHeight === h) {
       // Reaching a limit isn't a resize. Returning to the press restores the
       // original sizing modes, even if a corner overshoots a clamped edge.
@@ -195,16 +197,13 @@ export function createCenteredResize(
     // Preserve a requested dimension even if the terminal currently clips it.
     // A live content pane can leave an untouched axis automatic; other views
     // freeze the visible box to avoid reflow on an axis the user didn't drag.
-    const keepAuto = options.independentAxes && !start.maximized;
+    const keepAuto = options.independentAxes;
+    /** @param {number} size @param {number} next @param {number} [requested] */
+    const request = (size, next, requested) =>
+      next !== size || start.maximized ? next : (requested ?? (keepAuto ? undefined : size));
     const next = {
-      width:
-        nextWidth !== w || start.maximized
-          ? nextWidth
-          : (start.normal.width ?? (keepAuto ? undefined : w)),
-      height:
-        nextHeight !== h || start.maximized
-          ? nextHeight
-          : (start.normal.height ?? (keepAuto ? undefined : h)),
+      width: request(w, nextWidth, start.normal.width),
+      height: request(h, nextHeight, start.normal.height),
     };
     if (!maximized && next.width === normal.width && next.height === normal.height) return;
     normal = next;
@@ -269,16 +268,16 @@ export function createCenteredResize(
       return;
     return box;
   }
-  /** @param {Pick<ResizeMouse, "x" | "y">} point @param {PaintedBox} box */
-  function hitsMaximize({ x, y }, { w, titleY }) {
+  /** @param {number | undefined} x @param {number | undefined} y @param {PaintedBox} box */
+  function hitsMaximize(x, y, { w, titleY }) {
     return !beforeEdit && y === titleY && x === w - PANEL_CLOSE_COLUMNS - 1;
   }
   /** Test the frame the user actually sees, not an entire rectangular band:
    * agents can have clickable footer labels, an input, or a scroll thumb. Do
    * not claim their cells, even when they occupy the outermost row/column.
-   * @param {PressPoint} point @param {PaintedBox} box @returns {ResizeAxes | undefined}
+   * @param {number} x @param {number} y @param {PaintedBox} box @returns {ResizeAxes | undefined}
    */
-  function border({ x, y }, { w, h, lines, glyphs: g, titleEnd }) {
+  function border(x, y, { w, h, lines, glyphs: g, titleEnd }) {
     if (x < 0 || x >= w || y < 0 || y >= h) return;
     const side = x === 0 ? -1 : x === w - 1 ? 1 : 0;
     const edge = y === 0 ? -1 : y === h - 1 ? 1 : 0;
@@ -342,7 +341,7 @@ export function createCenteredResize(
         if (next.type === "release") cancelGesture();
         if (start.kind === "button") {
           const box = pointerBox(next);
-          if (!box || !hitsMaximize(next, box) || next.type === "press") cancelGesture();
+          if (!box || !hitsMaximize(next.x, next.y, box) || next.type === "press") cancelGesture();
           else if (
             next.type === "release" &&
             sameButtonTarget(start.owner, paintedButtonTarget(options.host, next))
@@ -351,7 +350,7 @@ export function createCenteredResize(
             toggleMaximized();
           }
         } else if (next.type === "drag" || next.type === "release") {
-          if (!current(start.box) || !isCell(next.screenX) || !isCell(next.screenY))
+          if (!current(start.box) || !isInteger(next.screenX) || !isInteger(next.screenY))
             cancelGesture();
           else {
             const dx = (next.screenX - start.screenX) * start.side,
@@ -501,21 +500,20 @@ export function createCenteredResize(
         event.ctrl ||
         event.alt ||
         event.shift ||
-        !isCell(x) ||
-        !isCell(y)
+        !isInteger(x) ||
+        !isInteger(y)
       )
         return beforeEdit ? capture(event) : undefined;
       if (beforeEdit) {
         const owner = hints.press(x, y) && paintedButtonTarget(options.host, event);
         return capture(event, owner ? { kind: "hint", owner } : undefined);
       }
-      if (!isCell(screenX) || !isCell(screenY)) return;
-      const point = { x, y, screenX, screenY };
-      if (hitsMaximize(point, box)) {
+      if (!isInteger(screenX) || !isInteger(screenY)) return;
+      if (hitsMaximize(x, y, box)) {
         const owner = paintedButtonTarget(options.host, event);
         return owner ? capture(event, { kind: "button", owner }) : handled;
       }
-      const axes = allowBorder && border(point, box);
+      const axes = allowBorder && border(x, y, box);
       if (!axes) return;
       const edges = {
         left: axes.side < 0,

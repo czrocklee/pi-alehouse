@@ -34,25 +34,20 @@ const defaultMetrics = {
 
 export type PanelLabel = string | { readonly left: string; readonly right: string };
 
-export interface PanelTitleOptions {
-  /** False paints the edge quietly: another view has the keyboard. */
-  readonly focused?: boolean | undefined;
-  readonly closable?: boolean | undefined;
-  readonly closeHovered?: boolean | undefined;
-  readonly edges?: FrameEdges | undefined;
-  readonly borderLabels?: boolean | undefined;
-}
-
-export interface PanelLabelOptions extends PanelTitleOptions {
-  readonly flush?: InlayFlush | undefined;
-}
-
 export interface PanelRuleOptions {
   /** False paints the edge quietly: another view has the keyboard. */
   readonly focused?: boolean | undefined;
   readonly edges?: FrameEdges | undefined;
   readonly closable?: boolean | undefined;
   readonly closeHovered?: boolean | undefined;
+}
+
+export interface PanelTitleOptions extends PanelRuleOptions {
+  readonly borderLabels?: boolean | undefined;
+}
+
+export interface PanelLabelOptions extends PanelTitleOptions {
+  readonly flush?: InlayFlush | undefined;
 }
 
 function labelFrame(options?: PanelTitleOptions) {
@@ -80,21 +75,13 @@ function splitLabel(
   if (!borderLabels) return { text: right ? left + " ".repeat(gap) + right : left };
   const stroke = frameGlyphs(edges)[kind];
   const fill = (length: number) => panelStroke(theme, focused, "", stroke.repeat(length), "");
-  if (!left) {
+  if (!left)
     return gap >= 1
-      ? {
-          text: fill(gap - 1) + " " + right,
-          flush: { start: true },
-        }
+      ? { text: fill(gap - 1) + " " + right, flush: { start: true } }
       : { text: right };
-  }
   if (!right) return { text: left };
-  if (gap >= 3) {
-    return {
-      text: left + " " + fill(gap - 2) + " " + right,
-    };
-  }
-  return { text: left + " ".repeat(gap) + right };
+  const middle = gap >= 3 ? " " + fill(gap - 2) + " " : " ".repeat(gap);
+  return { text: left + middle + right };
 }
 
 function rule(

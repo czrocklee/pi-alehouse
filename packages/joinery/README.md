@@ -311,6 +311,12 @@ whoever it displaced, if still available. That can be another panel, not
 just the editor. The first key while the dock is out of room goes there,
 not to the invisible dock. Closing a passive dock leaves focus alone.
 
+In a custom fullscreen layout, this first-key guarantee depends on Pi 1.10.0's
+private `compositeScrollToEndIndicator` hook. If another extension replaces it,
+don't rely on a single repaint after a resize, forced redraw or layout root
+change, even at the same terminal size. Wait until the intended target is
+visible and refocus it if needed before typing.
+
 When only a dock's content changes, call `member.requestRender()` on the
 member returned by `joinDock`. Fullscreen Pi can reuse the transcript; other
 hosts fall back to a normal repaint. For a periodic refresh, `member.isPainted()`

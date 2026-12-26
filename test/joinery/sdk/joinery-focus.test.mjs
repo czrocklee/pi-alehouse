@@ -14,6 +14,7 @@ import { fixtureWorkspace, isolateFixtureAgentDir } from "../../../scripts/check
 import {
   applyPanelAppearance,
   joinDock,
+  mountOverlay,
   mountPassiveDock,
   panelAppearance,
   panelChrome,
@@ -812,22 +813,28 @@ test("a hidden predecessor's zero reservation does not let a new upper dock take
 function openUpper(t, f, kind) {
   if (kind === "factory") return f.open("upper");
   const member = joinDock(f.tui);
-  const panel = mountPassiveDock(
-    f.tui,
-    {
-      set focused(value) {
-        panel.onFocusChange(value);
-      },
-      invalidate: noop,
-      handleInput: (key) => f.keys.push(["upper", key]),
-      render() {
-        member.measure(3);
-        return member.paintBounds().room >= 3 ? ["upper", "upper body", "end"] : [];
-      },
+  const view = {
+    invalidate: noop,
+    handleInput: (key) => f.keys.push(["upper", key]),
+    render() {
+      member.measure(3);
+      return member.paintBounds().room >= 3 ? ["upper", "upper body", "end"] : [];
     },
-    member,
-    kind === "natural passive" ? { width: 36 } : { width: 36, fitPainted: true },
-  );
+  };
+  const layout = { width: 36, fitPainted: kind.startsWith("fitted") };
+  const panel = kind.endsWith("capturing")
+    ? mountOverlay(f.tui, view, stackedOverlayOptions(member, layout))
+    : mountPassiveDock(
+        f.tui,
+        {
+          ...view,
+          set focused(value) {
+            panel.onFocusChange(value);
+          },
+        },
+        member,
+        layout,
+      );
   t.after(() => {
     panel.hide();
     member.leave();
@@ -840,23 +847,62 @@ test("a height-only resize invalidates a passive dock's paint until the next fra
   const { member } = openUpper(t, f, "natural passive");
   f.paint();
   assert.equal(member.isPainted(), true);
+  let duringPaint;
+  f.open("observer", joinery, f.tui, {
+    renderBody() {
+      duringPaint = member.isPainted();
+      return ["Observer body"];
+    },
+  });
   f.terminal.rows--;
   assert.equal(member.isPainted(), false);
-  f.paint();
+  f.tui.renderNow(true);
+  assert.equal(duringPaint, false, "the new pass has not replaced the old overlay bounds yet");
   assert.equal(member.isPainted(), true);
 });
+
+function resizingColumn(t, kind) {
+  const f = fixture(t, 16);
+  f.open("lower", joinery, f.tui, {
+    renderBody: (width, budget) => Array(width < 30 ? budget : 1).fill("Lower body"),
+  });
+  f.paint();
+  const upper = openUpper(t, f, kind);
+  assert.match(f.paint().join("\n"), /upper body/u);
+  f.tui.setFocus(f.root);
+  return { f, upper };
+}
+
+for (const [name, invalidate] of [
+  ["requestRender(true)", (f) => f.tui.requestRender(true)],
+  ["setLayoutRoot", (f) => f.tui.setLayoutRoot(new VStack([{ component: f.root }]))],
+]) {
+  for (const kind of ["natural passive", "natural capturing", "fitted capturing"]) {
+    test(`a ${kind} dock keeps the first key after ${name} only at the painted size`, (t) => {
+      const { f, upper } = resizingColumn(t, kind);
+      upper.panel.focus();
+      assert.ok(upper.overlay.isFocused());
+      f.terminal.columns = 30;
+      invalidate(f);
+      f.input("x");
+      assert.deepEqual(f.keys.splice(0), [["editor", "x"]]);
+      assert.doesNotMatch(f.paint().join("\n"), /upper body/u);
+
+      f.terminal.columns = 80;
+      f.paint(); // Measure the shorter lower dock before Pi admits the upper one again.
+      assert.match(f.paint().join("\n"), /upper body/u);
+      upper.panel.focus();
+      invalidate(f);
+      f.input("v");
+      assert.deepEqual(f.keys, [["upper", "v"]]);
+    });
+  }
+}
 
 for (const kind of ["factory", "fitted passive", "natural passive"]) {
   for (const timing of ["before", "after"]) {
     test(`a ${kind} dock requesting focus ${timing} resize cannot take a key from stale bounds`, (t) => {
-      const f = fixture(t, 16);
-      f.open("lower", joinery, f.tui, {
-        renderBody: (width, budget) => Array(width < 30 ? budget : 1).fill("Lower body"),
-      });
-      f.paint();
-      const upper = openUpper(t, f, kind);
-      assert.match(f.paint().join("\n"), /upper body/u);
-      f.tui.setFocus(f.root);
+      const { f, upper } = resizingColumn(t, kind);
       if (timing === "before") {
         upper.panel.focus();
         assert.ok(upper.overlay.isFocused());

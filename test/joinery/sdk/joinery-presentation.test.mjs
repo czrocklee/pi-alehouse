@@ -312,6 +312,31 @@ for (const [kind, factory, reservedRows] of [
     assert.equal(f.copies.at(-1), "Panel body");
   });
 
+  test(`${kind}: a title-only paint refreshes the layer Escape can leave`, (t) => {
+    const f = fixture(t);
+    let layer = "picker";
+    const left = [];
+    f.open(factory, {
+      title: "Layers",
+      back: () => layer && { name: layer, run: () => left.push(layer) },
+      onClose: () => left.push("close"),
+    });
+    assert.match(f.paint().join("\n"), /Esc back/);
+    f.tui.terminal.columns = 8;
+    layer = "details";
+    const compact = f.paint().join("\n");
+    assert.match(compact, /Layers/);
+    assert.doesNotMatch(compact, /Esc back|Panel body/);
+    f.key(escape);
+    assert.deepEqual(left, ["details"]);
+    layer = undefined;
+    f.key(escape);
+    assert.deepEqual(left, ["details"], "do not dismiss an unpainted replacement");
+    f.paint();
+    f.key(escape);
+    assert.deepEqual(left, ["details", "close"]);
+  });
+
   test(`${kind}: a sanitized-empty compact title paints Panel and keeps Escape`, (t) => {
     const f = fixture(t, { columns: 60, rows: 12 });
     applyPanelAppearance({ borderLabels: false });

@@ -35,10 +35,12 @@ import {
   clipColumns,
   containsCell,
   coverageRect,
+  isInteger,
   overlaps,
   sameRect,
   screenBody,
   selectionPoint,
+  validBounds,
   validRect,
 } from "./selection-geometry.mjs";
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
@@ -91,25 +93,15 @@ function ownedAnchor(value, token) {
   return isObject(value) && /** @type {Record<symbol, unknown>} */ (value)[ANCHOR_KEY] === token;
 }
 
-/** @param {unknown} value @returns {value is number} */
-function isInteger(value) {
-  return typeof value === "number" && Number.isInteger(value);
-}
-
 /** @param {unknown} layout @returns {layout is OverlayLayout} */
 function validLayout(layout) {
   return (
     isObject(layout) &&
     isObject(layout.entry) &&
     isObject(layout.entry.component) &&
-    isInteger(layout.row) &&
-    isInteger(layout.col) &&
-    isInteger(layout.width) &&
-    isInteger(layout.height) &&
+    validBounds(layout) &&
     layout.row >= 0 &&
-    layout.col >= 0 &&
-    layout.width >= 0 &&
-    layout.height >= 0
+    layout.col >= 0
   );
 }
 
@@ -130,14 +122,11 @@ function entryVisible(host, entry) {
       return false;
     }
   }
-  const options = /** @type {{ options?: unknown }} */ (entry).options;
+  const { options } = entry;
   if (!isObject(options) || typeof options.visible !== "function") return true;
-  const terminal = /** @type {{ columns?: unknown, rows?: unknown } | undefined} */ (
-    /** @type {Record<string, unknown>} */ (host).terminal
-  );
-  if (!isObject(terminal) || !isInteger(terminal.columns) || !isInteger(terminal.rows))
-    return false;
   try {
+    const terminal = terminalSize(host);
+    if (!terminal) return false;
     return Reflect.apply(options.visible, options, [terminal.columns, terminal.rows]) === true;
   } catch {
     return false;
@@ -172,13 +161,8 @@ function snapshotAnchor(host) {
   const anchor = selectionAnchor(host);
   if (!isObject(anchor)) return undefined;
   const range = /** @type {{ selectionInitialRange?: unknown }} */ (host).selectionInitialRange;
-  const other = isObject(range)
-    ? range.start === anchor
-      ? range.end
-      : range.end === anchor
-        ? range.start
-        : undefined
-    : undefined;
+  if (!isObject(range)) return { anchor };
+  const other = range.start === anchor ? range.end : range.end === anchor ? range.start : undefined;
   return { anchor, other: isObject(other) ? other : undefined };
 }
 
@@ -195,9 +179,7 @@ function suppressesAnchor(host, bridge) {
 /** @param {object | undefined} host @returns {Size | undefined} */
 function terminalSize(host) {
   if (!isObject(host)) return undefined;
-  const terminal = /** @type {{ columns?: unknown, rows?: unknown } | undefined} */ (
-    /** @type {Record<string, unknown>} */ (host).terminal
-  );
+  const terminal = host.terminal;
   return isObject(terminal) && isInteger(terminal.columns) && isInteger(terminal.rows)
     ? { columns: terminal.columns, rows: terminal.rows }
     : undefined;
@@ -211,20 +193,12 @@ function sameSize(left, right) {
   );
 }
 
-/** @param {Bridge} bridge */
-function clearActive(bridge) {
-  bridge.active = undefined;
-  bridge.domain = undefined;
+/** The shared bridge also exposes the active member to other bundles.
+ * @param {Bridge} bridge @param {Domain} [domain] */
+function setDomain(bridge, domain) {
+  bridge.active = domain?.member;
+  bridge.domain = domain;
   bridge.blocked = false;
-}
-
-/** @param {object} host @returns {boolean} */
-function anchorCleared(host) {
-  try {
-    return !isObject(selectionAnchor(host));
-  } catch {
-    return false;
-  }
 }
 
 /** @param {object} host @param {Bridge} bridge @returns {boolean} */
@@ -233,7 +207,7 @@ function resetNative(host, bridge) {
     const live = /** @type {{ resetTextSelection?: unknown }} */ (host).resetTextSelection;
     if (typeof live === "function") {
       Reflect.apply(live, host, []);
-      if (anchorCleared(host)) return true;
+      if (!isObject(selectionAnchor(host))) return true;
     }
   } catch {
     // Fall through to the method captured at install.
@@ -245,7 +219,7 @@ function resetNative(host, bridge) {
   if (typeof original !== "function") return false;
   try {
     Reflect.apply(original, host, []);
-    return anchorCleared(host);
+    return !isObject(selectionAnchor(host));
   } catch {
     return false;
   }
@@ -269,7 +243,7 @@ function cancel(bridge, host, owner = bridge.active) {
   bridge.cancelling = false;
   bridge.pending = undefined;
   if (reset) {
-    clearActive(bridge);
+    setDomain(bridge);
     bridge.suppressed = undefined;
   } else if (bridge.active) {
     // Keep an owned domain suppressed until native selection replaces its
@@ -283,6 +257,7 @@ function cancel(bridge, host, owner = bridge.active) {
 
 /** @param {object} host @param {Bridge} bridge @returns {boolean} */
 function installed(host, bridge) {
+  if (bridge.retired) return false;
   for (const method of HOOKS) {
     if (Reflect.get(host, method) !== bridge.wrappers.get(method)) return false;
   }
@@ -337,8 +312,7 @@ const SUPPRESS = Symbol("suppress");
 function resolvePress(host, bridge, event) {
   const layouts = /** @type {{ renderedOverlayLayouts?: unknown }} */ (host).renderedOverlayLayouts;
   if (!Array.isArray(layouts)) return undefined;
-  const x = typeof event.x === "number" ? event.x : NaN;
-  const y = typeof event.y === "number" ? event.y : NaN;
+  const { x, y } = event;
   if (!isInteger(x) || !isInteger(y)) return undefined;
   for (let index = layouts.length - 1; index >= 0; index--) {
     const layout = layouts[index];
@@ -387,7 +361,7 @@ function covered(host, domain, ownerIndex) {
   const ownerOrder = isInteger(owner.focusOrder) ? owner.focusOrder : -Infinity;
   for (const entry of stack) {
     if (entry === domain.entry || !isObject(entry) || !entryVisible(host, entry)) continue;
-    const order = /** @type {{ focusOrder?: unknown }} */ (entry).focusOrder;
+    const order = entry.focusOrder;
     if (!isInteger(order) || order <= ownerOrder) continue;
     const found = findLayout(host, entry);
     // Unknown geometry may cover selected body text, so cancel conservatively.
@@ -423,6 +397,25 @@ function validDomain(host, domain) {
   return !covered(host, domain, found.index);
 }
 
+/** Both native reads must suppress stale selections, including during hook
+ * takeover. Columns may still refer to a range Pi computed before retirement.
+ * @param {object} host @param {Bridge} bridge @param {unknown} [selection]
+ * @returns {Domain | typeof SUPPRESS | undefined} */
+function readDomain(host, bridge, selection) {
+  const stale = suppressesAnchor(host, bridge);
+  if (!installed(host, bridge)) {
+    const active = bridge.active;
+    const owned =
+      active &&
+      (ownsAnchor(active) || (isObject(selection) && ownedAnchor(selection.start, active.token)));
+    retireBridge(host, bridge);
+    return stale || owned ? SUPPRESS : undefined;
+  }
+  if (stale) return SUPPRESS;
+  detachIfIdle(host, bridge);
+  return bridge.domain;
+}
+
 /** @param {object} host @param {Bridge} bridge */
 function makeWrappers(host, bridge) {
   const { wrappers } = bridge;
@@ -437,28 +430,23 @@ function makeWrappers(host, bridge) {
   const handleSelectionMouseEvent = function (...args) {
     const method = original("handleSelectionMouseEvent");
     const event = args[0];
-    let suppress = false;
+    /** @type {Domain | typeof SUPPRESS | undefined} */
+    let resolved;
     if (!bridge.cancelling && isObject(event)) {
       const button = typeof event.button === "number" ? event.button : undefined;
       const fresh =
         event.release !== true && button !== undefined && (button & 32) === 0 && (button & 3) === 0;
       if (fresh) {
-        const resolved = resolvePress(host, bridge, event);
-        clearActive(bridge);
-        bridge.pending = undefined;
-        if (resolved && resolved !== SUPPRESS) {
-          bridge.active = resolved.member;
-          bridge.domain = resolved;
-          bridge.pending = resolved;
-        }
-        if (resolved === SUPPRESS) suppress = true;
+        resolved = resolvePress(host, bridge, event);
+        bridge.pending = resolved === SUPPRESS ? undefined : resolved;
+        setDomain(bridge, bridge.pending);
       }
     }
     try {
       return Reflect.apply(method, this, args);
     } finally {
       bridge.pending = undefined;
-      if (suppress) {
+      if (resolved === SUPPRESS) {
         const stale = snapshotAnchor(host);
         bridge.suppressed = resetNative(host, bridge) ? undefined : stale;
         requestRender(host);
@@ -475,13 +463,12 @@ function makeWrappers(host, bridge) {
     const event = /** @type {{ x?: unknown, y?: unknown, release?: unknown }} */ (args[0]);
     const release = event?.release === true;
     if (release && suppressesAnchor(host, bridge)) suppressReleaseClick(host);
-    const active = bridge.active;
     const domain = bridge.domain;
-    if (!active || !domain) return Reflect.apply(method, this, args);
+    if (!domain) return Reflect.apply(method, this, args);
     if (bridge.pending) return domainPoint(domain, event);
     const anchor = selectionAnchor(host);
-    if (!ownedAnchor(anchor, active.token)) {
-      clearActive(bridge);
+    if (!ownedAnchor(anchor, domain.member.token)) {
+      setDomain(bridge);
       return Reflect.apply(method, this, args);
     }
     if (!validDomain(host, domain)) {
@@ -501,8 +488,8 @@ function makeWrappers(host, bridge) {
     /** @type {(this: object, ...args: unknown[]) => unknown} */
     const getRange = function (...args) {
       const point = args[0];
-      const active = bridge.active;
-      if (!bridge.cancelling && bridge.domain?.empty && active && ownedAnchor(point, active.token))
+      const domain = bridge.domain;
+      if (!bridge.cancelling && domain?.empty && ownedAnchor(point, domain.member.token))
         // Native double/triple selection must not move the anchor away from
         // the pinned press. A zero-length range still preserves click counts.
         return { start: point, end: point };
@@ -515,24 +502,10 @@ function makeWrappers(host, bridge) {
   const getSelectionColumns = function (...args) {
     const method = original("getSelectionColumns");
     if (bridge.cancelling) return Reflect.apply(method, this, args);
-    const stale = suppressesAnchor(host, bridge);
-    if (bridge.retired || !installed(host, bridge)) {
-      const active = bridge.active;
-      const selection = args[2];
-      const owned =
-        !!active &&
-        (ownsAnchor(active) || (isObject(selection) && ownedAnchor(selection.start, active.token)));
-      retireBridge(host, bridge);
-      if (stale || owned) return { start: 0, end: 0 };
-      return Reflect.apply(method, this, args);
-    }
-    if (stale) return { start: 0, end: 0 };
-    detachIfIdle(host, bridge);
-    const active = bridge.active;
-    const domain = bridge.domain;
-    if (!active || !domain) return Reflect.apply(method, this, args);
     const selection = args[2];
-    if (!isObject(selection) || !ownedAnchor(selection.start, active.token))
+    const domain = readDomain(host, bridge, selection);
+    if (domain === SUPPRESS) return { start: 0, end: 0 };
+    if (!domain || !isObject(selection) || !ownedAnchor(selection.start, domain.member.token))
       return Reflect.apply(method, this, args);
     if (bridge.blocked || domain.empty) return { start: 0, end: 0 };
     const row = args[1];
@@ -547,20 +520,11 @@ function makeWrappers(host, bridge) {
   const getSelectionBounds = function (...args) {
     const method = original("getSelectionBounds");
     if (bridge.cancelling) return Reflect.apply(method, this, args);
-    const stale = suppressesAnchor(host, bridge);
-    if (bridge.retired || !installed(host, bridge)) {
-      const owned = bridge.active && ownsAnchor(bridge.active);
-      retireBridge(host, bridge);
-      if (stale || owned) return undefined;
-      return Reflect.apply(method, this, args);
-    }
-    if (stale) return undefined;
-    detachIfIdle(host, bridge);
-    const active = bridge.active;
-    const domain = bridge.domain;
-    if (!active || !domain) return Reflect.apply(method, this, args);
-    if (!ownsAnchor(active)) {
-      clearActive(bridge);
+    const domain = readDomain(host, bridge);
+    if (domain === SUPPRESS) return undefined;
+    if (!domain) return Reflect.apply(method, this, args);
+    if (!ownsAnchor(domain.member)) {
+      setDomain(bridge);
       return Reflect.apply(method, this, args);
     }
     if (bridge.blocked) return undefined;
@@ -574,14 +538,6 @@ function makeWrappers(host, bridge) {
   wrappers.set("getSelectionBounds", getSelectionBounds);
 }
 
-/** @param {PropertyDescriptor | undefined} descriptor */
-function replaceable(descriptor) {
-  if (!descriptor) return true;
-  if ("value" in descriptor)
-    return descriptor.writable === true || descriptor.configurable === true;
-  return descriptor.configurable === true;
-}
-
 /** @param {object} host @returns {Bridge | undefined} */
 function install(host) {
   const originals = new Map();
@@ -589,7 +545,7 @@ function install(host) {
     const original = Reflect.get(host, method);
     if (typeof original !== "function") return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(host, method);
-    if (!replaceable(descriptor)) return undefined;
+    if (descriptor && !descriptor.configurable && !descriptor.writable) return undefined;
     originals.set(method, { original, descriptor });
   }
   // Reset is called, not wrapped; its property need not be replaceable.
@@ -623,17 +579,12 @@ function install(host) {
       const descriptor = originals.get(method)?.descriptor;
       const wrapper = bridge.wrappers.get(method);
       if (typeof wrapper !== "function") throw new Error("missing wrapper");
-      const next = descriptor
-        ? "value" in descriptor
-          ? { ...descriptor, value: wrapper }
-          : {
-              configurable: descriptor.configurable,
-              enumerable: descriptor.enumerable,
-              writable: true,
-              value: wrapper,
-            }
-        : { configurable: true, writable: true, enumerable: false, value: wrapper };
-      Object.defineProperty(host, method, next);
+      Object.defineProperty(host, method, {
+        value: wrapper,
+        configurable: descriptor?.configurable ?? true,
+        enumerable: descriptor?.enumerable ?? false,
+        writable: descriptor?.writable ?? true,
+      });
       installedMethods.push(method);
     }
   } catch {
@@ -647,7 +598,7 @@ function install(host) {
 
 /** @param {object} host @param {Bridge} bridge */
 function detach(host, bridge) {
-  clearActive(bridge);
+  setDomain(bridge);
   bridge.pending = undefined;
   bridge.suppressed = undefined;
   for (const method of HOOKS) {
@@ -664,12 +615,16 @@ function detach(host, bridge) {
   if (bridges?.get(host) === bridge) bridges.delete(host);
 }
 
+/** @param {object} host @param {Bridge} bridge */
+function hasSelection(host, bridge) {
+  return (bridge.active && ownsAnchor(bridge.active)) || suppressesAnchor(host, bridge);
+}
+
 /** With no live members, only an outstanding selection can keep hooks alive.
  * @param {object} host @param {Bridge} bridge */
 function detachIfIdle(host, bridge) {
-  if (bridge.members.size !== 0 || bridge.cancelling) return;
-  if ((bridge.active && ownsAnchor(bridge.active)) || suppressesAnchor(host, bridge)) return;
-  detach(host, bridge);
+  if (!bridge.members.size && !bridge.cancelling && !hasSelection(host, bridge))
+    detach(host, bridge);
 }
 
 /** A partial takeover retires the member leases once, even if cancellation
@@ -681,8 +636,7 @@ function retireBridge(host, bridge) {
     bridge.retired = true;
     for (const member of bridge.members) member.bridge = undefined;
     bridge.members.clear();
-    if ((bridge.active && ownsAnchor(bridge.active)) || suppressesAnchor(host, bridge))
-      cancel(bridge, host);
+    if (hasSelection(host, bridge)) cancel(bridge, host);
   }
   detachIfIdle(host, bridge);
 }
@@ -693,7 +647,7 @@ function attachBridge(host, member) {
   const bridges = registry();
   if (!bridges) return;
   const shared = bridges.get(host);
-  if (shared && (shared.retired || !installed(host, shared))) {
+  if (shared && !installed(host, shared)) {
     retireBridge(host, shared);
     return;
   }
@@ -735,7 +689,7 @@ function createSelection(options, suppressStalePaint) {
   };
   const liveBridge = () => {
     const bridge = member.bridge;
-    if (bridge && host && (bridge.retired || !installed(host, bridge))) {
+    if (bridge && host && !installed(host, bridge)) {
       retireBridge(host, bridge);
       return undefined;
     }
@@ -749,7 +703,7 @@ function createSelection(options, suppressStalePaint) {
   const cancelOwned = (bridge = member.bridge) => {
     if (!bridge || !host) return;
     if (ownsAnchor(member)) cancel(bridge, host, member);
-    else if (bridge.active === member) clearActive(bridge);
+    else if (bridge.active === member) setDomain(bridge);
   };
   if (host) attachBridge(host, member);
   return {

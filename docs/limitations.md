@@ -181,6 +181,13 @@ tints are not lifecycle, permission, delivery or billing proof, and transcript
 rendering does not redact secrets. Scripted TUI tests do not establish physical
 terminal or multiplexer acceptance.
 
+In a custom fullscreen layout, Joinery relies on Pi 1.10.0's private
+`compositeScrollToEndIndicator` hook to track the last painted size. If another
+extension replaces that hook, the first key after a resize, forced redraw or
+layout root change can go to the wrong view, even at the same terminal size.
+Don't rely on a single repaint. Wait until the intended target is visible and
+refocus it if needed before typing.
+
 The Delegation save review refuses confirmation when Kitty or iTerm2 inline
 images are anywhere on Pi's composed screen, even outside the review frame.
 Scroll the images out of view, then press `G` or `W` to review again.

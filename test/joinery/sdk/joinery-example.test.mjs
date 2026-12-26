@@ -186,7 +186,11 @@ test("the Joinery example typechecks and loads as an independent Pi extension", 
   tui.doRender();
   const screen = tui.getScreenLines().map(stripTerminalSequences).join("\n");
   assert(screen.includes(body));
-  assert(screen.includes("Run /joinery-panel again to close."), "a styled row paints its text");
+  assert(screen.includes("Press Esc to close."), "a styled row paints its text");
+  tui.handleTerminalInput("\x1b");
+  assert.equal(tui.hasOverlay(), false, "the key advertised in the panel closes it");
+  await runCommand();
+  assert.equal(tui.hasOverlay(), true, "the command reopens a panel dismissed by Escape");
   await runCommand();
   assert.equal(tui.hasOverlay(), false, "the command toggles an open panel closed");
   renderer = regular;
@@ -194,10 +198,7 @@ test("the Joinery example typechecks and loads as an independent Pi extension", 
   assert.equal(notifications.length, 2, "switching back to regular restores the summary");
   renderer = tui;
   await runCommand();
-  tui.handleTerminalInput("\x1b");
-  assert.equal(tui.hasOverlay(), false);
-  await runCommand();
-  assert.equal(tui.hasOverlay(), true, "the command reopens a panel dismissed by Escape");
+  assert.equal(tui.hasOverlay(), true, "switching back to fullscreen restores the panel");
   await shutdown();
   assert.equal(tui.hasOverlay(), false);
   assert.equal(tui.getFocusedComponent(), root);

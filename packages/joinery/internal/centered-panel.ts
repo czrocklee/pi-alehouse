@@ -8,8 +8,6 @@ import {
 } from "@earendil-works/pi-tui";
 import { createClickTargets } from "./click-targets.ts";
 import { fitKeyHints, joinGroups, movingKey, type PartTheme } from "./panel-parts.ts";
-import { requestOverlayRender } from "./overlay-mount.mjs";
-import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 import {
   createCenteredResize,
   type CenteredResize,
@@ -65,21 +63,17 @@ function resizeHints(chrome: CenteredPanelLayout["theme"]): ResizeHints {
   };
 }
 
+const toolkit: ResizeToolkit = {
+  resizeKey,
+  sliceByColumn,
+  stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
+  hints: resizeHints,
+};
+
 export function createCenteredPanel(options: CenteredPanelLayout): CenteredResize {
-  const { host } = options;
-  const renderer = resolveTuiRenderer(host);
-  return createCenteredResize(
-    options,
-    {
-      resizeKey,
-      sliceByColumn,
-      stripTerminalSequences,
-      truncateToWidth,
-      visibleWidth,
-      hints: resizeHints(options.theme),
-    },
-    () => requestOverlayRender(host, renderer, () => options.requestRender()),
-  );
+  return createCenteredResize(options, toolkit);
 }
 
 /** Pi evaluates custom overlayOptions once, but reads the returned object's

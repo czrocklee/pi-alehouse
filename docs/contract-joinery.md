@@ -94,6 +94,10 @@
   dock and gets the first key if the dock runs out of room. Never revive a removed or
   hidden overlay or a detached editor. A temporary inline dialog does not end the handoff
   when Pi restores the dock.
+- In a custom fullscreen layout, the first-key guarantee depends on Pi 1.10.0's private
+  `compositeScrollToEndIndicator` hook. If another extension replaces it, don't rely on a
+  single repaint after a resize, forced redraw or layout root change, even at the same
+  terminal size. Wait until the intended target is visible and refocus it if needed.
 - For changes to a custom dock alone, `requestRender()` on the member returned by `joinDock`
   refreshes the overlay, reusing the transcript when supported. It does nothing after `leave()`
   or if Pi redirects the renderer reference.

@@ -12,6 +12,7 @@
  */
 import { requestOverlayRender } from "./overlay-mount.mjs";
 import { borderLabelsEnabled } from "./panel-chrome.mjs";
+import { overlaps } from "./selection-geometry.mjs";
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
 const REGISTRY_KEY = Symbol.for("pi-alehouse:joinery:dock:v1");
@@ -39,7 +40,7 @@ export const PANEL_MIN_ROWS = 3;
  * }} StackMember
  */
 /** @typedef {{ columns: number | undefined, rows: number, inlaid: boolean }} Viewport */
-/** @typedef {{ height: number, measuredAt?: Viewport, preferredWidth?: () => number, placement?: object }} Slot */
+/** @typedef {{ height: number, measuredAt?: Viewport, preferredWidth?: () => number, placement?: object, dialog?: () => boolean }} Slot */
 /** @typedef {{ component?: object, options?: object, hidden?: boolean, bounds?: { row: number, height: number } }} PaintEntry */
 /** @typedef {{ [REVEAL_ENTRY]?(placement: object): PaintEntry | null | undefined, [DOCK_HOST]?: StackHost }} RevealProbe */
 /** @typedef {{ entry: PaintEntry, row: number, col: number, width: number, height: number }} ComposedEntry */
@@ -92,8 +93,20 @@ export function inLastFrame(host, component) {
  * @typedef {(this: FrameHost, screen: string[], layout: LayoutFrame, width: number) => string[]} Indicator
  * @typedef {StackHost & { layoutRoot?: ChatComponent, currentLayout?: LayoutFrame, compositeScrollToEndIndicator?: Indicator }} FrameHost
  * @typedef {{ reveal: () => void, priority: number }} DialogFocus
- * @typedef {Slot[] & { dialogFocus?: DialogFocus[], hook?: ReturnType<typeof observeFrames>, paint?: { previous?: WeakRef<LayoutFrame>, next: WeakRef<LayoutFrame> } }} Column
+ * @typedef {{ width: number, height: number }} FrameSize
+ * @typedef {{ previous?: WeakRef<LayoutFrame>, next: WeakRef<LayoutFrame>,
+ *   previousOverlays?: WeakRef<ComposedEntry[]>, previousSize?: FrameSize, nextSize: FrameSize }} Paint
+ * @typedef {Slot[] & { dialogFocus?: DialogFocus[], hook?: ReturnType<typeof observeFrames>, paint?: Paint }} Column
  */
+
+/** Pi can clear currentLayout without clearing the displayed overlays. Their
+ * array changes only after all overlays have rendered, not at the base pass.
+ * @param {Column} slots @param {ComposedEntry[] | undefined} layouts */
+function overlayViewport(slots, layouts) {
+  const paint = slots.paint;
+  if (!layouts || !paint?.previousOverlays) return;
+  return paint.previousOverlays.deref() === layouts ? paint.previousSize : paint.nextSize;
+}
 
 /** Pi publishes currentLayout *after* compositing overlays. Observe the final
  * base layout passed immediately before composition. A foreign wrapper might
@@ -103,11 +116,16 @@ function frameObserver(original) {
   return function wrapped(screen, layout, width) {
     if (this.compositeScrollToEndIndicator === wrapped) {
       const slots = column(this);
-      if (slots.length)
+      if (slots.length) {
+        const layouts = composedEntries(this);
         slots.paint = {
           previous: this.currentLayout && new WeakRef(this.currentLayout),
           next: new WeakRef(layout),
+          previousOverlays: layouts && new WeakRef(layouts),
+          previousSize: overlayViewport(slots, layouts),
+          nextSize: { width, height: layout.height },
         };
+      }
     }
     return original.call(this, screen, layout, width);
   };
@@ -211,10 +229,26 @@ function discardStaleReservations(host) {
   }
 }
 
+/** @param {StackHost} host @param {object | undefined} placement */
+function dockSlot(host, placement) {
+  return placement && column(host).find((slot) => slot.placement === placement);
+}
+
 /** Exact placement of a live member of this renderer's dock column.
  * @param {StackHost} host @param {object | undefined} placement */
 export function isDockPlacement(host, placement) {
-  return placement !== undefined && column(host).some((slot) => slot.placement === placement);
+  return !!dockSlot(host, placement);
+}
+
+/** Use the capture's dialog check without wrapping its identity-sensitive placement.
+ * @param {StackHost} host @param {object} placement @param {() => boolean} dialog */
+export function bindDockDialog(host, placement, dialog) {
+  const slot = dockSlot(host, placement);
+  if (!slot) return;
+  slot.dialog = dialog;
+  return () => {
+    if (slot.dialog === dialog) delete slot.dialog;
+  };
 }
 
 /**
@@ -327,8 +361,7 @@ export function joinDock(host) {
       const layouts = composedEntries(renderer);
       if (!layouts) return undefined; // Structural host has no native composition record.
       if (!joined || !slot.placement) return false;
-      // Pi keeps the old overlay bounds until the first paint after a resize.
-      const frame = renderer.currentLayout;
+      const frame = renderer.currentLayout ?? overlayViewport(slots, layouts);
       const { columns, rows } = renderer.terminal;
       if (frame && (frame.width !== columns || frame.height !== rows)) return false;
       const index = layouts.findIndex((layout) => layout.entry.options === slot.placement);
@@ -340,12 +373,7 @@ export function joinDock(host) {
         const other = layouts[i];
         if (
           other &&
-          other.height > 0 &&
-          other.width > 0 &&
-          other.row < own.row + own.height &&
-          own.row < other.row + other.height &&
-          other.col < own.col + own.width &&
-          own.col < other.col + other.width &&
+          overlaps(own, other) &&
           slots.some((sibling) => sibling !== slot && sibling.placement === other.entry.options)
         )
           return false;
@@ -353,10 +381,13 @@ export function joinDock(host) {
       return true;
     },
     preferWidth(preferredWidth, placement) {
-      if (!slots.includes(slot)) return;
+      if (!joined) return;
       const before = width();
       slot.preferredWidth = preferredWidth;
-      if (placement) slot.placement = placement;
+      if (placement && slot.placement !== placement) {
+        slot.placement = placement;
+        delete slot.dialog;
+      }
       if (width() !== before) renderer.requestRender();
     },
     available,
@@ -399,7 +430,7 @@ export function joinDock(host) {
      * forced a shorter frame. Only panels above use this for placement; if Pi
      * already placed them, a change asks for one more layout to settle. */
     measure(height) {
-      if (!slots.includes(slot)) return;
+      if (!joined) return;
       const next = Math.max(0, Math.min(height, available()));
       // Keep a reservation for layout convergence, but a hidden member's
       // zero reservation is not evidence of room for the next opening dock.
@@ -438,6 +469,27 @@ export function joinDock(host) {
 export function focusedComponent(host) {
   const read = /** @type {{ getFocusedComponent?: () => unknown }} */ (host).getFocusedComponent;
   return typeof read === "function" ? read.call(host) : undefined;
+}
+
+/** Pi still delivers captured input to a hidden overlay. End just that overlay's
+ * gesture when it steps aside, as Pi would on terminal focus loss.
+ * @param {StackHost} host
+ * @param {object} component */
+export function dropOverlayGesture(host, component) {
+  const renderer =
+    /** @type {{ mouseCapture?: {component?: unknown}, mousePressTarget?: {component?: unknown},
+     *   containsComponent?(root: object, target: unknown): boolean,
+     *   clearComponentMouseGesture?(): void }} */ (host);
+  try {
+    /** @param {unknown} target */
+    const ours = (target) =>
+      target !== undefined &&
+      (target === component || renderer.containsComponent?.(component, target) === true);
+    if (ours(renderer.mouseCapture?.component) || ours(renderer.mousePressTarget?.component))
+      renderer.clearComponentMouseGesture?.();
+  } catch {
+    // Unknown pointer internals: Pi's own gesture rules apply.
+  }
 }
 
 /**
@@ -582,11 +634,12 @@ export function stackedOverlayOptions(member, layout) {
   const host = /** @type {StackMember & RevealProbe} */ (member)[DOCK_HOST];
   const hasRoom = (dialog = !!host && dialogHoldsKeyboard(host)) => {
     if (dialog) return false;
-    // Outside Pi's chat layout the footer inset is fixed, but a fitted dock
-    // still cannot trust its old bounds between a resize and the next paint.
-    if (layout.fitPainted && host) {
+    // Even with a fixed footer inset, the old bounds cannot establish room
+    // between a resize and the next paint.
+    if (host) {
       const slots = column(host);
-      const frame = slots.hook && baseFrame(host, slots);
+      const frame =
+        slots.hook && (baseFrame(host, slots) ?? overlayViewport(slots, composedEntries(host)));
       if (frame && (frame.width !== host.terminal.columns || frame.height !== host.terminal.rows))
         return false;
     }
@@ -667,8 +720,15 @@ export function stackedOverlayOptions(member, layout) {
       return Math.max(1, member.available());
     },
     visible() {
-      const dialog = !!host && dialogHoldsKeyboard(host);
-      if (dialog) layout.onDialog?.();
+      const guard = host && !layout.nonCapturing && dockSlot(host, placement)?.dialog;
+      const dialog = guard ? guard() : !!host && dialogHoldsKeyboard(host);
+      if (dialog && host) {
+        if (!needsDialogRestore && !layout.nonCapturing) {
+          const component = nativeEntry()?.component;
+          if (component) dropOverlayGesture(host, component);
+        }
+        layout.onDialog?.();
+      }
       if (host && needsDialogRestore && !dialog && !returnQueued) {
         discardStaleReservations(host);
         returnQueued = true;

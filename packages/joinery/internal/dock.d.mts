@@ -37,6 +37,11 @@ export interface StackedOverlayOptions {
 }
 /** Exact placement of a live member of this renderer's dock column. */
 export function isDockPlacement(host: StackHost, placement: object | undefined): boolean;
+export function bindDockDialog(
+  host: StackHost,
+  placement: object,
+  dialog: () => boolean,
+): (() => void) | undefined;
 /** Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames. */
 export function columnInLastFrame(host: StackHost): boolean | undefined;
@@ -51,6 +56,7 @@ export function joinDock(host: StackHost): StackMember & {
   requestRender(): void;
 };
 export function focusedComponent(host: object): unknown;
+export function dropOverlayGesture(host: StackHost, component: object): void;
 /** Consult newly opened captures before the former focus owner on dialog reveal. */
 export function queueDialogFocus(host: StackHost, reveal: () => void, opening?: object): void;
 /** Whether the keyboard is on a component Pi shows in the editor's place
