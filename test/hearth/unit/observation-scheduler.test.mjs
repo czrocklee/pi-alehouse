@@ -945,6 +945,40 @@ for (const stage of ["validate", "snapshot", "publish"])
     assert.equal(finished.finished_presented, true);
   });
 
+test("reading the live abort state cannot reenter a wake or consume its update", async (t) => {
+  const f = fixture(t);
+  const abort = abortFixture();
+  const model = f.model({ signal: abort.signal });
+  const result = f.scheduler.observe(model.options);
+  const pending = update("pending");
+  Object.defineProperty(abort.signal, "aborted", {
+    get() {
+      assert.throws(() => f.finish(), hasCode("OBSERVATION_REENTRANCY", "validation"));
+      return false;
+    },
+  });
+  f.enqueue(pending);
+  await assert.rejects(result, hasCode("OBSERVATION_REENTRANCY", "validation"));
+  noPresentation(model);
+  assert.deepEqual(f.state.inbox, [pending]);
+  assert.equal(f.state.done, false);
+  assert.equal(abort.listeners.size, 0);
+});
+
+test("an earlier abort listener making a lifecycle wait ready cannot outrun cancellation", async (t) => {
+  const f = fixture(t);
+  const abort = new AbortController();
+  abort.signal.addEventListener("abort", f.finish);
+  const waiting = f.scheduler.observeLifecycle({
+    wait_ms: 80,
+    signal: abort.signal,
+    ready: () => f.state.lifecycleReady,
+  });
+  abort.abort();
+  assert.equal(f.state.lifecycleReady, true);
+  assert.equal(await waiting, "aborted");
+});
+
 test("abort after synchronous commit but before Promise delivery never undoes the committed candidate", async (t) => {
   const f = fixture(t),
     abort = abortFixture(),

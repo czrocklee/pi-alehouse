@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { widgetSetter } from "../../../scripts/checks/ui-fixture.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
+const { registerMonitoring } = await jiti.import("../../../packages/lantern/monitoring.ts");
 const { createMonitorPanels } = await jiti.import("../../../packages/lantern/monitor-panels.ts");
 const { panelAppearance, applyPanelAppearance } = await jiti.import(
   "../../../packages/joinery/controls.ts",
@@ -37,6 +39,7 @@ function fixture({ rows = 20, inputError, hideError } = {}) {
           entry.hidden = true;
           if (hideError && entry === overlays[0]) throw hideError;
         },
+        isHidden: () => entry.hidden,
         isFocused: () => false,
         focus() {
           focusCalls++;
@@ -89,6 +92,50 @@ function fixture({ rows = 20, inputError, hideError } = {}) {
   };
 }
 
+for (const order of ["before", "after"]) {
+  test(`disposing the old monitor widget ${order} rebuilding leaves only the new pins`, (t) => {
+    const before = labelListeners();
+    const { options, tui, overlays } = fixture();
+    const { ctx, theme } = options;
+    const widgets = new Map();
+    const setWidget = t.mock.fn(widgetSetter(widgets, tui, theme));
+    ctx.ui.setWidget = setWidget;
+    const handlers = {};
+    const pi = {
+      on(name, handler) {
+        handlers[name] = handler;
+      },
+    };
+    const current = registerMonitoring(pi, { registerCommand() {} });
+    handlers.session_start({}, { ...ctx, mode: "tui", sessionManager: { getEntries: () => [] } });
+    t.after(handlers.session_shutdown);
+    const [key, rebuild] = setWidget.mock.calls[0].arguments;
+    const original = widgets.get(key);
+    const pinBoth = () => {
+      current().toggleContext();
+      current().toggleCost();
+    };
+    pinBoth();
+    const pinned = labelListeners();
+    assert.ok(pinned > before);
+    const hidden = () => overlays.map((entry) => entry.hidden);
+    assert.deepEqual(hidden(), [false, false]);
+
+    if (order === "before") setWidget(key, rebuild);
+    else widgets.set(key, rebuild(tui, theme));
+    assert.deepEqual(hidden(), [true, true]);
+    pinBoth();
+    if (order === "after") original.dispose();
+    assert.deepEqual(hidden(), [true, true, false, false]);
+    assert.equal(labelListeners(), pinned);
+
+    handlers.session_shutdown();
+    assert.equal(widgets.size, 0);
+    assert.ok(overlays.every((entry) => entry.hidden));
+    assert.equal(labelListeners(), before);
+  });
+}
+
 test("monitor disposal reaches both views, stack members and subscriptions after failures", (t) => {
   const before = labelListeners();
   const inputError = new Error("terminal input unsubscribe failed");
@@ -117,6 +164,22 @@ test("monitor disposal reaches both views, stack members and subscriptions after
   assert.equal(labelListeners(), before);
   panels.inspectCost();
   assert.equal(h.overlays.length, 2, "a stale command cannot reopen a disposed panel");
+});
+
+test("a passive Context request cancels any earlier request for delayed focus", async (t) => {
+  const h = fixture({ rows: 3 });
+  const panels = createMonitorPanels(h.options);
+  t.after(() => panels.dispose());
+  panels.inspectContext(true);
+  assert.equal(h.inputs.size, 1);
+  assert.equal(h.overlays[0].options.visible(), false);
+  panels.inspectContext(false);
+  assert.equal(h.inputs.size, 0);
+  assert.equal(h.overlays.length, 1);
+  h.tui.terminal.rows = 20;
+  assert.equal(h.overlays[0].options.visible(), true);
+  await Promise.resolve(); // Joinery defers reveal until after layout.
+  assert.equal(h.focusCalls, 0);
 });
 
 test("footer clicks during a dialog cannot queue a pin or silently unpin one stepped aside", (t) => {

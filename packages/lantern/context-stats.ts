@@ -3,6 +3,7 @@ import {
   buildSessionProjection,
   convertToLlm,
   estimateTokens,
+  type ContextUsage,
   type ExtensionContext,
   type ProjectedSessionEntry,
 } from "@earendil-works/pi-coding-agent";
@@ -43,7 +44,7 @@ export interface ContextModelIdentity {
 }
 
 export interface ContextSnapshot {
-  usage: { tokens: number | null; contextWindow: number; percent: number | null };
+  usage: ContextUsage;
   rawTokens: number;
   categories: readonly ContextCategoryStats[];
   items: readonly ContextItem[];
@@ -54,7 +55,7 @@ export interface ContextSnapshot {
 }
 
 export interface ContextSnapshotOptions {
-  usage?: { tokens: number | null; contextWindow: number; percent: number | null };
+  usage?: ContextUsage;
   effectiveSystemPrompt?: string;
   /** Physical requested identity bound by the caller to this sample, never responseModel. */
   replayModel?: ContextModelIdentity | null;
@@ -113,27 +114,23 @@ function toolSourceLabel(name: string, path: string | undefined): string {
 
 /** Exact largest-remainder arithmetic, including tiny totals and very large weights. */
 function allocate(items: ContextItem[], total: number): void {
-  const weights = items.map((item) => BigInt(item.rawTokens));
-  const denominator = weights.reduce((sum, weight) => sum + weight, 0n);
+  const denominator = items.reduce((sum, item) => sum + BigInt(item.rawTokens), 0n);
   if (denominator === 0n) {
     for (const item of items) item.tokens = 0;
     return;
   }
   const target = BigInt(total);
-  const shares = weights.map((weight, index) => ({
-    index,
-    floor: (target * weight) / denominator,
-    remainder: (target * weight) % denominator,
-  }));
-  let remaining = target - shares.reduce((sum, share) => sum + share.floor, 0n);
-  // Ties preserve projection order rather than depending on labels or transcript text.
-  shares.sort((a, b) =>
-    a.remainder === b.remainder ? a.index - b.index : a.remainder > b.remainder ? -1 : 1,
-  );
-  for (const share of shares) {
-    const extra = remaining > 0n ? 1n : 0n;
-    items[share.index]!.tokens = Number(share.floor + extra);
-    remaining -= extra;
+  let remaining = total;
+  const shares = items.map((item) => {
+    const numerator = target * BigInt(item.rawTokens);
+    const floor = Number(numerator / denominator);
+    remaining -= floor;
+    return { item, floor, remainder: numerator % denominator };
+  });
+  // Stable sort breaks ties in projection order, independent of transcript text.
+  shares.sort((a, b) => (a.remainder === b.remainder ? 0 : a.remainder > b.remainder ? -1 : 1));
+  for (const [index, { item, floor }] of shares.entries()) {
+    item.tokens = floor + (index < remaining ? 1 : 0);
   }
 }
 

@@ -96,18 +96,18 @@ export function panelHost(t, options = {}) {
     setText() {},
   };
   editorContainer.addChild(editor);
-  tui.setLayoutRoot({
-    render: (width) => {
-      const bottom = editorContainer.render(width);
-      return [
-        ...Array.from({ length: terminal.rows - bottom.length }, (_, row) =>
-          row === 0 ? (firstTranscriptRow?.() ?? "transcript") : "transcript",
-        ),
-        ...bottom,
-      ];
-    },
-    invalidate() {},
-  });
+  const root = new Container();
+  root.addChild(editorContainer);
+  root.render = (width) => {
+    const bottom = editorContainer.render(width);
+    return [
+      ...Array.from({ length: terminal.rows - bottom.length }, (_, row) =>
+        row === 0 ? (firstTranscriptRow?.() ?? "transcript") : "transcript",
+      ),
+      ...bottom,
+    ];
+  };
+  tui.setLayoutRoot(root);
   tui.setFocus(editor);
   tui.beforeTerminalStart();
   // Record the real SDK handles; Pi still owns focus, bounds and composition.

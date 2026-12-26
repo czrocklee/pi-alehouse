@@ -12,11 +12,12 @@ contains the runtime `yaml@2.9.1` license and reproduced MIT notices.
 
 ## Connecting a permission plugin
 
-With Steward plugin delegation, install the permission plugin in Pi as usual
-(a settings package or the extension directory, not `-e`). Every child loads
-it, and Hearth announces each child on the parent's event bus before binding
-it, so the plugin links the child to the parent, applies the same rules and
-forwards asks to the parent's dialog. Alehouse adds no setting for this.
+For Steward plugin delegation, install the permission plugin where Pi loads
+it for every session in the directory (a settings package or the extension
+directory, not `-e`). Hearth announces each child on the parent's event bus
+before binding it. Check that the plugin handles the [child lifecycle events](contract-steward.md#plugin-installation-target),
+applies the intended rules in each child and forwards approval requests to the
+parent's dialog if needed. Installation alone does not verify any of these.
 
 For guarded delegation in an explicit host integration, use the
 [SDK child opener](contract-steward.md#optional-sdk-child-opener)

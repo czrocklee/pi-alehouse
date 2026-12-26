@@ -1,16 +1,14 @@
 import { resolve } from "node:path";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readSettingsFiles } from "../../src/shared/settings-files.mjs";
-import type { SettingsLayers } from "../../src/settings/layers.ts";
+import { settingsLeaf } from "../../src/settings/layers.ts";
 import {
-  leaf,
-  projectTrust,
   quoted,
   readSettingsReport,
-  reportStart,
   safeValidatorError,
   sourceOf,
   usageThresholdReport,
+  type ReportInput,
   type SettingsReport,
 } from "../../src/settings/report.ts";
 import { resolveBorderLabels } from "../../src/settings/ui.ts";
@@ -35,12 +33,12 @@ function footerSideRows(side: "left" | "right", parts: readonly string[]): strin
 }
 
 /** Format parsed YAML layers for `/stats footer` (read-only ASCII report). */
-function formatLanternSettingsReport(
-  layers: SettingsLayers,
-  projectTrusted: boolean,
-  userPath: string,
-): SettingsReport {
-  const { admitted, lines } = reportStart("Lantern settings", layers, projectTrusted);
+function formatLanternSettingsReport({
+  admitted,
+  lines,
+  projectTrusted,
+  userPath,
+}: ReportInput): SettingsReport {
   let hasError = false;
 
   lines.push("ui.footer (user-only):");
@@ -66,8 +64,8 @@ function formatLanternSettingsReport(
   try {
     const borderLabels = resolveBorderLabels(admitted);
     const path = ["ui", "borderLabels"];
-    const userValue = leaf(admitted.user, path);
-    const workspaceValue = leaf(admitted.workspace, path);
+    const userValue = settingsLeaf(admitted.user, path);
+    const workspaceValue = settingsLeaf(admitted.workspace, path);
     lines.push(
       `  Effective saved: ${borderLabels} (${sourceOf(admitted, path)}; ${borderLabels ? "inlaid" : "inset"})`,
       `  User: ${scalar(userValue)}; Workspace: ${projectTrusted ? scalar(workspaceValue) : "withheld"}`,
@@ -78,13 +76,12 @@ function formatLanternSettingsReport(
   }
 
   const usage = usageThresholdReport(admitted);
-  hasError ||= usage.hasError;
   lines.push(
     ...usage.lines,
     "Lantern reads these settings at the start of each interactive session.",
     `Edit ${quoted(userPath, 512)} to change saved user settings and start a new interactive session.`,
   );
-  return { message: lines.join("\n"), level: hasError ? "error" : "info" };
+  return { message: lines.join("\n"), level: hasError || usage.hasError ? "error" : "info" };
 }
 
 /** Read alehouse.yaml on demand for `/stats footer` without echoing unsafe errors. */
@@ -93,7 +90,8 @@ export function readLanternSettingsReport(
 ): SettingsReport {
   const agentDir = resolve(getAgentDir());
   return readSettingsReport({
-    projectTrusted: projectTrust(ctx),
+    title: "Lantern settings",
+    ctx,
     userPath: resolve(agentDir, "alehouse.yaml"),
     read: (projectTrusted) => readSettingsFiles({ agentDir, cwd: ctx.cwd, projectTrusted }),
     format: formatLanternSettingsReport,

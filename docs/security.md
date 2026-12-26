@@ -19,10 +19,10 @@ plugin. `alehouse.yaml` holds no permission policy.
   reads one startup `alehouse.yaml` snapshot per Owner. Each child loads the
   extensions Pi loads for every session in that directory (settings packages
   and entries and the extension directories, under the parent's project trust),
-  without Alehouse's own plugins. A permission plugin installed that way binds
-  a child as it binds the parent: Hearth announces the child on the parent's
-  event bus before binding it, so the plugin links it and forwards asks to the
-  parent's dialog. **An extension passed with `-e` or by an SDK host loads only
+  without Alehouse's own plugins. Hearth announces the child on the parent's
+  event bus before binding it. The [permission plugin](third-party-integrations.md#connecting-a-permission-plugin)
+  must support child sessions and any required approval forwarding; the
+  announcement does not verify either. **An extension passed with `-e` or by an SDK host loads only
   in the parent, so a guard loaded that way does not bind children.** A role
   picks from the parent's active tools; a child gets Pi's own tool only where
   the parent has it, never in place of an extension's. Every child also has
@@ -67,9 +67,9 @@ plugin. `alehouse.yaml` holds no permission policy.
 - **Host credentials and model catalogue:** children use the host's existing
   `ModelRuntime` and authentication; Steward never copies Pi's stored API keys
   or OAuth tokens (its auth storage) into child settings, context snapshots or
-  journals. Opening Pi's
-  native model selector or issuing a model request can contact providers and
-  refresh host auth state unless offline.
+  journals. Opening Pi's native model selector or issuing a model request can
+  contact providers and refresh host auth state. Pi's `--offline` disables
+  startup network operations, not network access by model requests or tools.
 - **Bounded context and journals:** opt-in `inherit_context` (off by default)
   copies at most 64 KiB of user and assistant message text and compaction and
   branch summaries verbatim, without redaction: a secret typed, pasted or

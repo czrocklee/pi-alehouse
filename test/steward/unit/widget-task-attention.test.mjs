@@ -3,27 +3,18 @@ import test from "node:test";
 import { isolateHome } from "./isolated-home.mjs";
 
 await isolateHome("alehouse-task-attention-");
-const { createJiti } = await import("jiti");
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
+const {
+  frame,
+  header,
+  owner,
+  paintedHeader: rawHeader,
+  plain,
+  spans,
+  styled,
+  taskRun: run,
+} = await import("./widget-source.mjs");
 
-// Direct current-source probe: Jiti with fsCache disabled, never a dist import,
-// so a stale build can neither prove nor refute the merged attention contract.
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
-
-const plain = { fg: (_color, text) => text, bold: (text) => text };
-const CODE = { error: 31, warning: 33, dim: 90, muted: 35, text: 36, accent: 34, success: 32 };
-const styled = {
-  fg: (color, text) => `\x1b[${CODE[color] ?? 37}m${text}\x1b[0m`,
-  bold: (text) => `\x1b[1m${text}\x1b[0m`,
-};
-// Inspect emitted ANSI spans, not calls made while measuring discarded layouts.
-const spans = (text) =>
-  text.split("\x1b[").flatMap((part) => {
-    const match = /^(\d+)m(.*)$/s.exec(part);
-    return match && Number(match[1]) !== 0 ? [[Number(match[1]), match[2]]] : [];
-  });
-const rawHeader = (result, id) => result.lines[result.hits.indexOf(id)];
 const assertWholeGroups = (text) => {
   assert.equal((text.match(/\(/g) ?? []).length, (text.match(/\)/g) ?? []).length, text);
   assert.doesNotMatch(text, /\([^)]*$|\(\s*\)|\([^)]*…|\([^)]*\(/, text);
@@ -50,43 +41,7 @@ const assertReadableTitle = (text, prefix) => {
   );
 };
 
-const run = (id, overrides = {}) => ({
-  agent_id: id,
-  run_id: `${id}-run`,
-  resident: true,
-  status: "completed",
-  name: "otter",
-  role: "worker",
-  difficulty: 3,
-  model: "m",
-  effort: "high",
-  description: "Review task",
-  turns: 3,
-  max_turns: 256,
-  elapsed_ms: 12_400,
-  active_tools: [],
-  preview: "",
-  pending_updates: 0,
-  has_run_warnings: false,
-  limit_reached: false,
-  question: false,
-  finishing: false,
-  ...overrides,
-});
-const owner = (resident) => ({ blocked: false, resident, resident_limit: 12 });
-const frame = (runs, options = {}) =>
-  renderWidget({
-    runs,
-    owner: owner(runs.length),
-    spinnerFrame: 0,
-    width: 160,
-    maxLines: 13,
-    theme: plain,
-    shouldShowFinished: () => true,
-    ...options,
-  });
-const header = (result, id) => stripTerminalSequences(result.lines[result.hits.indexOf(id)]);
-const end = (line, token) => visibleWidth(line.slice(0, line.indexOf(token) + token.length));
+const end = (line, token) => visibleWidth(line.slice(0, found(line, token) + token.length));
 const found = (line, token) => {
   const index = line.indexOf(token);
   assert(index >= 0, `${token}: ${line}`);
@@ -275,7 +230,7 @@ test("quiet roster rows keep the shared task anchor without an attention column 
       { width },
     );
     const oldQuiet = header(baseline, "calm");
-    for (const token of ["worker/d3", "m/high", "↻3/256", "$0.27", "12s"])
+    for (const token of ["worker/d3", "m/high", "3/256", "$0.27", "12s"])
       assert.equal(end(quiet, token), end(oldQuiet, token), `${width}: ${token}`);
     if (!lines.some((line) => line.includes("(worker/d3)"))) {
       const starts = new Set(

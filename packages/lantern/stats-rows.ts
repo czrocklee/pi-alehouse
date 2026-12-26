@@ -12,13 +12,14 @@ import {
 import {
   hasObservationGaps,
   selectRecentErrors,
+  type ActivityStats,
   type RecentError,
   type SessionModelStats,
   type SessionStatsSnapshot,
   type SessionToolStats,
 } from "./session-stats.ts";
 import type { SourceStatsSnapshot } from "./source-stats.ts";
-import { sanitizeSingleLine as oneLine } from "./stats-model-projection.ts";
+import { collisionTags, nonNegative, sanitizeSingleLine } from "./stats-model-projection.ts";
 
 /** Main wall time and cumulative source time are deliberately separate. */
 export interface StatsDashboardSnapshot extends SessionStatsSnapshot {
@@ -65,9 +66,6 @@ const ERROR_MESSAGE_MIN = 24;
 const ERROR_MODEL_MAX = 32;
 const ERROR_WHERE_MAX = 20;
 
-const nonNegative = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-
 /** Bare figure for a `tok/s` column; the unit lives in the header. */
 const formatRate = (value: unknown): string => {
   const tps = nonNegative(value);
@@ -83,7 +81,7 @@ const timedToolCalls = (entry: SessionToolStats): number | undefined =>
 const toolTimingIncomplete = (entry: SessionToolStats): boolean =>
   (timedToolCalls(entry) ?? 0) < (nonNegative(entry.calls) ?? 0);
 
-function toolTotal(scope: SessionStatsSnapshot | SourceStatsSnapshot): string {
+function toolTotal(scope: ActivityStats): string {
   return formatDuration(scope.toolMs, {
     partial: scope.toolTrackingPartial || scope.tools.some(toolTimingIncomplete),
   });
@@ -119,6 +117,11 @@ const errorTone = (value: unknown): ThemeColor | undefined => {
   const errors = nonNegative(value);
   return errors === undefined ? undefined : errors > 0 ? "error" : "dim";
 };
+
+// Pi clips each ANSI run separately. Keep an orphan emoji modifier's two
+// cells inside its own run so it cannot borrow the gutter and shift the frame.
+const oneLine = (value: unknown): string =>
+  sanitizeSingleLine(value).replace(/^(\p{Emoji_Modifier})/u, "  $1");
 
 const padEnd = (text: string, size: number): string =>
   text + " ".repeat(Math.max(0, size - visibleWidth(text)));
@@ -183,12 +186,18 @@ function keyLabel(key: RowKey, prefixed: boolean): string {
   return `${prefixed && key.prefix ? key.prefix : ""}${key.name}${mark}`;
 }
 
-function keyCell(theme: StatsTheme, key: RowKey, room: number, prefixed: boolean): string {
+function keyCell(
+  theme: StatsTheme,
+  key: RowKey,
+  room: number,
+  prefixed: boolean,
+  tag: string,
+): string {
   if (room <= 0) return "";
   const mark = key.partial ? PARTIAL : "";
   const space = room - mark.length;
   // The prefix may be all that tells two rows apart: it is cut last.
-  const prefix = prefixed && key.prefix ? truncateToWidth(key.prefix, space, "…") : "";
+  const prefix = truncateToWidth(tag + (prefixed ? (key.prefix ?? "") : ""), space, "…");
   const name = truncateToWidth(key.name, Math.max(0, space - visibleWidth(prefix)), "…");
   const used = visibleWidth(prefix) + visibleWidth(name) + mark.length;
   return (
@@ -275,10 +284,18 @@ function grid<Row>(theme: StatsTheme, width: number, table: Grid<Row>): string[]
   for (const { section, indent, rows } of sections) {
     if (section.title) lines.push(theme.bold(section.title));
     if (rows.length === 0 && section.empty) lines.push(indent + theme.fg("muted", section.empty));
-    for (const { row, key, cells } of rows) {
+    const room = keyWidth - indent.length;
+    const tags = collisionTags(
+      rows.map(({ key }) => {
+        const label = (prefixed ? (key.prefix ?? "") : "") + key.name;
+        const space = room - (key.partial || key.reservePartial ? PARTIAL.length : 0);
+        return stripVTControlCharacters(truncateToWidth(label, space, "…"));
+      }),
+    );
+    for (const [index, { row, key, cells }] of rows.entries()) {
       lines.push(
         indent +
-          keyCell(theme, key, keyWidth - indent.length, prefixed) +
+          keyCell(theme, key, room, prefixed, tags[index]!) +
           shown
             .map(({ index, size, tone }) => {
               const text = cells[index]!;
@@ -333,28 +350,40 @@ function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSn
   ]);
   if (!recentErrors.length) return [];
   const hidden = hiddenActiveWarnings + (snapshot.sources?.hiddenActiveWarnings ?? 0);
+  // Multiple failures from the same source must keep the same label.
+  const sources = new Map<string, string>();
+  for (const { sourceId } of recentErrors) {
+    if (sourceId === undefined) continue;
+    const name = oneLine(sourceId) || "source";
+    sources.set(sourceId, name === "main" ? "source:main" : name);
+  }
+  // Indent, the mark and its space come before the name.
+  const inset = INDENT.length + 2;
+  const nameLimit = Math.min(ERROR_WHERE_MAX, width - inset - GAP - "Message".length);
+  const tags = collisionTags(
+    [...sources.values(), "main"].map((name) =>
+      stripVTControlCharacters(truncateToWidth(name, nameLimit, "…")),
+    ),
+  );
+  let index = 0;
+  for (const [id, name] of sources) sources.set(id, tags[index++] + name);
   const cells = recentErrors.map((error) => {
     const provider = oneLine(error.provider);
     const model = oneLine(error.model);
     return {
       cleared: error.cleared === true,
-      where: error.sourceId === undefined ? "main" : oneLine(error.sourceId) || "source",
+      where: error.sourceId === undefined ? "main" : sources.get(error.sourceId)!,
       when: formatAge(error.ageMs),
       model: model ? `${provider ? `${provider}/` : ""}${model}` : "?",
       message: oneLine(error.message) || "No error text reported.",
     };
   });
   const title = "Recent errors";
-  // Indent, the mark and its space come before the name.
-  const keyWidth = Math.min(
-    width - GAP - "Message".length,
-    Math.max(
-      visibleWidth(title),
-      ...cells.map(
-        ({ where }) => INDENT.length + 2 + Math.min(ERROR_WHERE_MAX, visibleWidth(where)),
-      ),
-    ),
+  const nameWidth = Math.min(
+    nameLimit,
+    Math.max(visibleWidth(title) - inset, ...cells.map(({ where }) => visibleWidth(where))),
   );
+  const keyWidth = inset + nameWidth;
   const whenWidth = Math.max(AGE_WIDTH, ...cells.map(({ when }) => visibleWidth(when)));
   let modelWidth = Math.min(
     ERROR_MODEL_MAX,
@@ -366,7 +395,6 @@ function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSn
   if (width - lead - GAP - modelWidth < ERROR_MESSAGE_MIN) modelWidth = 0;
   const messageX = lead + (modelWidth ? GAP + modelWidth : 0);
   const messageWidth = Math.min(ERROR_MESSAGE_MAX, width - messageX);
-  const nameWidth = keyWidth - INDENT.length - 2;
 
   const columns =
     (showWhen ? gap + padStart("When", whenWidth) : "") +
@@ -412,10 +440,7 @@ interface OverviewRow {
 
 function overviewGrids(snapshot: StatsDashboardSnapshot): Grid<OverviewRow>[] {
   const { sources } = snapshot;
-  const both = (
-    label: string,
-    format: (scope: SessionStatsSnapshot | SourceStatsSnapshot) => string,
-  ): OverviewRow => ({
+  const both = (label: string, format: (scope: ActivityStats) => string): OverviewRow => ({
     label,
     main: format(snapshot),
     sources: sources ? format(sources) : undefined,
@@ -487,16 +512,20 @@ function overviewGrids(snapshot: StatsDashboardSnapshot): Grid<OverviewRow>[] {
   ];
 }
 
+function errorColumn(drop: number): Column<{ errors: number }> {
+  return {
+    header: "Err",
+    drop,
+    cell: (entry) => formatTokens(entry.errors),
+    tone: (entry) => errorTone(entry.errors),
+  };
+}
+
 // A new request adds ! to the name and ≈ to the previous samples. Measure
 // both marks even while absent so the same figures keep their columns.
 const MODEL_COLUMNS: readonly Column<SessionModelStats>[] = [
   { header: "Req", drop: 4, cell: (entry) => formatTokens(entry.requests) },
-  {
-    header: "Err",
-    drop: 3,
-    cell: (entry) => formatTokens(entry.errors),
-    tone: (entry) => errorTone(entry.errors),
-  },
+  errorColumn(3),
   { header: "LLM Σ", reserve: CLOCK_WIDTH, drop: 5, cell: (entry) => formatDuration(entry.llmMs) },
   {
     header: "TTFT",
@@ -522,12 +551,7 @@ const MODEL_COLUMNS: readonly Column<SessionModelStats>[] = [
 
 const TOOL_COLUMNS: readonly Column<SessionToolStats>[] = [
   { header: "Calls", drop: 4, cell: (entry) => formatTokens(entry.calls) },
-  {
-    header: "Err",
-    drop: 2,
-    cell: (entry) => formatTokens(entry.errors),
-    tone: (entry) => errorTone(entry.errors),
-  },
+  errorColumn(2),
   {
     header: "Σ time",
     drop: 0,
@@ -734,13 +758,10 @@ function tools(palette: Palette, snapshot: StatsDashboardSnapshot, width: number
 export function statsStatus(
   theme: StatsTheme,
   snapshot: StatsDashboardSnapshot,
-  elapsed: "show" | "hide" | "measure" = "show",
+  elapsed: "show" | "hide" = "show",
 ): string {
-  const clock = formatClock(snapshot.elapsedMs);
   return joinGroups(theme, [
     healthLabel(theme, snapshot.health),
-    elapsed === "hide"
-      ? undefined
-      : theme.fg("dim", `open ${elapsed === "measure" ? clock.padStart(CLOCK_WIDTH) : clock}`),
+    elapsed === "show" ? theme.fg("dim", `open ${formatClock(snapshot.elapsedMs)}`) : undefined,
   ]);
 }

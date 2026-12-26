@@ -10,16 +10,29 @@ import {
   type UsageComponent,
   type UsageLedger,
 } from "../core/usage-ledger.ts";
+import {
+  CHILD_USAGE_SOURCE,
+  childUsageSource,
+  type ChildUsageSource,
+} from "../../../src/shared/usage-attribution.mjs";
 import type { SessionRuntimeBinding } from "./session-binding.ts";
 
 /** Pi's `kind` for usage this runtime records on the parent's behalf. Pi's
  * documented example for `appendUsage`; only `cache_warm` renders a transcript
  * notice, so this adds no transcript block. */
 const KIND = "subagent";
-/** Ledger rows always key `${provider}/${model}` (compaction keeps the same
- * prefix), so a row without a separator can only come from a custom host's
- * validated-but-unusual port. Repeat the key on both sides rather than
- * inventing a provider split nobody reported. */
+
+// Reserve a separate ledger key before summing, including across Runs and
+// delivery retries. Escape the escape itself so no physical name aliases it.
+const MODEL_ESCAPE = "/model/";
+export function physicalModelKey(model: string): string {
+  return model.startsWith(MODEL_ESCAPE) || childUsageSource(model) !== "model"
+    ? MODEL_ESCAPE + model
+    : model;
+}
+
+/** Repeat a bare model name from a legacy tool share or custom port rather
+ * than inventing a provider split nobody reported. */
 const splitModelKey = (key: string): { provider: string; model: string } => {
   const separator = key.indexOf("/");
   return separator === -1
@@ -29,7 +42,10 @@ const splitModelKey = (key: string): { provider: string; model: string } => {
 
 /** Missing measurements qualify the bill; an uncertain delivery qualifies
  * only the affected model. Lantern reads their union on each session row. */
-type ReportedUsage = Usage & { alehousePartial?: UsageComponent[] };
+type ReportedUsage = Usage & {
+  alehousePartial?: UsageComponent[];
+  [CHILD_USAGE_SOURCE]?: ChildUsageSource;
+};
 
 const reportedUsage = (
   ledger: UsageLedger,
@@ -62,10 +78,17 @@ type ChildUsageRow = { readonly key: string; readonly record: UsageRecord };
 export function childUsageRecords(ledger: UsageLedger): ChildUsageRow[] {
   const rows = Object.entries(ledger.byModel);
   if (!rows.length && ledger.partial.length) rows.push(["unknown/unknown", emptyLedger().total]);
-  return rows.map(([key, row]) => ({
-    key,
-    record: { kind: KIND, ...splitModelKey(key), usage: reportedUsage(ledger, key, row) },
-  }));
+  return rows.map(([key, row]) => {
+    const { provider, model } = splitModelKey(
+      key.startsWith(MODEL_ESCAPE) ? key.slice(MODEL_ESCAPE.length) : key,
+    );
+    const usage = reportedUsage(ledger, key, row);
+    // A bare `compaction` becomes `compaction/compaction` in Pi. The saved
+    // name determines ambiguity, but only the ledger key identifies the source.
+    if (childUsageSource(`${provider}/${model}`) !== "model")
+      usage[CHILD_USAGE_SOURCE] = childUsageSource(key);
+    return { key, record: { kind: KIND, provider, model, usage } };
+  });
 }
 
 type UsageJournal = Pick<ExtensionContext["sessionManager"], "getEntries">;

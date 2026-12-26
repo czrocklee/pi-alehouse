@@ -13,6 +13,7 @@ import { readLanternSettings, type FooterRecipe, type UsageThresholds } from "./
 import { paintFooter, type FooterHit } from "./footer-layout.ts";
 import {
   FOOTER_INDICATOR_CLICK_EVENT,
+  HEALTH_INDICATOR,
   type FooterIndicatorClick,
 } from "../../src/shared/overlay-protocol.mjs";
 
@@ -21,7 +22,11 @@ import {
  * activate, and only if the local hold survived every observed repaint and
  * event. Layout churn that leaves no local geometry, input, or lifecycle
  * change cannot be detected here. */
-function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) => boolean) {
+function createFooterPointer(
+  tui: TUI,
+  healthRevision: () => number | undefined,
+  activate: (hit: FooterHit | undefined) => boolean,
+) {
   // Pi's stable TUI reference forwards valueOf() to the concrete renderer.
   const environment = () => {
     const terminal = tui.terminal;
@@ -34,12 +39,18 @@ function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) =>
     a.rows === b.rows;
   const hitAt = (hits: FooterHit[], x: number) =>
     hits.find((hit) => x >= hit.x && x < hit.x + hit.width);
+  const revision = (hit?: FooterHit) =>
+    hit?.key === HEALTH_INDICATOR ? healthRevision() : undefined;
   const sameHit = (a: FooterHit | undefined, b: FooterHit | undefined) =>
     a?.x === b?.x && a?.width === b?.width && a?.key === b?.key && a?.context === b?.context;
   let painted: (ReturnType<typeof environment> & { width: number; hits: FooterHit[] }) | undefined;
   // null is a cancelled press; structural hosts may still send its trailing click.
   let press:
-    | (Pick<TuiMouseEvent, "x" | "screenX" | "screenY"> & { hit?: FooterHit; released: boolean })
+    | (Pick<TuiMouseEvent, "x" | "screenX" | "screenY"> & {
+        hit?: FooterHit;
+        revision?: number;
+        released: boolean;
+      })
     | null
     | undefined;
   let retired = false;
@@ -65,6 +76,7 @@ function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) =>
         (!painted ||
           painted.width !== width ||
           !sameEnvironment(painted, next) ||
+          press.revision !== revision(press.hit) ||
           !sameHit(press.hit, hitAt(hits, press.x)))
       )
         press = null;
@@ -84,10 +96,11 @@ function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) =>
           ? painted
           : undefined;
       if (type === "press") {
-        press =
-          current && button === "left"
-            ? { x, screenX, screenY, hit: hitAt(current.hits, x), released: false }
-            : null;
+        press = null;
+        if (current && button === "left") {
+          const hit = hitAt(current.hits, x);
+          press = { x, screenX, screenY, hit, revision: revision(hit), released: false };
+        }
         return undefined;
       }
       if (
@@ -96,6 +109,7 @@ function createFooterPointer(tui: TUI, activate: (hit: FooterHit | undefined) =>
           x !== press.x ||
           screenX !== press.screenX ||
           screenY !== press.screenY ||
+          press.revision !== revision(press.hit) ||
           type === "drag")
       )
         press = null;
@@ -198,6 +212,7 @@ export function registerFooter(
   pi: ExtensionAPI,
   currentSession: ReturnType<typeof registerMonitoring>,
   settings: () => Presentation | undefined,
+  healthRevision: () => number | undefined = () => 0,
 ): void {
   let retireFooter: ((restoreBuiltIn?: boolean) => void) | undefined;
   let displaced = false;
@@ -228,7 +243,7 @@ export function registerFooter(
       let unsubscribe: (() => void) | undefined;
       let detachContext: (() => void) | undefined;
       const bottom = bindBottomFooter(tui);
-      const pointer = createFooterPointer(tui, (hit) => {
+      const pointer = createFooterPointer(tui, healthRevision, (hit) => {
         if (hit?.context) {
           session.toggleContext();
           return true;

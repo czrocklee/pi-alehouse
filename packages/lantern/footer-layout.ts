@@ -6,10 +6,11 @@ import { contextFigure, paintFigure } from "../../src/shared/usage-figures.mjs";
 import { layoutFooterTray, type FooterTrayItem } from "./footer-tray.ts";
 import type { CompactionProgressSnapshot } from "./compaction-progress.ts";
 import type { FooterPart, FooterRecipe } from "./settings.ts";
+import type { SessionFrame } from "./session-monitor.ts";
 import type { UsageSum } from "./session-usage.ts";
-import { formatModel, formatPercent, formatTokens } from "../joinery/format.ts";
+import { formatModel, formatPercent } from "../joinery/format.ts";
 import { usageFigures } from "./cost-view.ts";
-import { contextOccupancy } from "./context-rows.ts";
+import { contextAmount, contextOccupancy } from "./context-rows.ts";
 
 const SEP = " · ";
 const oneLine = (text: string): string => text.replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, " ");
@@ -17,23 +18,18 @@ const oneLine = (text: string): string => text.replace(/[\t\n\v\f\r\u0085\u2028\
 const plainLabel = (text: string): string =>
   oneLine(stripTerminalSequences(text)).replace(/[\p{Cc}\p{Bidi_Control}]/gu, "");
 
-type PhysicalRoute = { id: string; thinkingLevel?: string };
 type FooterModel = { id: string; reasoning?: boolean };
 
-export type FooterPaintInput = {
+export type FooterPaintInput = SessionFrame & {
   width: number;
   theme: Theme;
   thresholds?: UsageThresholds;
-  totals: UsageSum | undefined;
-  context: ContextUsage | undefined;
   cwd: string;
   home: string | undefined;
   branch: string | null | undefined;
   model: FooterModel | undefined;
   thinkingLevel: string | undefined;
-  route: PhysicalRoute | undefined;
   statuses: Iterable<readonly [string, string]>;
-  progress: CompactionProgressSnapshot | undefined;
 };
 
 /** Row-local terminal cells, not string offsets. Unkeyed usage figures keep
@@ -65,7 +61,7 @@ function contextControl(
   progress?: CompactionProgressSnapshot,
   thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
-  const fraction = `${formatTokens(usage.tokens)}/${formatTokens(usage.contextWindow > 0 ? usage.contextWindow : null)}`;
+  const fraction = contextAmount({ usage });
   // After compaction Pi may know the window but not the current occupancy.
   // An empty bar would claim a known zero, even beside a progress animation.
   const occupancy = contextOccupancy(usage);

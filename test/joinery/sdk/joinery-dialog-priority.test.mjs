@@ -57,10 +57,10 @@ function fixture(t) {
       slot.clear();
       slot.addChild(dialog);
       tui.setFocus(dialog);
-      return () => {
+      return (recipient = editor) => {
         slot.clear();
-        slot.addChild(editor);
-        tui.setFocus(editor);
+        slot.addChild(recipient);
+        tui.setFocus(recipient);
       };
     },
   };
@@ -107,6 +107,56 @@ test("a centered panel steps aside for a dialog, and has the keyboard again when
   assert.deepEqual(keys, ["a", "b"], "with the keyboard it had");
   assert.deepEqual(f.keys, [["Allow fixture?", "n"]]);
 });
+
+for (const [lower, open, replace, duringDialog] of [
+  ["no lower panel", undefined, true],
+  ["centered panel", openCenteredPanel, false],
+  ["centered panel", openCenteredPanel, true],
+  ["centered panel opened during an earlier dialog", openCenteredPanel, true, true],
+  ["custom overlay", mountOverlay, true],
+  ["factory dock", openDockedPanel, true],
+]) {
+  const recipient = replace ? "replacement" : "editor";
+  test(`closing the top panel returns input to the ${recipient} after a dialog (${lower})`, async (t) => {
+    const f = fixture(t);
+    const firstDialog = duringDialog && f.dialog("First dialog");
+    const dialog = firstDialog && f.tui.getFocusedComponent();
+    let closeLower;
+    if (open === mountOverlay) {
+      const handle = mountOverlay(f.tui, { render: () => ["Lower"], invalidate() {} });
+      closeLower = () => handle.hide();
+    } else if (open) closeLower = panelWithKeys(t, f, open, "Lower", 30).panel.close;
+    if (firstDialog) {
+      assert.doesNotMatch(f.paint(), /Lower/);
+      firstDialog();
+      f.paint();
+      await tick();
+      const lowerFocus = f.tui.getFocusedComponent();
+      assert.ok(lowerFocus && lowerFocus !== f.editor && lowerFocus !== dialog);
+    }
+    if (closeLower) assert.match(f.paint(), /Lower/);
+    const { keys } = centered(t, f);
+    f.paint();
+    const top = f.tui.getFocusedComponent();
+    const dismiss = f.dialog();
+    assert.match(f.paint(), /Allow fixture\?/);
+    // Pi retargets the surviving panel's return when its predecessor closes.
+    closeLower?.();
+    const editor = replace
+      ? { ...f.editor, handleInput: (data) => f.keys.push(["replacement", data]) }
+      : f.editor;
+    dismiss(editor);
+    f.paint();
+    await tick();
+    assert.equal(f.tui.getFocusedComponent(), top);
+    f.key("p");
+    assert.deepEqual(keys, ["p"], "the panel regained the keyboard");
+    f.key("\x1b");
+    f.key("e");
+    assert.deepEqual(f.keys, [[recipient, "e"]]);
+    assert.equal(f.tui.getFocusedComponent(), editor);
+  });
+}
 
 test("a centered panel opened during a dialog takes focus on reveal and returns it to the editor on close", async (t) => {
   const f = fixture(t);
@@ -226,7 +276,7 @@ test("closing the revealed panel leaves a later overlay focused and its native r
 test("closing a panel while its opening dialog is still live leaves the dialog focused", (t) => {
   const f = fixture(t);
   const dismiss = f.dialog();
-  t.after(dismiss);
+  t.after(() => dismiss());
   const dialog = f.tui.getFocusedComponent();
   const { panel } = centered(t, f);
   f.paint();
@@ -299,6 +349,205 @@ test("mountOverlay gives a custom view the same dialog priority, and its hide en
   assert.doesNotMatch(f.paint(), /custom view/);
 });
 
+for (const release of ["setHidden", "unfocus"]) {
+  test(`${release} returns input to the editor that replaced an opening dialog`, async (t) => {
+    const f = fixture(t);
+    const dismiss = f.dialog();
+    const handle = mountOverlay(f.tui, { render: () => ["custom view"], invalidate() {} });
+    t.after(() => handle.hide());
+    assert.doesNotMatch(f.paint(), /custom view/);
+    dismiss();
+    f.paint();
+    await tick();
+    assert.ok(handle.isFocused());
+    if (release === "setHidden") handle.setHidden(true);
+    else handle.unfocus();
+    f.paint();
+    f.key("\r");
+    assert.deepEqual(f.keys, [["editor", "\r"]]);
+    assert.equal(f.tui.getFocusedComponent(), f.editor);
+  });
+}
+
+test("a custom view hidden by visible() returns the first key to the editor and keeps Pi's restore", async (t) => {
+  const f = fixture(t);
+  const dismiss = f.dialog();
+  let visible = true;
+  const view = {
+    render: () => ["custom view"],
+    invalidate() {},
+    handleInput: (data) => f.keys.push(["view", data]),
+  };
+  const handle = mountOverlay(f.tui, view, { visible: () => visible });
+  t.after(() => handle.hide());
+  assert.doesNotMatch(f.paint(), /custom view/);
+  dismiss();
+  assert.match(f.paint(), /custom view/);
+  await tick();
+  f.key("a");
+  assert.deepEqual(f.keys.splice(0), [["view", "a"]]);
+
+  visible = false;
+  assert.doesNotMatch(f.paint(), /custom view/);
+  f.key("b");
+  assert.deepEqual(f.keys.splice(0), [["editor", "b"]]);
+  assert.equal(f.tui.getFocusedComponent(), f.editor);
+
+  visible = true;
+  f.paint();
+  f.key("c");
+  assert.deepEqual(f.keys, [["view", "c"]]);
+});
+
+test("mountOverlay keeps a frozen visibility predicate live behind dialog priority", (t) => {
+  const f = fixture(t);
+  let visible = true;
+  const handle = mountOverlay(
+    f.tui,
+    { render: () => ["frozen view"], invalidate() {} },
+    Object.freeze({ visible: () => visible }),
+  );
+  t.after(() => handle.hide());
+  assert.match(f.paint(), /frozen view/);
+  visible = false;
+  assert.doesNotMatch(f.paint(), /frozen view/);
+  visible = true;
+  f.dialog();
+  assert.doesNotMatch(f.paint(), /frozen view/);
+});
+
+function capturingDock(t, f, render = () => ["Dock body"]) {
+  const member = joinDock(f.tui);
+  const keys = [];
+  const handle = mountOverlay(
+    f.tui,
+    { render, invalidate() {}, handleInput: (data) => keys.push(data) },
+    stackedOverlayOptions(member, { width: 30 }),
+  );
+  const close = () => {
+    handle.hide();
+    member.leave();
+  };
+  t.after(close);
+  return { handle, keys, close };
+}
+
+test("hiding a refocused capturing dock returns input to the visible centered panel", (t) => {
+  const f = fixture(t);
+  const dock = capturingDock(t, f);
+  f.paint();
+  const top = centered(t, f);
+  f.paint();
+  assert.equal(dock.handle.isFocused(), false);
+  dock.handle.focus();
+  f.paint();
+  assert.ok(dock.handle.isFocused());
+  dock.close();
+  assert.match(f.paint(), /Panel body/);
+  f.key("x");
+  assert.deepEqual(top.keys, ["x"]);
+  assert.deepEqual(f.keys, []);
+});
+
+for (const capturing of [true, false]) {
+  const kind = capturing ? "custom capturing" : "factory";
+  test(`a ${kind} dock opened during a dialog reveals ${capturing ? "with" : "without"} focus`, async (t) => {
+    const f = fixture(t);
+    const dismiss = f.dialog();
+    const dialog = f.tui.getFocusedComponent();
+    f.paint();
+    const listeners = f.tui.inputListeners.size;
+    const dock = capturing ? capturingDock(t, f) : panelWithKeys(t, f, openDockedPanel, "Dock", 30);
+    assert.doesNotMatch(f.paint(), /Dock body/);
+    assert.equal(f.tui.getFocusedComponent(), dialog);
+    dismiss();
+    assert.match(f.paint(), /Dock body/);
+    await tick();
+    if (capturing) assert.ok(dock.handle.isFocused());
+    else assert.equal(f.tui.getFocusedComponent(), f.editor);
+    f.key("x");
+    assert.deepEqual(dock.keys, capturing ? ["x"] : []);
+    assert.deepEqual(f.keys.splice(0), capturing ? [] : [["editor", "x"]]);
+    if (capturing) dock.close();
+    else dock.panel.close();
+    assert.equal(f.tui.inputListeners.size, listeners, "the last dock released its listener");
+    f.key("e");
+    assert.deepEqual(f.keys, [["editor", "e"]]);
+    assert.equal(f.tui.getFocusedComponent(), f.editor);
+  });
+}
+
+for (const loss of ["no room", "empty frame"]) {
+  test(`a revealed capturing dock returns the first key to the replacement editor (${loss})`, async (t) => {
+    const f = fixture(t);
+    const dismiss = f.dialog();
+    let empty = false;
+    const dock = capturingDock(t, f, () => (empty ? [] : ["Dock body"]));
+    assert.doesNotMatch(f.paint(), /Dock body/);
+    dismiss();
+    assert.match(f.paint(), /Dock body/);
+    await tick();
+    assert.ok(dock.handle.isFocused());
+    if (loss === "no room") f.tui.terminal.rows = 3;
+    else empty = true;
+    assert.doesNotMatch(f.paint(), /Dock body/);
+    f.key("a");
+    f.key("b");
+    assert.deepEqual(dock.keys, []);
+    assert.deepEqual(f.keys, [
+      ["editor", "a"],
+      ["editor", "b"],
+    ]);
+    assert.equal(f.tui.getFocusedComponent(), f.editor);
+  });
+}
+
+test("mountOverlay preserves a capturing dock's painted membership and reveals", async (t) => {
+  const f = fixture(t);
+  const member = joinDock(f.tui);
+  const reveals = [];
+  const placement = stackedOverlayOptions(member, {
+    width: 30,
+    fitPainted: true,
+    onReveal: () => reveals.push(member.isPainted()),
+  });
+  const handle = mountOverlay(
+    f.tui,
+    {
+      render() {
+        member.measure(3);
+        return ["top", "capturing dock", "bottom"];
+      },
+      invalidate() {},
+    },
+    placement,
+  );
+  t.after(() => {
+    handle.hide();
+    member.leave();
+  });
+  assert.match(f.paint(), /capturing dock/);
+  assert.ok(handle.isFocused());
+  assert.equal(member.isPainted(), true);
+  f.tui.terminal.rows = 3;
+  assert.doesNotMatch(f.paint(), /capturing dock/);
+  assert.equal(member.isPainted(), false);
+  f.tui.terminal.rows = 24;
+  assert.match(f.paint(), /capturing dock/);
+  assert.deepEqual(reveals, []);
+  await tick();
+  assert.deepEqual(reveals, [true]);
+  const dismiss = f.dialog();
+  f.key("\r");
+  assert.deepEqual(f.keys, [], "the as-yet unseen dialog did not receive the key");
+  assert.doesNotMatch(f.paint(), /capturing dock/);
+  dismiss();
+  f.paint();
+  await tick();
+  assert.ok(handle.isFocused());
+  assert.deepEqual(reveals, [true, true]);
+});
+
 test("a press a centered panel claimed ends when a dialog takes its keyboard", async (t) => {
   const f = fixture(t);
   const events = [];
@@ -328,36 +577,45 @@ test("a press a centered panel claimed ends when a dialog takes its keyboard", a
   await tick();
 });
 
-test("a custom view's captured press gets nothing more once it steps aside", async (t) => {
-  const f = fixture(t);
-  const events = [];
-  const view = {
-    render: () => ["custom pointer view"],
-    invalidate() {},
-    handleMouse(event) {
-      events.push(event.type);
-      return { handled: true, capture: event.type === "press" };
-    },
-  };
-  const handle = mountOverlay(f.tui, view, { anchor: "center", width: 30 });
-  t.after(() => handle.hide());
-  const rows = f.paint().split("\n");
-  const y = rows.findIndex((row) => row.includes("custom pointer view"));
-  const x = rows[y].indexOf("custom pointer view");
-  const mouse = (dx, action, button = 0) =>
-    f.key(`\x1b[<${button};${x + dx + 1};${y + 1}${action}`);
-  mouse(0, "M");
-  assert.deepEqual(events, ["press"]);
-  const close = f.dialog();
-  f.paint();
-  // Pi would deliver the rest of a captured gesture to the view, wherever it is.
-  mouse(2, "M", 32);
-  mouse(2, "m");
-  assert.deepEqual(events, ["press"], "nothing reaches a view that stepped aside");
-  close();
-  f.paint();
-  await tick();
-});
+for (const docked of [false, true])
+  test(`a custom view's captured press ends when it steps aside (docked=${docked})`, async (t) => {
+    const f = fixture(t);
+    const events = [];
+    const view = {
+      render: () => ["custom pointer view"],
+      invalidate() {},
+      handleMouse(event) {
+        events.push(event.type);
+        return { handled: true, capture: event.type === "press" };
+      },
+    };
+    const member = docked && joinDock(f.tui);
+    const handle = mountOverlay(
+      f.tui,
+      view,
+      member ? stackedOverlayOptions(member, { width: 30 }) : { anchor: "center", width: 30 },
+    );
+    t.after(() => {
+      handle.hide();
+      if (member) member.leave();
+    });
+    const rows = f.paint().split("\n");
+    const y = rows.findIndex((row) => row.includes("custom pointer view"));
+    const x = rows[y].indexOf("custom pointer view");
+    const mouse = (dx, action, button = 0) =>
+      f.key(`\x1b[<${button};${x + dx + 1};${y + 1}${action}`);
+    mouse(0, "M");
+    assert.deepEqual(events, ["press"]);
+    const close = f.dialog();
+    f.paint();
+    // Pi would deliver the rest of a captured gesture to the view, wherever it is.
+    mouse(2, "M", 32);
+    mouse(2, "m");
+    assert.deepEqual(events, ["press"], "nothing reaches a view that stepped aside");
+    close();
+    f.paint();
+    await tick();
+  });
 
 test("a dock steps aside for a dialog, and has the keyboard again with the frame that shows it", async (t) => {
   const f = fixture(t);

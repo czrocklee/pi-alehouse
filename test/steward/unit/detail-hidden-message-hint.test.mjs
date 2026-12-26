@@ -3,6 +3,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { plainTheme as theme, runningDetailView } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
@@ -10,7 +11,6 @@ const { renderDetailInfo } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
 initTheme(undefined, false);
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const live = { active_tools: [], tool_uses: 0, preview: "" };
 const config = {
   provider: "fixture",
@@ -20,30 +20,13 @@ const config = {
   difficulty: 3,
   cwd: "/workspace",
 };
-const view = (index) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id: `peer${index}`,
-  run_id: `run-peer${index}`,
-  name: `longnicknametest${index}`,
-  task: 1,
-  description: "Message hint fixture",
-  spec: config,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 1000,
-  turns: 1,
-  max_turns: 80,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  history_error: "Controlled history unavailable",
-});
+const view = (index) =>
+  runningDetailView(`peer${index}`, {
+    name: `longnicknametest${index}`,
+    description: "Message hint fixture",
+    spec: config,
+    history_error: "Controlled history unavailable",
+  });
 const entries = (views) =>
   views.map((current) => ({ agent_id: current.agent_id, input: { view: current, live } }));
 function fixture(t, { rows = 40 } = {}) {

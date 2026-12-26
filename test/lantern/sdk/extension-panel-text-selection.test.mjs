@@ -28,6 +28,7 @@ import {
 import { applyPanelAppearance, panelChrome } from "../../../packages/joinery/controls.ts";
 import { selectedTab } from "../../support/panel-rules.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 const { layout: panelChromeLayout, textRect: panelTextRect } = panelChrome;
 
 // Source-loaded views: no generated runtime, sessions, providers or approval IO.
@@ -201,7 +202,7 @@ function bodyRect(kind, bounds) {
   if (kind === "Stats")
     return panelTextRect(bounds.width, bounds.height, {
       inset: 2,
-      top: layout.top.rows + 2,
+      top: layout.top.rows,
       bottom: layout.bottom.rows,
     });
   return panelTextRect(bounds.width, bounds.height, { inset: 2, bottom: 1 });
@@ -256,7 +257,7 @@ function contextPanel(fx, { snapshot = contextSnapshot, available = 30 } = {}) {
 
 function statsPanel(fx, { snapshot = statsSnapshot } = {}) {
   const component = new StatsView({
-    tui: fx.tui,
+    ...standaloneStatsHost(fx.tui),
     theme,
     snapshot,
     close: () => {},
@@ -306,7 +307,7 @@ const PANELS = {
     // The totals/bar row is chrome and must stay out of the body.
     excludedBodyToken: "Estimates only",
   },
-  Stats: { title: "Stats", bodyToken: "Busy", mount: statsPanel },
+  Stats: { title: "Stats", bodyToken: "Busy", excludedBodyToken: "Overview", mount: statsPanel },
   Cost: { title: "Cost ─", bodyToken: "claude-x", mount: costPanel },
 };
 
@@ -861,8 +862,8 @@ for (const labels of [true, false]) {
     assert.ok(bounds, "the overlay painted visible bounds");
     const body = { x: bounds.col + 6, y: bounds.row + bounds.height - 4 };
     const chrome = [
-      locate(lines, "Stats"), // title edge
-      locate(lines, "Models"), // tab row
+      locate(lines, "Stats"),
+      locate(lines, "Models"),
       locate(lines, "Tab view"), // footer edge
     ];
     for (const point of chrome) {

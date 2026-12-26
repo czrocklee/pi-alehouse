@@ -10,7 +10,7 @@ import { addToLedger, live, scoutView as view, usageFor } from "./detail-reviewe
 // build step still serves the other dist-importing files.
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
-const { renderDetailFields, renderDetailTitle } = await jiti.import(
+const { getDetailAttentionNotes, renderDetailFields, renderDetailTitle } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
 const { paneRow } = await jiti.import("../../../packages/steward/ui/format.ts");
@@ -334,6 +334,20 @@ test("every active tool is named with its argument, not just the first two", () 
   assert.match(text, /calls\s+12 uses · 3 running/);
 });
 
+test("Info and attention distinguish soft wrap-up from a turn-limit stop", () => {
+  for (const [status, reason, stop_reason, expected] of [
+    ["completed", undefined, undefined, "turn limit reached"],
+    ["failed", "execution_error", undefined, "turn limit reached"],
+    ["failed", "turn_limit", undefined, "stopped at the turn limit"],
+    ["failed", "execution_error", "hard_budget", "stopped at the turn limit"],
+  ]) {
+    const run = { status, stop_reason, outcome: { status, reason, limit_reached: true } };
+    const notes = getDetailAttentionNotes({ view: view(run), live: live() });
+    assert.equal(notes.find((note) => note.key === "turn-limit")?.text, expected);
+    assert.equal(joined(run).match(/\blimit +(.+)/)?.[1], expected);
+  }
+});
+
 test("warnings the operator must not miss are all listed, never summarised away", () => {
   const text = joined({
     outcome: { status: "needs_input", question: "Which branch?", limit_reached: true },
@@ -346,7 +360,7 @@ test("warnings the operator must not miss are all listed, never summarised away"
   });
   for (const expected of [
     /asked\s+Which branch\?/,
-    /limit\s+stopped at the turn limit/,
+    /limit\s+turn limit reached/,
     /session\s+SESSION_UNAVAILABLE/,
     /owner\s+lease lost/,
     /history\s+disk full/,

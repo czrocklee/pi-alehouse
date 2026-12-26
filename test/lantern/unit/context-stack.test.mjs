@@ -64,13 +64,13 @@ function fixture(t, rows = 60, { readContext = () => snapshot } = {}) {
   tui.requestRender = tui.requestImmediateRender = () => {};
   const editorInputs = [];
   const editor = {
-    render: () => ["Editor"],
+    render: () => Array(terminal.rows).fill("Transcript"),
     invalidate() {},
     handleInput: (key) => editorInputs.push(key),
     getText: () => "",
     setText() {},
   };
-  tui.setLayoutRoot({ render: () => Array(terminal.rows).fill("Transcript"), invalidate() {} });
+  tui.setLayoutRoot(editor);
   tui.setFocus(editor);
   const notices = [];
   const ctx = {
@@ -132,15 +132,16 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
       return snapshot;
     },
   });
-  const editor = h.tui.getFocusedComponent();
   const lower = h.context();
   const initial = h.paint();
   assert.match(initial, /Context is unavailable\./);
   assert.equal(lower.bounds.height, 3);
 
+  const keys = [];
   const factory = openDockedPanel(h.tui, theme, {
     title: "Factory dock",
     renderBody: () => ["Factory body"],
+    handleInput: (key) => keys.push(key),
   });
   t.after(factory.close);
   const upper = h.tui.overlayStack.at(-1);
@@ -156,7 +157,7 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.equal(lower.bounds?.height, 0);
   assert.equal(upper.bounds?.height, 3);
   h.tui.handleTerminalInput("z");
-  assert.deepEqual(h.editorInputs, ["z"]);
+  assert.deepEqual(keys, ["z"], "the factory dock gets back the key Context cannot take");
 
   const settled = h.paintOnce();
   assert.match(settled, /Context/);
@@ -165,7 +166,10 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.equal(lower.bounds.height, 9, "temporary suppression retained the natural size");
   assert.equal(upper.bounds.row + upper.bounds.height, lower.bounds.row);
   assert.equal(lower.bounds.row + lower.bounds.height, h.terminal.rows - 1);
-  assert.equal(h.tui.getFocusedComponent(), editor, "the revealed pin stays passive");
+  assert.equal(h.tui.getFocusedComponent(), upper.component, "the revealed pin stays passive");
+  h.tui.handleTerminalInput("y");
+  assert.deepEqual(keys, ["z", "y"]);
+  assert.deepEqual(h.editorInputs, []);
 });
 
 test("input with no room for the focused Context pin retires its later restore", (t) => {

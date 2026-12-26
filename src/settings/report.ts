@@ -1,10 +1,15 @@
-import { parseSettingsLayers, type SettingsLayers } from "./layers.ts";
+import { parseSettingsLayers, settingsLeaf, type SettingsLayers } from "./layers.ts";
 import { DEFAULT_USAGE_THRESHOLDS, resolveUsageThresholds, type UsageColor } from "./ui.ts";
 
 /** A read-only `alehouse.yaml` report for a notification. */
 export type SettingsReport = { message: string; level: "info" | "error" };
 
-type SettingsFiles = Parameters<typeof parseSettingsLayers>[0];
+export interface ReportInput {
+  admitted: SettingsLayers;
+  projectTrusted: boolean;
+  userPath: string;
+  lines: string[];
+}
 
 /** Escape to printable ASCII within `budget` UTF-16 units. */
 function escapeWithin(value: string, budget: number): { text: string; clipped: boolean } {
@@ -31,23 +36,14 @@ export function quoted(value: string, budget = 64): string {
   return clipped ? `"${text}" (clipped)` : `"${text}"`;
 }
 
-/** The value at `path` in one parsed layer, if that layer sets it. */
-export function leaf(value: unknown, path: readonly string[]): unknown {
-  for (const key of path) {
-    if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return undefined;
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value;
-}
-
 /** The highest layer defining `path`. For whole-preset replacement, ask
  * about the preset itself: an omitted effort never falls through to user YAML. */
 export function sourceOf(
   layers: SettingsLayers,
   path: readonly string[],
 ): "workspace" | "user" | "default" {
-  if (leaf(layers.workspace, path) !== undefined) return "workspace";
-  if (leaf(layers.user, path) !== undefined) return "user";
+  if (settingsLeaf(layers.workspace, path) !== undefined) return "workspace";
+  if (settingsLeaf(layers.user, path) !== undefined) return "user";
   return "default";
 }
 
@@ -86,7 +82,7 @@ export function usageThresholdReport(layers: SettingsLayers) {
 }
 
 /** Pi's current project trust, or undefined when Pi cannot say. */
-export function projectTrust(ctx: { isProjectTrusted(): unknown }): boolean | undefined {
+function projectTrust(ctx: { isProjectTrusted(): unknown }): boolean | undefined {
   try {
     const trust = ctx.isProjectTrusted();
     return typeof trust === "boolean" ? trust : undefined;
@@ -95,40 +91,19 @@ export function projectTrust(ctx: { isProjectTrusted(): unknown }): boolean | un
   }
 }
 
-/** The layers a report may show (no workspace without trust) and its first lines. */
-export function reportStart(
-  title: string,
-  layers: SettingsLayers,
-  projectTrusted: boolean,
-): { admitted: SettingsLayers; lines: string[] } {
-  const admitted: SettingsLayers = projectTrusted
-    ? layers
-    : { user: layers.user, workspace: undefined };
-  const workspace = !projectTrusted
-    ? "withheld (project trust)"
-    : admitted.workspace
-      ? "present (trusted)"
-      : "absent (trusted)";
-  return {
-    admitted,
-    lines: [
-      `${title} | version 1 YAML file values, not live state`,
-      `User YAML: ${admitted.user ? "present" : "absent"}; Workspace YAML: ${workspace}`,
-    ],
-  };
-}
-
 /** Inspect one admitted snapshot. On a read or parse failure, show the YAML
  * position or the caller's fixed message, never the underlying error text. */
 export function readSettingsReport(options: {
-  projectTrusted: boolean | undefined;
+  title: string;
+  ctx: { isProjectTrusted(): unknown };
   userPath: string;
-  read: (projectTrusted: boolean) => SettingsFiles;
-  format: (layers: SettingsLayers, projectTrusted: boolean, userPath: string) => SettingsReport;
+  read: (projectTrusted: boolean) => Parameters<typeof parseSettingsLayers>[0];
+  format: (input: ReportInput) => SettingsReport;
   /** Shown when the failure has no YAML position. */
   unreadable: string;
 }): SettingsReport {
-  const { projectTrusted, userPath } = options;
+  const { ctx, title, userPath } = options;
+  const projectTrusted = projectTrust(ctx);
   if (projectTrusted === undefined) {
     return {
       message: "Cannot inspect alehouse.yaml: Pi project trust is unavailable.",
@@ -136,11 +111,22 @@ export function readSettingsReport(options: {
     };
   }
   try {
-    return options.format(
-      parseSettingsLayers(options.read(projectTrusted)),
+    const layers = parseSettingsLayers(options.read(projectTrusted));
+    const admitted = projectTrusted ? layers : { user: layers.user, workspace: undefined };
+    const workspace = !projectTrusted
+      ? "withheld (project trust)"
+      : layers.workspace
+        ? "present (trusted)"
+        : "absent (trusted)";
+    return options.format({
+      admitted,
       projectTrusted,
       userPath,
-    );
+      lines: [
+        `${title} | version 1 YAML file values, not live state`,
+        `User YAML: ${admitted.user ? "present" : "absent"}; Workspace YAML: ${workspace}`,
+      ],
+    });
   } catch (error) {
     const at =
       error instanceof Error &&

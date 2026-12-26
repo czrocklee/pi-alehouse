@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
 import { readUsageAttribution } from "../../../src/shared/usage-attribution.mjs";
 import { cacheHitRate } from "../../../src/shared/usage-figures.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { SourceStatsObserver } = await jiti.import(
@@ -13,6 +15,7 @@ const { SourceStatsObserver } = await jiti.import(
 const { SourceStats } = await jiti.import("../../../packages/lantern/source-stats.ts");
 const { SessionStats } = await jiti.import("../../../packages/lantern/session-stats.ts");
 const { StatsView, statsSummary } = await jiti.import("../../../packages/lantern/stats-view.ts");
+const { statsRows } = await jiti.import("../../../packages/lantern/stats-rows.ts");
 const { paintFooter } = await jiti.import("../../../packages/lantern/footer-layout.ts");
 const { sessionSource, usageReader } = await jiti.import(
   "../../../packages/lantern/session-usage.ts",
@@ -22,6 +25,47 @@ const { costTable, createCostFramePainter, costSummary, formatUsageCost } = awai
 );
 const fg = (_color, text) => text;
 const theme = { fg, bg: fg, bold: String };
+
+test("Recent errors reserves main for the foreground session, even after cleaning source IDs", () => {
+  const main = new SessionStats(() => 0);
+  const sources = new SourceStats(() => 0);
+  for (const observer of [main, sources.attach("main"), sources.attach("\x1b[31mmain\n")]) {
+    if (observer !== main) observer.beginRun();
+    observer.startActivity();
+    observer.messageEnd({ role: "assistant", stopReason: "error", errorMessage: "request failed" });
+  }
+  const data = { ...main.snapshot(), sources: sources.snapshot() };
+  for (const lines of [statsSummary(data), statsRows({ theme }, data, 0, 96)]) {
+    const errors = lines.filter((line) => line.includes("request failed"));
+    assert.equal(errors.length, 3);
+    assert.equal(errors.filter((line) => /^ +! main +now/u.test(line)).length, 1);
+    assert.equal(new Set(errors).size, 3);
+    assert.ok(!errors.join("").includes("\x1b"));
+  }
+});
+
+test("Recent errors distinguishes sources at the fitted width and keeps repeated labels", () => {
+  const ids = ["worker-prod-1", "worker-prod-2", "worker-prod-1", "1·worker-prod-1"];
+  const data = {
+    ...new SessionStats(() => 0).snapshot(),
+    sources: {
+      ...new SourceStats(() => 0).snapshot(),
+      recentErrors: ids.map((sourceId, ageMs) => ({ sourceId, ageMs, message: "failed" })),
+    },
+  };
+  const labels = (lines) =>
+    lines
+      .map(stripVTControlCharacters)
+      .filter((line) => line.includes("failed"))
+      .map((line) => line.trim().split(/\s+/u)[1]);
+  assert.deepEqual(labels(statsSummary(data)), ids);
+  assert.deepEqual(labels(statsRows({ theme }, data, 0, 96)), ids);
+  const narrow = labels(statsRows({ theme }, data, 0, 24));
+  assert.equal(narrow.length, ids.length);
+  assert.equal(narrow[0], narrow[2]);
+  assert.match(narrow[3], /^1·worker/u);
+  assert.equal(new Set(narrow).size, 3, narrow.join(", "));
+});
 
 function sourceFixture() {
   let now = 0;
@@ -109,7 +153,7 @@ test("source Run outcomes cannot substitute for SDK activity settlement", () => 
   assert.match(busyRow(summary), /≥200ms$/u);
   assert.match(summary.join("\n"), /Source busy time is incomplete/u);
   const view = new StatsView({
-    tui: { terminal: { rows: 60, columns: 120 }, requestRender() {} },
+    ...standaloneStatsHost({ terminal: { rows: 60, columns: 120 }, requestRender() {} }),
     theme,
     snapshot: f.dashboard,
     close() {},
@@ -136,7 +180,7 @@ test("a source Run failing before SDK activity leaves Busy unknown, including af
     producer.endRun("error");
     const expected = observed ? "0ms" : "?";
     const view = new StatsView({
-      tui: { terminal: { rows: 60, columns: 120 }, requestRender() {} },
+      ...standaloneStatsHost({ terminal: { rows: 60, columns: 120 }, requestRender() {} }),
       theme,
       snapshot: f.dashboard,
       close() {},
@@ -301,6 +345,165 @@ test("fullscreen Cost qualifies duplicate displayed model names, keeping distinc
   assert.equal(tools.body[0].key, "unknown/tools");
 });
 
+const longNames = ["alpha", "beta"].map((suffix) => "x".repeat(160) + suffix);
+
+for (const field of ["model", "provider"]) {
+  test(`Stats keeps distinct long ${field} identities while live, settled and archived`, () => {
+    const main = new SessionStats(() => 0);
+    const sources = new SourceStats(() => 0);
+    const a = sources.attach("a");
+    const b = sources.attach("b");
+    for (const observer of [main, a, b]) {
+      if (observer !== main) observer.beginRun();
+      observer.startActivity();
+    }
+    const request = (observer, i) => {
+      const identity = { provider: "p", model: "m", [field]: longNames[i] };
+      observer.requestStart(identity.model, identity.provider);
+      return () =>
+        observer.messageEnd({
+          role: "assistant",
+          stopReason: "stop",
+          usage: usageFor(1, { total: i + 1 }),
+          content: "private",
+          ...identity,
+        });
+    };
+    request(main, 0)();
+    request(a, 0)();
+    for (const [observer, group] of [
+      [main, main],
+      [b, sources],
+    ]) {
+      const finish = request(observer, 1);
+      assert.equal(group.snapshot().models.length, 2);
+      finish();
+    }
+    request(main, 0)();
+    request(b, 0)();
+    const check = (snapshot) => {
+      assert.deepEqual(
+        snapshot.models.map(({ requests, cost }) => [requests, cost]),
+        [
+          [2, 2],
+          [1, 2],
+        ],
+      );
+      assert.ok(snapshot.models.every((row) => row[field].length <= 160));
+      assert.doesNotMatch(JSON.stringify(snapshot.models), /private|alpha|beta/u);
+    };
+    check(main.snapshot());
+    check(sources.snapshot());
+    b.dispose();
+    a.dispose();
+    check(sources.snapshot());
+    const names = statsRows({ theme }, main.snapshot(), 1, 90)
+      .slice(2)
+      .map((line) => stripVTControlCharacters(line).trim().split(/  +/u)[0]);
+    assert.equal(names.length, 2);
+    assert.notEqual(names[0], names[1]);
+  });
+}
+
+test("oversized identities share only the partial overflow row, not a named slot", () => {
+  const stats = new SessionStats(() => 0);
+  stats.startActivity();
+  const names = ["x".repeat(1025), ...Array.from({ length: 31 }, (_, i) => `m${i}`), "extra"];
+  for (const name of names) {
+    stats.requestStart(name, "p");
+    stats.messageEnd({ role: "assistant", stopReason: "stop", usage: usageFor(1, { total: 1 }) });
+    stats.toolStart("id", name);
+    stats.toolEnd("id", false, 1);
+  }
+  const { models, tools, partial } = stats.snapshot();
+  assert.equal(partial, true);
+  for (const [rows, field, counter] of [
+    [models, "model", "requests"],
+    [tools, "tool", "calls"],
+  ]) {
+    assert.equal(rows.length, 32);
+    const other = rows.find((row) => row[field] === "(other)");
+    assert.equal(other?.partial, true);
+    assert.equal(other[counter], 2);
+    assert.equal(rows.find((row) => row[field] === "m30")?.[counter], 1);
+  }
+});
+
+test("a live source request only marks its shared settled row partial until settlement", () => {
+  const sources = new SourceStats(() => 0);
+  const a = sources.attach("a");
+  const b = sources.attach("b");
+  const answer = { role: "assistant", stopReason: "stop", usage: usageFor(1, { total: 1 }) };
+  for (const sink of [a, b]) {
+    sink.beginRun();
+    sink.startActivity();
+    sink.requestStart(longNames[0], "p");
+  }
+  a.messageEnd(answer);
+  const live = sources.snapshot();
+  assert.equal(live.models.length, 1);
+  assert.equal(live.models[0].requests, 2);
+  assert.equal(live.models[0].cost, 1);
+  assert.equal(live.models[0].partial, true);
+  b.messageEnd(answer);
+  const settled = sources.snapshot();
+  assert.equal(settled.partial, false);
+  assert.equal(settled.models[0].partial, false);
+  assert.equal(settled.models[0].requests, 2);
+  assert.equal(settled.models[0].cost, 2);
+  assert.equal(live.models[0].cost, 1);
+});
+
+test("disconnect does not reassign settled source models or tools to the overflow row", () => {
+  const sources = new SourceStats(() => 0);
+  const b = sources.attach("b");
+  const a = sources.attach("a");
+  for (const [sink, count] of [
+    [b, 31],
+    [a, 1],
+  ]) {
+    sink.beginRun();
+    sink.startActivity();
+    for (let i = 0; i < count; i++) {
+      const name = `${count}-${i}`;
+      sink.requestStart(name);
+      sink.messageEnd({
+        role: "assistant",
+        stopReason: "stop",
+        usage: usageFor(1, { total: count }),
+      });
+      sink.toolStart(name, name);
+      sink.toolEnd(name, false, count);
+    }
+    sink.settleActivity();
+    sink.endRun("success");
+  }
+  const { models, tools } = sources.snapshot();
+  assert.equal(models.at(-1).model, "(other)");
+  assert.equal(tools.at(-1).tool, "(other)");
+  a.dispose();
+  assert.deepEqual(sources.snapshot().models, models);
+  assert.deepEqual(sources.snapshot().tools, tools);
+});
+
+test("Cost distinguishes same-prefix names in the fitted panel and regular summary", () => {
+  for (const prefix of ["x".repeat(45), "x".repeat(160)]) {
+    const bill = costBill(
+      ["a", "b"].map((end) => ({ key: `p/${prefix}${end}`, ...usageFor(1, 1) })),
+    );
+    const summary = summaryCosts(bill);
+    assert.notEqual(summary[0][0], summary[1][0]);
+    for (const width of [32, 96]) {
+      const rows = createCostFramePainter()
+        .paint(costTable(bill, 2), theme, width)
+        .map(stripVTControlCharacters)
+        .filter((line) => line.includes("$1.000"));
+      assert.equal(rows.length, 2);
+      assert.notEqual(rows[0], rows[1]);
+    }
+  }
+});
+
 function toolBill(usage) {
   const entry = { id: "tool", type: "message", message: { role: "toolResult", usage } };
   return usageReader()({ manager: { getEntries: () => [entry] } });
@@ -317,6 +520,81 @@ function summaryCosts(bill) {
       return [label, figures.split(" ").find((part) => part.includes("$"))];
     });
 }
+
+test("a lone model called tools is not displayed as the tool remainder", () => {
+  const bill = costBill([{ key: "p/tools", ...usageFor(1, 0.75) }]);
+  assert.equal(costTable(bill, 1).body[0].key, "p/tools");
+});
+
+test("Cost separates named legacy shares from tool remainders and main summaries", () => {
+  const tools = {
+    role: "toolResult",
+    usage: {
+      ...usageFor(10, { total: 1 }),
+      alehouseModels: [
+        { model: "tools", ...usageFor(7, 0.75) },
+        { model: "main · compact/summaries", ...usageFor(1, 0.125) },
+      ],
+    },
+  };
+  const entries = [
+    { type: "message", message: tools },
+    { type: "branch_summary", usage: usageFor(3, { total: 0.5 }) },
+  ];
+  const bill = usageReader()({ manager: { getEntries: () => entries } });
+  assert.deepEqual(bill.total, usageFor(13, 1.5));
+  const rows = costTable(bill, 4).body;
+  assert.deepEqual(
+    rows.map(({ kind, usage }) => [kind, usage.input, usage.cost]),
+    [
+      ["model", 7, 0.75],
+      ["bucket", 3, 0.5],
+      ["bucket", 2, 0.125],
+      ["model", 1, 0.125],
+      ["total", 13, 1.5],
+    ],
+  );
+  assert.equal(new Set(rows.map(({ key }) => key)).size, 5);
+  assert.equal(new Set(summaryCosts(bill).map(([name]) => name)).size, 5);
+});
+
+test("a physical compaction provider does not turn main or cache usage into a child summary", () => {
+  const model = { provider: "compaction", model: "p/m" };
+  const entries = [
+    { type: "message", message: { role: "assistant", ...model, usage: usageFor(4, { total: 1 }) } },
+    { type: "usage", kind: "cache_warm", ...model, usage: usageFor(1, { total: 0.25 }) },
+    { type: "usage", kind: "subagent", ...model, usage: usageFor(2, { total: 0.5 }) },
+  ];
+  const bill = usageReader()({ manager: { getEntries: () => entries } });
+  assert.deepEqual(summaryCosts(bill), [
+    ["compaction/p/m", "$1.250"],
+    ["Agent compact · p/m", "$0.500"],
+    ["Total", "$1.750"],
+  ]);
+  assert.deepEqual(
+    costTable(bill, 2).body.map(({ key }) => key),
+    ["p/m", "Agent compact · m", "Total"],
+  );
+});
+
+test("historical child compact shares and subagent entries keep the same journal attribution", () => {
+  const legacy = {
+    ...usageFor(2, { total: 0.25 }),
+    alehouseModels: [{ model: "compaction/p/m", ...usageFor(2, 0.25) }],
+  };
+  const entries = [
+    { type: "message", message: { role: "toolResult", usage: legacy } },
+    {
+      type: "usage",
+      kind: "subagent",
+      provider: "compaction",
+      model: "p/m",
+      usage: usageFor(2, { total: 0.5 }),
+    },
+  ];
+  const bill = usageReader()({ manager: { getEntries: () => entries } });
+  assert.deepEqual(summaryCosts(bill), [["Agent compact · p/m", "$0.750"]]);
+});
 
 test("Cost distinguishes a legacy model named Total from the total even with other rows hidden", () => {
   for (const [key, label] of [

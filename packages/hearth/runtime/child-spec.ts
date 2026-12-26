@@ -9,26 +9,29 @@ export function physicalModel(models: readonly Model<Api>[], provider: string, i
   return match?.api === "pi-virtual" ? undefined : match;
 }
 
-/** Check the SDK session at handoff. Tool names are not permission grants. */
-export function requireChildSpec(
-  session: AgentSession,
-  expected: {
-    sessionId: string;
-    provider: string;
-    model: string;
-    thinking: string;
-    tools: readonly string[];
-  },
+export type ChildRoute = { provider: string; model: string; thinking: string };
+
+export function requireChildRoute(
+  model: AgentSession["model"],
+  thinking: string,
+  expected: ChildRoute,
 ): void {
-  assert.equal(session.sessionId, expected.sessionId, "Child session identity changed");
-  const model = session.model;
   assert(
     model?.provider === expected.provider &&
       model.id === expected.model &&
       model.api !== "pi-virtual",
     "Child model changed",
   );
-  assert.equal(session.thinkingLevel, expected.thinking, "Child thinking level changed");
+  assert.equal(thinking, expected.thinking, "Child thinking level changed");
+}
+
+/** Check the SDK session at handoff. Tool names are not permission grants. */
+export function requireChildSpec(
+  session: AgentSession,
+  expected: ChildRoute & { sessionId: string; tools: readonly string[] },
+): void {
+  assert.equal(session.sessionId, expected.sessionId, "Child session identity changed");
+  requireChildRoute(session.model, session.thinkingLevel, expected);
   const names = [...expected.tools].sort();
   assert.deepEqual(
     session

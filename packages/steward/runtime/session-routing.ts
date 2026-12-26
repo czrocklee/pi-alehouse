@@ -148,7 +148,7 @@ export class SessionRouting {
 
   /** Whether this session changed any slot of `preset`. */
   edited(preset: string): boolean {
-    return (this.changes.get(preset)?.size ?? 0) > 0;
+    return this.changes.has(preset);
   }
 
   /** Whether the mode, default preset or a slot differs from the settings, so that
@@ -226,16 +226,15 @@ export class SessionRouting {
     return structuredClone({
       ...(this.enabledValue !== this.saved.enabled && { enabled: this.enabledValue }),
       ...(this.modeValue !== this.saved.mode && { mode: this.modeValue }),
-      ...(preset !== undefined && preset !== selectFreshPreset(this.saved.models) && { preset }),
+      ...(preset !== undefined && preset !== this.savedPreset && { preset }),
       slots: Object.fromEntries(
         [...this.changes].map(([name, slots]) => [name, Object.fromEntries(slots)]),
       ),
     });
   }
 
-  /** Apply another session's `choices` on top of these settings. Returns what
-   * the settings no longer define, which is left out. Only for a new Owner,
-   * before any Agent. */
+  /** Apply carried choices after Hearth reports the offered roles, before
+   * the first Agent. Return the choices this session cannot use. */
   restore(choices: SessionChoices): string[] {
     const dropped: string[] = [];
     if (typeof choices.enabled === "boolean") this.setEnabled(choices.enabled);
@@ -244,9 +243,11 @@ export class SessionRouting {
       if (Object.hasOwn(this.saved.modes, mode)) this.setMode(mode);
       else dropped.push(`mode ${mode}`);
     }
-    if (typeof preset === "string") {
-      if (Object.hasOwn(this.saved.models.presets, preset)) this.presetValue = preset;
-      else dropped.push(`default preset ${preset}`);
+    if (typeof preset === "string" && preset !== this.savedPreset) {
+      if (!Object.hasOwn(this.saved.models.presets, preset))
+        dropped.push(`default preset ${preset}`);
+      else if (this.usePreset(preset) === "unchanged")
+        dropped.push(`default preset ${preset} (no offered role follows the default)`);
     }
     for (const [name, slots] of Object.entries(choices.slots ?? {})) {
       if (!Object.hasOwn(this.saved.models.presets, name)) {
@@ -263,7 +264,6 @@ export class SessionRouting {
         else dropped.push(`${name} ${slot}`);
       }
     }
-    this.changed();
     return dropped;
   }
 

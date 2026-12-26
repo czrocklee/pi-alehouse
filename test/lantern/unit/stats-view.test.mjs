@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 const piExecutable = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -106,7 +107,7 @@ function mount({ rows = 24, data = snapshot(), theme = plainTheme } = {}) {
     },
   };
   const view = new StatsView({
-    tui,
+    ...standaloneStatsHost(tui),
     theme,
     snapshot: () => {
       reads++;
@@ -139,12 +140,12 @@ function paint(mounted, width) {
 }
 
 function tabLine(mounted, width = 100) {
-  return plain(paint(mounted, width)[1] ?? "");
+  return plain(paint(mounted, width)[0] ?? "");
 }
 
 /** The notes page of the open view; Esc returns to its tables. */
 function notesOf(mounted, width) {
-  const page = () => paint(mounted, width).map(plain).slice(3, -1);
+  const page = () => paint(mounted, width).map(plain).slice(1, -1);
   page(); // Only a painted view has notes.
   mounted.view.handleInput("n");
   const lines = page();
@@ -178,6 +179,17 @@ function find(mounted, label, width) {
   return [lines[y].indexOf(label), y];
 }
 
+test("Stats rejects a click from a different overlay width until repaint", (t) => {
+  const mounted = mount();
+  t.after(() => mounted.view.dispose());
+  const [x, y] = find(mounted, "notes", 100);
+  click(mounted.view, x, y, 99);
+  click(mounted.view, x, y, 100);
+  assert.doesNotMatch(plain(paint(mounted, 100)[1]), /Notes/);
+  click(mounted.view, x, y, 100);
+  assert.match(plain(paint(mounted, 100)[1]), /Notes/);
+});
+
 for (const rows of [16, 20, 24])
   test(`a refresh under a held button never clicks what moved there (rows=${rows})`, () => {
     for (let width = 50; width <= 100; width += 5)
@@ -202,7 +214,7 @@ for (const rows of [16, 20, 24])
         send("click");
         const now = paint(held, width).map(plain);
         if ((after[y] ?? "").slice(x, x + 5) === "notes")
-          assert.match(now[3], /Notes/, "the same hint in the same place still acts");
+          assert.match(now[1], /Notes/, "the same hint in the same place still acts");
         else assert.deepEqual(now, after, `${width}:${cell}: ${after[y]}`);
         assert.equal(held.closes(), 0);
       }
@@ -256,7 +268,7 @@ test("Esc is clicked as its key at any height, one layer at a time", () => {
   assert.match(paint(mounted, 80).map(plain).join("\n"), /Esc close/, "the tables stay open");
 });
 
-test("frame is ANSI/unicode-safe and never exceeds 75% of terminal rows", () => {
+test("frame is ANSI/unicode-safe, bounded by the terminal and hidden below its minimum", () => {
   const colors = [];
   const mounted = mount({ rows: 24, theme: styledTheme(colors) });
   for (const width of [1, 2, 8, 9, 12, 40, 100]) {
@@ -275,7 +287,32 @@ test("frame is ANSI/unicode-safe and never exceeds 75% of terminal rows", () => 
   for (const rows of [0, 1, 2, 3, 6, 8]) {
     const tiny = mount({ rows, theme: styledTheme() });
     const lines = paint(tiny, 40);
-    assert(lines.length <= Math.floor(rows * 0.75), `${rows} rows overran the parent height cap`);
+    if (rows < 4) assert.deepEqual(lines, []);
+    else assert(lines.length <= Math.max(4, Math.floor(rows * 0.75)));
+  }
+});
+
+test("a leading emoji modifier stays inside a styled name without displacing the right edge", (t) => {
+  const data = snapshot({
+    models: [model("🏼model"), model("👍🏼model")],
+    tools: [tool("🏼tool"), tool("👍🏼tool")],
+  });
+  const mounted = mount({ theme: styledTheme(), data });
+  t.after(() => mounted.view.dispose());
+  for (const [key, name] of [
+    ["2", "model"],
+    ["3", "tool"],
+  ]) {
+    mounted.view.handleInput(key);
+    for (const width of [40, 96]) {
+      const rows = paint(mounted, width)
+        .map(plain)
+        .filter((line) => line.includes(name));
+      assert.equal(rows.length, 2);
+      for (const line of rows) assert.match(line, /[│┃]$/u);
+      assert.ok(rows[0].includes(`🏼${name}`));
+      assert.ok(rows[1].includes(`👍🏼${name}`));
+    }
   }
 });
 
@@ -285,7 +322,7 @@ test("the overview's notes declare its scope, overlap and unknown-versus-zero le
     data: snapshot({ health: "idle", privateOutput: "top-secret output" }),
   });
   const view = paint(mounted, 120).map(plain).join("\n");
-  assert.match(view, /Stats · main session ─/);
+  assert.match(view, /Stats · main session · Overview/);
   assert.doesNotMatch(view, /sources|Open connections|Active runs/i);
   assert.match(view, /Output tok\/s +12\.5 /);
   const notes = prose(notesOf(mounted, 120));
@@ -320,12 +357,15 @@ test("overview tables share a band when they fit and stack when they do not", ()
       at(/Now +Main +Attached sources/) > at(/Approval wait/),
     stacked.join("\n"),
   );
-  assert(at(/Last main request +Main/) > at(/Last event/), stacked.join("\n"));
+  mounted.view.handleInput("\x1b[F");
+  const tail = paint(mounted, 50).map(plain).join("\n");
+  assert.match(tail, /Last event[\s\S]*Last main request +Main/);
+  mounted.view.handleInput("\x1b[H");
 
   const narrow = paint(mounted, 40).map(plain).join("\n");
-  assert.match(narrow, /Now +Main +Sources +│/, narrow);
-  assert.match(narrow, /Open connections +— +1 +│/, narrow);
-  assert.match(narrow, /Approvals pending +0 +— +│/, narrow);
+  assert.match(narrow, /Now +Main +Sources +[│┃]/, narrow);
+  assert.match(narrow, /Open connections +— +1 +[│┃]/, narrow);
+  assert.match(narrow, /Approvals pending +0 +— +[│┃]/, narrow);
 });
 
 test("health uses neutral idle and semantic busy/waiting/error colors without thresholds", () => {
@@ -376,7 +416,7 @@ test("1/2/3, Tab/Shift+Tab and pointer tabs select all views", () => {
   // The test's brackets around the selected name are not in the view's own cells.
   const toolsX = tabs.indexOf("Tools") - "[]".length;
   assert(toolsX >= 0, tabs);
-  assert.deepEqual(click(mounted.view, toolsX, 1), { handled: true });
+  assert.deepEqual(click(mounted.view, toolsX, 0), { handled: true });
   assert.match(tabLine(mounted), /\[Tools\]/);
 });
 
@@ -698,7 +738,7 @@ test("main and source metrics stay separate even for identical model/tool names"
   });
   let lines = paint(mounted, 140).map(plain);
   let text = lines.join("\n");
-  assert.match(lines[0], /Stats · main session \+ sources ─/);
+  assert.match(lines[0], /Stats · main session \+ sources · Overview/);
   assert.match(text, /Busy +500ms +3\.0s/);
   assert.match(text, /Idle +500ms +— /, "source busy is a sum, so it has no idle counterpart");
   assert.match(text, /Open connections +— +2 +/);
@@ -749,7 +789,7 @@ test("the footer is inlaid in the bottom edge and names only keys that do someth
     paint(many, 100)
       .map(plain)
       .filter((line) => line.endsWith("┃")).length,
-    4,
+    6,
   );
   assert.match(plain(paint(many, 40).at(-1)), /^╰─ ↑↓ · Tab view · notes · Esc close ─+╯$/);
   assert.match(plain(paint(many, 20).at(-1)), /^╰─ Esc close ─+╯$/);
@@ -757,7 +797,50 @@ test("the footer is inlaid in the bottom edge and names only keys that do someth
   for (const width of [8, 12, 30, 60]) assert.equal(visibleWidth(paint(many, width).at(-1)), width);
 });
 
-test("the box is sized to its content: no blank 75% reservation, no width or height jumps between tabs", () => {
+test("a full Stats viewport does not read unrelated tables to measure them", (t) => {
+  const reads = new Set();
+  const rows = (field, make) =>
+    Array.from({ length: 24 }, (_, i) => ({
+      ...make(),
+      get [field]() {
+        reads.add(field);
+        return `${field}-${i}`;
+      },
+    }));
+  const data = {
+    ...snapshot(),
+    models: rows("model", model),
+    tools: rows("tool", tool),
+    get recentErrors() {
+      reads.add("overview");
+      return [];
+    },
+  };
+  const mounted = mount({ rows: 40, data });
+  t.after(() => mounted.view.dispose());
+  for (const [key, shown] of [
+    ["2", "model"],
+    ["3", "tool"],
+  ]) {
+    reads.clear();
+    mounted.view.handleInput(key);
+    const frame = paint(mounted, 96);
+    assert.equal(frame.length, 18);
+    assert.ok(frame.some((line) => line.includes(`${shown}-0`)));
+    assert.deepEqual([...reads], [shown]);
+  }
+  mounted.tui.terminal.rows = 8;
+  for (const key of ["1", "n"]) {
+    reads.clear();
+    mounted.view.handleInput(key);
+    const frame = paint(mounted, 96);
+    assert.equal(frame.length, 6);
+    assert.match(plain(frame[1]), key === "1" ? /Time/u : /Notes/u);
+    assert.deepEqual([...reads], ["overview"]);
+  }
+});
+
+test("Stats hugs short tables and keeps the dock width stable without polling the snapshot", () => {
   const mounted = mount({ rows: 60 });
   const heights = ["1", "2", "3"].map((key) => {
     mounted.view.handleInput(key);
@@ -766,14 +849,12 @@ test("the box is sized to its content: no blank 75% reservation, no width or hei
   assert.equal(new Set(heights).size, 1, `tabs share one height: ${heights}`);
   assert(heights[0] < Math.floor(60 * 0.75), "short content is not padded out to the height cap");
 
-  const width = mounted.view.preferredWidth(300);
-  assert(width >= 40 && width < 300, `hugs its tables: ${width}`);
-  assert.equal(mounted.view.preferredWidth(30), 30, "never wider than the caller allows");
+  const reads = mounted.reads();
+  assert.equal(mounted.view.preferredWidth(300), 96);
+  assert.equal(mounted.view.preferredWidth(70), 70);
   mounted.data = snapshot({ models: [model(`long-${"x".repeat(150)}`, { provider: "provider" })] });
-  const grown = mounted.view.preferredWidth(300);
-  assert(grown > width, "grows with a wider table");
-  mounted.data = snapshot();
-  assert.equal(mounted.view.preferredWidth(300), grown, "never narrows while open");
+  assert.equal(mounted.view.preferredWidth(300), 96, "a long name cannot widen sibling docks");
+  assert.equal(mounted.reads(), reads, "layout probes do not build the dashboard");
 });
 
 test("clamped widths keep full numeric cells or drop the column, including error ages", () => {
@@ -844,9 +925,10 @@ test("recent errors say where, when, which model and what failed, newest first",
     /! marks an active warning\. A cleared one stays in the list without it; clearing does not confirm result delivery\./,
   );
 
-  const narrow = paint(mount({ rows: 60, data }), 60)
-    .map(plain)
-    .join("\n");
+  const scrolled = mount({ rows: 60, data });
+  paint(scrolled, 60);
+  scrolled.view.handleInput("\x1b[F");
+  const narrow = paint(scrolled, 60).map(plain).join("\n");
   assert.match(
     narrow,
     /Recent errors +When +Message/,
@@ -993,7 +1075,7 @@ test("the plain summary and dashboard use the same source scope, including detac
   for (const key of ["1", "2", "3"]) {
     mounted.view.handleInput(key);
     const text = paint(mounted, 120).map(plain).join("\n");
-    assert.match(text, /Stats · main session ─/);
+    assert.match(text, /Stats · main session · Overview/);
     assert.doesNotMatch(text, /sources|Open connections|Active runs/i);
   }
 
@@ -1014,19 +1096,35 @@ test("the plain summary and dashboard use the same source scope, including detac
   mounted.view.dispose();
 });
 
+test("a failed snapshot leaves only Stats before the tabs at short-title widths", (t) => {
+  const view = new StatsView({
+    ...standaloneStatsHost({ terminal: { rows: 24 }, requestRender() {} }),
+    theme: plainTheme,
+    snapshot() {
+      throw new Error("private detail");
+    },
+    close() {},
+  });
+  t.after(() => view.dispose());
+  const rows = view.render(32);
+  assert.match(rows[0], /Stats · O/u);
+  assert.doesNotMatch(rows.join("\n"), /private detail|main|sources/u);
+});
+
 test("compact painting does not read a source snapshot just to title an empty viewport", () => {
-  const mounted = mount({ rows: 6, data: snapshot({ sources: sourceStats() }) });
-  const compact = paint(mounted, 40).map(plain);
+  const mounted = mount({ rows: 3, data: snapshot({ sources: sourceStats() }) });
+  assert.deepEqual(paint(mounted, 40), []);
+  mounted.tui.terminal.rows = 40;
+  const compact = paint(mounted, 19).map(plain);
   assert.match(compact[0], /^╭─ Stats ─+ ✕ ─╮$/);
   assert.equal(mounted.reads(), 0);
   assert.doesNotMatch(compact.join("\n"), /Models/, "there is no view to switch");
-  click(mounted.view, 14, 1, 40);
-  mounted.tui.terminal.rows = 40;
-  const expanded = paint(mounted, 36).map(plain);
-  assert.match(expanded[0], /Stats · main \+ sources ─/);
-  assert.match(expanded[3], /^│ Time /, "a click on the message chose no view");
+  click(mounted.view, 14, 1, 19);
+  const expanded = paint(mounted, 40).map(plain);
+  assert.match(expanded[0], /Stats · main \+ sources · O/);
+  assert.match(expanded[1], /^│ Time /, "a click on the message chose no view");
   assert.equal(mounted.reads(), 1);
-  click(mounted.view, expanded[0].indexOf("✕"), 0, 36);
+  click(mounted.view, expanded[0].indexOf("✕"), 0, 40);
   assert.equal(mounted.closes(), 1);
 });
 

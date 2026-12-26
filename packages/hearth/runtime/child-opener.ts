@@ -217,6 +217,7 @@ async function bindAgentSessionPort(
       }),
     });
     assert(adapter.session_id === sessionId, "Child session identity changed");
+    adapter.bindRoute(admitted);
     const unbind = observe(() =>
       observer?.bindToolRenderers?.(createChildToolRendererLookup(session)),
     );

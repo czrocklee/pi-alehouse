@@ -164,6 +164,8 @@ const waiting = (extra = {}) =>
   entry(
     view("aspen", {
       status: "needs_input",
+      has_question: true,
+      question_id: "q_current",
       outcome: { status: "needs_input", question: "Which branch?", limit_reached: false },
       ...extra,
     }),
@@ -295,27 +297,20 @@ test("a whole selected tab carries its marker, so the footer cue stays suppresse
   assert.doesNotMatch(frame.text, /!3/, "the tab's own marker already says it");
 });
 
-test("a clipped tab without its marker forces the footer's required cue", () => {
-  const frame = renderDetailFooter({
-    width: 6,
-    entries: warned.map((e) =>
-      entry(
-        view(e.agent_id, {
-          history_error: "x",
-          status: "running",
-          phase: "executing",
-          execution_exited: false,
-        }),
-      ),
-    ),
-    selected: "aspen",
-    below: 0,
-    view: view("aspen", {
+function forcedCueFooter(theme) {
+  const running = (id) =>
+    view(id, {
       history_error: "x",
       status: "running",
       phase: "executing",
       execution_exited: false,
-    }),
+    });
+  return renderDetailFooter({
+    width: 6,
+    entries: [entry(running("aspen")), entry(running("cedar"))],
+    selected: "aspen",
+    below: 0,
+    view: running("aspen"),
     available: false,
     confirming: false,
     messaging: false,
@@ -324,6 +319,10 @@ test("a clipped tab without its marker forces the footer's required cue", () => 
     theme,
     framed: true,
   });
+}
+
+test("a clipped tab without its marker forces the footer's required cue", () => {
+  const frame = forcedCueFooter(theme);
   // The strip has no room for a complete marker, so the cue is laid out again
   // with the `!N` forced; only Esc still fits beside it.
   assert.match(frame.text, /^!1 .*Esc$/, frame.text);
@@ -452,34 +451,7 @@ test("a partially clipped label keeps the marker's own colours", () => {
 
 test("the forced cue keeps its warning colour when the marker cannot fit", () => {
   const rec = recording();
-  const frame = renderDetailFooter({
-    width: 6,
-    entries: ["aspen", "cedar"].map((id) =>
-      entry(
-        view(id, {
-          history_error: "x",
-          status: "running",
-          phase: "executing",
-          execution_exited: false,
-        }),
-      ),
-    ),
-    selected: "aspen",
-    below: 0,
-    view: view("aspen", {
-      history_error: "x",
-      status: "running",
-      phase: "executing",
-      execution_exited: false,
-    }),
-    available: false,
-    confirming: false,
-    messaging: false,
-    hiddenNotes: 1,
-    spinnerFrame: 0,
-    theme: rec.theme,
-    framed: true,
-  });
+  const frame = forcedCueFooter(rec.theme);
   assert.ok(fgCall(rec.calls, "warning", "!1"), JSON.stringify(rec.calls));
   assert.match(frame.text, /^!1 .*Esc$/);
 });

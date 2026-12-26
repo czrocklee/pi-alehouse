@@ -1,3 +1,5 @@
+import { containsCell, isInteger, validBounds } from "./selection-geometry.mjs";
+
 /** Pi 1.10.0's stable TUI reference forwards Object.valueOf() with the live
  * renderer as `this`. Private hooks must modify that renderer, not the proxy's
  * unused target. Raw and structural hosts need no proxy support.
@@ -39,19 +41,12 @@ export function paintedButtonTarget(host, event) {
     )
       return;
     const layouts = Reflect.get(renderer, "renderedOverlayLayouts");
-    if (
-      !Array.isArray(layouts) ||
-      typeof screenX !== "number" ||
-      typeof screenY !== "number" ||
-      !Number.isInteger(screenX) ||
-      !Number.isInteger(screenY)
-    )
-      return;
+    if (!Array.isArray(layouts) || !isInteger(screenX) || !isInteger(screenY)) return;
     for (let i = layouts.length - 1; i >= 0; i--) {
       const { row, col, width, height, entry } = layouts[i];
-      if (![row, col, width, height].every(Number.isInteger) || width < 0 || height < 0) return;
-      if (screenX < col || screenX >= col + width || screenY < row || screenY >= row + height)
-        continue;
+      const bounds = { row, col, width, height };
+      if (!validBounds(bounds)) return;
+      if (!containsCell(bounds, screenX, screenY)) continue;
       if (entry && typeof entry === "object") return { entry, row, col };
       return; // Never look through the frontmost hit.
     }

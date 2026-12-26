@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { STATS_SOURCE_ATTACH } from "../../../src/shared/stats-protocol.mjs";
+import { deferred, ended, fixture, task, until } from "../../support/controller-fixture.mjs";
 import { headingClick, theme, viewOf } from "../../support/widget-fixture.mjs";
 import { userStopMessage } from "../../../dist/packages/steward/runtime/user-stop.js";
 import { StewardSupervision } from "../../../dist/packages/steward/supervision.js";
@@ -272,6 +273,66 @@ test("animation follows queued and running work, stops at settlement and restart
   t.mock.timers.tick(80);
   assert.equal(frames.length, idle[0] + 2, "the new Run animates");
 });
+
+for (const fail of [false, true]) {
+  test(`a late release ${fail ? "failure blocks" : "success clears"} the idle widget`, async (t) => {
+    const gate = deferred();
+    const { controller, ports } = await fixture(t, {
+      beforeShutdown: () => gate.resolve(),
+      cleanupUncertainExpected: fail,
+    });
+    const job = await controller.submit("plan", task("Plan", { name: "elm" }));
+    await until(() => ports[0]?.streaming);
+    ports[0].finish();
+    await ended(controller, job);
+    ports[0].dispose = async () => {
+      await gate.promise;
+      return { shutdownExited: !fail, errors: fail ? ["late cleanup failure"] : [] };
+    };
+
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const ctx = context(PARENT, true);
+    const { pi, fire } = host();
+    const supervision = new StewardSupervision(pi);
+    t.after(() => supervision.detach());
+    let reads = 0,
+      component,
+      screen;
+    const reader = {
+      ...controller.reader,
+      get presentationRevision() {
+        reads++;
+        return controller.reader.presentationRevision;
+      },
+    };
+    const tui = {
+      mode: "fullscreen",
+      terminal: { columns: 120, rows: 40 },
+      requestRender: () => {
+        screen = component?.render(120).join("\n");
+      },
+    };
+    ctx.ui.setWidget = (_key, factory) => {
+      component = factory?.(tui, theme);
+      tui.requestRender();
+    };
+    assert.equal(supervision.attach(ctx, session({ reader })), true);
+    assert.equal((await controller.kill(job.agent_id, 0)).state, "exiting");
+    fire("tool_result", { toolName: "agent_kill" });
+    t.mock.timers.tick(800);
+    assert.match(screen, /elm/);
+    assert.doesNotMatch(screen, /owner blocked/);
+
+    gate.resolve();
+    await until(() => controller.stats().cleaning === 0);
+    t.mock.timers.tick(800);
+    if (fail) assert.match(screen, /owner blocked: cleanup uncertain/);
+    else assert.equal(component, undefined);
+    const idle = reads;
+    t.mock.timers.tick(800);
+    assert.equal(reads, idle, "no polling once cleanup is settled");
+  });
+}
 
 test("teardown cancels pending refreshes; stale callbacks cannot affect a replacement Owner", (t) => {
   const { attach, frames, component, scans } = roster(t);

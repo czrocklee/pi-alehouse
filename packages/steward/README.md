@@ -107,17 +107,18 @@ no watcher or live apply. Neither the explicit host entry nor Lantern writes
 settings. See the [settings contract](https://github.com/czrocklee/pi-alehouse/blob/main/docs/contract-steward.md#settings-changes).
 
 Children load the extensions Pi loads for every session in that directory,
-without Alehouse's own plugins, so an installed permission plugin binds them as
-it binds the parent; extensions passed with `-e` stay with the parent. A role
-picks from the parent's active tools, and every child also has the
-communication tools (`tell_parent`, `ask_parent`). Roles needing a tool a
-child cannot get are not offered. If none remain, Steward opens no Owner.
-It warns at startup if delegation starts on. With saved Off it stays quiet
-at startup; `/alehouse-delegation on` explains why no Owner opened. If a tool
-becomes unavailable later, a request refuses before child work. Requests use
-the current parent's provider transport through its
-public model registry without copying credentials. No permission plugin is
-required.
+without Alehouse's own plugins. Extensions passed with `-e` stay with the
+parent. Delegation needs no permission plugin. If you rely on one, check that
+it supports child sessions and any required approval forwarding.
+
+At startup Steward offers only roles whose tools are active in the parent
+and come from Pi or an eligible extension. If none remain, Steward opens no
+Owner. It warns at startup if delegation starts on. With saved Off it stays
+quiet at startup; `/alehouse-delegation on` explains why no Owner opened.
+Even for an offered role, Hearth refuses to start work if a tool is no longer
+active or the child cannot load it from the same source. Every child also has
+`tell_parent` and `ask_parent`. Requests use the current parent's provider
+transport through its public model registry without copying credentials.
 
 Switching or forking the session with running work asks first; a declined or
 unanswerable prompt, or work that has not stopped within 10 seconds, cancels

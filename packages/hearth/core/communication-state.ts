@@ -2,12 +2,13 @@ import {
   COMMUNICATION_LIMITS,
   updateAdmissionBudget,
   modelOutcomeReason,
+  presentsCommunication,
   type CommunicationEnvelope,
   type ThinTaskEntry,
 } from "./communication-envelope.ts";
 import type { CommunicationReferences, CommunicationSnapshot } from "./communication-snapshot.ts";
-import { terminal, type Phase, type RunStatus } from "./contracts.ts";
-import { taskMetadata, type TaskMetadata } from "./task-metadata.ts";
+import { terminal, type Phase, type RunIdentity, type RunStatus } from "./contracts.ts";
+import { taskMetadata } from "./task-metadata.ts";
 import type { CoreObservationReason } from "./observation-scheduler.ts";
 import { OrchestrationError } from "./ports.ts";
 import { questionId, type QuestionId } from "./question-id.ts";
@@ -19,11 +20,7 @@ import { questionId, type QuestionId } from "./question-id.ts";
  * input. Effecting callers must pass the scheduler gate before mutations;
  * child acceptance additionally checks current Run, input gate, stop and exit. */
 export interface CommunicationRun {
-  readonly record: {
-    readonly owner_id: string;
-    readonly generation: string;
-    readonly run_id: string;
-    readonly agent_id: string;
+  readonly record: Readonly<RunIdentity> & {
     readonly enqueue_sequence: number;
     readonly name: string;
     readonly description: string;
@@ -58,27 +55,27 @@ export type UpdateScope<Run extends CommunicationRun = CommunicationRun> =
   | { readonly kind: "agents"; readonly agent_ids: readonly string[] }
   | { readonly kind: "run"; readonly run: Run };
 
+function inScope(update: PendingUpdate, scope: UpdateScope): boolean {
+  if (scope.kind === "owner") return true;
+  if (scope.kind === "run") return update.run === scope.run;
+  return scope.agent_ids.includes(update.run.record.agent_id);
+}
 export function scopedUpdates<Run extends CommunicationRun>(
   pending: readonly PendingUpdate<Run>[],
   scope: UpdateScope<Run>,
 ): PendingUpdate<Run>[] {
-  return pending.filter(
-    (update) =>
-      scope.kind === "owner" ||
-      (scope.kind === "run"
-        ? update.run === scope.run
-        : scope.agent_ids.includes(update.run.record.agent_id)),
-  );
+  return pending.filter((update) => inScope(update, scope));
 }
+
+type TaskState = Pick<
+  CommunicationRun["record"],
+  "phase" | "status" | "execution_exited" | "outcome"
+> & { readonly finalization_pending?: boolean };
+
 /** Shared original-record/RunView predicate. Owner installs terminal status and
  * settled phase together, but structural callers can supply partial views.
  * A retained Outcome, or absence of finalization_pending alone, is not proof. */
-export function isSettledRecord(record: {
-  readonly phase?: Phase;
-  readonly status?: RunStatus;
-  readonly execution_exited?: boolean;
-  readonly finalization_pending?: boolean;
-}): boolean {
+export function isSettledRecord(record: Partial<TaskState>): boolean {
   return (
     record.phase === "settled" &&
     record.execution_exited === true &&
@@ -89,6 +86,14 @@ export function isSettledRecord(record: {
 }
 export const isCommunicationSettled = (run: CommunicationRun): boolean =>
   isSettledRecord(run.record);
+
+export const finalizationPending = (record: TaskState) =>
+  record.execution_exited && !terminal(record.status);
+
+/** An Outcome can exist during finalization. Its reason is not yet final. */
+export function taskOutcomeReason(record: TaskState) {
+  return isSettledRecord(record) ? modelOutcomeReason(record.outcome?.reason) : undefined;
+}
 
 /** Health is a pure core fact and EXCLUDES delegation admission. Off may hide
  * answer but must not erase a pending question's identity in explicit reads. */
@@ -290,22 +295,21 @@ export function finishedCandidates<Run extends CommunicationRun>(runs: readonly 
 /** Bind once. Each Agent contributes at most one Run. A current continuation
  * suppresses an old question even after its reservation has been released. */
 export function defaultObservationTargets<Run extends CommunicationRun>(
-  agents: readonly CommunicationAgent[],
-  runs: readonly Run[],
+  agents: Iterable<CommunicationAgent>,
+  runs: ReadonlyMap<string, Run>,
   admissionEnabled: boolean,
   ownerHealthy: boolean,
 ): Run[] {
-  const byId = new Map(runs.map((run) => [run.record.run_id, run]));
   const targets: Run[] = [];
   for (const agent of agents) {
     if (agent.current !== undefined) {
-      const current = byId.get(agent.current);
+      const current = runs.get(agent.current);
       if (!current || current.record.agent_id !== agent.id)
         throw new OrchestrationError("INVALID_COMMUNICATION_RUN");
       if (!terminal(current.record.status)) targets.push(current);
       continue;
     }
-    const question = agent.question && byId.get(agent.question.run_id);
+    const question = agent.question && runs.get(agent.question.run_id);
     if (admissionEnabled && question && canAnswerQuestion(agent, question, ownerHealthy))
       targets.push(question);
   }
@@ -318,15 +322,16 @@ export function defaultObservationTargets<Run extends CommunicationRun>(
  * agent_answer could accept. Built from the same predicates agent_wait uses so
  * the two cannot disagree; it consumes and commits nothing. */
 export function owesObservation<Run extends CommunicationRun>(options: {
-  readonly agents: readonly CommunicationAgent[];
-  readonly runs: readonly Run[];
+  readonly agents: Iterable<CommunicationAgent>;
+  readonly runs: ReadonlyMap<string, Run>;
   readonly pending: readonly PendingUpdate<Run>[];
   readonly admissionEnabled: boolean;
   readonly ownerHealthy: boolean;
 }): boolean {
+  for (const run of options.runs.values()) {
+    if (!isCommunicationSettled(run) || !run.finished_presented) return true;
+  }
   return (
-    options.runs.some((run) => !isCommunicationSettled(run)) ||
-    finishedCandidates(options.runs).length > 0 ||
     options.pending.length > 0 ||
     defaultObservationTargets(
       options.agents,
@@ -341,7 +346,7 @@ export function owesObservation<Run extends CommunicationRun>(options: {
  * scheduler; registration captures reportedBlockAtStart, never consumes it. */
 export function communicationReadiness<Run extends CommunicationRun>(options: {
   readonly targets: readonly Run[];
-  readonly agents: readonly CommunicationAgent[];
+  readonly agents: ReadonlyMap<string, CommunicationAgent>;
   readonly mode: "all" | "any";
   readonly ownerHealthy: boolean;
   readonly currentBlocked?: string;
@@ -354,31 +359,19 @@ export function communicationReadiness<Run extends CommunicationRun>(options: {
     options.currentBlocked !== options.reportedBlockAtStart
   )
     return "delegation_unavailable";
-  const agents = new Map(options.agents.map((agent) => [agent.id, agent]));
-  if (
-    options.targets.some((run) => {
-      const agent = agents.get(run.record.agent_id);
-      return agent !== undefined && canAnswerQuestion(agent, run, options.ownerHealthy);
-    })
-  )
-    return "question";
-  const settled = options.targets.filter(isCommunicationSettled);
-  if (
-    settled.some(
-      (run) =>
-        run.record.status === "failed" ||
-        run.record.status === "stopped" ||
-        run.record.outcome?.limit_reached,
-    )
-  ) {
-    return "task_issue";
+  let settled = 0;
+  let issue = false;
+  for (const run of options.targets) {
+    if (!isCommunicationSettled(run)) continue;
+    const { agent_id, status, outcome } = run.record;
+    const agent = options.agents.get(agent_id);
+    if (agent && canAnswerQuestion(agent, run, options.ownerHealthy)) return "question";
+    issue ||= status === "failed" || status === "stopped" || !!outcome?.limit_reached;
+    settled++;
   }
-  if (
-    options.targets.length &&
-    (options.mode === "any" ? settled.length > 0 : settled.length === options.targets.length)
-  )
-    return "done";
-  if (scopedUpdates(options.pending, options.scope).length) return "update";
+  if (issue) return "task_issue";
+  if (settled && (options.mode === "any" || settled === options.targets.length)) return "done";
+  if (options.pending.some((update) => inScope(update, options.scope))) return "update";
   return options.targets.length ? undefined : "nothing_pending";
 }
 
@@ -417,10 +410,8 @@ const matchesRun = <Run extends CommunicationRun>(
   ordinals: ReadonlyMap<Run, number>,
 ): boolean => {
   const record = run.record;
-  const status = record.execution_exited && !terminal(record.status) ? "finishing" : record.status;
-  const outcome_reason = isSettledRecord(record)
-    ? modelOutcomeReason(record.outcome?.reason)
-    : undefined;
+  const status = finalizationPending(record) ? "finishing" : record.status;
+  const outcome_reason = taskOutcomeReason(record);
   return (
     record.name === row.agent &&
     ordinals.get(run) === row.task &&
@@ -431,18 +422,10 @@ const matchesRun = <Run extends CommunicationRun>(
 
 /** Missing optional projections stay compatible with structural fixtures. Any
  * supplied fact must match the original, not merely a forged snapshot/body pair. */
-function validateMetadataProvenance(
-  run: CommunicationRun,
-  captured: Partial<TaskMetadata>,
-  shown?: Partial<TaskMetadata>,
-): void {
-  const original = taskMetadata(run.record);
-  if (captured.label !== undefined && captured.label !== original.label) invalidCommit();
-  if (
-    shown?.label !== undefined &&
-    (captured.label === undefined || shown.label !== original.label)
-  )
-    invalidCommit();
+function validateLabel(run: CommunicationRun, captured?: string, shown?: string): void {
+  const { label } = taskMetadata(run.record);
+  if (captured !== undefined && captured !== label) invalidCommit();
+  if (shown !== undefined && shown !== captured) invalidCommit();
 }
 
 /** All checks precede ALL mutation. This is pure, SDK-free reference checking,
@@ -471,8 +454,7 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
   )
     invalidCommit();
   const shownUpdates = envelope.updates ?? [];
-  const suppressed = data.reason === "aborted" || data.reason === "timeout";
-  if (suppressed) {
+  if (!presentsCommunication(data.reason)) {
     if (
       shownUpdates.length ||
       references.finished.length ||
@@ -482,26 +464,30 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
       invalidCommit();
     return { update_indices: [], finished: [] };
   }
-  const scoped = scopedUpdates(pending, options.scope);
+  const scopedIndices: number[] = [];
+  pending.forEach((update, index) => {
+    if (inScope(update, options.scope)) scopedIndices.push(index);
+  });
   if (
     (data.reason === "update" && shownUpdates.length === 0) ||
-    (envelope.updates_pending ?? 0) !== scoped.length - shownUpdates.length
+    (envelope.updates_pending ?? 0) !== scopedIndices.length - shownUpdates.length
   )
     invalidCommit();
-  const update_indices: number[] = [];
   const seenUpdates = new Set<PendingUpdate<Run>>();
   // Every shown position identifies the corresponding scoped FIFO entry, but
   // removal still requires its original event and position in the Owner FIFO.
   for (let index = 0; index < shownUpdates.length; index++) {
     const update = snapshot.updates[index],
       projected = data.updates[index],
-      shown = shownUpdates[index];
+      shown = shownUpdates[index],
+      fifoIndex = scopedIndices[index];
     if (
       !update ||
       seenUpdates.has(update) ||
       !projected ||
       !shown ||
-      scoped[index] !== update ||
+      fifoIndex === undefined ||
+      pending[fifoIndex] !== update ||
       update.message !== projected.message ||
       !ordinals.has(update.run) ||
       update.run.record.name !== projected.agent ||
@@ -516,7 +502,6 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
     )
       invalidCommit();
     seenUpdates.add(update);
-    update_indices.push(pending.indexOf(update));
   }
   const boundIndices = new Map<Run, number>();
   for (const [index, run] of snapshot.targets.entries()) {
@@ -532,7 +517,7 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
       !sameRow(task.row, shown)
     )
       invalidCommit();
-    validateMetadataProvenance(run, task, shown);
+    validateLabel(run, task.label, shown.label);
     boundIndices.set(run, index);
   }
   const seen = new Set<number>();
@@ -563,7 +548,6 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
       !matchesRun(run, candidate.row, ordinals)
     )
       invalidCommit();
-    validateMetadataProvenance(run, { label: candidate.label });
     seenRuns.add(run);
     // The explicit link must identify THIS original Run, not another Agent
     // whose display name, per-Agent ordinal and status happen to be equal.
@@ -575,13 +559,14 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
     const listed = targetIndex === undefined && nextRow < rows.length;
     const presented = targetIndex !== undefined || listed;
     if (seen.has(index) !== presented) invalidCommit();
-    if (!presented) continue;
+    let shownLabel: string | undefined;
     if (listed) {
       const shown = rows[nextRow++]!;
       if (!sameRow(shown, candidate.row)) invalidCommit();
-      validateMetadataProvenance(run, { label: candidate.label }, { label: shown.label });
+      shownLabel = shown.label;
     }
-    finished.push(run);
+    validateLabel(run, candidate.label, shownLabel);
+    if (presented) finished.push(run);
   }
   if (nextRow !== rows.length) invalidCommit();
   if ((envelope.also_finished_pending ?? 0) !== snapshot.finished.length - finished.length)
@@ -596,7 +581,7 @@ export function validateCommunicationCommit<Run extends CommunicationRun>(option
       invalidCommit();
   } else if (references.blocked !== undefined) invalidCommit();
   return {
-    update_indices: update_indices.sort((a, b) => b - a),
+    update_indices: scopedIndices.slice(0, shownUpdates.length).reverse(),
     finished,
     ...(references.blocked === undefined ? {} : { blocked: references.blocked }),
   };

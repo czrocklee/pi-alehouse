@@ -1,13 +1,14 @@
 import type { SourceStatsMessage, SourceStatsSink } from "../../src/shared/stats-protocol.mjs";
 import {
   hasObservationGaps,
+  identifier,
   label,
   MAX_ERROR_LENGTH,
   MAX_RECENT_ERRORS,
   observationStatus,
   selectRecentErrors,
   SessionStats,
-  type ObservationStatus,
+  type ActivityStats,
   type SessionErrorStats,
   type SessionHealth,
   type SessionStatsSnapshot,
@@ -16,16 +17,11 @@ import {
   addBounded,
   copyAggregates,
   finiteNonNegative,
-  MAX_NUMBER,
-  modelAggregate,
   projectModelRows,
-  toolAggregate,
-  type ModelAggregate,
-  type SessionModelStats,
-  type SessionToolStats,
+  SettledRows,
 } from "./stats-model-projection.ts";
 
-export interface SourceStatsSnapshot extends ObservationStatus {
+export interface SourceStatsSnapshot extends ActivityStats {
   /** Connections opened during this window, including ones that have since closed. */
   connections: number;
   /** Connections still supplying observations, including idle ones. */
@@ -34,22 +30,6 @@ export interface SourceStatsSnapshot extends ObservationStatus {
   activeRuns: number;
   /** Sum of observed busy intervals, even when two sources are busy at the same time. */
   busyMs: number;
-  /** At least one source reported an SDK activity start in this window. */
-  observedActivity: boolean;
-  /** At least one busy interval is incomplete; the sum is only a lower bound. */
-  busyPartial?: true;
-  llmMs: number;
-  /** Sum of reported tool execution times; running calls are not included. */
-  toolMs: number;
-  /** At least one tool start or timing snapshot is missing from the rows. */
-  toolTrackingPartial?: true;
-  activeRequests: number;
-  activeTools: number;
-  /** Age including permission wait. Absent when no tool runs or the oldest start is ambiguous. */
-  longestActiveToolMs?: number;
-  health: SessionHealth;
-  models: SessionModelStats[];
-  tools: SessionToolStats[];
   /** Newest first, including observations from closed connections. */
   recentErrors: SourceErrorStats[];
   /** Active source warnings beyond the bounded table. */
@@ -77,59 +57,13 @@ interface SourceTotals {
   busyMs: number;
   observedActivity: boolean;
   busyPartial: boolean;
-  llmMs: number;
-  toolMs: number;
   toolTrackingPartial: boolean;
   partial: boolean;
-  models: Map<string, ModelAggregate>;
-  tools: Map<string, SessionToolStats>;
 }
 
 const MAX_ATTACHED = 32;
-const MAX_ID_LENGTH = 512;
 
 const amount = (value: unknown): number => finiteNonNegative(value) ?? 0;
-const multiplyBounded = (left: number, right: number): number => Math.min(MAX_NUMBER, left * right);
-
-function validSourceId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= MAX_ID_LENGTH;
-}
-
-function mergeModel(values: Map<string, ModelAggregate>, source: SessionModelStats): boolean {
-  const { value, overflow } = modelAggregate(values, source.provider, source.model);
-  value.requests = addBounded(value.requests, amount(source.requests));
-  value.errors = addBounded(value.errors, amount(source.errors));
-  value.llmMs = addBounded(value.llmMs, amount(source.llmMs));
-  value.ttftSamples = addBounded(value.ttftSamples, amount(source.ttftSamples));
-  if (source.ttftMs !== undefined && source.ttftSamples > 0) {
-    value.ttftTotalMs = addBounded(
-      value.ttftTotalMs,
-      multiplyBounded(amount(source.ttftMs), amount(source.ttftSamples)),
-    );
-  } else if (source.ttftSamples > 0) {
-    value.partial = true;
-  }
-  value.tpsTokens = addBounded(value.tpsTokens, amount(source.timedOutputTokens));
-  value.tpsMs = addBounded(value.tpsMs, amount(source.timedOutputMs));
-  value.tpsSamples = addBounded(value.tpsSamples, amount(source.tpsSamples));
-  if (source.outputTokens !== undefined) {
-    value.outputTokens = addBounded(value.outputTokens ?? 0, amount(source.outputTokens));
-  }
-  if (source.cost !== undefined) value.cost = addBounded(value.cost ?? 0, amount(source.cost));
-  value.partial ||= source.partial || overflow;
-  return overflow;
-}
-
-function mergeTool(values: Map<string, SessionToolStats>, source: SessionToolStats): boolean {
-  const { value, overflow } = toolAggregate(values, source.tool);
-  value.calls = addBounded(value.calls, amount(source.calls));
-  value.errors = addBounded(value.errors, amount(source.errors));
-  value.timedCalls = addBounded(value.timedCalls, amount(source.timedCalls));
-  value.totalMs = addBounded(value.totalMs, amount(source.totalMs));
-  value.maxMs = Math.max(value.maxMs, amount(source.maxMs));
-  value.partial ||= source.partial || overflow;
-  return overflow;
-}
 
 function foldSnapshot(
   target: SourceTotals,
@@ -139,33 +73,26 @@ function foldSnapshot(
   target.busyMs = addBounded(target.busyMs, amount(snapshot.busyMs));
   target.observedActivity ||= snapshot.observedActivity;
   target.busyPartial ||= snapshot.busyPartial === true;
-  target.llmMs = addBounded(target.llmMs, amount(snapshot.llmMs));
-  target.toolMs = addBounded(target.toolMs, amount(snapshot.toolMs));
   target.toolTrackingPartial ||= snapshot.toolTrackingPartial === true;
   // Live tools are counted separately across connections, never archived as missing data.
   target.partial ||= recordPartial || hasObservationGaps(snapshot);
-  for (const model of snapshot.models) if (mergeModel(target.models, model)) target.partial = true;
-  for (const tool of snapshot.tools) if (mergeTool(target.tools, tool)) target.partial = true;
 }
 
 /**
- * Each open connection gets a SessionStats collector. On disconnect, fold its
- * totals into bounded aggregates; no list of previously connected IDs is needed.
+ * Connections share bounded rows in settlement order. Only connection-local
+ * timings and status need folding on disconnect, so no model changes buckets.
  */
 export class SourceStats {
   readonly #clock: () => number;
   readonly #changed: () => void;
   readonly #attached = new Map<string, SourceConnection>();
+  readonly #rows = new SettledRows();
   readonly #archived: SourceTotals = {
     busyMs: 0,
     observedActivity: false,
     busyPartial: false,
-    llmMs: 0,
-    toolMs: 0,
     toolTrackingPartial: false,
     partial: false,
-    models: new Map(),
-    tools: new Map(),
   };
   #connections = 0;
   #disposed = false;
@@ -195,7 +122,7 @@ export class SourceStats {
     // IDs need only distinguish open connections within this session. After
     // disconnect the same source ID can open a fresh connection.
     if (this.#disposed) return undefined;
-    if (!validSourceId(sourceId)) {
+    if (!identifier(sourceId)) {
       this.#markPartial();
       return undefined;
     }
@@ -225,7 +152,7 @@ export class SourceStats {
       };
       record = {
         id: sourceId,
-        stats: new SessionStats(this.#clock),
+        stats: new SessionStats(this.#clock, undefined, this.#rows),
         sink,
         running: false,
         partial: false,
@@ -329,10 +256,11 @@ export class SourceStats {
 
   #messageEnd(record: SourceConnection, message: SourceStatsMessage): void {
     this.#observe(record, (stats) => {
+      const request = stats.requestIdentity;
       stats.messageEnd(message);
       if (message?.stopReason === "error") {
-        const provider = label(message.provider, "");
-        const model = label(message.responseModel ?? message.model, "");
+        const provider = label(message.provider, "") || request?.provider;
+        const model = label(message.responseModel ?? message.model, "") || request?.model;
         const text = label(message.errorMessage, "", MAX_ERROR_LENGTH);
         this.#recordError(record, {
           ...(provider ? { provider } : {}),
@@ -372,14 +300,14 @@ export class SourceStats {
       try {
         record.stats.retireActivity();
       } catch {
-        record.partial = true;
+        // Already partial. Still detach and archive the observations we have.
       }
     }
     this.#attached.delete(record.id);
     // Retired errors are counters and history, not sticky health.
     this.#clear(record);
     try {
-      foldSnapshot(this.#archived, record.stats.snapshot(), record.partial);
+      foldSnapshot(this.#archived, record.stats.snapshot(new Map()), record.partial);
     } catch {
       this.#archived.busyPartial =
         this.#archived.toolTrackingPartial =
@@ -390,15 +318,9 @@ export class SourceStats {
   }
 
   #snapshot(fallback?: SourceTotals): SourceStatsSnapshot {
-    const totals =
-      fallback ??
-      (this.#attached.size === 0
-        ? this.#archived
-        : {
-            ...this.#archived,
-            models: copyAggregates(this.#archived.models),
-            tools: copyAggregates(this.#archived.tools),
-          });
+    const totals = fallback ?? { ...this.#archived };
+    const models =
+      fallback || !this.#attached.size ? this.#rows.models : copyAggregates(this.#rows.models);
     let activeRequests = 0;
     let activeTools = 0;
     let longestActiveToolMs: number | undefined;
@@ -407,7 +329,7 @@ export class SourceStats {
 
     for (const record of this.#attached.values()) {
       if (!fallback) {
-        const snapshot = record.stats.snapshot();
+        const snapshot = record.stats.snapshot(models);
         foldSnapshot(totals, snapshot, record.partial);
         activeRequests = addBounded(activeRequests, amount(snapshot.activeRequests));
         activeTools = addBounded(activeTools, amount(snapshot.activeTools));
@@ -419,6 +341,10 @@ export class SourceStats {
       if (record.running) running++;
     }
 
+    // Settled rows survive a failed live fold or disconnect. Sum the same rows
+    // we display so lost connection timings cannot erase their durations.
+    const modelRows = projectModelRows(models);
+    const tools = Array.from(this.#rows.tools.values(), (value) => ({ ...value }));
     return {
       connections: this.#connections,
       attached: this.#attached.size,
@@ -426,19 +352,16 @@ export class SourceStats {
       busyMs: totals.busyMs,
       observedActivity: totals.observedActivity,
       ...(totals.busyPartial ? { busyPartial: true } : {}),
-      llmMs: totals.llmMs,
-      toolMs: totals.toolMs,
+      llmMs: modelRows.reduce((sum, row) => addBounded(sum, row.llmMs), 0),
+      toolMs: tools.reduce((sum, row) => addBounded(sum, row.totalMs), 0),
       ...(totals.toolTrackingPartial ? { toolTrackingPartial: true } : {}),
       activeRequests,
       activeTools,
       ...(unknownToolAge || longestActiveToolMs === undefined ? {} : { longestActiveToolMs }),
       health: this.health,
       ...observationStatus(totals.partial, activeTools),
-      models: projectModelRows(totals.models),
-      tools:
-        totals.tools === this.#archived.tools
-          ? Array.from(totals.tools.values(), (value) => ({ ...value }))
-          : Array.from(totals.tools.values()),
+      models: modelRows,
+      tools,
       ...this.#publicErrors(),
     };
   }

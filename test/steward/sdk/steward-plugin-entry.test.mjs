@@ -356,7 +356,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.equal(result.tasks[0].status, "completed");
     t.mock.timers.tick(0);
     const row = widget.render(120).join("\n");
-    assert.ok(row.includes("\x1b[38;5;6mctx 50%\x1b[39m"), row);
+    assert.match(row, /\bCtx\b/);
+    assert.ok(row.includes("\x1b[38;5;6m50%\x1b[39m"), row);
     await f.parent.extensionRunner.getShortcuts({}).get("alt+a").handler();
     assert.deepEqual(f.notices, []);
     assert.ok(detail.includes("\x1b[38;5;6mctx ≈50k/100k\x1b[39m"), detail);
@@ -1021,22 +1022,46 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.equal(await status(), "lead/team", "the failed handoff does not carry again");
   });
 
-  for (const [tool, presets] of [
-    ["read", ["wide", "team"]],
-    ["missing_fixture_tool", []],
-  ]) {
-    test(`/alehouse-delegation completes presets only for offered roles following the default (${tool})`, async (t) => {
-      const yaml = wide.replace(
-        "  models:\n",
-        `    helper:
+  const withHelper = (tool) =>
+    wide.replace(
+      "  models:\n",
+      `    helper:
       description: Helper role
       instructions: Help with the fixture.
       tools: [${tool}]
   models:
     rolePresets: { fixture: wide }
 `,
-      );
-      const { parent } = await fixture(t, { yaml });
+    );
+
+  test("/clear drops a preset override when the only role following it is filtered out", async (t) => {
+    const yaml = withHelper("read");
+    const { command, status } = await handoffFixture(t, { yaml });
+    await command("/alehouse-delegation wide");
+    assert.equal(await status(), "lead/wide");
+    await command("/alehouse-delegation off");
+    await writeFile(userYaml, withHelper("missing_fixture_tool"));
+    const notices = await command("/clear");
+    const [[summary]] = await command("/alehouse-delegation");
+    assert.match(summary, /mode: off/);
+    assert.match(summary, /Every role in this session uses its own role preset/);
+
+    await writeFile(userYaml, yaml);
+    await command("/clear");
+    assert.equal(await status(), "off", "the switch survives both handoffs");
+    await command("/alehouse-delegation on");
+    assert.equal(await status(), "lead/team", "the discarded override cannot return");
+    assert.equal(notices.length, 1);
+    assert.match(notices[0][0], /default preset wide/);
+    assert.equal(notices[0][1], "warning");
+  });
+
+  for (const [tool, presets] of [
+    ["read", ["wide", "team"]],
+    ["missing_fixture_tool", []],
+  ]) {
+    test(`/alehouse-delegation completes presets only for offered roles following the default (${tool})`, async (t) => {
+      const { parent } = await fixture(t, { yaml: withHelper(tool) });
       const command = parent.extensionRunner.getCommand("alehouse-delegation");
       const complete = (prefix) => command.getArgumentCompletions(prefix).map(({ value }) => value);
       assert.deepEqual(complete(""), ["settings", "on", "off", ...presets]);

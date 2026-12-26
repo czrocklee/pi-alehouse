@@ -30,6 +30,10 @@ const EDGE_GAP = 3;
 /** Without a limit, `Infinity` measures a part at its full length. */
 const cells = (width: number): number => Math.max(0, width) || 0;
 
+function joinedWidth(items: readonly { columns: number }[], gap: number): number {
+  return items.reduce((sum, { columns }) => sum + columns, gap * Math.max(0, items.length - 1));
+}
+
 /** Separate groups with a dim dot. An absent group takes its dot with it. */
 export function joinGroups(
   theme: Pick<PartTheme, "fg">,
@@ -135,10 +139,7 @@ export function fitKeyHints<Action>(
     form: FULL,
     columns: visibleWidth(paintHint(PLAIN, hint, FULL)),
   }));
-  let used = shown.reduce(
-    (sum, item) => sum + SEPARATOR_COLUMNS + item.columns,
-    -SEPARATOR_COLUMNS,
-  );
+  let used = joinedWidth(shown, SEPARATOR_COLUMNS);
   for (const group of PRIORITIES) {
     if (used <= room) break;
     // Among equals the last goes first: the first is the more usual one.
@@ -204,16 +205,14 @@ export function fitTabs<Action>(
       const label = tab.labels[Math.min(level, tab.labels.length - 1)]!;
       return { tab, label, columns: visibleWidth(label) };
     });
-  const total = (items: ReturnType<typeof at>, gap: number): number =>
-    items.reduce((sum, { columns }) => sum + columns, gap * Math.max(0, items.length - 1));
   let items = at(0);
-  let used = total(items, 2);
+  let used = joinedWidth(items, 2);
   for (let level = 1; level < levels && used > room; level++) {
     items = at(level);
-    used = total(items, 2);
+    used = joinedWidth(items, 2);
   }
   const gap = used <= room ? 2 : 1;
-  if (gap === 1) used = total(items, gap);
+  if (gap === 1) used = joinedWidth(items, gap);
   if (used > room) {
     const selected = Math.max(
       0,

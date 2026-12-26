@@ -49,6 +49,41 @@ function sessionFixture() {
   };
 }
 
+function adapter(session, gate = new ChildRunGate()) {
+  return new PiAgentSessionAdapter({
+    session,
+    gate,
+    dispose: async () => {
+      throw new Error("fixture disposal not configured");
+    },
+    readiness() {},
+  });
+}
+
+function runUntilIdleWait(session, drain) {
+  const waiting = deferred(),
+    idleWait = deferred();
+  session.waitForIdle = async () => {
+    waiting.resolve();
+    await idleWait.promise;
+  };
+  const gate = new ChildRunGate();
+  const port = adapter(session, gate);
+  const result = port.run("go", {
+    inputEntered() {},
+    output() {},
+    turnStart() {},
+    turnEnd() {},
+    drain,
+  });
+  let settled = false;
+  const markSettled = () => {
+    settled = true;
+  };
+  const observed = result.then(markSettled, markSettled);
+  return { port, gate, result, observed, settled: () => settled, waiting, idleWait };
+}
+
 test("queue-clear failure cannot release a slot before an accepted delivery exits", async (t) => {
   const root = deferred(),
     delivery = deferred(),
@@ -90,14 +125,7 @@ test("queue-clear failure cannot release a slot before an accepted delivery exit
       session.isStreaming = active !== 0;
     }
   };
-  const port = new PiAgentSessionAdapter({
-    session,
-    gate: new ChildRunGate(),
-    dispose: async () => {
-      throw new Error("fixture disposal not configured");
-    },
-    readiness() {},
-  });
+  const port = adapter(session);
   port.dispose = async () => {
     assert(session.isIdle);
     assert.equal(listeners.size, 0);
@@ -166,14 +194,7 @@ for (const [waitFails, idleThrows] of [
       waited.resolve();
       if (waitFails) throw new Error("IDLE_WAIT_FAILED");
     };
-    const port = new PiAgentSessionAdapter({
-      session,
-      gate: new ChildRunGate(),
-      dispose: async () => {
-        throw new Error("fixture disposal not configured");
-      },
-      readiness() {},
-    });
+    const port = adapter(session);
     port.dispose = async () => {
       disposed++;
       assert(session.isIdle);
@@ -213,39 +234,15 @@ for (const [waitFails, idleThrows] of [
 for (const abortRejects of [false, true])
   test(`late tracked abort preserves stop classification (rejects=${abortRejects})`, async (t) => {
     const { session, listeners, emit } = sessionFixture();
-    const waiting = deferred(),
-      idleWait = deferred(),
-      abort = deferred();
-    const gate = new ChildRunGate();
-    let settled = false;
+    const abort = deferred();
     session.prompt = async () => {
       emit({ type: "message_end", message: { ...assistant, stopReason: "aborted" } });
-    };
-    session.waitForIdle = async () => {
-      waiting.resolve();
-      await idleWait.promise;
     };
     session.abort = async () => {
       await abort.promise;
       if (abortRejects) throw new Error("ABORT_FAILED");
     };
-    const port = new PiAgentSessionAdapter({
-      session,
-      gate,
-      dispose: async () => {
-        throw new Error("fixture disposal not configured");
-      },
-      readiness() {},
-    });
-    const result = port.run("go", { inputEntered() {}, output() {}, turnStart() {}, turnEnd() {} });
-    const observed = result.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
+    const { port, gate, result, observed, settled, waiting, idleWait } = runUntilIdleWait(session);
     t.after(async () => {
       idleWait.resolve();
       abort.resolve();
@@ -257,7 +254,7 @@ for (const abortRejects of [false, true])
     idleWait.resolve();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(session.isIdle, true);
-    assert.equal(settled, false);
+    assert.equal(settled(), false);
     assert.equal(listeners.size, 1);
     abort.resolve();
     const facts = await result;
@@ -275,46 +272,19 @@ for (const abortRejects of [false, true])
 
 test("SDK idle is rechecked after late deliveries settle", async (t) => {
   const { session, listeners, emit } = sessionFixture();
-  const waiting = deferred(),
-    idleWait = deferred(),
-    abort = deferred();
-  const gate = new ChildRunGate(),
-    drains = [];
-  let settled = false;
+  const abort = deferred();
+  const drains = [];
   session.prompt = async () => {
     emit({ type: "message_end", message: assistant });
-  };
-  session.waitForIdle = async () => {
-    waiting.resolve();
-    await idleWait.promise;
   };
   session.abort = async () => {
     await abort.promise;
     session.isIdle = false;
   };
-  const port = new PiAgentSessionAdapter({
+  const { result, observed, settled, waiting, idleWait } = runUntilIdleWait(
     session,
-    gate,
-    dispose: async () => {
-      throw new Error("fixture disposal not configured");
-    },
-    readiness() {},
-  });
-  const result = port.run("go", {
-    inputEntered() {},
-    output() {},
-    turnStart() {},
-    turnEnd() {},
-    drain(waitingFor) {
+    (waitingFor) => {
       drains.push(waitingFor);
-    },
-  });
-  const observed = result.then(
-    () => {
-      settled = true;
-    },
-    () => {
-      settled = true;
     },
   );
   t.after(async () => {
@@ -330,7 +300,7 @@ test("SDK idle is rechecked after late deliveries settle", async (t) => {
   await new Promise((resolve) => setImmediate(resolve));
   abort.resolve();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false);
+  assert.equal(settled(), false);
   assert.equal(listeners.size, 1);
   assert.deepEqual(drains, ["sdk_idle", "deliveries", "sdk_idle"]);
   session.isIdle = true;
@@ -340,20 +310,12 @@ test("SDK idle is rechecked after late deliveries settle", async (t) => {
 
 test("a reentrant drain observer's new abort drains before judging SDK idle", async (t) => {
   const { session, emit } = sessionFixture();
-  const waiting = deferred(),
-    idleWait = deferred(),
-    first = deferred(),
+  const first = deferred(),
     second = deferred(),
     injected = deferred();
-  const gate = new ChildRunGate();
-  let aborts = 0,
-    settled = false;
+  let aborts = 0;
   session.prompt = async () => {
     emit({ type: "message_end", message: { ...assistant, stopReason: "aborted" } });
-  };
-  session.waitForIdle = async () => {
-    waiting.resolve();
-    await idleWait.promise;
   };
   session.abort = async () => {
     if (++aborts === 1) await first.promise;
@@ -364,30 +326,11 @@ test("a reentrant drain observer's new abort drains before judging SDK idle", as
       session.isIdle = true;
     }
   };
-  const port = new PiAgentSessionAdapter({
+  const { port, result, observed, settled, waiting, idleWait } = runUntilIdleWait(
     session,
-    gate,
-    dispose: async () => {
-      throw new Error("fixture disposal not configured");
-    },
-    readiness() {},
-  });
-  const result = port.run("go", {
-    inputEntered() {},
-    output() {},
-    turnStart() {},
-    turnEnd() {},
-    drain(waitingFor) {
+    (waitingFor) => {
       if (waitingFor === "sdk_idle" && aborts === 1)
         emit({ type: "message_start", message: { role: "user" } });
-    },
-  });
-  const observed = result.then(
-    () => {
-      settled = true;
-    },
-    () => {
-      settled = true;
     },
   );
   t.after(async () => {
@@ -403,7 +346,7 @@ test("a reentrant drain observer's new abort drains before judging SDK idle", as
   first.resolve();
   await injected.promise;
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false);
+  assert.equal(settled(), false);
   assert.equal(aborts, 2);
   second.resolve();
   const facts = await result;
@@ -421,14 +364,7 @@ test("a throwing drain observer cannot interrupt SDK idle confirmation", async (
   session.waitForIdle = async () => {
     waited = true;
   };
-  const port = new PiAgentSessionAdapter({
-    session,
-    gate: new ChildRunGate(),
-    dispose: async () => {
-      throw new Error("fixture disposal not configured");
-    },
-    readiness() {},
-  });
+  const port = adapter(session);
   const facts = await port.run("go", {
     inputEntered() {},
     output() {},
@@ -454,14 +390,7 @@ test("stop attempts both queue clears and SDK abort, retaining all failures", as
     calls.push("abort");
     throw new Error("ABORT_FAILED");
   };
-  const port = new PiAgentSessionAdapter({
-    session,
-    gate: new ChildRunGate(),
-    dispose: async () => {
-      throw new Error("fixture disposal not configured");
-    },
-    readiness() {},
-  });
+  const port = adapter(session);
   await assert.rejects(port.stop(), (error) => {
     assert.deepEqual(
       error.errors.map((entry) => entry.message),
@@ -490,14 +419,7 @@ test("unprintable drain errors cannot bypass idle confirmation", async () => {
   session.waitForIdle = async () => {
     waited = true;
   };
-  const port = new PiAgentSessionAdapter({
-    session,
-    gate: new ChildRunGate(),
-    dispose: async () => {
-      throw new Error("fixture disposal not configured");
-    },
-    readiness() {},
-  });
+  const port = adapter(session);
   await assert.rejects(
     port.run("go", { inputEntered() {}, output() {}, turnStart() {}, turnEnd() {} }),
     /Unprintable failure/,

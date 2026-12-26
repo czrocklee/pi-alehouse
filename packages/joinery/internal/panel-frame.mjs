@@ -53,8 +53,10 @@ const SGR = /\x1b\[[\d;:]*m/gu;
 /** Pi's live theme proxies property reads, not `in` checks. A host's palette
  * says nothing about which roles its `fg` accepts.
  * @param {FrameTheme & { style?(text: string, options: { fg: "border" }): unknown }} theme
+ * @param {boolean} focused
  * @param {string} text */
-function passiveCorner(theme, text) {
+function paintCorner(theme, focused, text) {
+  if (focused) return theme.fg("borderAccent", text);
   try {
     const painted = theme.style?.(text, { fg: "border" });
     if (typeof painted === "string" && painted.replace(SGR, "") === text) return painted;
@@ -67,8 +69,8 @@ function passiveCorner(theme, text) {
   return theme.fg("borderMuted", text);
 }
 
-/** Only frame glyphs reach this helper. A passive corner takes one adjacent
- * stroke cell, never part of a label or a control.
+/** Only frame glyphs reach this helper. Each corner takes at most one
+ * adjacent stroke cell, never part of a label or a control.
  * @param {FrameTheme} theme
  * @param {boolean} focused
  * @param {string} left
@@ -77,15 +79,14 @@ function passiveCorner(theme, text) {
  */
 export function panelStroke(theme, focused, left, line, right) {
   const text = left + line + right;
-  if (focused) return theme.fg("borderAccent", text);
   if (!left && !right) return theme.fg("borderMuted", text);
   const start = left ? 2 : 0;
   const end = text.length - (right ? 2 : 0);
-  if (start >= end) return passiveCorner(theme, text);
+  if (start >= end) return paintCorner(theme, focused, text);
   return (
-    (left ? passiveCorner(theme, text.slice(0, start)) : "") +
+    (left ? paintCorner(theme, focused, text.slice(0, start)) : "") +
     theme.fg("borderMuted", text.slice(start, end)) +
-    (right ? passiveCorner(theme, text.slice(end)) : "")
+    (right ? paintCorner(theme, focused, text.slice(end)) : "")
   );
 }
 

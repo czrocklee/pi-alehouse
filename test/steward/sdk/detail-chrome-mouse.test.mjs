@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
+import { plainTheme as theme, runningDetailView } from "../../support/detail-fixture.mjs";
 
 // Direct source import: this regression must not depend on a build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -16,7 +17,6 @@ const { createInteractiveTuiReference } = await import(
   ).href
 );
 
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const config = {
   provider: "fixture",
   model: "controlled",
@@ -26,30 +26,8 @@ const config = {
   cwd: "/tmp",
 };
 const live = { active_tools: [], tool_uses: 0, preview: "" };
-const view = (agent_id, extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id,
-  run_id: `run-${agent_id}`,
-  name: agent_id,
-  task: 1,
-  description: `Task ${agent_id}`,
-  spec: config,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 1000,
-  turns: 1,
-  max_turns: 80,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...extra,
-});
+const view = (id, extra) =>
+  runningDetailView(id, { description: `Task ${id}`, spec: config, ...extra });
 
 // Real pinned SDK rendering and SGR press/release normalization, with all
 // terminal writes discarded. The unframed case is a docked-style layout root,

@@ -6,6 +6,26 @@
 /** @typedef {{ columns: number, rows: number }} Size */
 /** @typedef {{ body: Layout, press: Point, empty: boolean }} Geometry */
 
+/** @param {unknown} value @returns {value is number} */
+export function isInteger(value) {
+  return typeof value === "number" && Number.isInteger(value);
+}
+
+/** Native overlays can be clipped or empty. Selection separately requires a
+ * nonnegative origin and a fully visible body.
+ * @param {Partial<Record<keyof Layout, unknown>> | undefined} box @returns {box is Layout} */
+export function validBounds(box) {
+  return (
+    !!box &&
+    isInteger(box.row) &&
+    isInteger(box.col) &&
+    isInteger(box.width) &&
+    box.width >= 0 &&
+    isInteger(box.height) &&
+    box.height >= 0
+  );
+}
+
 /** @param {Rect | undefined} rect @returns {rect is Rect} */
 export function validRect(rect) {
   return (

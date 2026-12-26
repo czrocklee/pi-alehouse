@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editSettings, settingsLeaf, SettingsSaveError } from "../../../src/settings/save.ts";
+import { settingsLeaf } from "../../../src/settings/layers.ts";
+import { editSettings, SettingsSaveError } from "../../../src/settings/save.ts";
 
 const MODE = ["delegation", "mode"];
 /** A refusal of this kind, in exactly these words. */

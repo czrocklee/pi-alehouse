@@ -118,8 +118,46 @@ test("queued and never-executed reuse shows no previous Run activity but keeps A
   assert.deepEqual(current().entries(), entries);
 });
 
+test("a live wrap-up appears in both Agents and Info without implying a stop", async (t) => {
+  const h = await setup(t);
+  const job = await h.owner.submit("wrap", task("Review", { name: "alice", max_turns: 1 }));
+  const port = await h.started(job);
+  h.widget.wake();
+  assert.doesNotMatch(h.paint()[1], /limit/);
+  port.callbacks.turnEnd(true);
+  h.widget.wake();
+  const detail = h.detail(job.agent_id);
+  assert.equal(detail.view.status, "running");
+  assert.equal(detail.view.outcome, undefined);
+  assert.match(h.paint()[1], /alice.*turn limit reached/);
+  assert.match(renderDetailInfo(detail, theme, 100).join("\n"), /limit\s+turn limit reached/);
+});
+
 const questionNotes = (detail) =>
   getDetailAttentionNotes(detail).filter((note) => note.severity === "question");
+
+test("release leaves the original question in Info without asking for an answer", async (t) => {
+  const h = await setup(t);
+  const job = await h.owner.submit("ask", task("Choose a plan", { name: "alice" }));
+  const port = await h.started(job);
+  port.callbacks.question("Use plan B?");
+  port.finish();
+  await h.settle(job);
+  const detail = () => h.detail(job.agent_id);
+  h.widget.wake();
+  assert.match(h.paint()[1], /alice.*needs answer/);
+  assert.match(renderDetailSummary(detail(), theme, 100)[0], /needs answer/);
+
+  const release = h.owner.release(job.agent_id);
+  h.widget.wake();
+  assert.equal(h.reader.pendingQuestion(job.agent_id), undefined);
+  assert.equal(detail().view.has_question, false);
+  assert.match(h.paint()[1], /alice.*asked/);
+  assert.match(renderDetailSummary(detail(), theme, 100)[0], /asked/);
+  assert.match(renderDetailInfo(detail(), theme, 100).join("\n"), /asked\s+Use plan B\?/);
+  assert.deepEqual(questionNotes(detail()), []);
+  await release;
+});
 
 test("a reopened question gets compact priority without relabeling the latest stopped task", async (t) => {
   const h = await setup(t);

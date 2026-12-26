@@ -27,6 +27,7 @@ import {
   activityPresentation,
   agentIdentity,
   hasLiveTurn,
+  questionFacts,
   runElapsed,
   runModel,
   runPresentation,
@@ -136,21 +137,21 @@ export function renderDetailFields(
   wrap = wrapText,
 ): string[] {
   const { view, live } = input;
-  const inner = Math.max(8, width - LABEL - 2);
+  const lineRoom = Math.max(0, width - LABEL - 2);
+  const stacked = lineRoom < 8;
+  const indent = width >= 4 ? "  " : "";
+  const inner = stacked ? width - indent.length : lineRoom;
   const out: string[] = [];
   const field = (label: string, value: string, color?: FigureColor): void => {
+    if (stacked) out.push(theme.fg("dim", clipPlainText(label, width)));
     for (const [i, line] of wrap(value, inner).entries()) {
-      out.push(
-        truncateToWidth(
-          `  ${theme.fg("dim", i === 0 ? key(label) : " ".repeat(LABEL))}` +
-            (color === undefined ? line : paintFigure(theme, color, line)),
-          width,
-          "…",
-        ),
-      );
+      const prefix = stacked
+        ? indent
+        : `  ${theme.fg("dim", i === 0 ? key(label) : " ".repeat(LABEL))}`;
+      const text = color === undefined ? line : paintFigure(theme, color, line);
+      out.push(truncateToWidth(prefix + text, width, "…"));
     }
   };
-  const lineRoom = Math.max(0, width - LABEL - 2);
   const oneLineField = (
     label: string,
     value: string,
@@ -277,8 +278,7 @@ export function renderDetailFields(
   // Label, colour, text: the same facts the attention rows collect, listed
   // here in the Info page's own fixed order rather than by attention priority.
   const diagnostics = collectDiagnostics(view).filter(
-    (entry): entry is DiagnosticEntry & { label: string; fieldText: string } =>
-      entry.label !== undefined && entry.fieldText !== undefined,
+    (entry): entry is DiagnosticField => "fieldText" in entry && entry.fieldText !== undefined,
   );
   if (diagnostics.length) {
     blank();
@@ -333,7 +333,7 @@ export function renderDetailSummary(
     view.status,
     options.spinnerFrame,
     activity.finishing,
-    view.status === "needs_input" && !!view.outcome?.question,
+    questionFacts(view),
   );
   const { label, compact } = state;
   const clock = turnClock(activity);
@@ -493,14 +493,12 @@ const SEVERITY_STYLE: Record<DiagnosticSeverity, { glyph: string; color: string 
   warning: { glyph: "!", color: "warning" },
   info: { glyph: GLYPHS.success, color: "dim" },
 };
-interface DiagnosticEntry {
-  severity: DiagnosticSeverity;
-  label?: string;
-  fieldText?: string;
-  key?: string;
-  priority?: number;
-  noteText?: string;
-}
+// Most diagnostics appear in both places. Reasons and closed questions are
+// Info-only; drain already has an Info field and needs only an attention note.
+type DiagnosticField = { severity: DiagnosticSeverity; label: string; fieldText: string };
+type DiagnosticEntry =
+  | DiagnosticField
+  | { severity: DiagnosticSeverity; key: string; priority: number; noteText: string };
 function collectDiagnostics(view: DetailRunView): DiagnosticEntry[] {
   const out: DiagnosticEntry[] = [];
   const add = (
@@ -517,19 +515,21 @@ function collectDiagnostics(view: DetailRunView): DiagnosticEntry[] {
     const question = `task #${view.reopenedQuestion.task} still needs an answer: ${view.reopenedQuestion.text}`;
     add("question", "question", question, "reopened-question", 1, question);
   }
-  if (view.outcome?.question) add("question", "asked", view.outcome.question, "asked", 1);
+  if (view.outcome?.question) {
+    // A finishing Run can already show what was asked, before it has a token.
+    if (view.status === "needs_input" && !view.question_id)
+      out.push({ severity: "info", label: "asked", fieldText: view.outcome.question });
+    else add("question", "asked", view.outcome.question, "asked", 1);
+  }
   if (view.outcome?.error) add("error", "error", view.outcome.error, "error", 2);
   else if (view.outcome?.reason)
     out.push({ severity: "info", label: "reason", fieldText: view.outcome.reason });
-  if (view.outcome?.limit_reached)
-    add(
-      "warning",
-      "limit",
-      "stopped at the turn limit",
-      "turn-limit",
-      7,
-      "stopped at the turn limit",
-    );
+  if (view.limit_reached || view.outcome?.limit_reached) {
+    const stopped =
+      view.outcome && (view.stop_reason === "hard_budget" || view.outcome.reason === "turn_limit");
+    const limit = stopped ? "stopped at the turn limit" : "turn limit reached";
+    add("warning", "limit", limit, "turn-limit", 7, limit);
+  }
   const unavailable = sessionProblem(view);
   if (unavailable) add("error", "session", unavailable, "session", 4);
   if (view.owner_error) add("error", "owner", view.owner_error, "owner", 3);
@@ -567,10 +567,7 @@ function collectDiagnostics(view: DetailRunView): DiagnosticEntry[] {
  * note is a projection only: it acknowledges and consumes nothing. */
 export function getDetailAttentionNotes(input: DetailInput): readonly DetailAttentionNote[] {
   return collectDiagnostics(input.view)
-    .filter(
-      (entry): entry is DiagnosticEntry & { key: string; priority: number; noteText: string } =>
-        entry.key !== undefined && entry.priority !== undefined && entry.noteText !== undefined,
-    )
+    .filter((entry) => "noteText" in entry)
     .map((entry) => ({
       key: entry.key,
       priority: entry.priority,

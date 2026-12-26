@@ -7,12 +7,14 @@ import {
 } from "../../../packages/joinery/internal/panel-frame.mjs";
 
 test("panel frame preserves its glyphs and theme roles", () => {
-  const theme = { fg: (role, text) => `${role}:${text}` };
-  assert.equal(panelRule(theme, 5, "top"), "borderAccent:╭───╮");
-  assert.equal(panelRule(theme, 2, "bottom"), "borderAccent:╰╯");
-  assert.equal(panelRule(theme, 4, "divider"), "borderMuted:├──┤");
+  const theme = { fg: (role, text) => Array.from(text, (glyph) => `${role}:${glyph}`).join("") };
+  const accent = (text) => theme.fg("borderAccent", text);
+  const muted = (text) => theme.fg("borderMuted", text);
+  assert.equal(panelRule(theme, 5, "top"), accent("╭─") + muted("─") + accent("─╮"));
+  assert.equal(panelRule(theme, 2, "bottom"), accent("╰╯"));
+  assert.equal(panelRule(theme, 4, "divider"), muted("├──┤"));
   assert.equal(panelRule(theme, 0, "top"), "");
-  assert.equal(panelRule(theme, 1, "top"), "borderAccent:─");
-  assert.equal(panelRule(theme, 1, "divider"), "borderMuted:─");
-  assert.equal(panelSide(theme), `borderMuted:${PANEL_FRAME.v}`);
+  assert.equal(panelRule(theme, 1, "top"), muted("─"));
+  assert.equal(panelRule(theme, 1, "divider"), muted("─"));
+  assert.equal(panelSide(theme), muted(PANEL_FRAME.v));
 });

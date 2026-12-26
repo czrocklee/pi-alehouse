@@ -423,25 +423,20 @@ test("elevated turn pressure outlasts the shortened model", () => {
 });
 
 test("ambiguous lifecycle states keep readable labels; normal work is glyph-only", () => {
-  const asked = row({
+  const asked = {
     status: "needs_input",
+    has_question: true,
     outcome: { status: "needs_input", question: "Which branch?", limit_reached: false },
-  });
-  assert.match(asked, /^\? needs answer · /);
+  };
+  const pending = { ...asked, question_id: "q_current" };
+  assert.match(row(pending), /^\? needs answer · /);
+  assert.match(row(asked), /^\? asked · /, "a retained question alone is not answerable");
   const plain = row({ status: "needs_input" });
   assert.match(plain, /^\? needs input · /);
   assert.doesNotMatch(plain, /needs_input/);
   // The compact spellings match the widget's header too.
-  assert.equal(
-    row(
-      {
-        status: "needs_input",
-        outcome: { status: "needs_input", question: "Which branch?", limit_reached: false },
-      },
-      12,
-    ).trimEnd(),
-    "? answer?",
-  );
+  assert.equal(row(pending, 12).trimEnd(), "? answer?");
+  assert.equal(row(asked, 12).trimEnd(), "? asked");
   assert.equal(row({ status: "needs_input" }, 12).trimEnd(), "? input?");
   // Every other ambiguous status keeps the shared runPresentation label.
   assert.match(row({ status: "queued" }), /^◦ queued · /);

@@ -462,6 +462,36 @@ try {
   assert.deepEqual(closed, ["center", "top", "bottom"]);
   input("q");
   assert.deepEqual(rootInput, ["q"], "native input resumes after panel disposal");
+
+  const member = controls.joinDock(tui);
+  let custom: ReturnType<typeof controls.mountPassiveDock>;
+  const view = {
+    set focused(value: boolean) {
+      custom.onFocusChange(value);
+    },
+    render() {
+      member.measure(3);
+      return ["Custom dock", "body", "end"];
+    },
+    invalidate: noop,
+  };
+  custom = controls.mountPassiveDock(tui, view, member, { width: 30 });
+  assert.equal("setHidden" in custom, false);
+  assert.equal("unfocus" in custom, false);
+  paint();
+  assert.equal(tui.getFocusedComponent(), root);
+  const popup = tui.showOverlay(
+    { render: () => ["Popup"], invalidate: noop },
+    { nonCapturing: true, width: 15 },
+  );
+  popup.focus();
+  custom.focus();
+  assert.ok(custom.isFocused());
+  custom.hide();
+  member.leave();
+  assert.ok(popup.isFocused(), "the dock displaced a different owner after mounting");
+  popup.hide();
+  assert.equal(tui.getFocusedComponent(), root);
   const requests = tui.rendersRequested;
   other.applyPanelAppearance({ borderLabels: false });
   assert.equal(
@@ -512,8 +542,9 @@ function checkTypes(host: TUI, event: TuiMouseEvent) {
   };
   controls.panelChrome.rule(legacy, 38, "bottom");
 
-  const stack: StackMember = controls.joinDock(host);
+  const stack = controls.joinDock(host) satisfies StackMember;
   controls.stackedOverlayOptions(stack, { width: 38 });
+  if (stack.isPainted()) stack.requestRender();
   stack.leave();
   // @ts-expect-error custom frame layout uses a numeric minimum width
   controls.createCenteredPanel({ ...layout, minWidth: "30" });

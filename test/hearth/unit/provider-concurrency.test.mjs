@@ -238,8 +238,8 @@ test("initializing runs count against their provider while another provider star
   assert.equal(c.view(alpha.run_id).phase, "initializing");
   assert.equal(c.view(beta.run_id).phase, "initializing");
   assert.equal(c.view(queued.run_id).status, "queued");
-  assert.equal(c.runs.get(alpha.run_id).active, true);
-  assert.equal(c.runs.get(beta.run_id).active, true);
+  assert.equal(providerRow(c, "alpha")?.active, 1);
+  assert.equal(providerRow(c, "beta")?.active, 1);
   assert.equal(c.stats().active, 2);
   assert.equal(ports.length, 2);
   assert.equal(
@@ -265,7 +265,7 @@ test("a stop keeps its provider slot until exit while another provider starts", 
   await tick();
   assert.equal(c.view(alpha.run_id).status, "stopping");
   assert.equal(c.view(alpha.run_id).execution_exited, false);
-  assert.equal(c.runs.get(alpha.run_id).active, true);
+  assert.equal(providerRow(c, "alpha")?.active, 1);
   assert.equal(c.view(queued.run_id).status, "queued");
   const beta = await c.submit("beta", work("beta", "beta"));
   await until(() => portFor(ports, "beta")?.streaming);
@@ -276,7 +276,6 @@ test("a stop keeps its provider slot until exit while another provider starts", 
   assertOwnerInvariants(c, "a stop holds the slot");
   ports[0].finish("partial", "aborted");
   await until(() => portFor(ports, "queued")?.streaming);
-  assert.equal(c.runs.get(alpha.run_id).active, false);
   assert.equal(c.view(alpha.run_id).execution_exited, true);
   assert.equal(providerRow(c, "alpha")?.active, 1);
   assert.equal(c.view(beta.run_id).status, "running");
@@ -310,7 +309,7 @@ test("execution exit frees that provider before history finalization", async (t)
   assert.equal(c.view(alpha.run_id).execution_exited, true);
   assert.equal(c.view(alpha.run_id).finalization_pending, true);
   assert.equal(c.view(alpha.run_id).phase, "finalizing");
-  assert.equal(c.runs.get(alpha.run_id).active, false);
+  assert.equal(c.stats().active, 2);
   assert.equal(c.view(next.run_id).status, "running");
   assert.equal(c.view(beta.run_id).status, "running");
   assert.equal(providerRow(c, "alpha")?.active, 1);
@@ -419,7 +418,7 @@ test("a cross-provider dependency takes no slot and fails without one when unmet
   assert.equal(failed.outcome.error, "DEPENDENCY_NOT_COMPLETED: alpha-dep (failed)");
   assert.equal(ports.length, 2, "failDoomed does not create a session");
   assert.equal(c.view(peer.run_id).status, "running");
-  assert.equal(c.runs.get(waiter.run_id).active, false);
+  assert.equal(providerRow(c, "beta")?.active, 1);
 });
 
 for (const unfinished of [false, true]) {
@@ -559,7 +558,6 @@ test("a synchronous run throw frees the provider slot for a queued peer in the s
   assert.deepEqual([...c.queue], [resumed.run_id, peer.run_id]);
   ports[1].finish("release");
   await until(() => portFor(ports, "peer")?.streaming);
-  assert.equal(c.runs.get(resumed.run_id).active, false);
   assert.equal(c.view(resumed.run_id).execution_exited, true);
   assert.equal(c.view(peer.run_id).status, "running");
   assert.equal(c.stats().queued, 0);
@@ -610,31 +608,25 @@ test("live scheduling invariant accepts an active stop and rejects a ready run l
   c.stop(running.run_id);
   await tick();
   assert.equal(c.view(running.run_id).status, "stopping");
-  assert.equal(c.runs.get(running.run_id).active, true);
+  assert.equal(providerRow(c, "alpha")?.active, 1);
   assert.equal(c.view(queued.run_id).queued_for, "capacity");
   assertOwnerInvariants(c, "active stopping holds the slot");
-  const held = c.runs.get(running.run_id);
-  const saved = {
-    active: held.active,
-    exited: held.record.execution_exited,
-    controllerActive: c.active,
-  };
+  const { record } = c.runs.get(running.run_id);
+  const { phase, execution_exited } = record;
   try {
-    held.active = false;
-    held.record.execution_exited = true;
-    c.active = 0;
+    record.phase = "finalizing";
+    record.execution_exited = true;
     assert.throws(
       () => assertOwnerInvariants(c, "negative"),
       (error) => {
         assert.match(error.message, /ready .+ queued under alpha with capacity/);
-        assert.doesNotMatch(error.message, /unslotted/);
+        assert.doesNotMatch(error.message, /slot mismatch/);
         return true;
       },
     );
   } finally {
-    held.active = saved.active;
-    held.record.execution_exited = saved.exited;
-    c.active = saved.controllerActive;
+    record.phase = phase;
+    record.execution_exited = execution_exited;
   }
   assertOwnerInvariants(c, "restored");
 });

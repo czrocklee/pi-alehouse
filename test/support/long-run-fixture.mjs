@@ -26,6 +26,8 @@ export async function longRunFixture(
   respond,
   {
     window = 8192,
+    provider = "alehouse-long-run",
+    modelId = "controlled",
     retry = false,
     controllerOptions = {},
     beforeCreateSession,
@@ -43,13 +45,13 @@ export async function longRunFixture(
     modelsPath: null,
     modelsStorePath: join(root, "models.json"),
   });
-  runtime.registerProvider("alehouse-long-run", {
+  runtime.registerProvider(provider, {
     api: "alehouse-long-run",
     apiKey: "synthetic-not-a-credential",
     baseUrl: "https://invalid.invalid",
     models: [
       {
-        id: "controlled",
+        id: modelId,
         name: "Controlled long run",
         reasoning: false,
         input: ["text"],
@@ -158,7 +160,7 @@ export async function longRunFixture(
     settingsManager: settings,
     sessionManager: manager,
     modelRuntime: runtime,
-    model: runtime.getModel("alehouse-long-run", "controlled"),
+    model: runtime.getModel(provider, modelId),
     tools,
     customTools: [
       {
@@ -203,8 +205,8 @@ export async function longRunFixture(
     prompt,
     description: "controlled long task",
     spec: {
-      provider: "alehouse-long-run",
-      model: "controlled",
+      provider,
+      model: modelId,
       thinking: "off",
       role: "long-run-fixture",
       difficulty: 3,

@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { isolateHome } from "./isolated-home.mjs";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { detailEntry, detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
 
 const home = await isolateHome("alehouse-detail-height-");
 
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const states = [
   ["queued", "queued"],
   ["running", "running"],
@@ -21,26 +21,12 @@ const states = [
 
 function fixture(t, { frame, rows, status = "completed", finalizing = false, commands = false }) {
   const terminal = { columns: 120, rows };
-  const view = {
-    owner_id: "owner",
-    generation: "generation",
-    agent_id: "amber",
-    run_id: "run-amber",
-    name: "amber",
-    task: 1,
+  const view = detailView("amber", {
     description: "Inspect the task",
     status,
     phase: finalizing ? "finalizing" : "executing",
     execution_exited: finalizing || !["queued", "running", "stopping"].includes(status),
     finalization_pending: finalizing,
-    resident: true,
-    resumable: false,
-    pending_updates: 0,
-    elapsed_ms: 1000,
-    turns: 1,
-    max_turns: 80,
-    cleanup_errors: [],
-    discarded_inputs: [],
     spec: {
       role: "worker",
       difficulty: 3,
@@ -49,18 +35,10 @@ function fixture(t, { frame, rows, status = "completed", finalizing = false, com
       tools: ["read"],
       cwd: home,
     },
-  };
+  });
   const stops = [];
   const sent = [];
-  const state = {
-    count: 80,
-    entries: [
-      {
-        agent_id: view.agent_id,
-        input: { view, live: { active_tools: [], tool_uses: 0, preview: "" } },
-      },
-    ],
-  };
+  const state = { count: 80, entries: [detailEntry(view)] };
   const pane = new DetailPane({
     tui: { terminal, requestRender() {} },
     theme,

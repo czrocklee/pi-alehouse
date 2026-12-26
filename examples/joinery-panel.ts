@@ -42,10 +42,7 @@ export default function (pi: ExtensionAPI) {
         panel = openCenteredPanel(host.tui, host.theme, {
           title,
           // A row is plain text or spans; the host theme paints a span's color.
-          renderBody: () => [
-            body,
-            [{ text: "Run /joinery-panel again to close.", color: "muted" }],
-          ],
+          renderBody: () => [body, [{ text: "Press Esc to close.", color: "muted" }]],
           onClose: () => {
             panel = undefined;
           },

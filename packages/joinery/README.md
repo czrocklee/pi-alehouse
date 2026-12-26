@@ -69,7 +69,8 @@ When a dialog replaces the editor, panels step aside and cancel gestures.
 Pi focuses the dialog before painting it. Joinery drops keys while panels still
 cover it. Once it closes, the previous panel regains focus with its stable
 frame unless a centered panel opened during the dialog takes focus. If you type
-before a dock returns, the editor keeps the key and the dock returns passively.
+before a dock returns, the current recipient keeps the key and the dock
+returns passively.
 Joinery recognizes Pi's editor by `getText` and `setText`; any other focused
 component in the layout counts as a dialog.
 
@@ -275,7 +276,7 @@ Use `shortcutHint` to style key labels; it does not bind keys. Your plugin suppl
 the component and owns mounting and teardown. The package root remains the entry
 point for the panel factories; the shared panel appearance is in `/controls`.
 `stackedOverlayOptions` defers `onReveal`
-until after a dock gains room. Pass the returned options directly to Pi: a
+until after a dock gains room. Pass the returned options unchanged when mounting: a
 queued native reveal needs a nonempty frame on that same mount, and is skipped
 if the mount is hidden or removed. On a structural host without native mount
 records the notification tracks room only. Call `leave()` when retiring a stack member;
@@ -287,6 +288,43 @@ a visible capturing overlay on open. `stackedOverlayOptions` is capturing by
 default; pass `nonCapturing: true` for a passive dock. During a dialog,
 `onDialog` runs on each layout to let you drop a pending focus request.
 It must not change focus or lifecycle.
+
+For a passive dock that can take focus on request, use
+`mountPassiveDock(tui, view, member, layout)` with the member from `joinDock(tui)`
+and the layout you would pass to `stackedOverlayOptions`. Joinery sets
+`nonCapturing: true` and mounts the overlay. The handle exposes only `hide`,
+`focus`, `isFocused`, `isHidden`, `getBounds` and `onFocusChange`, not Pi's
+`setHidden` or `unfocus`. Forward changes in the `view.focused` setter to
+`handle.onFocusChange(focused)`. Call `handle.hide()` before `member.leave()`.
+
+- For an immediate request, call `handle.focus()`. If earlier docks haven't
+  painted at the current width and height, wait until your dock is visible.
+- For a request that may need to wait, save `const request = member.captureRevealFocus()`
+  when the user asks, before mounting a new dock. On reveal, if the request
+  still stands, call `request(handle)` once, not `handle.focus()`. This checks
+  that focus hasn't moved elsewhere. Cancel the request on intervening input
+  or teardown. Cancel pending requests and held gestures when notified of a
+  dialog, even if it ends between paints.
+
+If the focused dock closes or loses room, Joinery returns the keyboard to
+whoever it displaced, if still available. That can be another panel, not
+just the editor. The first key while the dock is out of room goes there,
+not to the invisible dock. Closing a passive dock leaves focus alone.
+
+In a custom fullscreen layout, this first-key guarantee depends on Pi 1.10.0's
+private `compositeScrollToEndIndicator` hook. If another extension replaces it,
+don't rely on a single repaint after a resize, forced redraw or layout root
+change, even at the same terminal size. Wait until the intended target is
+visible and refocus it if needed before typing.
+
+When only a dock's content changes, call `member.requestRender()` on the
+member returned by `joinDock`. Fullscreen Pi can reuse the transcript; other
+hosts fall back to a normal repaint. For a periodic refresh, `member.isPainted()`
+checks for a nonempty frame not overlapped by a later-painted column sibling.
+It rejects frames recorded at a different terminal size, ignores unrelated
+overlays and returns `undefined` if the host has no frame record. Use
+`tui.requestRender()` for changes to the underlying layout or content,
+including the footer.
 
 For a custom dock that shares the column with factory panels, pass
 `fitPainted: true` to `stackedOverlayOptions`. Use `member.available()` for the
@@ -426,14 +464,14 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
   ask while your panel takes typed text.
 - `scrollThumb(theme, { offset, height, total }, focused)` returns the `┃` to paint in
   place of the right side for each row that says where a scrolling text is. It
-  gives nothing while all of the text is in view.
-- `focused: false` on `titleRows`, `labelRows` and `rule` gives the panel a plain
-  bold title and a `borderMuted` frame. For each corner and up to one adjacent
-  stroke (`╭─` `─╮` `╰─` `─╯`), Joinery tries Pi's `style(text, { fg: "border" })`.
-  If unavailable or if it changes the glyphs, the corner stays `borderMuted`.
-  Your `fg` need not support `border`. With focus, the full top and bottom edges
-  use `borderAccent` and the bold title uses `accent`. Sides and dividers
-  stay `borderMuted`.
+  gives nothing while all of the text is in view. The thumb uses `borderAccent`
+  with focus and `borderMuted` without it.
+- `titleRows`, `labelRows` and `rule` use `borderAccent` only for the corners and
+  up to one horizontal stroke each (`╭─` `─╮` `╰─` `─╯`). The rest of the frame
+  and all dividers stay `borderMuted`. `titleRows` paints the title in bold `accent`.
+  Pass `focused: false` for a plain bold title and quieter corners. Joinery tries
+  Pi's `style(text, { fg: "border" })` for those corners. If unavailable or if it
+  changes the glyphs, they use `borderMuted`. Your `fg` need not support `border`.
 
 ### Figures
 

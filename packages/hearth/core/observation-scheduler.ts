@@ -1,4 +1,8 @@
-import { MODEL_WAIT_MAX_MS, type CommunicationReason } from "./communication-envelope.ts";
+import {
+  isModelWait,
+  presentsCommunication,
+  type CommunicationReason,
+} from "./communication-envelope.ts";
 import { discardNativePromise } from "./discard-async-result.ts";
 import { OrchestrationError } from "./ports.ts";
 
@@ -178,16 +182,14 @@ export class ObservationScheduler {
     this.assertEffectAllowed();
     const policy = options.policy.kind;
     const wait_ms = options.policy.kind === "waiting" ? options.policy.wait_ms : undefined;
-    this.checkWait(wait_ms);
+    if (wait_ms !== undefined && !isModelWait(wait_ms))
+      throw new OrchestrationError("INVALID_OBSERVATION_WAIT");
     return this.register<Result>(wait_ms, options.signal, (signals, resolve) => () => {
-      const reason = (): ObservationReason | undefined =>
-        signals.aborted
-          ? "aborted"
-          : policy === "snapshot"
-            ? "snapshot"
-            : policy === "not_waited"
-              ? "not_waited"
-              : (options.ready() ?? (signals.deadlineReached ? "timeout" : undefined));
+      const reason = (): ObservationReason | undefined => {
+        if (signals.aborted) return "aborted";
+        if (policy === "snapshot" || policy === "not_waited") return policy;
+        return options.ready() ?? (signals.deadlineReached ? "timeout" : undefined);
+      };
       // Do not touch guarded SDK getters on every wake while still waiting.
       if (reason() === undefined) return undefined;
       const validation = this.inPhase("validation", options.validate);
@@ -211,7 +213,7 @@ export class ObservationScheduler {
         finalReason = "aborted";
         publication = prepare(finalReason);
       }
-      if (finalReason !== "aborted" && finalReason !== "timeout") {
+      if (presentsCommunication(finalReason)) {
         synchronousObservationPort(options.validateCommit(publication.references));
         synchronousObservationPort(options.commit(publication.references));
       }
@@ -240,15 +242,6 @@ export class ObservationScheduler {
     );
   }
 
-  private checkWait(wait_ms: number | undefined): void {
-    if (
-      wait_ms !== undefined &&
-      (!Number.isInteger(wait_ms) || wait_ms < 0 || wait_ms > MODEL_WAIT_MAX_MS)
-    ) {
-      throw new OrchestrationError("INVALID_OBSERVATION_WAIT");
-    }
-  }
-
   private register<Result>(
     wait_ms: number | undefined,
     signal: AbortSignal | undefined,
@@ -256,12 +249,18 @@ export class ObservationScheduler {
   ): Promise<Result> {
     const started = this.clock.now();
     return new Promise<Result>((resolve, reject) => {
-      const signals = { aborted: signal?.aborted ?? false, deadlineReached: wait_ms === 0 };
+      const aborted = () => !!signal && this.guardRead(() => signal.aborted);
+      const signals = { aborted: aborted(), deadlineReached: wait_ms === 0 };
+      const check = checker(signals, resolve);
       const observation: PendingObservation = {
         signals,
         started,
         wait_ms,
-        check: checker(signals, resolve),
+        check() {
+          // An earlier abort listener can wake the Owner before ours runs.
+          if (!signals.aborted && aborted()) signals.aborted = true;
+          return check();
+        },
         reject,
       };
       this.observations.add(observation);

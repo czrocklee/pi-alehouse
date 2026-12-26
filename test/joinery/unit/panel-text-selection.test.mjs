@@ -424,49 +424,59 @@ test("foreign native anchors clear stale ownership without clamping unrelated se
   tracker.dispose();
 });
 
-test("a throwing live reset falls back to the captured original", () => {
-  const { host, entry, press } = fixture();
-  const tracker = createPanelTextSelection({ host, component: entry.component });
-  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
-  press(6, 3);
-  host.resetTextSelection = () => {
-    throw new Error("live reset failed");
-  };
-  tracker.reset();
-  assert.equal(host.resetCalls, 1, "the captured original still cancels");
-  assert.equal(host.selectionAnchor, undefined);
-  assert.equal(host.getSelectionBounds(), undefined);
-  tracker.dispose();
-});
+for (const [kind, brokenReset] of [
+  [
+    "throwing",
+    () => {
+      throw new Error("reset failed");
+    },
+  ],
+  ["no-op", () => {}],
+]) {
+  test(`a ${kind} live reset falls back to the captured original`, () => {
+    const { host, entry, press } = fixture();
+    const tracker = createPanelTextSelection({ host, component: entry.component });
+    tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
+    press(6, 3);
+    host.resetTextSelection = brokenReset;
+    tracker.reset();
+    assert.equal(host.resetCalls, 1, "the captured original still cancels");
+    assert.equal(host.selectionAnchor, undefined);
+    assert.equal(host.getSelectionBounds(), undefined);
+    tracker.dispose();
+  });
 
-test("when both reset paths fail the owned anchor stays suppressed until a fresh press", () => {
-  const { host, entry, press } = fixture();
-  const originalReset = host.resetTextSelection;
-  host.resetTextSelection = () => {
-    throw new Error("captured reset failed");
-  };
-  const tracker = createPanelTextSelection({ host, component: entry.component });
-  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
-  press(6, 3);
-  tracker.reset();
-  assert.notEqual(host.selectionAnchor?.[ANCHOR_KEY], undefined, "the native anchor is still live");
-  assert.equal(host.getSelectionBounds(), undefined, "bounds stay suppressed");
-  assert.deepEqual(
-    host.getSelectionColumns("abcdef", 3, {
-      start: host.selectionAnchor,
-      end: host.selectionFocus,
-    }),
-    { start: 0, end: 0 },
-    "copy columns stay empty",
-  );
+  test(`two ${kind} resets keep the owned anchor suppressed until a fresh press`, () => {
+    const { host, entry, press } = fixture();
+    const originalReset = host.resetTextSelection;
+    host.resetTextSelection = brokenReset;
+    const tracker = createPanelTextSelection({ host, component: entry.component });
+    tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
+    press(6, 3);
+    tracker.reset();
+    assert.notEqual(
+      host.selectionAnchor?.[ANCHOR_KEY],
+      undefined,
+      "the native anchor is still live",
+    );
+    assert.equal(host.getSelectionBounds(), undefined, "bounds stay suppressed");
+    assert.deepEqual(
+      host.getSelectionColumns("abcdef", 3, {
+        start: host.selectionAnchor,
+        end: host.selectionFocus,
+      }),
+      { start: 0, end: 0 },
+      "copy columns stay empty",
+    );
 
-  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
-  press(6, 3);
-  assert.equal(host.getSelectionBounds()?.start.row, 3, "a fresh press replaces the tombstone");
+    tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
+    press(6, 3);
+    assert.equal(host.getSelectionBounds()?.start.row, 3, "a fresh press replaces the tombstone");
 
-  host.resetTextSelection = originalReset;
-  tracker.dispose();
-});
+    host.resetTextSelection = originalReset;
+    tracker.dispose();
+  });
+}
 
 test("a partial hook takeover retires the bridge without stacking or overwriting the foreign hook", () => {
   const { host, entry, press } = fixture();
@@ -529,46 +539,6 @@ test("a partial hook takeover is detected at the bounds gate without a new track
 
   tracker.dispose();
   assert.equal(host.getSelectionColumns, original.getSelectionColumns);
-});
-
-test("a no-op live reset falls back to the captured original", () => {
-  const { host, entry, press } = fixture();
-  const tracker = createPanelTextSelection({ host, component: entry.component });
-  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
-  press(6, 3);
-  host.resetTextSelection = () => {};
-  tracker.reset();
-  assert.equal(host.resetCalls, 1, "the captured original actually clears the anchor");
-  assert.equal(host.selectionAnchor, undefined);
-  assert.equal(host.getSelectionBounds(), undefined);
-  tracker.dispose();
-});
-
-test("when both reset paths are no-ops the owned anchor stays suppressed until a fresh press", () => {
-  const { host, entry, press } = fixture();
-  const originalReset = host.resetTextSelection;
-  host.resetTextSelection = () => {};
-  const tracker = createPanelTextSelection({ host, component: entry.component });
-  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
-  press(6, 3);
-  tracker.reset();
-  assert.notEqual(host.selectionAnchor?.[ANCHOR_KEY], undefined, "the native anchor is still live");
-  assert.equal(host.getSelectionBounds(), undefined, "bounds stay suppressed");
-  assert.deepEqual(
-    host.getSelectionColumns("abcdef", 3, {
-      start: host.selectionAnchor,
-      end: host.selectionFocus,
-    }),
-    { start: 0, end: 0 },
-    "copy columns stay empty",
-  );
-
-  tracker.paint({ x: 1, y: 1, width: 18, height: 8 });
-  press(6, 3);
-  assert.equal(host.getSelectionBounds()?.start.row, 3, "a fresh press replaces the tombstone");
-
-  host.resetTextSelection = originalReset;
-  tracker.dispose();
 });
 
 test("a terminal resize without repaint suppresses a fresh body press until paint", () => {

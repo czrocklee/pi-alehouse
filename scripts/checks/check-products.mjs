@@ -24,6 +24,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { offlineNpmOptions, previewEnvironment } from "../preview-workspace.mjs";
 import { assertStewardEntrypoints, assertStewardTarball } from "./steward-artifact.mjs";
 
 const version = "0.1.0-preview.0";
@@ -202,10 +203,7 @@ function stageDependencies(consumer, locked, pins, copied) {
 }
 
 function installPreviews(consumer, snapshot, digests, scratch, env, locked, selected) {
-  const userConfig = join(scratch, "user.npmrc");
-  const globalConfig = join(scratch, "global.npmrc");
-  writeFileSync(userConfig, "", { flag: "wx" });
-  writeFileSync(globalConfig, "", { flag: "wx" });
+  const npmOptions = offlineNpmOptions(scratch);
   writeFileSync(manifest(consumer), '{"private":true,"type":"module"}\n', { flag: "wx" });
   const npm = (verb, ...args) =>
     run(
@@ -213,21 +211,12 @@ function installPreviews(consumer, snapshot, digests, scratch, env, locked, sele
       "npm",
       [
         verb,
-        "--offline",
-        "--ignore-scripts",
+        ...npmOptions,
         "--legacy-peer-deps",
         "--no-audit",
         "--no-fund",
-        "--no-update-notifier",
-        "--workspaces=false",
         "--prefix",
         consumer,
-        "--userconfig",
-        userConfig,
-        "--globalconfig",
-        globalConfig,
-        "--cache",
-        join(scratch, "npm-cache"),
         ...args,
       ],
       consumer,
@@ -309,27 +298,20 @@ function checkProducts(args) {
   }
   const scratch = mkdtempSync(join(temp, "alehouse-products-"));
   try {
-    const home = join(scratch, "home");
-    const agent = join(home, "agent");
+    const base = previewEnvironment(scratch);
     const consumer = join(scratch, "consumer");
     const workspace = join(scratch, "workspace");
-    const tmp = join(scratch, "tmp");
-    for (const dir of [agent, consumer, workspace, tmp]) mkdirSync(dir, { recursive: true });
-    const path = (process.env.PATH || "/usr/bin:/bin")
+    const path = (base.PATH || "/usr/bin:/bin")
       .split(delimiter)
       .filter((item) => isAbsolute(item) && !inside(repo, resolve(item)));
     const env = {
+      ...base,
       PATH: [dirname(process.execPath), ...path].join(delimiter),
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_DATA_HOME: join(home, ".local/share"),
-      XDG_STATE_HOME: join(home, ".local/state"),
-      TMPDIR: tmp,
-      PI_CODING_AGENT_DIR: agent,
+      PI_CODING_AGENT_DIR: join(base.HOME, "agent"),
       PI_OFFLINE: "1",
-      COREPACK_ENABLE_NETWORK: "0",
     };
+    for (const dir of [env.PI_CODING_AGENT_DIR, consumer, workspace, env.TMPDIR])
+      mkdirSync(dir, { recursive: true });
     const input = paths.length ? resolve(paths[0]) : join(scratch, "packed");
     if (!paths.length)
       run(

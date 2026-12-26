@@ -70,10 +70,10 @@ before changing ownership or dependencies. Read `docs/development.md`,
   parent tools in `resources_discover` after `session_start`, so explicitly
   installed Owners can open first. Plain children load the extensions Pi loads
   for every session in that directory, without Alehouse's own plugins (Steward
-  passes them to Hearth as `parentOnlyPackages`), so an installed guard binds
-  them as it binds the parent; extensions passed with `-e` stay with the parent
-  and no credentials are copied. Explicit host code imports
-  `openStewardSession` from `@pi-alehouse/steward/host` (and
+  passes them to Hearth as `parentOnlyPackages`). A guard must support child
+  sessions and any required approval forwarding; Hearth does not verify either.
+  Extensions passed with `-e` stay with the parent and no credentials are copied.
+  Explicit host code imports `openStewardSession` from `@pi-alehouse/steward/host` (and
   `createPiChildOpener` from `@pi-alehouse/hearth`) and opens once per
   configured parent; that open
   reserves the parent so plugin delegation stays off for it. Hearth enforces one
@@ -166,7 +166,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
 
 - Steward plugin delegation children load the parent's installed extensions
   (never Alehouse's own plugins or `-e` extensions) and never copy credentials;
-  a guard binds them only if Pi loads it for every session. Explicit hosts using
+  loading a guard does not prove it enforces policy in a child. Explicit hosts using
   `@pi-alehouse/steward/host` own child guard binding and teardown.
 - Never copy credentials, rewrite or delete existing user files or worktrees,
   silently enable models, weaken denies, or claim OS sandboxing. The product's

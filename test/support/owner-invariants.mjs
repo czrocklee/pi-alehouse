@@ -54,12 +54,12 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   }
   if (resident > limits.resident) bad(`resident ${resident} > ${limits.resident}`);
 
-  // I4/I5: output accounting — the one cross-structure scalar-vs-fold pair.
+  // I4/I5: derive reservations independently from statuses, not settlement counts.
   let reservedCount = 0,
     retainedSum = 0;
   for (const run of runs.values()) {
-    if (run.outputReserved) reservedCount++;
-    else retainedSum += run.output.text.length;
+    if (terminal(run.record.status)) retainedSum += run.output.text.length;
+    else reservedCount++;
   }
   if (controller.reservedOutputChars !== reservedCount * limits.output) {
     bad(`reserved ${controller.reservedOutputChars} != ${reservedCount}x${limits.output}`);
@@ -67,29 +67,16 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   if (controller.retainedOutputChars !== retainedSum)
     bad(`retained ${controller.retainedOutputChars} != ${retainedSum}`);
 
-  // I6: active counter pairs with flags. Legal scheduled occupancy is an
-  // active running or stopping Run, including initializing and unconfirmed
-  // stop. Fold run.active here. Do not read stats().providers or any
-  // production occupancy helper; concurrency tests check that projection.
-  let activeCount = 0;
+  // I6: count slots from status and exit, independently of the scheduler's phase check.
   const activeByProvider = new Map();
-  for (const run of runs.values()) {
-    if (run.active) {
-      activeCount++;
-      if (run.record.execution_exited || !["running", "stopping"].includes(run.record.status))
-        bad(`active ${run.record.run_id}`);
-      const provider = run.record.spec.provider;
-      activeByProvider.set(provider, (activeByProvider.get(provider) ?? 0) + 1);
-    }
-    if (
-      ["running", "stopping"].includes(run.record.status) &&
-      !run.active &&
-      !run.record.execution_exited
-    ) {
-      bad(`unslotted ${run.record.status} ${run.record.run_id}`);
-    }
+  for (const { record } of runs.values()) {
+    const active = ["running", "stopping"].includes(record.status) && !record.execution_exited;
+    if (active !== ["initializing", "executing"].includes(record.phase))
+      bad(`slot mismatch ${record.run_id}`);
+    if (!active) continue;
+    const provider = record.spec.provider;
+    activeByProvider.set(provider, (activeByProvider.get(provider) ?? 0) + 1);
   }
-  if (controller.active !== activeCount) bad(`active ${controller.active} != ${activeCount}`);
   for (const [provider, count] of activeByProvider) {
     const limit = providerLimit(provider);
     if (count > limit) bad(`provider ${provider} active ${count} > ${limit}`);
@@ -147,8 +134,7 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   const settledSequences = [];
   for (const run of runs.values()) {
     const settled = terminal(run.record.status);
-    const shouldReserveOutput = !settled;
-    if (run.outputReserved !== shouldReserveOutput) bad(`output reservation ${run.record.run_id}`);
+    if (settled !== (run.record.phase === "settled")) bad(`settlement phase ${run.record.run_id}`);
     if (typeof run.finished_presented !== "boolean") bad(`finished bit ${run.record.run_id}`);
     if (run.finished_presented && !settled) bad(`presented unsettled ${run.record.run_id}`);
     if (settled !== (run.settled_seq !== undefined))
@@ -192,7 +178,7 @@ export function assertOwnerInvariants(controller, where = "teardown") {
   if (controller.closed) {
     if (!controller.closing) bad("closed without closing");
     if (queue.length) bad("closed with queued work");
-    if (controller.active !== 0) bad("closed with active work");
+    if (activeByProvider.size) bad("closed with active work");
     for (const run of runs.values())
       if (!terminal(run.record.status)) bad(`closed with unsettled ${run.record.run_id}`);
   }

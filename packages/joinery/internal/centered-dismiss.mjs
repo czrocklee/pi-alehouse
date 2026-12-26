@@ -1,4 +1,5 @@
 import { watchTerminalFocusLoss } from "./panel-close-hover.mjs";
+import { containsCell, validBounds } from "./selection-geometry.mjs";
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
 /** Fullscreen Pi 1.10.0 sends pointer events to a component only inside its
@@ -9,8 +10,8 @@ const METHOD = "dispatchMouseToOverlay";
 const BRIDGE = Symbol.for("pi-alehouse:joinery:centered-dismiss:v1");
 const noop = () => {};
 
-/** @typedef {{ row: number, col: number, width: number, height: number }} Bounds */
-/** @typedef {{ isFocused(): boolean, getBounds(): Bounds | undefined }} Handle */
+/** @import { Layout } from "./selection-geometry.mjs" */
+/** @typedef {{ isFocused(): boolean, getBounds(): Layout | undefined }} Handle */
 /** @typedef {{ type: string, button: string, screenX: number, screenY: number,
  * width: number, height: number, alt?: boolean, ctrl?: boolean, shift?: boolean }} Mouse */
 /** @typedef {(event: Mouse) => object | undefined} HitTest */
@@ -59,24 +60,6 @@ function bridgeFor(host) {
     value: dispatch,
   });
   return bridge;
-}
-
-/** @param {Bounds | undefined} box @returns {box is Bounds} */
-function validBounds(box) {
-  return (
-    !!box &&
-    Number.isInteger(box.row) &&
-    Number.isInteger(box.col) &&
-    Number.isInteger(box.width) &&
-    box.width >= 0 &&
-    Number.isInteger(box.height) &&
-    box.height >= 0
-  );
-}
-
-/** @param {Bounds} box @param {number} x @param {number} y */
-function covers(box, x, y) {
-  return x >= box.col && x < box.col + box.width && y >= box.row && y < box.row + box.height;
 }
 
 /** Pi counts clicks per component, but a resize can expose a different component
@@ -168,12 +151,12 @@ function register(host, handle, dismiss, focusRevision, resizeClicks) {
   const isBackdrop = (x, y) => {
     if (!mounted || resolveTuiRenderer(host) !== renderer || !handle.isFocused()) return false;
     const box = handle.getBounds();
-    if (!validBounds(box) || !box.width || !box.height || covers(box, x, y)) return false;
+    if (!validBounds(box) || !box.width || !box.height || containsCell(box, x, y)) return false;
     const layouts = Reflect.get(renderer, "renderedOverlayLayouts");
     return (
       Array.isArray(layouts) &&
       layouts.length > 0 &&
-      layouts.every((layout) => validBounds(layout) && !covers(layout, x, y))
+      layouts.every((layout) => validBounds(layout) && !containsCell(layout, x, y))
     );
   };
   /** @type {HitTest} */

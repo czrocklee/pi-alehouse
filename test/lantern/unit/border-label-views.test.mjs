@@ -13,6 +13,7 @@ import {
   applyPanelAppearance,
 } from "../../../packages/joinery/controls.ts";
 import { selectedTab } from "../../support/panel-rules.mjs";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 const panelChromeCloseHit = panelChrome.closeHit;
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
@@ -134,7 +135,7 @@ function mountStats(rows = 24, data = statsSnapshot()) {
   let reads = 0;
   const terminal = { rows };
   const view = new StatsView({
-    tui: { terminal, requestRender: () => renders++ },
+    ...standaloneStatsHost({ terminal, requestRender: () => renders++ }),
     theme,
     snapshot: () => {
       reads++;
@@ -363,11 +364,10 @@ test("stats ON baseline keeps the border title, tabs and footer inlay", () => {
   const { view, closes } = mountStats();
   const rows = view.render(80);
   assert.equal(rows.length, 18);
-  assert.match(plain(rows[0]), /^╭─ Stats · main session ─+ ✕ ─╮$/u);
+  assert.match(plain(rows[0]), /^╭─ Stats · main session · Overview {2}Models {2}Tools .* ✕ ─╮$/u);
   assert.equal(columnOf(rows, 0, "✕"), 76);
   assert.equal(selectedTab(rows), "Overview");
-  assert.match(plain(rows[1]), /Overview {2}Models {2}Tools/u);
-  assert.ok(bareDivider(rows[2]));
+  assert.match(plain(rows[1]), /Time/u);
   assert.ok(plain(rows[rows.length - 1]).includes("Esc"));
   press(view, 76, 0);
   release(view, 76, 0);
@@ -383,20 +383,16 @@ test("stats OFF moves title, close and hints off the border lines", () => {
   const height = rows.length;
   assert.ok(bareTop(rows[0]));
   assert.ok(bareDivider(rows[2]));
-  assert.ok(bareDivider(rows[4]));
   assert.ok(bareDivider(rows[height - 3]));
   assert.ok(bareBottom(rows[height - 1]));
   for (const [y, row] of rows.entries()) assert.equal(visibleWidth(row), 80, `row ${y}`);
-  // Title and close moved to the inset label row; the interior tab row stayed.
   const title = plain(rows[1]);
-  assert.equal(title.indexOf("Stats"), 2, "level with the body text");
-  assert.equal(title.slice(2, 76).trim(), "Stats · main session");
+  assert.match(title, /^│ Stats · main session · Overview {2}Models {2}Tools /u);
   assert.equal(columnOf(rows, 1, "✕"), 76);
-  assert.match(plain(rows[3]), /Overview {2}Models {2}Tools/u);
-  // The hints moved above the bare bottom edge; the scroll thumb stays beside the body.
+  assert.match(plain(rows[3]), /Time/u);
+  // The hints moved above the bare bottom edge.
   const footer = plain(rows[height - 2]);
   assert.match(footer, /^│ ↑↓ scroll · Tab view · ! notes · Esc close /u);
-  assert.ok(plain(rows[5]).endsWith("┃"));
   view.dispose();
 });
 
@@ -417,11 +413,19 @@ test("stats source scope title stays whole on the border and in the inset", () =
       applyPanelAppearance({ borderLabels: labels });
       const y = labels ? 0 : 1;
       const wide = view.render(80).map(plain);
-      assert.match(wide[y], /Stats · main session \+ sources /u);
-      const narrow = view.render(36).map(plain);
-      assert.match(narrow[y], /Stats · main \+ sources /u);
-      assert.equal(narrow[y].indexOf("✕"), 32);
-      assert(narrow.every((row) => visibleWidth(row) === 36));
+      assert.match(wide[y], /Stats · main session \+ sources · Overview {2}Models {2}Tools /u);
+      const medium = view.render(58).map(plain);
+      assert.match(medium[y], /Stats · main \+ sources · Overview {2}Models {2}Tools /u);
+      for (const width of [42, 38])
+        assert.match(plain(view.render(width)[y]), /Stats · main \+ sources · O +M +T /u);
+      const compact = view.render(36).map(plain);
+      assert.match(compact[y], /Stats · main\+sources · O +M +T /u);
+      assert.equal(compact[y].indexOf("✕"), 32);
+      assert(compact.every((row) => visibleWidth(row) === 36));
+      const narrow = view.render(24).map(plain);
+      assert.match(narrow[y], /Stats · O +M +T\b/u);
+      assert.equal(narrow[y].indexOf("✕"), 20);
+      assert(narrow.every((row) => visibleWidth(row) === 24));
     }
   } finally {
     view.dispose();
@@ -440,8 +444,10 @@ test("stats OFF close and tab targets follow the shifted rows", () => {
   assert.equal(closes(), 1);
 
   const tabs = mountStats();
-  tabs.view.render(80);
-  click(tabs.view, columnOf(tabs.view.render(80), 3, "Models"), 3);
+  const x = columnOf(tabs.view.render(80), 1, "Models");
+  click(tabs.view, x, 0);
+  assert.equal(selectedTab(tabs.view.render(80)), "Overview", "bare edge is inert");
+  click(tabs.view, x, 1);
   assert.equal(selectedTab(tabs.view.render(80)), "Models", "tab click selects");
   // A hint in the inset band does what its key does; the space around it nothing.
   const y = tabs.view.render(80).length - 2;
@@ -459,133 +465,79 @@ test("stats OFF scrolls by wheel after the repaint", () => {
   view.render(80);
   view.handleInput("2"); // Models tab is taller than the viewport
   const before = view.render(80).map(plain);
+  assert.ok(before[3].endsWith("┃"), "the thumb starts beside the first body row");
   view.handleMouse({ type: "wheel", wheelDelta: 4, width: 80 });
   const after = view.render(80).map(plain);
-  assert.notEqual(before[5], after[5], "wheel scrolls the OFF frame");
-  assert.ok(!after[5].endsWith("┃"), "the thumb leaves the top");
+  assert.notEqual(before[3], after[3], "wheel scrolls the OFF frame");
+  assert.ok(!after[3].endsWith("┃"), "the thumb leaves the top");
   view.dispose();
 });
 
-test("stats OFF compact bounds frame full bands, then a readonly minimal frame", () => {
-  applyPanelAppearance({ borderLabels: false });
-  // budget 8: both inset bands and the message between them.
-  const rich = mountStats(11);
-  const richRows = rich.view.render(80);
-  assert.equal(richRows.length, 8);
-  assert.ok(bareTop(richRows[0]));
-  assert.equal(plain(richRows[1]).slice(2, 76).trim(), "Stats");
-  assert.equal(rich.reads(), 0, "a compact panel does not materialize a snapshot");
-  assert.match(plain(richRows[3]), /Enlarge the terminal to see Stats\./u);
-  assert.ok(bareBottom(richRows[7]));
-  press(rich.view, 76, 1);
-  release(rich.view, 76, 1);
-  assert.equal(rich.closes(), 1, "close works when the title band is painted");
-  rich.view.dispose();
+for (const labels of [true, false]) {
+  const mode = labels ? "ON" : "OFF";
+  const y = labels ? 0 : 1;
+  const chrome = labels ? 2 : 6;
 
-  // budget 6: both bands, no interior rows.
-  const bands = mountStats(8);
-  const bandRows = bands.view.render(80);
-  assert.equal(bandRows.length, 6);
-  assert.ok(bareTop(bandRows[0]));
-  assert.ok(plain(bandRows[1]).includes("Stats"));
-  assert.ok(bareBottom(bandRows[5]));
-  bands.view.dispose();
+  test(`stats ${mode} needs two body rows and retires hidden targets`, (t) => {
+    applyPanelAppearance({ borderLabels: labels });
+    t.after(() => applyPanelAppearance({ borderLabels: true }));
+    const minRows = chrome + 2;
+    const { view, reads, setRows, closes } = mountStats(minRows - 1);
+    t.after(() => view.dispose());
+    const frame = () => {
+      const width = view.preferredWidth(80);
+      const rows = view.render(width);
+      assert.equal(view.preferredWidth(80), width);
+      return rows;
+    };
+    assert.deepEqual(frame(), []);
+    assert.equal(reads(), 0, "cold layout and paint skip the hidden snapshot");
+    setRows(minRows);
+    const rows = frame();
+    assert.equal(reads(), 1, "one snapshot serves layout and paint");
+    assert.equal(rows.length, minRows, "the minimum overrides the 75% cap");
+    assert.match(plain(rows[chrome / 2]), /Time/u);
+    const x = columnOf(rows, y, "Models");
+    assert.ok(x > 0);
+    setRows(minRows - 1);
+    assert.deepEqual(frame(), []);
+    assert.equal(reads(), 1, "no snapshot below the minimum height");
+    click(view, x, y);
+    click(view, 76, y);
+    assert.equal(closes(), 0);
+    setRows(minRows);
+    assert.equal(selectedTab(frame()), "Overview", "the hidden tab was inert");
+    assert.equal(reads(), 2, "restoring the panel reads one fresh snapshot");
+    click(view, x, y);
+    assert.equal(selectedTab(view.render(80)), "Models", "the smallest frame has live tabs");
+    setRows(40);
+    assert.equal(view.render(80).length, chrome + 16, "the dock caps the body at 16 rows");
+  });
 
-  // budget 5..3: readonly minimal frame, no partial inset, no close glyph.
-  for (const term of [7, 6, 5]) {
-    const tiny = mountStats(term);
-    const tinyRows = tiny.view.render(80);
-    assert.equal(tinyRows.length, 3, `term ${term}`);
-    assert.ok(bareTop(tinyRows[0]));
-    assert.ok(plain(tinyRows[1]).includes("Enlarge the terminal to see Stats."));
-    assert.ok(bareBottom(tinyRows[2]));
-    click(tiny.view, 76, 1);
-    assert.equal(tiny.closes(), 0, "no invisible close control");
-    tiny.view.dispose();
-  }
-
-  // budget 2..1: a single clipped text row, like the Context fallback.
-  for (const term of [3, 2]) {
-    const row = mountStats(term);
-    const rows = row.view.render(80);
-    assert.equal(rows.length, 1);
-    assert.ok(plain(rows[0]).includes("Enlarge the terminal to see Stats."));
-    row.view.dispose();
-  }
-  applyPanelAppearance({ borderLabels: true });
-});
-
-test("stats compact leaves no phantom tab targets on dropped rows", () => {
-  // A dropped tab row must not publish targets for whatever row the budget
-  // paints in its place. Selection state is verified by expanding the
-  // terminal and reading the real tab row, not private fields.
-  const stillOverview = (rows) =>
-    assert.equal(selectedTab(rows), "Overview", "a phantom click selected nothing");
-
-  applyPanelAppearance({ borderLabels: true });
-  // ON budget 1 and 2: only the frame fits; the tab row is dropped. The old
-  // code left its targets on the bottom edge (budget 2) or beyond the panel.
-  for (const [term, painted] of [
-    [2, 1],
-    [3, 2],
-  ]) {
-    const hidden = mountStats(term);
-    const rows = hidden.view.render(80);
-    assert.equal(rows.length, painted, `term ${term} paints ${painted} rows`);
-    click(hidden.view, 20, 1); // "Tools" column on a painted tab row
-    hidden.setRows(24);
-    stillOverview(hidden.view.render(80));
-    hidden.view.dispose();
-  }
-  // ON budget 5: the smallest frame that paints the tab row keeps it live.
-  const visible = mountStats(7);
-  const visibleRows = visible.view.render(80);
-  assert.equal(visibleRows.length, 5);
-  click(visible.view, columnOf(visibleRows, 1, "Models"), 1);
-  visible.setRows(24);
-  assert.equal(selectedTab(visible.view.render(80)), "Models");
-  visible.view.dispose();
-
-  applyPanelAppearance({ borderLabels: false });
-  // OFF budget 6: both inset bands fill the frame and the tab row is dropped;
-  // its would-be column lands on the bottom band's separator.
-  const offHidden = mountStats(8);
-  const offHiddenRows = offHidden.view.render(80);
-  assert.equal(offHiddenRows.length, 6);
-  assert.ok(bareDivider(offHiddenRows[3]), "no tab row painted at y=3");
-  click(offHidden.view, 20, 3);
-  offHidden.setRows(24);
-  stillOverview(offHidden.view.render(80));
-  offHidden.view.dispose();
-  // OFF budget 5: the readonly minimal frame paints no tab row either.
-  const offTiny = mountStats(7);
-  assert.equal(offTiny.view.render(80).length, 3);
-  click(offTiny.view, 20, 1);
-  offTiny.setRows(24);
-  stillOverview(offTiny.view.render(80));
-  offTiny.view.dispose();
-  // OFF budget 9: the smallest OFF frame that paints the tab row keeps it live.
-  const offVisible = mountStats(12);
-  const offVisibleRows = offVisible.view.render(80);
-  assert.equal(offVisibleRows.length, 9);
-  click(offVisible.view, columnOf(offVisibleRows, 3, "Models"), 3);
-  offVisible.setRows(24);
-  assert.equal(selectedTab(offVisible.view.render(80)), "Models");
-  offVisible.view.dispose();
-  applyPanelAppearance({ borderLabels: true });
-});
-
-test("stats ON compact keeps its border-labeled frame", () => {
-  applyPanelAppearance({ borderLabels: true });
-  const { view, reads } = mountStats(6); // budget 4
-  const rows = view.render(80);
-  assert.equal(rows.length, 4);
-  assert.match(plain(rows[0]), /^╭─ Stats ─+ ✕ ─╮$/u);
-  assert.equal(reads(), 0);
-  assert.match(plain(rows[1]), /Enlarge the terminal to see Stats\./u);
-  assert.ok(plain(rows[3]).includes("Esc"));
-  view.dispose();
-});
+  test(`stats ${mode} compact width keeps close but has no tab targets or snapshot`, (t) => {
+    applyPanelAppearance({ borderLabels: labels });
+    t.after(() => applyPanelAppearance({ borderLabels: true }));
+    const { view, reads, closes } = mountStats();
+    t.after(() => view.dispose());
+    const tabs = view.render(20);
+    const x = columnOf(tabs, y, "M");
+    assert.ok(x > 0);
+    const before = reads();
+    const narrow = view.render(19);
+    assert.equal(reads(), before);
+    assert.equal(selectedTab(narrow), undefined);
+    assert.equal(columnOf(narrow, y, "✕"), 15);
+    click(view, x, y, 19);
+    assert.equal(selectedTab(view.render(80)), "Overview", "no phantom tab");
+    view.render(20);
+    click(view, x, y, 20);
+    assert.equal(selectedTab(view.render(80)), "Models", "abbreviated tabs work");
+    view.render(19);
+    press(view, 15, y, 19);
+    release(view, 15, y, 19);
+    assert.equal(closes(), 1);
+  });
+}
 
 test("stats stale targets die with the border-label switch until repaint", () => {
   applyPanelAppearance({ borderLabels: true });
@@ -599,14 +551,14 @@ test("stats stale targets die with the border-label switch until repaint", () =>
   applyPanelAppearance({ borderLabels: false });
   assert.ok(renders() > before, "the switch requests a repaint");
   // Old tab-row coordinates are inert pre-repaint.
-  click(view, columnOf(scrolled, 1, "Tools"), 1);
+  click(view, columnOf(scrolled, 0, "Tools"), 0);
   // Nor can a wheel scroll by a layout that is gone.
   view.handleMouse({ type: "wheel", wheelDelta: 5, width: 80 });
   assert.equal(selectedTab(view.render(80)), "Models", "stale tab click did nothing");
   const after = view.render(80).map(plain);
-  assert.equal(after[5], scrolled[3], "the same row stays at the top of the page");
+  assert.equal(after[3], scrolled[1], "the same row stays at the top of the page");
   // After the repaint the tab row lives at its new coordinate.
-  click(view, columnOf(after, 3, "Tools"), 3);
+  click(view, columnOf(after, 1, "Tools"), 1);
   assert.equal(selectedTab(view.render(80)), "Tools");
   view.dispose();
 });

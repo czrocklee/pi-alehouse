@@ -13,6 +13,7 @@ import {
   applyPanelAppearance,
   shortcutHint,
 } from "../../../packages/joinery/controls.ts";
+import { standaloneStatsHost } from "../../support/stats-view.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { ContextView } = await jiti.import("../../../packages/lantern/context-view.ts");
@@ -154,7 +155,7 @@ const statsSnapshot = () => ({
 
 function mountStats({ theme = recordingTheme(), rows = 24 } = {}) {
   const view = new StatsView({
-    tui: { terminal: { rows }, requestRender: () => {} },
+    ...standaloneStatsHost({ terminal: { rows }, requestRender() {} }),
     theme,
     snapshot: statsSnapshot,
     close: () => {},
@@ -263,8 +264,8 @@ test("context footer paints keys in accent and bold, their words in muted", (t) 
 test("stats marks its selected tab with an underline and names no key beside one", (t) => {
   const { view } = mountStats({ theme: ansiTheme });
   t.after(() => view.dispose());
-  const tabs = view.render(80)[1];
-  assert.match(plain(tabs), /^│ Overview {2}Models {2}Tools /u);
+  const tabs = view.render(80)[0];
+  assert.match(plain(tabs), /^╭─ Stats · main session · Overview {2}Models {2}Tools /u);
   assertAnsiStyle(tabs, "Overview", [1, 4, 36]);
   assertAnsiStyle(tabs, "Models", [90]);
 });
@@ -274,10 +275,9 @@ test("stats footer paints keys in accent and bold, their words in muted, in both
   t.after(() => applyPanelAppearance({ borderLabels: original }));
   for (const enabled of [true, false]) {
     applyPanelAppearance({ borderLabels: enabled });
-    const { view } = mountStats({ theme: ansiTheme, rows: 10 });
+    const { view } = mountStats({ theme: ansiTheme, rows: 11 });
     const footer = view.render(80).at(enabled ? -1 : -2);
     view.dispose();
-    if (!enabled) continue; // Too low for both bands and a body: a bare edge.
     for (const key of ["↑↓", "Tab", "n", "Esc"]) assertAnsiStyle(footer, key, [1, 36]);
     for (const label of ["scroll", "view", "otes", "close"]) assertAnsiStyle(footer, label, [90]);
   }
@@ -311,7 +311,7 @@ test("styled hints keep panel rows at their exact painted width", () => {
   context.dispose();
 
   const stats = new StatsView({
-    tui: { terminal: { rows: 24 }, requestRender: () => {} },
+    ...standaloneStatsHost({ terminal: { rows: 24 }, requestRender() {} }),
     theme: ansiTheme,
     snapshot: statsSnapshot,
     close: () => {},

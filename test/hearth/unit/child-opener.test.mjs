@@ -65,7 +65,7 @@ async function fixture(t, options = {}) {
     api: spec.provider,
     apiKey: "fixture-not-a-credential",
     baseUrl: "https://invalid.invalid",
-    models: [{ id: spec.model }],
+    models: [{ id: spec.model, reasoning: options.reasoning ?? false }],
     streamSimple(model, context) {
       state.requests.push(context);
       const first = state.requests.length === 1;
@@ -220,6 +220,45 @@ test("host currentness is checked again at the input hook, before any provider w
   assert.equal(state.requests.length, 0);
   assert.deepEqual(await port.dispose(), clean);
 });
+
+for (const [field, override] of [
+  ["thinking level", () => ({ thinkingLevel: "high" })],
+  ["model", ({ model }) => ({ model: { ...model, id: "other" } })],
+]) {
+  test(`a projected request cannot override the admitted ${field} between turns`, async (t) => {
+    const { open, state } = await fixture(t, { reasoning: true });
+    const port = await openAgentSessionPort(
+      { ...spec, thinking: "low" },
+      async (request) => {
+        const child = await open(request);
+        const { agent } = child.session;
+        const prepare = agent.prepareRequest;
+        agent.prepareRequest = async (...args) => {
+          const projection = await prepare(...args);
+          return state.requests.length ? { ...projection, ...override(projection) } : projection;
+        };
+        return child;
+      },
+      noop,
+    );
+    try {
+      await assert.rejects(
+        port.run("two turns", { ...callbacks, update: noop }, { task: 1 }),
+        (error) => {
+          assert.equal(error.code, "SESSION_UNAVAILABLE");
+          assert.match(error.message, new RegExp(`Child ${field} changed`));
+          assert.equal(error.usage.total.input, 1, "the first request still counts");
+          return true;
+        },
+      );
+      assert.equal(state.session.thinkingLevel, "low");
+      assert.equal(state.session.model.id, spec.model);
+      assert.equal(state.requests.length, 1, "only the first request reached the provider");
+    } finally {
+      assert.deepEqual(await port.dispose(), clean);
+    }
+  });
+}
 
 test("SDK tool selection drift refuses both reuse and an already started tool call", async (t) => {
   await t.test("before a Run", async (sub) => {

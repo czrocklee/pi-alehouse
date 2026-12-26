@@ -18,10 +18,22 @@ export const turnsElevated = (turns: number, maxTurns: number): boolean =>
 export const turnsTint = (turns: number, maxTurns: number): "warning" | "dim" =>
   turnsElevated(turns, maxTurns) ? "warning" : "dim";
 
-const needsInputWording = (question: boolean): { label: string; compact: string } =>
-  question
-    ? { label: "needs answer", compact: "answer?" }
-    : { label: "needs input", compact: "input?" };
+export interface QuestionFacts {
+  /** Recorded in the outcome, even after release. */
+  question: boolean;
+  /** Answerable now. Only project the token's presence, not the token. */
+  has_question: boolean;
+}
+
+export function questionFacts(view: Pick<RunView, "outcome" | "question_id">): QuestionFacts {
+  return { question: !!view.outcome?.question, has_question: !!view.question_id };
+}
+
+function needsInputWording({ question, has_question }: QuestionFacts) {
+  if (!question) return { label: "needs input", compact: "input?" };
+  if (has_question === false) return { label: "asked", compact: "asked" };
+  return { label: "needs answer", compact: "answer?" };
+}
 
 export function agentIdentity(
   rawName: string | undefined,
@@ -106,7 +118,7 @@ export function runPresentation(
   status: RunView["status"],
   spinnerFrame = 0,
   finishing = false,
-  question?: boolean,
+  question?: QuestionFacts,
 ): RunPresentation {
   const state = STATES[status === "running" && finishing ? "finishing" : status];
   const frame = Number.isFinite(spinnerFrame)

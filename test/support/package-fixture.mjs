@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { offlineNpmOptions, previewEnvironment } from "../../scripts/preview-workspace.mjs";
 
 export function inside(directory, file) {
   const path = relative(directory, file);
@@ -27,44 +28,22 @@ export function packageScratch(t, product, prefix = tmpdir()) {
 }
 
 export function packageEnvironment(scratch) {
-  const home = join(scratch, "home");
+  const env = previewEnvironment(scratch);
   return {
-    PATH: process.env.PATH,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-    PI_CODING_AGENT_DIR: join(home, "agent"),
+    ...env,
+    PI_CODING_AGENT_DIR: join(env.HOME, "agent"),
     PI_OFFLINE: "1",
     TMPDIR: scratch,
   };
 }
 
 export function offlineNpm(scratch, env, cwd = scratch, timeout) {
-  const userConfig = join(scratch, "user.npmrc");
-  const globalConfig = join(scratch, "global.npmrc");
-  writeFileSync(userConfig, "");
-  writeFileSync(globalConfig, "");
+  const options = offlineNpmOptions(scratch);
   const npm = process.env.npm_execpath;
   return (command, ...args) =>
     run(
       npm ? process.execPath : "npm",
-      [
-        ...(npm ? [npm] : []),
-        command,
-        "--ignore-scripts",
-        "--offline",
-        "--no-update-notifier",
-        "--workspaces=false",
-        "--userconfig",
-        userConfig,
-        "--globalconfig",
-        globalConfig,
-        "--cache",
-        join(scratch, "npm-cache"),
-        ...args,
-      ],
+      [...(npm ? [npm] : []), command, ...options, ...args],
       cwd,
       env,
       timeout,

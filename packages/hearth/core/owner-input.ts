@@ -1,4 +1,4 @@
-import { terminal, type RunView } from "./contracts.ts";
+import { TASK_LIMITS, terminal, type RunView } from "./contracts.ts";
 import { OrchestrationError } from "./ports.ts";
 
 export const INBOX_LIMIT = 8;
@@ -6,17 +6,16 @@ export const INBOX_CHARS = 32768;
 export type InputKind = "send" | "steer" | "soft_budget";
 
 export function validateMessage(message: string): void {
-  if (typeof message !== "string" || !message.trim() || message.length > 16384)
+  if (typeof message !== "string" || !message.trim() || message.length > TASK_LIMITS.message)
     throw new OrchestrationError("INVALID_MESSAGE");
 }
 
 interface SendTarget {
   readonly record: Readonly<
-    Pick<RunView, "run_id" | "agent_id" | "status" | "stop_reason" | "execution_exited">
+    Pick<RunView, "run_id" | "agent_id" | "status" | "phase" | "stop_reason" | "execution_exited">
   >;
   readonly quarantine?: string;
   readonly question?: string;
-  readonly promptComposed?: true;
 }
 
 /** Decide how a fresh message could reach its original Run, not whether
@@ -32,7 +31,7 @@ export function sendPath(
     throw new OrchestrationError("AGENT_UNAVAILABLE", { agent_id, reason: "releasing" });
   // A fresh send cannot answer a question, even before the Run settles.
   if (target.question !== undefined || stop_reason || execution_exited) return "closed";
-  if (target.promptComposed) return status === "running" ? "steer" : "closed";
+  if (target.record.phase === "executing") return status === "running" ? "steer" : "closed";
   if (
     agent.inbox.length >= INBOX_LIMIT ||
     agent.inbox.reduce((sum, text) => sum + text.length, message.length) > INBOX_CHARS

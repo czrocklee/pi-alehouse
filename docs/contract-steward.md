@@ -151,12 +151,14 @@ export function clearSession(ctx: ExtensionCommandContext, options?: Options) {
   their own. Choices the new session has not taken when the call returns are
   dropped. The handoff never writes YAML. A cancelled switch keeps nothing.
   Without an open Owner, or with nothing changed, it is `ctx.newSession(options)`.
-- **In the new session:** the Owner reads its own YAML snapshot, then applies
-  the carried choices for new Agents. A mode, preset or slot the settings no
-  longer define is left out, and a notice names it; a carried value that the
-  settings now give is no longer a change. The new session records its own
-  [preset override](#session-preset) if any. If delegation does not open there,
-  a notice says the choices were not kept. Agents and their work do not carry.
+- **In the new session:** the Owner reads its own YAML snapshot and determines
+  which roles it can offer before applying the carried choices. Steward drops
+  a default preset override if no offered role follows the default. It also
+  drops any mode, preset or slot the settings no longer define. A notice names
+  the dropped choices. A value the settings now give is no longer a change.
+  The new session records its own [preset override](#session-preset) if any.
+  If delegation does not open there, a notice says the choices were not kept.
+  Agents and their work do not carry.
 - **Callers:** the caller passes only `ctx` and Pi's own `newSession` options;
   it cannot pass choices, so it cannot route models. Pi does not use the
   handoff for `/new`, resume, fork or clone.
@@ -193,9 +195,10 @@ Plugin delegation children run in the parent's environment. Each loads the
 extensions Pi loads for every session in that directory (settings packages and
 entries and the extension directories, under the parent's project trust),
 without Alehouse's own plugins. Hearth announces each child on the parent's
-event bus (`pi-alehouse:hearth:child-*:v1`, repeated as `subagents:child:*`),
-so an installed permission plugin links it, applies the same rules and
-forwards asks to the parent's dialog. Extensions passed with `-e` or by an SDK
+event bus (`pi-alehouse:hearth:child-*:v1`, repeated as `subagents:child:*`).
+A compatible permission plugin can use those events to link the child,
+apply its rules and forward approval requests to the parent's dialog.
+Hearth does not verify that the plugin did so. Extensions passed with `-e` or by an SDK
 host stay with the parent, so a guard loaded that way does not bind children.
 Hearth finds these files once, when delegation opens right after Pi loaded the
 parent's; Pi does not list the files a session actually loaded. A child opens

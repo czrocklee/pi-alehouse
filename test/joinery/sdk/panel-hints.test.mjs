@@ -132,6 +132,67 @@ test("a dock without the keyboard shows only what needs attention, on a quiet ed
   assert.match(f.box().at(-1), /Esc close/, "a click also brings the keyboard");
 });
 
+for (const interruption of ["key", "dialog", "dialog between paints"]) {
+  test(`a ${interruption} cancels a passive dock's attention hint`, (t) => {
+    const f = fixture(t);
+    const { done } = open(t, f, {
+      hints: () => [{ label: "notes", attention: true, action: () => done.push("notes") }],
+    });
+    f.paint();
+    const keys = [];
+    open(t, f, { handleInput: (data) => keys.push(data) });
+    if (interruption === "dialog") f.tui.setFocus(f.root);
+    const owner = f.tui.getFocusedComponent();
+    const point = f.at("! notes");
+    f.press(point);
+    if (interruption === "key") {
+      f.key("x");
+      assert.deepEqual(keys, ["x"]);
+    } else {
+      const dialog = f.tui.showOverlay({ render: () => ["Allow?"], invalidate() {} });
+      if (interruption === "dialog") f.paint();
+      dialog.hide();
+    }
+    f.paint();
+    f.release(point);
+    assert.deepEqual(done, []);
+    assert.equal(f.tui.getFocusedComponent(), owner);
+    f.click(point);
+    assert.deepEqual(done, ["notes"], "a fresh press still works");
+  });
+}
+
+for (const capturing of [true, false]) {
+  const kind = capturing ? "capturing" : "non-capturing";
+  const effect = capturing ? "cancels" : "preserves";
+  test(`a ${kind} overlay between frames ${effect} a passive dock's held hint`, (t) => {
+    const f = fixture(t, { rows: 3 });
+    const { done } = open(t, f, {
+      hints: () => [{ label: "notes", attention: true, action: () => done.push("notes") }],
+    });
+    f.paint();
+    f.tui.terminal.rows = 24;
+    const point = f.at("! notes");
+    assert.equal(f.tui.getFocusedComponent(), f.root, "the dock revealed passively");
+    f.press(point);
+    const overlay = f.tui.showOverlay(
+      { render: () => ["Allow?"], invalidate() {} },
+      { nonCapturing: !capturing },
+    );
+    assert.equal(overlay.isFocused(), capturing);
+    overlay.hide();
+    assert.equal(f.tui.getFocusedComponent(), f.root);
+    f.paint();
+    f.release(point);
+    assert.deepEqual(done, capturing ? [] : ["notes"]);
+    assert.equal(f.tui.getFocusedComponent() === f.root, capturing);
+    if (capturing) {
+      f.click(point);
+      assert.deepEqual(done, ["notes"], "a fresh press still works");
+    }
+  });
+}
+
 test("Esc leaves the caller's layer first, and a double click never closes behind it", (t) => {
   t.mock.method(Date, "now", () => 1_000);
   const f = fixture(t);
@@ -672,6 +733,7 @@ test("broken hints are reported once and leave Esc", (t) => {
   for (const [hints, message] of [
     [() => "no", /must return an array/],
     [async () => [], /must return an array/],
+    [() => Array(1), /needs a string label/],
     [() => [{ key: "E" }], /needs a string label/],
     [() => [{ key: 5, label: "five" }], /key must be a string/],
     [() => [{ key: "E", label: "edit", action: "e" }], /action must be a function/],

@@ -2,12 +2,9 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { TuiMouseEvent } from "@earendil-works/pi-tui";
 import { matchesKey, mixColors, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  onPanelAppearanceChange,
   panelAppearance,
   panelChrome,
   createClickTargets,
-  createPanelCloseControl,
-  createPanelTextSelection,
   fitKeyHints,
   fitPanelEdge,
   fitTabs,
@@ -19,6 +16,7 @@ import {
   type KeyHint,
 } from "../joinery/controls.ts";
 import type { ProgressSpan } from "./compaction-animation.ts";
+import { escapeHint, inspectorFrame, panelSize as size } from "./monitor-dock.ts";
 import type { ContextCategory, ContextItem, ContextSnapshot } from "./context-stats.ts";
 import { sanitizeSingleLine as safe } from "./stats-model-projection.ts";
 import {
@@ -85,16 +83,12 @@ export function contextMinRows(chromeRows = panelChrome.layout({ framed: true })
   return chromeRows + FIXED_BODY_ROWS + 2;
 }
 
-const size = (value: number): number =>
-  Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 const clamp = (value: number, max: number): number => Math.max(0, Math.min(value, max));
 
 /** Presentation only: reads detached metadata, owns no SDK session, timers or focus. */
 export class ContextView {
   private disposed = false;
-  private readonly closeHover: ReturnType<typeof createPanelCloseControl>;
-  private readonly selection: ReturnType<typeof createPanelTextSelection>;
-  private readonly unwatchBorderLabels: () => void;
+  private readonly frame;
   private selected: Tab | undefined;
   private textPage: ContextItem | "notes" | undefined;
   private offset = 0;
@@ -118,15 +112,19 @@ export class ContextView {
   private rows: ContextItem[] = [];
   private detailLineCount = 0;
   private tabs: Tab[] = [];
-  private focused = false;
+  private hasKeyboard = false;
+  onFocusChange?: (focused: boolean) => void;
+
+  get focused(): boolean {
+    return this.hasKeyboard;
+  }
+  set focused(value: boolean) {
+    if (this.hasKeyboard !== value) this.onFocusChange?.(value);
+    this.hasKeyboard = value;
+  }
 
   constructor(private readonly options: ContextViewOptions) {
-    this.closeHover = createPanelCloseControl({
-      host: options.tui,
-      requestRender: options.requestRender,
-    });
-    this.selection = createPanelTextSelection({ host: options.tui, component: this });
-    this.unwatchBorderLabels = onPanelAppearanceChange(() => this.invalidate());
+    this.frame = inspectorFrame(this, options, options.requestRender, "");
   }
 
   private usage(snapshot: ContextSnapshot): string {
@@ -154,7 +152,7 @@ export class ContextView {
     if (!columns || !naturalHeight || (paintRows && naturalHeight < minimum))
       return this.skipPaint(columns, 0);
     const height = paintRows ? Math.min(naturalHeight, size(paintRows())) : naturalHeight;
-    const snapshot = this.read();
+    const snapshot = this.frame.read();
     if (!snapshot || columns < MIN_WIDTH || naturalHeight < minimum) {
       const compactHeight = naturalHeight >= 3 && columns >= 4 ? 3 : 1;
       if (height < compactHeight) return this.skipPaint(columns, compactHeight);
@@ -178,7 +176,7 @@ export class ContextView {
         : "";
     const lines = [
       ...this.topRows(columns, height, layout.top.labelY, borderLabels),
-      this.row(
+      this.frame.row(
         contextBar(snapshot, inner, joinGroups(theme, [figures, progress]), (text, id) =>
           id ? this.segment(id, text) : this.fg("dim", text),
         ),
@@ -187,11 +185,11 @@ export class ContextView {
     ];
     if (this.textPage) lines.push(...this.textRows(snapshot, columns));
     else lines.push(...this.listRows(snapshot, columns, lines.length));
-    while (lines.length < height - layout.bottom.rows) lines.push(this.row("", columns));
+    while (lines.length < height - layout.bottom.rows) lines.push(this.frame.row("", columns));
     const pagerY = height - layout.footerFromBottom;
     lines.push(...this.bottomRows(columns, pagerY, borderLabels));
     // Select the header and viewport, not the usage bar or frame.
-    this.selection.paint(
+    this.frame.selection.paint(
       panelChrome.textRect(columns, height, { inset: 2, top: layout.bodyY + 1 }, borderLabels),
       this.epoch,
     );
@@ -214,8 +212,7 @@ export class ContextView {
 
   /** Stack movement retires pointer targets, not the last valid keyboard layout. */
   resetPointer(): void {
-    this.closeHover.reset(false);
-    this.selection.reset();
+    this.frame.resetPointer();
     this.pointerReady = false;
     this.targets.clear();
     this.targets.cancel();
@@ -234,10 +231,10 @@ export class ContextView {
       event.x < this.paintedWidth &&
       event.y >= 0 &&
       event.y < this.paintedHeight;
-    const current = inside && this.read() === this.paintedSnapshot;
+    const current = inside && this.frame.read() === this.paintedSnapshot;
     const active = current && this.paintedEpoch === this.epoch;
     const { clicked } = this.targets.mouse(event, () => active);
-    const close = this.closeHover.mouse(event, active);
+    const close = this.frame.close.mouse(event, active);
     if (close) {
       if (close.close) this.close();
       return { handled: true };
@@ -304,17 +301,7 @@ export class ContextView {
     if (this.disposed) return;
     this.disposed = true;
     this.clearGeometry();
-    this.unwatchBorderLabels();
-    this.closeHover.dispose();
-    this.selection.dispose();
-  }
-
-  private read(): ContextSnapshot | undefined {
-    try {
-      return this.options.snapshot();
-    } catch {
-      return undefined;
-    }
+    for (const cleanup of this.frame.cleanup) cleanup();
   }
 
   private present(snapshot: ContextSnapshot, id: ContextCategory): boolean {
@@ -364,8 +351,8 @@ export class ContextView {
     );
     const visible = lines.slice(this.detailOffset, this.detailOffset + this.viewport);
     return [
-      this.row(theme.bold(item ? safe(item.label) : "Notes"), width),
-      ...visible.map((line, index) => this.row(line, width, thumb(index))),
+      this.frame.row(theme.bold(item ? safe(item.label) : "Notes"), width),
+      ...visible.map((line, index) => this.frame.row(line, width, thumb(index))),
     ];
   }
 
@@ -376,8 +363,9 @@ export class ContextView {
     const blank = listCursor(theme, false);
     const table = contextTable(basis, this.rows, width - 4 - visibleWidth(blank), this.metrics);
     this.metrics = table.metrics;
-    const lines = [this.row(blank + this.fg("muted", theme.bold(table.header)), width)];
-    if (!this.rows.length) lines.push(this.row(blank + this.fg("muted", "No sources yet."), width));
+    const lines = [this.frame.row(blank + this.fg("muted", theme.bold(table.header)), width)];
+    if (!this.rows.length)
+      lines.push(this.frame.row(blank + this.fg("muted", "No sources yet."), width));
     const end = Math.min(this.rows.length, this.offset + this.viewport);
     for (let index = this.offset; index < end; index++) {
       const item = this.rows[index]!;
@@ -394,7 +382,7 @@ export class ContextView {
           action: { name: `row ${item.id}`, run: () => this.open(item.id) },
         },
       ]);
-      lines.push(this.row(listCursor(theme, selected, this.focused) + cell, width));
+      lines.push(this.frame.row(listCursor(theme, selected, this.focused) + cell, width));
     }
     return lines;
   }
@@ -430,7 +418,7 @@ export class ContextView {
 
   private topRows(width: number, height: number, y: number, borderLabels: boolean): string[] {
     const { theme } = this.options;
-    this.closeHover.paint(width, true, height);
+    this.frame.close.paint(width, true, height);
     const name = theme.bold(TITLE);
     const tabs = fitTabs(
       theme,
@@ -448,7 +436,7 @@ export class ContextView {
     const label = joinGroups(theme, [this.focused ? this.fg("accent", name) : name, tabs.text]);
     return panelChrome.labelRows(theme, width, label, "top", {
       closable: true,
-      closeHovered: this.closeHover.hovered,
+      closeHovered: this.frame.close.hovered,
       borderLabels,
       focused: this.focused,
     });
@@ -515,9 +503,7 @@ export class ContextView {
   }
 
   private escapeHint(): KeyHint<ClickTarget> {
-    const label = this.textPage ? "back" : "close";
-    const action = { name: label, leaves: true, run: () => this.back() };
-    return { key: "Esc", label, role: "escape", action };
+    return escapeHint(!!this.textPage, () => this.back());
   }
 
   private turn(direction: 1 | -1): ClickTarget {
@@ -531,13 +517,13 @@ export class ContextView {
       height === 3
         ? [
             panelChrome.rule(theme, width, "top", { focused }),
-            this.row(this.compactLine(width - 4, snapshot, 2, 1), width),
+            this.frame.row(this.compactLine(width - 4, snapshot, 2, 1), width),
             panelChrome.rule(theme, width, "bottom", { focused }),
           ]
         : [this.compactLine(width, snapshot, 0, 0)];
     this.paintedSnapshot = snapshot;
-    this.closeHover.paint(width, false, height);
-    this.selection.paint(undefined);
+    this.frame.close.paint(width, false, height);
+    this.frame.selection.paint(undefined);
     return this.finishPaint(lines, width);
   }
 
@@ -589,7 +575,7 @@ export class ContextView {
   }
 
   private select(id: Tab | undefined): void {
-    const snapshot = this.read();
+    const snapshot = this.frame.read();
     if (!snapshot || (id && !this.present(snapshot, id))) return;
     this.reset(id);
     this.changed();
@@ -611,15 +597,11 @@ export class ContextView {
   }
 
   private page(direction: number): void {
-    const total = this.textPage ? this.detailLineCount : this.rows.length;
-    const offset = this.textPage ? this.detailOffset : this.offset;
-    const next = clamp(offset + direction * this.viewport, total - this.viewport);
-    if (next === offset) return;
-    if (this.textPage) this.detailOffset = next;
-    else {
-      this.offset = next;
-      this.cursor = next;
-    }
+    const delta = direction * this.viewport;
+    if (this.textPage) return this.move(delta);
+    const next = clamp(this.offset + delta, this.rows.length - this.viewport);
+    if (next === this.offset) return;
+    this.offset = this.cursor = next;
     this.changed(true);
   }
 
@@ -640,7 +622,7 @@ export class ContextView {
     return (
       this.navigationReady &&
       size(this.options.availableRows()) >= this.paintedHeight &&
-      this.read() === this.paintedSnapshot
+      this.frame.read() === this.paintedSnapshot
     );
   }
 
@@ -673,16 +655,6 @@ export class ContextView {
     return this.options.theme.fg(tone, text);
   }
 
-  private fit(line: string, width: number): string {
-    const text = truncateToWidth(line, width, "");
-    return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
-  }
-
-  private row(content: string, width: number, right?: string): string {
-    const side = panelChrome.side(this.options.theme);
-    return `${side} ${this.fit(content, width - 4)} ${right ?? side}`;
-  }
-
   private skipPaint(width: number, reservation: number): string[] {
     this.resetPointer();
     return this.finishPaint([], width, reservation);
@@ -699,6 +671,6 @@ export class ContextView {
     this.paintedEpoch = this.epoch;
     this.pointerReady = lines.length > 0;
     this.options.onRender?.(reservation, progress);
-    return lines.map((line) => this.fit(line, width));
+    return lines.map((line) => this.frame.fit(line, width));
   }
 }

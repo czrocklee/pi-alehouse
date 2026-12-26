@@ -48,7 +48,7 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { COMMUNICATION_LIMITS, type InputOrigin } from "../../hearth/core/index.ts";
-import { copyDisplayData } from "../presentation/display-data.ts";
+import { copyDisplayData, ownDisplayValue } from "../presentation/display-data.ts";
 import { toolArgumentText } from "../presentation/tool-argument-text.ts";
 import { userSteerLead, parentToolNames } from "../../hearth/index.ts";
 import { paneRow, type TranscriptFrame, type TranscriptRows } from "./format.ts";
@@ -98,14 +98,11 @@ interface Block {
   readonly container: Container;
   rows: readonly string[] | undefined;
 }
-/** One tool card this pane created, with the state that drives its expansion.
- * The SDK component keeps `expanded` private, so the pane tracks the value it
- * applied; nothing else can flip it, because the pane is a projection that
- * never routes mouse events into these components. */
+/** A card and the settled block invalidated by changes to it. */
 interface ToolEntry {
+  readonly name: string;
   readonly component: TranscriptToolCard;
   readonly block: Block;
-  expanded: boolean;
   /** Only a recorded success can follow the pane's collapse setting. */
   collapsible: boolean;
 }
@@ -114,11 +111,11 @@ interface ToolEntry {
  * their cumulative start/end rows and a block→index map. Immutable once
  * built; held frames keep their own snapshot. */
 interface BlockLayout {
+  readonly rows: readonly string[];
   readonly blocks: readonly Block[];
   /** Block i occupies [offsets[i], offsets[i + 1]); empty blocks share an offset. */
   readonly offsets: readonly number[];
   readonly byBlock: ReadonlyMap<Block, number>;
-  readonly total: number;
 }
 
 /** A captured read anchor: the actual retained block object (or streaming
@@ -208,17 +205,6 @@ function communicationRenderers(name: string, args: unknown): ToolRenderers | un
     return undefined;
   const encodedText = toolArgumentText(text);
   const layout = new CommunicationLayout(display.label, encodedText);
-  const resultText = (result: unknown): string => {
-    const content = (result as { content?: unknown } | undefined)?.content;
-    return (Array.isArray(content) ? content : [])
-      .map((part) =>
-        part && typeof part === "object" && (part as { type?: unknown }).type === "text"
-          ? (part as { text?: unknown }).text
-          : undefined,
-      )
-      .filter((output): output is string => typeof output === "string")
-      .join("\n");
-  };
   return {
     // Own only the framing: record state and receipts stay outside the bubble,
     // without a pending/success/error tool-card background or delivery claim.
@@ -250,7 +236,10 @@ function communicationRenderers(name: string, args: unknown): ToolRenderers | un
       return view;
     },
     renderResult: (result, _options, theme, context) => {
-      const recorded = plainText(resultText(result));
+      // TranscriptToolCard has already projected malformed result blocks into text.
+      const recorded = plainText(
+        result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+      );
       const needsMarker = context.isError && visibleWidth(recorded.replace(/\s/gu, "")) === 0;
       // Cell width is not pixel visibility. Retain nonblank combining-only
       // text below the marker rather than erasing potentially visible ink.
@@ -270,8 +259,8 @@ function communicationRenderers(name: string, args: unknown): ToolRenderers | un
 // per-message failure isolation, rather than leaking any through the pane.
 type Msg = ReturnType<typeof sessionEntryToContextMessages>[number];
 type MessageOf<Role extends Msg["role"]> = Extract<Msg, { role: Role }>;
-const role = (message: unknown): unknown =>
-  message && typeof message === "object" ? (message as { role?: unknown }).role : undefined;
+const asMessage = (message: unknown): Msg | undefined =>
+  message && typeof message === "object" ? (message as Msg) : undefined;
 
 /** Parent skills keep the SDK view. `setOutputPad` changes only the box inset
  * and its render cache; it does not run `invalidate()`, which would rebuild the
@@ -325,11 +314,9 @@ export class TranscriptContent implements TranscriptRows {
    * pane's own presentation choice; active/incomplete and failed cards stay
    * expanded regardless, so progress and errors remain visible. */
   private toolsExpanded = false;
-  private readonly pending = new Map<string, ToolEntry>();
+  private readonly pending = new Map<string, ToolEntry[]>();
   private width: number | undefined;
-  private rows: readonly string[] | undefined;
-  /** Invalidate settled geometry by replacing the rows array, never in place. */
-  private layout: { rows: readonly string[]; layout: BlockLayout } | undefined;
+  private layout: BlockLayout | undefined;
   private inFlight: AssistantMessageComponent | undefined;
 
   constructor(private readonly options: TranscriptOptions) {}
@@ -344,12 +331,11 @@ export class TranscriptContent implements TranscriptRows {
         anchorAt: () => undefined,
         resolveAnchor: () => undefined,
       };
-    const settled = this.settled(width),
-      rawTail = this.rawTail(width);
-    // Capture this frame's geometry so a later rebuild cannot change its anchors.
-    const layout =
-        this.layout?.rows === settled ? this.layout.layout : this.buildBlockLayout(settled),
-      inFlight = this.inFlight;
+    // Hold the rows and their index together even if a later frame rebuilds them.
+    const layout = this.settled(width);
+    const settled = layout.rows;
+    const rawTail = this.rawTail(width);
+    const inFlight = this.inFlight;
     return {
       lineCount: settled.length + rawTail.length,
       slice: (start, count) => {
@@ -363,7 +349,7 @@ export class TranscriptContent implements TranscriptRows {
       },
       anchorAt: (row) => {
         if (!Number.isInteger(row) || row < 0) return undefined;
-        if (row < layout.total) {
+        if (row < settled.length) {
           // First block whose cumulative end passes the row. A zero-height
           // block's end equals its start, so it can never be the first end
           // above the row: the search skips such blocks by construction.
@@ -380,10 +366,10 @@ export class TranscriptContent implements TranscriptRows {
             target: layout.blocks[low]!,
           } satisfies ReadAnchor;
         }
-        if (inFlight && rawTail.length > 0 && row < layout.total + rawTail.length)
+        if (inFlight && row < settled.length + rawTail.length)
           return {
             kind: "inFlight",
-            offset: row - layout.total,
+            offset: row - settled.length,
             target: inFlight,
           } satisfies ReadAnchor;
         return undefined;
@@ -413,30 +399,12 @@ export class TranscriptContent implements TranscriptRows {
     };
   }
 
-  /** Index the current blocks once per settled rows array. Presentation-only
-   * geometry; no source, authority or lifecycle state is touched. */
-  private buildBlockLayout(rows: readonly string[]): BlockLayout {
-    const blocks = [...this.blocks];
-    const offsets = [0];
-    const byBlock = new Map<Block, number>();
-    let total = 0;
-    for (const [index, block] of blocks.entries()) {
-      byBlock.set(block, index);
-      total += block.rows?.length ?? 0;
-      offsets.push(total);
-    }
-    const layout: BlockLayout = { blocks, offsets, byBlock, total };
-    this.layout = { rows, layout };
-    return layout;
-  }
-
   /** Explicit MarkdownTheme/palette replacement rebuilds captured components,
    * including literal ANSI and SDK Markdown default-style prefixes. A fresh
    * getMarkdownTheme() wrapper alone is not evidence of a palette change. */
   setTheme(markdownTheme: MarkdownTheme): void {
     this.options.markdownTheme = markdownTheme;
     this.reset();
-    this.inFlight = undefined;
   }
 
   /** Layout invalidation for a known unchanged palette. Native message/tool
@@ -456,7 +424,7 @@ export class TranscriptContent implements TranscriptRows {
       invalidate(block.container);
       block.rows = undefined;
     }
-    this.rows = undefined;
+    this.layout = undefined;
     if (this.inFlight) invalidate(this.inFlight);
   }
 
@@ -468,40 +436,49 @@ export class TranscriptContent implements TranscriptRows {
     this.syncRendererBinding();
     if (this.toolsExpanded === expanded) return;
     this.toolsExpanded = expanded;
-    for (const entry of this.tools) this.applyExpansion(entry);
+    for (const { component, block, collapsible } of this.tools) {
+      if (!collapsible) continue;
+      component.setExpanded(this.toolsExpanded);
+      block.rows = undefined;
+      this.layout = undefined;
+    }
   }
 
   dispose(): void {
     this.reset();
-    this.inFlight = undefined;
   }
 
   // ---- Private ----
 
-  private settled(width: number): readonly string[] {
+  private settled(width: number): BlockLayout {
     this.consume();
     if (this.width !== width) {
       this.width = width;
       for (const block of this.blocks) block.rows = undefined;
-      this.rows = undefined;
+      this.layout = undefined;
     }
-    if (this.rows) return this.rows;
-    const out: string[] = [];
-    for (const block of this.blocks) {
+    return (this.layout ??= this.buildBlockLayout(width));
+  }
+
+  private buildBlockLayout(width: number): BlockLayout {
+    const rows: string[] = [];
+    const blocks = [...this.blocks];
+    const offsets = [0];
+    const byBlock = new Map<Block, number>();
+    for (const [index, block] of blocks.entries()) {
       block.rows ??= block.container.render(width).map((line) => paneRow(line, width));
-      // Appended one at a time: a spread passes every row as an argument, and a
-      // single huge tool output is enough to exceed the engine's argument limit
-      // and take the pane down with a RangeError.
-      for (const row of block.rows) out.push(row);
+      // A single huge tool output can exceed the argument limit of push(...rows).
+      for (const row of block.rows) rows.push(row);
+      byBlock.set(block, index);
+      offsets.push(rows.length);
     }
-    this.rows = out;
-    return out;
+    return { rows, blocks, offsets, byBlock };
   }
 
   /** The streaming message, re-rendered independently of settled history. */
   private rawTail(width: number): readonly string[] {
-    const streaming = this.options.source.inFlight();
-    if (!streaming || role(streaming) !== "assistant") {
+    const streaming = asMessage(this.options.source.inFlight());
+    if (streaming?.role !== "assistant") {
       this.inFlight = undefined;
       return [];
     }
@@ -510,7 +487,7 @@ export class TranscriptContent implements TranscriptRows {
     // frame, so an unclosed fence flashes as finished markdown before the
     // streaming transform catches up.
     this.inFlight ??= new AssistantMessageComponent(undefined, false, this.options.markdownTheme);
-    this.inFlight.updateContent(streaming as MessageOf<"assistant">, true);
+    this.inFlight.updateContent(streaming, true);
     // Snapshot the SDK rows for held frames. Filtering and fitting preserve row
     // count, so only the viewport requested by slice() needs that work.
     return this.inFlight.render(width).slice();
@@ -520,13 +497,13 @@ export class TranscriptContent implements TranscriptRows {
   private reset(): void {
     for (const entry of this.tools) entry.component.retire();
     this.blocks = [];
+    this.inFlight = undefined;
     this.consumed = 0;
     this.consumedMessages = [];
     this.messagesIdentity = undefined;
     this.visible = false;
     this.tools.length = 0;
     this.pending.clear();
-    this.rows = undefined;
     this.layout = undefined;
   }
 
@@ -582,29 +559,25 @@ export class TranscriptContent implements TranscriptRows {
       }
     }
     this.consumed = messages.length;
-    this.rows = undefined;
+    this.layout = undefined;
   }
 
   private consumeOne(message: unknown): void {
     const theme = this.options.markdownTheme;
-    const msg = message as Msg;
-    switch (role(message)) {
+    const msg = asMessage(message);
+    switch (msg?.role) {
       case "assistant":
-        return this.consumeAssistant(msg as MessageOf<"assistant">);
+        return this.consumeAssistant(msg);
       case "toolResult":
-        return this.consumeToolResult(msg as MessageOf<"toolResult">);
+        return this.consumeToolResult(msg);
       case "user":
-        return this.consumeUser(msg as MessageOf<"user">);
+        return this.consumeUser(msg);
       case "bashExecution":
-        return this.consumeBash(msg as MessageOf<"bashExecution">);
+        return this.consumeBash(msg);
       case "compactionSummary":
-        return this.consumeSummary(
-          new CompactionSummaryMessageComponent(msg as MessageOf<"compactionSummary">, theme),
-        );
+        return this.consumeSummary(new CompactionSummaryMessageComponent(msg, theme));
       case "branchSummary":
-        return this.consumeSummary(
-          new BranchSummaryMessageComponent(msg as MessageOf<"branchSummary">, theme),
-        );
+        return this.consumeSummary(new BranchSummaryMessageComponent(msg, theme));
       // A `custom` message needs the child's message-renderer registry, which
       // this pane does not hold, so it contributes no block rather than a guess.
       default:
@@ -629,6 +602,9 @@ export class TranscriptContent implements TranscriptRows {
   }
 
   private consumeAssistant(message: MessageOf<"assistant">): void {
+    // Info may hide every frame between replies. Once an assistant message
+    // settles, the next stream must not inherit its component's read anchors.
+    this.inFlight = undefined;
     const block = this.append();
     block.container.addChild(
       new AssistantMessageComponent(message, false, this.options.markdownTheme),
@@ -664,7 +640,6 @@ export class TranscriptContent implements TranscriptRows {
         isCurrent: () => this.readRendererBinding() === binding,
         changed: () => {
           block.rows = undefined;
-          this.rows = undefined;
           this.layout = undefined;
         },
       });
@@ -674,43 +649,37 @@ export class TranscriptContent implements TranscriptRows {
       // successful result later collapses it when the
       // pane's mode asks for it.
       tool.setExpanded(true);
-      const entry: ToolEntry = {
-        component: tool,
-        block,
-        expanded: true,
-        collapsible: false,
-      };
+      const entry: ToolEntry = { name: content.name, component: tool, block, collapsible: false };
       this.tools.push(entry);
       block.container.addChild(tool);
-      // Only a call that can still be answered stays pending; the rest are done.
-      if (failure === undefined) this.pending.set(content.id, entry);
-      else tool.updateResult({ content: [{ type: "text", text: failure }], isError: true });
+      if (failure === undefined) {
+        // Group ID collisions only within this assistant message.
+        const group = this.pending.get(content.id);
+        if (group?.[0]?.block === block) group.push(entry);
+        else this.pending.set(content.id, [entry]);
+      } else tool.updateResult({ content: [{ type: "text", text: failure }], isError: true });
     }
     this.visible = true;
   }
 
-  /** The pane's expansion rule: active/incomplete and failed cards stay
-   * expanded; a settled successful card follows the pane's mode. */
-  private applyExpansion(entry: ToolEntry): void {
-    const want = !entry.collapsible || this.toolsExpanded;
-    if (entry.expanded === want) return;
-    entry.expanded = want;
-    entry.component.setExpanded(want);
-    entry.block.rows = undefined;
-    this.rows = undefined;
-  }
-
   /** A result mutates the block holding its call; no other block changes. */
   private consumeToolResult(message: MessageOf<"toolResult">): void {
-    const pending = this.pending.get(message.toolCallId);
+    const id = message.toolCallId;
+    const group = this.pending.get(id);
+    if (!group) return;
+    // Pi records even parallel results in call order. Use the name to
+    // distinguish different tools if a record is missing from the batch.
+    const name = ownDisplayValue(message, "toolName");
+    const index = name === undefined ? 0 : group.findIndex((call) => call.name === name);
+    const pending = group[index];
     if (!pending) return;
     const projected = detachedToolResult(message);
     pending.component.updateResult(projected);
     pending.collapsible = projected.isError !== true;
-    this.applyExpansion(pending);
+    if (pending.collapsible && !this.toolsExpanded) pending.component.setExpanded(false);
     pending.block.rows = undefined;
-    this.rows = undefined;
-    this.pending.delete(message.toolCallId);
+    if (group.length === 1) this.pending.delete(id);
+    else group.splice(index, 1);
   }
 
   private consumeUser(message: MessageOf<"user">): void {

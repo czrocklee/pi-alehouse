@@ -3,6 +3,7 @@ import { openCenteredPanel, openDockedPanel, type PanelTheme } from "@pi-alehous
 import {
   createPanelCloseControl,
   createPanelTextSelection,
+  mountPassiveDock,
   panelChrome,
   stackedOverlayOptions,
 } from "@pi-alehouse/joinery/controls";
@@ -15,6 +16,14 @@ export const closeControlFor = (options: Parameters<typeof createPanelCloseContr
 export const chromeFor = (framed: boolean) => panelChrome.layout({ framed });
 export const stackOptionsFor = (...args: Parameters<typeof stackedOverlayOptions>) =>
   stackedOverlayOptions(...args);
+export const passiveDockFor = (...args: Parameters<typeof mountPassiveDock>) =>
+  mountPassiveDock(...args);
+
+declare const passive: ReturnType<typeof passiveDockFor>;
+// @ts-expect-error Native fallback would bypass Joinery's focus return.
+passive.unfocus();
+// @ts-expect-error A passive dock closes with hide(), not setHidden().
+passive.setHidden(true);
 
 // Existing adapters need neither an extra role nor a public palette.
 declare const palette: Record<

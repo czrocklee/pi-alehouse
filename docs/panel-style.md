@@ -65,26 +65,26 @@ edge that also holds names, keep, in this order: a confirmation, the keys the pa
 do without, the selected name, a count of hidden ones that need attention, the other names.
 
 **Size.** Hug the content up to a stated maximum. Changing a tab, a stop or a
-digit must not move the frame. At any height where a panel opens, both edges and
-`Esc` are visible.
+digit must not move the frame. Keep both edges when the frame fits. At extreme
+widths, Stats drops the frame to show `Esc` when focused, or `…` if even
+`Esc` won't fit. Without focus it shows `…` instead.
 
 ## Focus
 
 Several docks can be on screen, but keys go to one. Make it obvious which:
 
-| Panel            | Top and bottom edges | Title        | Key hints                |
-| ---------------- | -------------------- | ------------ | ------------------------ |
-| Has the keyboard | `borderAccent`       | Accent, bold | Shown                    |
-| Does not         | Muted, see below     | Plain, bold  | Hidden, except `! notes` |
+| Panel            | Corners        | Scroll thumb   | Title        | Key hints                |
+| ---------------- | -------------- | -------------- | ------------ | ------------------------ |
+| Has the keyboard | `borderAccent` | `borderAccent` | Accent, bold | Shown                    |
+| Does not         | `border`       | `borderMuted`  | Plain, bold  | Hidden, except `! notes` |
 
-Without focus (Cost, or a passive Context or Delegation panel), use `borderMuted`
-for the frame. With Pi's theme, Joinery uses `border` only for the four corners
-and up to one horizontal stroke per corner (`╭─` `─╮` `╰─` `─╯`). Sides and dividers
-stay `borderMuted` with or without focus.
+Each corner includes up to one horizontal stroke (`╭─` `─╮` `╰─` `─╯`). The
+rest of the frame and all dividers stay `borderMuted` even with focus. If the
+theme lacks `border`, unfocused corners also use `borderMuted`.
 
 Content keeps its colors either way, so a pinned panel stays readable.
-Cost never takes the keyboard; `/cost close` closes it. Agent Detail, Stats and the save review
-are centered: they always have the keyboard while they show.
+Cost never takes the keyboard. Agent Detail and the save review are centered:
+they always have the keyboard while they show.
 
 ## Selection
 
@@ -113,7 +113,8 @@ Do not rely on color alone: a mark, bold or underline must also show it.
   `G/W save as default`, because the change already applies. Arrows are `↑↓` and
   `←→`.
 - Say how important each hint is; Joinery's [key hints](../packages/joinery/README.md#key-hints)
-  drop the least important first. A focused panel always shows `Esc`.
+  drop the least important first. With focus, keep `Esc` as the last hint that
+  fits. Without focus, show no keys (see [Focus](#focus)).
 - A hint appears only while its key would do something: `G/W save as default`
   waits until a choice differs from settings.
 - A clicked hint acts as its key, at every size where it shows. Where two keys share a
@@ -185,6 +186,26 @@ Group figures by the question they answer:
   periods. Joinery's [`joinGroups`](../packages/joinery/README.md#lists-groups-and-keys)
   paints it and drops it with its neighbor.
 
+### Subagents roster
+
+Keep the clickable **Subagents** heading and status counts on the left.
+On the same line, align `Turns`, `This turn`, `Ctx`, `Run`, `Total`, `Time`
+and `Task` over visible columns. These labels are not controls. Show model/effort
+without a heading. Keep the status mark beside each Agent's name. Use
+`accent` for names and add bold for live work. When clipping a nickname,
+keep it recognizable where possible. Task text comes last.
+
+Right-align Run and Agent total costs in separate USD columns. Leave `Total`
+blank when the formatted costs match, including marks for
+[unknowns and floors](interface.md#subagents-widget). Reserve the column
+for a live Run if the Agent incurred costs on earlier Runs. Otherwise, omit
+it when no row shows a difference.
+
+As space shrinks, drop columns with their headings. `Total` can give way to
+the model even when the costs differ. Inline, keep `↻`, `ctx` and `$` with
+their figures. Clocks can go unlabeled; put turn time before
+elapsed Run time when both appear.
+
 ## Marks
 
 | Mark            | Meaning                                                                                                                                                       |
@@ -198,7 +219,7 @@ Group figures by the question they answer:
 | spinner / `▹`   | Running: one task / a count of tasks. Compaction has its own animation                                                                                        |
 | `●` / `○`       | A whole session or all Agents: busy / idle. Waiting is `?` and an error is `✗`, so color is never the only sign. On a track, the current value and the others |
 | `?`             | On an Agent, a question. In place of a figure, unknown                                                                                                        |
-| `—`             | Does not apply                                                                                                                                                |
+| `—`             | Does not apply. In the [Subagents roster](interface.md#subagents-widget), also marks a missing observation                                                    |
 | `≈` `≥` `N+?`   | Estimate, including an average over only some requests; floor, always rounded down; and a known count plus an unknown part                                    |
 | `→`             | From one value to another                                                                                                                                     |
 | `▎`             | Guidance for the current choice                                                                                                                               |
@@ -212,11 +233,11 @@ shared by all products.
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Tokens        | [`640`, `8.0k`, `42k`, `1.2M`](../packages/joinery/README.md#figures). Input `↑`, output `↓`                                        |
 | Cost          | `$1.234` in Lantern, where small amounts compare; `$1.23` for Agents. `$` stays on the figure                                       |
-| Run and total | `$0.40 ($1.25 total)`, or `$0.40` where both read the same. A slash would read as a limit, as in `↻4/80`. The total gives way first |
+| Run and total | Inline or in Agent Detail: `$0.40 ($1.25 total)`. Omit the total if both read alike or space is tight. `/` means a limit (`↻4/80`). |
 | Percent       | `40%` via [`formatPercent`](../packages/joinery/README.md#figures). For [usage](interface.md#usage-colors), see below.              |
 | Duration      | `850ms`, `9.4s`, `42s`, `1m04s`, `2h05m`. Time that is still counting uses whole seconds, `9s`, until it ends                       |
 | Age           | `now`, `4s ago`, `3m ago`                                                                                                           |
-| Turns         | `↻4/80`                                                                                                                             |
+| Turns         | `↻4/80` inline, `4/80` under `Turns`                                                                                                |
 | Model         | `opus/high`, the model and its effort. Add the provider only where models are chosen or names collide                               |
 | Range         | `1–12 of 60` for position; `+3 more` for rows that cannot be reached here                                                           |
 
@@ -232,18 +253,17 @@ Use the host theme's names (`theme.fg`). Only explicit [usage color overrides](d
 may select indexed terminal colors (Base16) or sRGB (`theme.style`).
 Never look up private theme variables.
 
-| Color          | Use                                                                                                             |
-| -------------- | --------------------------------------------------------------------------------------------------------------- |
-| plain text     | Names, figures and prose the panel exists to show                                                               |
-| `muted`        | Column headers, unselected tabs, hint labels, guidance, empty states, and a provider that tells two names apart |
-| `dim`          | What can be overlooked: separators and caveats                                                                  |
-| `accent`       | Focused title, selection, current value, keys, changes and live work                                            |
-| `success`      | Something finished or was accepted                                                                              |
-| `warning`      | Needs a look: a question, high occupancy, a refused choice                                                      |
-| `error`        | Something failed or is blocked                                                                                  |
-| `borderAccent` | Top and bottom edges of the focused panel, scroll thumb                                                         |
-| `border`       | Outer corners of an unfocused frame when available (see [Focus](#focus))                                        |
-| `borderMuted`  | Sides, dividers and the rest of the unfocused frame                                                             |
+| Color      | Use                                                                                                             |
+| ---------- | --------------------------------------------------------------------------------------------------------------- |
+| plain text | Names, figures and prose the panel exists to show                                                               |
+| `muted`    | Column headers, unselected tabs, hint labels, guidance, empty states, and a provider that tells two names apart |
+| `dim`      | What can be overlooked: separators and caveats                                                                  |
+| `accent`   | Focused title, selection, current value, keys, changes and live work                                            |
+| `success`  | Something finished or was accepted                                                                              |
+| `warning`  | Needs a look: a question, high occupancy, a refused choice                                                      |
+| `error`    | Something failed or is blocked                                                                                  |
+
+For frame and scroll thumb colors, see [Focus](#focus).
 
 For known context occupancy and cache-read share, use the plugin's
 [usage colors](interface.md#usage-colors), not a fixed Joinery level. Choose
@@ -264,12 +284,13 @@ heading. Titles, keys, the selection and totals also use bold.
 ## Words
 
 - Short, calm, sentence case. Titles, tabs, section headings and column
-  headers start with a capital: `Cost`, `Presets`, `Model`. No all-capitals.
+  headers start with a capital: `Cost`, `Presets`, `Model`. Reserve all-caps
+  for abbreviations.
 - Field labels in a definition list, hint labels and states are lowercase:
   `effort`, `close`, `running`.
 - Whole sentences end with a period. Labels and states do not.
-- Use a familiar word before an abbreviation: `Cache`, not `CH`. `Err`, `Avg`
-  and `TTFT` are fine in a tight table.
+- Prefer familiar words. In a tight table, `Err`, `Avg`, `TTFT` and `CHR`
+  (cache-hit rate) are fine.
 - Say `panel`, never `pane`, and capitalize `Agent`.
 - Do not explain the implementation. Standing caveats and legends go on a page
   behind a **n**otes hint, not under the figures. If data is incomplete, the
@@ -281,7 +302,7 @@ heading. Titles, keys, the selection and totals also use bold.
 | Nothing yet   | `No … yet.`                              | `No usage yet.`                                     |
 | No match      | `No matching ….`                         | `No matching model.`                                |
 | Not available | `… is unavailable.`                      | `The transcript is unavailable.`                    |
-| Too small     | `Enlarge the terminal to ….`             | `Enlarge the terminal to see Stats.`                |
+| Too small     | `Enlarge the terminal to ….`             | `Enlarge the terminal to change this.`              |
 | Done          | What is true now                         | `New Agents use wide.`                              |
 | Refused       | `Cannot …: reason.` Then the way forward | `Cannot turn off: 2 unfinished. Wait or stop them.` |
 | Uncertain     | What is known, then what is not          | `Steer accepted, delivery unconfirmed`              |
@@ -299,7 +320,7 @@ Cost and Context, as docks:
 
 ```text
 ╭─ Cost ──────────────────────────── ✕ ─╮
-│ Model          ↑  Cache     ↓    Cost │
+│ Model          ↑    CHR     ↓    Cost │
 │ opus        422k  97.0%  8.0k  $1.234 │
 │ gpt          12k  25.0%  1.2k  $0.200 │
 ├───────────────────────────────────────┤
@@ -361,7 +382,7 @@ Joinery owns every rule that code can keep, so that a panel cannot drift from it
 | Joinery controls              | Frame and focus, tabs, key hints, click targets, sharing an edge, groups, list cursor, scroll thumb, moving keys                                                              |
 | `@pi-alehouse/joinery/format` | Numbers to text: tokens, cost, duration, clock, age, percent, occupancy level, range, model and effort                                                                        |
 | Each panel                    | What to show, in which order and words, and its one feature of its own. Calculation stays out of Joinery                                                                      |
-| Tests                         | Every panel at many widths, at low heights and in both label placements: `Esc` when focused, rows of equal width, no dot at an end, no `...` of our own, and clicks that land |
+| Tests                         | Every panel at many widths and low heights in both label placements: `Esc` when focused if it fits, equal row widths, no edge dots, no `...` of our own, and clicks that land |
 
 - Fit hints, tabs and positions in terminal cells using Pi's width. The panel
   must [place the click areas](../packages/joinery/README.md#parts-for-consistent-panels)

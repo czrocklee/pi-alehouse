@@ -9,7 +9,7 @@ import { readLanternSettingsReport } from "./settings-report.ts";
 export default function lanternExtension(pi: ExtensionAPI): void {
   registerLanternSettings(pi, (settings) => {
     const commands = alehouseCommands(pi, { yieldToPromptTemplates: true });
-    registerStats(
+    const healthRevision = registerStats(
       pi,
       (ctx) => {
         const { message, level } = readLanternSettingsReport(ctx);
@@ -17,6 +17,6 @@ export default function lanternExtension(pi: ExtensionAPI): void {
       },
       commands,
     );
-    registerFooter(pi, registerMonitoring(pi, commands, settings), settings);
+    registerFooter(pi, registerMonitoring(pi, commands, settings), settings, healthRevision);
   });
 }

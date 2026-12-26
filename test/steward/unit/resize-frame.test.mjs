@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { createJiti } from "jiti";
+import { panelChrome } from "../../../dist/packages/joinery/controls.js";
+import { renderDetailFrame } from "../../../dist/packages/steward/ui/agent-detail-layout.js";
 import {
   panelAppearance,
   panelChromeCloseHit,
@@ -13,13 +14,11 @@ import {
   panelSide,
 } from "../../../packages/joinery/internal/panel-frame.mjs";
 
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { panelBottom, panelLabelRows, panelRow, panelTitleRows } = await jiti.import(
-  "../../../packages/steward/ui/panel-frame.ts",
-);
+const { labelRows, titleRows } = panelChrome;
 const theme = { fg: (_color, text) => text, bold: (text) => text };
 const ordinary = { top: false, bottom: false, left: false, right: false };
 const edges = { ...ordinary, top: true, bottom: true, right: true };
+const closable = { closable: true, edges };
 const label = "─│╭╮╰╯─";
 const styledLabel = `\x1b[4m${label}\x1b[24m`;
 
@@ -49,57 +48,65 @@ test("glyph selection joins every corner to its two independently emphasized edg
 });
 
 test("rules use themed one-cell glyphs and divider horizontals stay thin", () => {
-  const styled = { fg: (role, text) => `${role}:${text}` };
-  assert.equal(panelRule(styled, 5, "top", edges), "borderAccent:╒═══╗");
-  assert.equal(panelRule(styled, 1, "top", edges), "borderAccent:═");
+  const styled = { fg: (role, text) => Array.from(text, (glyph) => `${role}:${glyph}`).join("") };
+  const accent = (text) => styled.fg("borderAccent", text);
+  const muted = (text) => styled.fg("borderMuted", text);
+  assert.equal(panelRule(styled, 5, "top", edges), accent("╒═") + muted("═") + accent("═╗"));
+  assert.equal(panelRule(styled, 1, "top", edges), muted("═"));
   assert.equal(panelRule(styled, 0, "top", edges), "");
-  assert.equal(panelRule(styled, 5, "divider", edges), "borderMuted:├───╢");
-  assert.equal(panelRule(styled, 1, "divider", edges), "borderMuted:─");
-  assert.equal(panelSide(styled, edges), "borderMuted:│");
-  assert.equal(panelSide(styled, edges, "right"), "borderMuted:║");
-  assert.equal(panelBottom(theme, 5, edges), "╘═══╝");
+  assert.equal(panelRule(styled, 5, "divider", edges), muted("├───╢"));
+  assert.equal(panelRule(styled, 1, "divider", edges), muted("─"));
+  assert.equal(panelSide(styled, edges), muted("│"));
+  assert.equal(panelSide(styled, edges, "right"), muted("║"));
+  assert.equal(panelChrome.rule(theme, 5, "bottom", { edges }), "╘═══╝");
 });
 
 test("border chrome emphasizes only its own edges, fills and flush pads", (t) => {
   usePlacement(t, true);
   const flush = { start: true, end: true };
   const footer = `╘══${styledLabel}══════╝`;
-  assert.deepEqual(panelLabelRows(theme, 17, styledLabel, "bottom", false, false, flush, edges), [
-    footer,
-  ]);
+  assert.deepEqual(labelRows(theme, 17, styledLabel, "bottom", { flush, edges }), [footer]);
   assert.equal(
-    panelLabelRows(theme, 18, styledLabel, "top", true, false, flush, edges)[0],
+    labelRows(theme, 18, styledLabel, "top", { ...closable, flush })[0],
     `╒══${styledLabel} ══ ✕ ═╗`,
   );
-  assert.equal(
-    panelLabelRows(theme, 5, styledLabel, "bottom", false, false, flush, edges)[0],
-    "╘═══╝",
-  );
-  assert.deepEqual(panelTitleRows(theme, 18, label, true, false, edges), [`╒═ ${label} ══ ✕ ═╗`]);
-  assert.deepEqual(panelTitleRows(theme, 2, label, true, false, edges), ["╒╗"]);
-  assert.equal(panelRow(theme, styledLabel, 9, edges), `│${styledLabel}  ║`);
+  assert.equal(labelRows(theme, 5, styledLabel, "bottom", { flush, edges })[0], "╘═══╝");
+  assert.deepEqual(titleRows(theme, 18, label, closable), [`╒═ ${label} ══ ✕ ═╗`]);
+  assert.deepEqual(titleRows(theme, 2, label, closable), ["╒╗"]);
+  const [, row] = renderDetailFrame(theme, {
+    width: 12,
+    title: "",
+    body: [styledLabel],
+    footer: { text: "" },
+    hovered: false,
+    insetFooter: false,
+    edges,
+  });
+  assert.equal(row, `│ ${styledLabel}  ║`);
 });
 
 test("inset chrome keeps arbitrary box drawing in labels and uses separate side glyphs", (t) => {
   usePlacement(t, false);
-  assert.deepEqual(
-    panelLabelRows(theme, 17, styledLabel, "bottom", false, false, undefined, edges),
-    [`├${"─".repeat(15)}╢`, `│ ${styledLabel}       ║`, `╘${"═".repeat(15)}╝`],
-  );
-  assert.deepEqual(panelTitleRows(theme, 18, label, true, false, edges), [
+  assert.deepEqual(labelRows(theme, 17, styledLabel, "bottom", { edges }), [
+    `├${"─".repeat(15)}╢`,
+    `│ ${styledLabel}       ║`,
+    `╘${"═".repeat(15)}╝`,
+  ]);
+  assert.deepEqual(titleRows(theme, 18, label, closable), [
     `╒${"═".repeat(16)}╗`,
     `│ ${label}     ✕  ║`,
     `├${"─".repeat(16)}╢`,
   ]);
-  assert.deepEqual(panelTitleRows(theme, 2, label, true, false, edges), ["╒╗", "│║", "├╢"]);
+  assert.deepEqual(titleRows(theme, 2, label, closable), ["╒╗", "│║", "├╢"]);
 });
 
 for (const onBorder of [true, false])
   test(`emphasis preserves widths and close hit geometry (${onBorder ? "border" : "inset"})`, (t) => {
     usePlacement(t, onBorder);
     for (let width = 0; width <= 24; width++) {
-      const titles = panelTitleRows(theme, width, label, true, true, edges);
-      const inlays = panelLabelRows(theme, width, styledLabel, "top", true, true, undefined, edges);
+      const options = { ...closable, closeHovered: true };
+      const titles = titleRows(theme, width, label, options);
+      const inlays = labelRows(theme, width, styledLabel, "top", options);
       const hit = panelChromeCloseHit(width);
       for (const rows of [titles, inlays]) {
         assert.equal(rows.length, onBorder ? 1 : 3);

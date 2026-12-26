@@ -224,6 +224,21 @@ interface DelegationView {
   readonly modelRef?: string;
 }
 
+/** Edits must match the painted preset and slot, not just the row number. */
+export const paintKey = {
+  preset: (name: string) => `preset:${name}`,
+  slot: (preset: string, slot: DelegationSlot) => `slot:${preset}:${slot}`,
+  model: (preset: string, slot: DelegationSlot, ref: string) => `model:${preset}:${slot}:${ref}`,
+};
+
+/** Navigation and painting both start at the first match if the selection disappeared. */
+export function modelIndex(models: DelegationView["models"], selected?: string): number {
+  return Math.max(
+    0,
+    models.findIndex(({ ref }) => ref === selected),
+  );
+}
+
 const near = (distance: number): number => (distance === 0 ? FIRST : 10 + distance);
 
 /** Build matching text and target rows. Only the panel can act on a target. */
@@ -471,7 +486,7 @@ function splitRows(
       const here = presetsFocused && presetIndex === view.row;
       row.append(presetCell(view, name, here, leftWidth).row).pad(leftWidth);
       row.cover(0, leftWidth, { kind: "preset", name });
-      keys.push(`preset:${name}`);
+      keys.push(paintKey.preset(name));
     } else {
       row.pad(leftWidth);
     }
@@ -587,7 +602,7 @@ function slotCells(view: DelegationView, preset: string, width: number) {
       row.hits.length = 0;
       row.cover(slotStart, slotStart + slot.length, { kind: "slot", slot });
     }
-    return { row, key: editable ? `slot:${preset}:${slot}` : undefined };
+    return { row, key: editable ? paintKey.slot(preset, slot) : undefined };
   });
 }
 
@@ -604,7 +619,7 @@ function stackedPresetRows(
     const { row, named } = presetCell(view, name, here, width);
     const distance = Math.abs(index - view.row);
     add(row, presetsFocused ? near(distance) : 50 + distance, {
-      ...(named && { keys: [`preset:${name}`], whole: { kind: "preset", name } }),
+      ...(named && { keys: [paintKey.preset(name)], whole: { kind: "preset", name } }),
     });
   });
 }
@@ -628,10 +643,7 @@ function modelRows(
 ): string | undefined {
   const { models, modelCount: total } = view;
   const slot = SLOTS[view.slotRow]!;
-  const selected = Math.max(
-    0,
-    models.findIndex(({ ref }) => ref === view.modelRef),
-  );
+  const selected = modelIndex(models, view.modelRef);
 
   const headerLeft = new Row()
     .add("Model", heading(view, true))
@@ -666,7 +678,7 @@ function modelRows(
     const visible = addModelRef(left, ref, refRoom, here && view.keyboard ? KEY : undefined);
     const row = spread(left, right, width, 2);
     const rank = near(Math.abs(index - selected));
-    const key = `model:${preset}:${slot}:${ref}`;
+    const key = paintKey.model(preset, slot, ref);
     if (!visible) add(row.spans, rank);
     else add(row, rank, { keys: [key], whole: { kind: "model", ref } });
   }

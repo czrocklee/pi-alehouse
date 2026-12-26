@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
+import { runningDetailView } from "../../support/detail-fixture.mjs";
 import { assertHintsAct, assertPanelRules, edgeLabel } from "../../support/panel-rules.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -11,7 +12,15 @@ const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-det
 const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");
 
 const style = (code, off) => (text) => `\x1b[${code}m${text}\x1b[${off}m`;
-const colors = { accent: 36, muted: 90, dim: 37, warning: 33, error: 31 };
+const colors = {
+  accent: 36,
+  muted: 90,
+  dim: 37,
+  warning: 33,
+  error: 31,
+  borderAccent: 34,
+  borderMuted: 35,
+};
 const theme = {
   fg: (color, text) => style(colors[color] ?? 39, 39)(text),
   bold: style(1, 22),
@@ -21,12 +30,9 @@ const theme = {
 const agent = (name, overrides = {}) => ({
   agent_id: name,
   input: {
-    view: {
+    view: runningDetailView(name, {
       owner_id: "o",
       generation: "g",
-      agent_id: name,
-      run_id: `run-${name}`,
-      name,
       task: 2,
       description: "Review the parser",
       spec: {
@@ -38,18 +44,9 @@ const agent = (name, overrides = {}) => ({
         cwd: "/work",
         context_mode: "none",
       },
-      status: "running",
-      phase: "executing",
-      execution_exited: false,
-      finalization_pending: false,
-      resident: true,
-      resumable: false,
-      owner_blocked: false,
-      pending_updates: 0,
       elapsed_ms: 64_900,
       turn_elapsed_ms: 9_400,
       turns: 4,
-      max_turns: 80,
       runtime: { activity: "generating", context: { tokens: 42_000, context_window: 200_000 } },
       usage: addToLedger(
         undefined,
@@ -57,10 +54,8 @@ const agent = (name, overrides = {}) => ({
         "anthropic/opus",
       ),
       agent_cost: { amount: 1.25, partial: false },
-      cleanup_errors: [],
-      discarded_inputs: [],
       ...overrides,
-    },
+    }),
     live: { active_tools: [], tool_uses: 12, preview: "" },
   },
 });
@@ -77,7 +72,10 @@ const rosters = {
   none: [],
 };
 
-function mount(t, { roster = rosters.settled, rows = 30, frame = true, lines = 60 } = {}) {
+function mount(
+  t,
+  { roster = rosters.settled, rows = 30, frame = true, lines = 60, centeredResize = false } = {},
+) {
   let closes = 0;
   const stops = [];
   const pane = new DetailPane({
@@ -96,6 +94,7 @@ function mount(t, { roster = rosters.settled, rows = 30, frame = true, lines = 6
     onStop: (run) => stops.push(run),
     onSteer: () => true,
     frame,
+    centeredResize,
   });
   t.after(() => pane.dispose());
   return { pane, stops, closes: () => closes };
@@ -167,6 +166,28 @@ for (const borderLabels of [true, false])
             });
         }
   });
+
+test("inlaid title and hint fills stay muted between the focused corners", (t) => {
+  const { pane } = mount(t, { centeredResize: true });
+  pane.render(96);
+  pane.handleInput("\u001b[H"); // Home exposes the jump hint and its separator.
+  const rows = pane.render(96);
+  const top = rows[0];
+  const bottom = rows.at(-1);
+  assert.match(stripTerminalSequences(top), /──+ □ ✕ ─╮$/u);
+  assert.match(stripTerminalSequences(bottom), /──+ ↓ \d+ more ─ /u);
+  for (const row of [top, bottom]) {
+    const painted = (role) =>
+      row
+        .split(`\x1b[${colors[role]}m`)
+        .slice(1)
+        .map((part) => part.split("\x1b")[0])
+        .join("");
+    const text = stripTerminalSequences(row);
+    assert.equal(painted("borderAccent"), text.slice(0, 2) + text.slice(-2));
+    assert.equal(painted("borderMuted"), text.slice(2, -2).replaceAll(/[^─]/gu, ""));
+  }
+});
 
 test("the title names the Agent, the Run and its task in that order", (t) => {
   const { pane } = mount(t);

@@ -121,6 +121,20 @@ test("a plan lists the session's mode, default preset and slot changes, not On o
   );
 });
 
+test("a user review distinguishes an absent default from the preset named none", (t) => {
+  const f = fixture(t, {
+    user: USER.replace("    defaultPreset: team\n", "").replace("      wide:", "      none:"),
+    workspace: "version: 1\ndelegation:\n  models:\n    defaultPreset: team\n",
+  });
+  f.routing.usePreset("none");
+  const plan = planDelegationSave(f.routing, f.location, "user");
+  assert.deepEqual(plan.lines, [{ label: "default preset", from: "(not set)", to: "none" }]);
+  assert.deepEqual(plan.overridden, ["default preset"]);
+  saveDelegation(plan, f.routing, f.location);
+  assert.equal(readDelegationSettings({ ...f.location, projectTrusted: false }).preset, "none");
+  assert.equal(readDelegationSettings(f.location).preset, "team");
+});
+
 test("a save clears the session preset only when it becomes the effective default", (t) => {
   const { routing, location } = fixture(t, {
     workspace: "version: 1\ndelegation:\n  models:\n    defaultPreset: team\n",

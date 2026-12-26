@@ -312,8 +312,11 @@ question text, even if `reason` is `question` or `done`. A guarded send with
 `reason: "update"` does likewise. A full question and a worst-case update need
 not both fit: use wait for the report and read for the full question. Further updates fit as a whole FIFO
 prefix, never skipping a larger head. Optional attribution/labels precede result
-text, then diagnostics and completion notices use remaining space. Fixed 512-unit
-diagnostic clipping alone is not packing pressure; diagnostics are not pageable.
+text, then diagnostics and completion notices use remaining space. Diagnostics
+are not pageable. The 512-unit cap alone does not set `response_limit_reached`.
+Under byte pressure, `error` and `host_error` may be shortened further. If the
+capped `unavailable_reason` does not fit, the reply omits it, keeps `unavailable: true`
+and sets `response_limit_reached: true`.
 List/stop/kill use the same byte cap and preserve controls while optional fields
 yield; if required facts cannot fit (`COMMUNICATION_REPLY_TOO_LARGE`), read one
 task rather than blindly repeating a command.
@@ -381,7 +384,8 @@ tell the user without retry or force release. These don't diagnose model availab
 ## Execution limits
 
 Runs have a soft turn budget and configurable wrap-up grace, not a wall-clock
-deadline. Turn stops and manual stops are cooperative, can't guarantee
+deadline. A task can already show `turn_budget_reached: true` while it is
+still running. Check `status` for the outcome. Turn stops and manual stops are cooperative, can't guarantee
 process exit or roll back changes, and cannot make a long-running tool consume
 steering. Observation waits, command timeouts and stop/cleanup bounds are
 separate. A provider slot frees at execution exit, independently of the

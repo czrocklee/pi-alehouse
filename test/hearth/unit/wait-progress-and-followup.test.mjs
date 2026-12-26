@@ -69,6 +69,25 @@ test("updates survive absent waiters, wake matching observations, and are presen
   );
 });
 
+test("an earlier abort listener waking a wait with an update leaves it for the next read", async (t) => {
+  const { controller: c, ports } = await fixture(t);
+  const publisher = c.bindModelCommunication();
+  const run = await c.submit("a", named("a"));
+  await until(() => ports[0]?.streaming);
+  const abort = new AbortController();
+  abort.signal.addEventListener("abort", () => ports[0].callbacks.update("keep me"));
+  const waiting = wait(publisher, [run], { wait_ms: 1000 }, abort.signal);
+  abort.abort();
+  const reply = await waiting;
+  assert.equal(reply.reason, "aborted");
+  assert.equal(reply.updates, undefined);
+  assert.deepEqual(
+    (await read(publisher, run)).updates.map(({ message }) => message),
+    ["keep me"],
+  );
+  assert.equal(c.view(run.run_id).pending_updates, 0);
+});
+
 test("a terminal any return can present updates from all explicitly scoped Agents without losing control rows", async (t) => {
   const { controller: c, ports } = await fixture(t, {
     controller: { concurrency: 16, resident_limit: 16 },

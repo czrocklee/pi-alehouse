@@ -53,13 +53,12 @@ interface Active {
   modelKey: string | undefined;
   startedAt: number | undefined;
   elapsedMs: number;
-  clockReliable: boolean;
   estimateMs: number | undefined;
 }
 
 /** Summary length remains a heuristic even when throughput has been observed. */
 const SUMMARY_GROWTH = 1.15;
-const positive = (value: number | undefined): value is number =>
+const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
 
 /** Successful observations per throughput source; each source is bounded on its own. */
@@ -69,12 +68,18 @@ export interface CompactionHistoryData {
 }
 
 function appendSample(samples: CompactionSample[], sample: CompactionSample): void {
-  if (samples.filter((value) => value.modelKey === sample.modelKey).length >= 8) {
-    samples.splice(
-      samples.findIndex((value) => value.modelKey === sample.modelKey),
-      1,
-    );
-  }
+  const { modelKey, outputTokens, elapsedMs } = sample;
+  if (
+    !modelKey ||
+    !positive(outputTokens) ||
+    !positive(elapsedMs) ||
+    outputTokens > Number.MAX_SAFE_INTEGER ||
+    elapsedMs > Number.MAX_SAFE_INTEGER ||
+    !positive((outputTokens / elapsedMs) * 1000)
+  )
+    return;
+  const sameModel = (value: CompactionSample) => value.modelKey === modelKey;
+  if (samples.filter(sameModel).length >= 8) samples.splice(samples.findIndex(sameModel), 1);
   samples.push(sample);
   if (samples.length > 64) samples.shift();
 }
@@ -91,13 +96,6 @@ function outputRate(samples: readonly CompactionSample[], modelKey: string): num
   const rate = (tokens / ms) * 1000;
   return positive(rate) ? rate : undefined;
 }
-
-const validSample = (outputTokens: number, elapsedMs: number): boolean =>
-  positive(outputTokens) &&
-  positive(elapsedMs) &&
-  outputTokens <= Number.MAX_SAFE_INTEGER &&
-  elapsedMs <= Number.MAX_SAFE_INTEGER &&
-  positive((outputTokens / elapsedMs) * 1000);
 
 /**
  * Prefer native compactions: ordinary turns can spend more time waiting per
@@ -120,14 +118,12 @@ export class CompactionHistory {
 
   /** A successful native compaction: the request shape being estimated. */
   recordCompaction(modelKey: string, outputTokens: number, elapsedMs: number): void {
-    if (modelKey && validSample(outputTokens, elapsedMs))
-      appendSample(this.data.compaction, { modelKey, outputTokens, elapsedMs });
+    appendSample(this.data.compaction, { modelKey, outputTokens, elapsedMs });
   }
 
   /** A successful ordinary main-model response: a cold-start fallback only. */
   recordResponse(modelKey: string, outputTokens: number, elapsedMs: number): void {
-    if (modelKey && validSample(outputTokens, elapsedMs))
-      appendSample(this.data.response, { modelKey, outputTokens, elapsedMs });
+    appendSample(this.data.response, { modelKey, outputTokens, elapsedMs });
   }
 }
 
@@ -154,9 +150,8 @@ export function sharedCompactionHistory(): CompactionHistory {
 export function summaryOutputTokens(
   entry: { summary?: unknown; usage?: { output?: unknown } } | undefined,
 ): number | undefined {
-  if (!entry) return undefined;
-  const reported = entry.usage?.output;
-  return typeof reported === "number" && positive(reported) ? reported : undefined;
+  const reported = entry?.usage?.output;
+  return positive(reported) ? reported : undefined;
 }
 
 /** Pure UI observation only: no timers, IO, events, or compaction control. */
@@ -169,10 +164,7 @@ export class CompactionProgress {
   ) {}
 
   start(options: CompactionProgressStart): void {
-    const modelKey =
-      typeof options.modelKey === "string" && options.modelKey.length > 0
-        ? options.modelKey
-        : undefined;
+    const modelKey = typeof options.modelKey === "string" ? options.modelKey : undefined;
     // No summary size, no observed model throughput, or virtual routing means
     // elapsed-only. There is no fixed TPS prior to present as measured progress.
     const estimate =
@@ -185,7 +177,6 @@ export class CompactionProgress {
       modelKey,
       startedAt,
       elapsedMs: 0,
-      clockReliable: startedAt !== undefined,
       estimateMs: estimate,
     };
   }
@@ -196,15 +187,8 @@ export class CompactionProgress {
     if (!active) return;
     this.measure(active);
     this.active = undefined;
-    if (
-      !success ||
-      !active.clockReliable ||
-      !active.modelKey ||
-      !positive(outputTokens) ||
-      active.elapsedMs <= 0
-    )
-      return;
-    this.history.recordCompaction(active.modelKey, outputTokens, active.elapsedMs);
+    if (success && active.modelKey && positive(outputTokens) && active.elapsedMs > 0)
+      this.history.recordCompaction(active.modelKey, outputTokens, active.elapsedMs);
   }
 
   /** Use the paint's elapsed clock without computing or formatting a snapshot. */
@@ -229,12 +213,9 @@ export class CompactionProgress {
     let percent: number | undefined;
     if (active.estimateMs !== undefined) {
       const estimatedPercent = Math.floor((elapsedMs / active.estimateMs) * 100);
-      // The estimate can overrun; only an invalid measurement retires it.
-      if (!Number.isFinite(estimatedPercent) || !active.clockReliable) {
-        active.estimateMs = undefined;
-      } else {
-        percent = Math.max(0, estimatedPercent);
-      }
+      // Overruns are valid; retire an estimate only if the calculation overflowed.
+      if (Number.isFinite(estimatedPercent)) percent = Math.max(0, estimatedPercent);
+      else active.estimateMs = undefined;
     }
     const frame = compactionFrame(elapsedMs);
     const duration = formatClock(elapsedMs);
@@ -260,7 +241,9 @@ export class CompactionProgress {
     const elapsed =
       current !== undefined && active.startedAt !== undefined ? current - active.startedAt : NaN;
     if (!Number.isFinite(elapsed) || elapsed < active.elapsedMs) {
-      active.clockReliable = false;
+      // Later samples can advance the display, but never revive an estimate or train TPS.
+      active.estimateMs = undefined;
+      active.modelKey = undefined;
       return false;
     }
     active.elapsedMs = elapsed;

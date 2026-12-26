@@ -9,10 +9,6 @@ type SchemaNode = Record<string, unknown>;
 type ValidationError = ReturnType<typeof Errors>[number];
 type Resolved = { node: SchemaNode; key?: string; segments: readonly string[] };
 type Details = { key?: string; allowed?: string[]; resolution: string };
-type BoundError = Extract<
-  ValidationError,
-  { keyword: "minItems" | "maxItems" | "minLength" | "maxLength" | "minimum" | "maximum" }
->;
 
 const hasControl = (text: string) =>
   [...text].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
@@ -84,8 +80,7 @@ function actualSize(raw: unknown, segments: readonly string[]): number | undefin
       if (!descriptor || !("value" in descriptor)) return undefined;
       value = descriptor.value;
     }
-    if (Array.isArray(value)) return value.length;
-    if (typeof value === "string") return value.length;
+    if (Array.isArray(value) || typeof value === "string") return value.length;
   } catch {
     // A hostile object/proxy cannot make diagnostics throw.
   }
@@ -100,14 +95,14 @@ function fallback(root: SchemaNode): OrchestrationError {
 function arrayLimitFailure(
   key: string,
   keyword: "minItems" | "maxItems",
-  limit: string,
+  limit: number,
   count?: number,
 ): OrchestrationError {
   const direction = keyword === "minItems" ? "at least" : "at most";
   const suffix = count === undefined ? "." : `; it has ${count}.`;
   return failure({
     key,
-    resolution: `${key} must contain ${direction} ${limit} ${limit === "1" ? "item" : "items"}${suffix}`,
+    resolution: `${key} must contain ${direction} ${limit} ${limit === 1 ? "item" : "items"}${suffix}`,
   });
 }
 
@@ -126,7 +121,7 @@ function arrayBounds(node: SchemaNode, value: unknown, key = ""): OrchestrationE
       )
         continue;
       if (key && key.length <= KEY_LIMIT)
-        return arrayLimitFailure(key, keyword, String(limit), value.length);
+        return arrayLimitFailure(key, keyword, limit, value.length);
     }
     return undefined;
   }
@@ -141,43 +136,6 @@ function arrayBounds(node: SchemaNode, value: unknown, key = ""): OrchestrationE
     if (result) return result;
   }
   return undefined;
-}
-
-function bound(
-  key: string,
-  raw: unknown,
-  segments: readonly string[],
-  error: BoundError,
-): OrchestrationError | undefined {
-  const limit =
-    typeof error.params.limit === "number" && Number.isFinite(error.params.limit)
-      ? String(error.params.limit)
-      : undefined;
-  if (limit === undefined) return undefined;
-  const count = actualSize(raw, segments);
-  const suffix = count === undefined ? "." : `; it has ${count}.`;
-  const unit = limit === "1" ? "character" : "characters";
-  switch (error.keyword) {
-    case "minItems":
-    case "maxItems":
-      return arrayLimitFailure(key, error.keyword, limit, count);
-    case "minLength":
-      // TypeBox's approximate grapheme count is not JavaScript .length. In
-      // particular, an invalid token can have 34 UTF-16 units and still fail.
-      return failure({
-        key,
-        resolution: `${key} does not meet the schema's minimum string-length requirement of ${limit}.`,
-      });
-    case "maxLength":
-      return failure({
-        key,
-        resolution: `${key} must be a string of at most ${limit} ${unit}${suffix}`,
-      });
-    case "minimum":
-      return failure({ key, resolution: `${key} must be at least ${limit}.` });
-    case "maximum":
-      return failure({ key, resolution: `${key} must be at most ${limit}.` });
-  }
 }
 
 function explain(
@@ -238,17 +196,38 @@ function explain(
         ...allowedOf(error.params.allowedValues),
         resolution: `${key} must be one of the allowed values.`,
       });
-    case "minItems":
-    case "maxItems":
-    case "minLength":
-    case "maxLength":
-    case "minimum":
-    case "maximum":
-      return bound(key, raw, segments, error);
     case "uniqueItems":
       return failure({ key, resolution: `${key} must not contain duplicate entries.` });
     case "pattern":
       return failure({ key, resolution: `${key} does not match the required format.` });
+  }
+  if (!("limit" in error.params)) return undefined;
+  const { limit } = error.params;
+  if (typeof limit !== "number" || !Number.isFinite(limit)) return undefined;
+  switch (error.keyword) {
+    case "minItems":
+    case "maxItems":
+      return arrayLimitFailure(key, error.keyword, limit, actualSize(raw, segments));
+    case "minLength":
+      // TypeBox's approximate grapheme count is not JavaScript .length. In
+      // particular, an invalid token can have 34 UTF-16 units and still fail.
+      return failure({
+        key,
+        resolution: `${key} does not meet the schema's minimum string-length requirement of ${limit}.`,
+      });
+    case "maxLength": {
+      const count = actualSize(raw, segments);
+      const suffix = count === undefined ? "." : `; it has ${count}.`;
+      const unit = limit === 1 ? "character" : "characters";
+      return failure({
+        key,
+        resolution: `${key} must be a string of at most ${limit} ${unit}${suffix}`,
+      });
+    }
+    case "minimum":
+      return failure({ key, resolution: `${key} must be at least ${limit}.` });
+    case "maximum":
+      return failure({ key, resolution: `${key} must be at most ${limit}.` });
     default:
       return undefined;
   }

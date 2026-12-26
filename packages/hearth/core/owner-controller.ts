@@ -4,6 +4,7 @@ import { projectHistoryBegin, projectHistoryFinish } from "./history-ref.ts";
 import {
   normalizeFacts,
   normalizeRuntime,
+  TASK_LIMITS,
   terminal,
   type AgentSpec,
   type ExecutionFacts,
@@ -16,6 +17,7 @@ import {
   type Phase,
   type ResultPage,
   type ResultRef,
+  type RunIdentity,
   type RunStatus,
   type RunTelemetry,
   type RunView,
@@ -72,17 +74,16 @@ import {
   COMMUNICATION_LIMITS,
   MODEL_WAIT_MAX_MS,
   isModelAgentName,
+  isModelWait,
   modelQueueWait,
+  modelUnavailableReason,
   type CommunicationAction,
-  type CommunicationEnvelope,
   type SendDelivery,
-  type ThinTaskEntry,
 } from "./communication-envelope.ts";
 import type {
   CommunicationSnapshot,
   CommunicationToolResult,
   ResultWindow,
-  TaskSnapshot,
 } from "./communication-snapshot.ts";
 import {
   agentNotFound,
@@ -98,6 +99,7 @@ import {
   dependencies,
   dependencyFailure,
   nextQueuedIndex,
+  occupiesSlot,
   providerActivity,
   queueWait,
   type ProviderActivity,
@@ -119,6 +121,7 @@ import {
   includeRun,
   projectResultRef,
   projectRun,
+  taskAttribution,
   type AgentRunTotals,
 } from "./owner-projection.ts";
 import { sliceResultWindow, splitsSurrogatePair } from "./result-window.ts";
@@ -132,11 +135,7 @@ import {
   type ResultCursorIdentity,
 } from "./result-cursor.ts";
 
-interface RunRecord {
-  owner_id: string;
-  generation: string;
-  run_id: string;
-  agent_id: string;
+interface RunRecord extends RunIdentity {
   request_id: string;
   request_digest: string;
   enqueue_sequence: number;
@@ -194,6 +193,13 @@ interface Agent<Extra extends object = object> {
 function unavailableReason(agent: Agent, reason = agent.unavailable): string | undefined {
   return reason === "session_unavailable" ? agent.sessionDiagnostic || reason : reason;
 }
+function taskUnavailableReason(agent: Agent, run: LiveRun): string | undefined {
+  const reason = agent.unavailable ?? (agent.exiting ? "exiting" : run.quarantine);
+  const diagnostic = unavailableReason(agent, reason);
+  // A local quarantine must not look like ordinary occupancy or an Owner fault.
+  const projected = modelUnavailableReason(diagnostic);
+  return projected === "agent_busy" || projected === "delegation_unavailable" ? reason : diagnostic;
+}
 // Keep both origins when a host supplies a diagnostic clock. A broken sample
 // can then fall back to an actual native interval, never a mixed-origin delta.
 interface RunInstant {
@@ -210,11 +216,8 @@ interface LiveRun<Extra extends object = object> {
   /** Crossed the session.run boundary; missing usage reports can now hide cost. */
   sessionRunAttempted?: true;
   turnStarted?: RunInstant;
-  inputOpen: boolean;
   /** Sticky even if a later fault changes the reason for retiring the Agent. */
   sessionInputClosed?: true;
-  active: boolean;
-  outputReserved: boolean;
   inputs: Set<Promise<void>>;
   inputCount: number;
   /** Accepted child-authored reports on this Run; publication does not rewind this count. */
@@ -237,13 +240,15 @@ interface LiveRun<Extra extends object = object> {
   finalizeWait?: { wait: FinalizationWait; startedMono: RunInstant };
   /** Diagnostics only: when the stop was requested, for stats().stopping. */
   stopRequestedMono?: RunInstant;
-  /** The prompt includes the inbox; later updates need steering. */
-  promptComposed?: true;
   /** A prestart rejection must not retire an otherwise reusable Agent. */
   prestartFailure?: {
     reason: "owner_blocked" | "dependency_not_completed";
     error: string;
   };
+}
+
+function runIdentity({ owner_id, generation, agent_id, run_id }: RunIdentity): RunIdentity {
+  return { owner_id, generation, agent_id, run_id };
 }
 
 function outcome(
@@ -303,12 +308,8 @@ interface AdmissionPlan<Extra extends object = object> {
   run: LiveRun<Extra>;
   reuse: boolean;
 }
-export interface ContextChange {
+export interface ContextChange extends RunIdentity {
   event_id: string;
-  owner_id: string;
-  generation: string;
-  agent_id: string;
-  run_id: string;
   session_id?: string;
   kind: "submit" | "resume" | "steer" | "soft_budget" | "stop" | "hard_budget";
 }
@@ -506,6 +507,14 @@ const staleAnswer = (agent_id?: string) =>
       "Read this Agent's current pending question; answer only its exact question_id. Do not redirect an old answer.",
   });
 const emptyOutput = (): Output => ({ text: "", total_chars: 0, truncated: false });
+const validRequestId = (id: string) => typeof id === "string" && id.length > 0 && id.length <= 256;
+
+function resultLimit(requested: number | undefined): number {
+  const limit = requested ?? TASK_LIMITS.resultPage;
+  if (!positive(limit) || limit > TASK_LIMITS.resultPage)
+    throw new OrchestrationError("INVALID_LIMIT");
+  return limit;
+}
 
 /** Detach host input once. Scheduling must never run host code to look up a limit. */
 function snapshotProviderLimits(table: OwnerPortsAndLimits["concurrency_by_provider"]) {
@@ -634,14 +643,16 @@ export class OwnerController<Extra extends object = object> {
   /** Explicit lifetime adapter binding, never inferred from display equality. */
   #modelPublisher?: ModelPublisher;
   private submitTail: Promise<unknown> = Promise.resolve();
-  private active = 0;
   /** Transient occupancy for one non-reentrant pump, never retained authority.
    * Active transitions update it even when execution exits synchronously. */
   private pumping?: ReturnType<typeof providerActivity>;
   /** Settled child usage the host has not taken yet. See `drainUsage`. */
   private unreported: UsageLedger | undefined;
   private retainedOutputChars = 0;
-  private reservedOutputChars = 0;
+  // Runs are never evicted. Every unsettled Run reserves one full output budget.
+  private get reservedOutputChars(): number {
+    return (this.runs.size - this.settledSeq) * this.limits.output;
+  }
   private closing = false;
   private closed = false;
   // Only callers joining before settlement retain the original close error.
@@ -801,9 +812,10 @@ export class OwnerController<Extra extends object = object> {
       });
     const names = new Set<string>();
     for (const agent of this.agents.values()) {
-      if (!isModelAgentName(agent.name) || names.has(agent.name))
+      const valid = isModelAgentName(agent.name);
+      if (!valid || names.has(agent.name))
         throw new OrchestrationError("UNSUPPORTED_MODEL_AGENT_IDENTITY", {
-          reason: isModelAgentName(agent.name) ? "duplicate_name" : "invalid_name",
+          reason: valid ? "duplicate_name" : "invalid_name",
           resolution:
             "This Owner's retained Agents cannot be addressed by the model protocol. Keep its generic ID-based inspection/cleanup APIs; use a fresh Owner for model tools. No retained facts were renamed or consumed.",
         });
@@ -1049,12 +1061,14 @@ export class OwnerController<Extra extends object = object> {
     });
   }
   private assertNewWorkAdmission(captured: AdmissionState | undefined): void {
-    const current = this.admissionState();
-    if (!captured?.enabled || !current?.enabled || current.revision !== captured.revision)
+    const current = this.requireEnabledAdmission();
+    if (!captured?.enabled || current.revision !== captured.revision)
       throw new OrchestrationError("DELEGATION_OFF");
   }
-  private assertExternalSteerAdmission(): void {
-    if (!this.admissionState()?.enabled) throw new OrchestrationError("DELEGATION_OFF");
+  private requireEnabledAdmission(): AdmissionState {
+    const admission = this.admissionState();
+    if (!admission?.enabled) throw new OrchestrationError("DELEGATION_OFF");
+    return admission;
   }
 
   submit(request_id: string, input: SubmitRequest): Promise<RunView<Extra>> {
@@ -1084,7 +1098,7 @@ export class OwnerController<Extra extends object = object> {
     options: { settle?: SettleOptions; signal?: AbortSignal },
     intent: AdmissionIntent,
   ): Promise<RunView<Extra>> {
-    if (typeof request_id !== "string" || !request_id || request_id.length > 256)
+    if (!validRequestId(request_id))
       return Promise.reject(new OrchestrationError("INVALID_REQUEST_ID"));
     // Keep the original signals and target even if identity/admission readers
     // synchronously change the caller's options. Accepted replays need neither.
@@ -1179,13 +1193,15 @@ export class OwnerController<Extra extends object = object> {
     if (error.code !== "RESIDENT_LIMIT") return [];
     return [...this.agents.values()].filter((agent) => this.releasing(agent));
   }
-  /** Finished resident Agents with no pending question or active/uncertain
-   * release, whose slots an explicit release can reclaim. */
-  private releasableResidentIds(): string[] {
-    return [...this.agents.values()]
+  private residentAgents(): Agent<Extra>[] {
+    return [...this.agents.values()].filter((agent) => agent.resident);
+  }
+  private checkResidentCapacity(): void {
+    const residents = this.residentAgents();
+    if (residents.length < this.limits.resident) return;
+    const releasable_agent_ids = residents
       .filter(
         (agent) =>
-          agent.resident &&
           !agent.current &&
           !agent.question &&
           !agent.release &&
@@ -1193,11 +1209,6 @@ export class OwnerController<Extra extends object = object> {
           !agent.exiting,
       )
       .map((agent) => agent.id);
-  }
-  private checkResidentCapacity(): void {
-    const current = [...this.agents.values()].filter((agent) => agent.resident).length;
-    if (current < this.limits.resident) return;
-    const releasable_agent_ids = this.releasableResidentIds();
     throw new OrchestrationError("RESIDENT_LIMIT", {
       resident_limit: this.limits.resident,
       ...(releasable_agent_ids.length ? { releasable_agent_ids } : {}),
@@ -1344,7 +1355,7 @@ export class OwnerController<Extra extends object = object> {
           resident: true,
           specView: request.specView,
           inbox: [],
-          defaultMaxTurns: request.max_turns ?? 256,
+          defaultMaxTurns: request.max_turns ?? TASK_LIMITS.defaultTurns,
         };
     if (agent.current) throw new OrchestrationError("AGENT_BUSY", { run_id: agent.current });
     // An Agent lives until kill. One whose first task never started has no
@@ -1387,9 +1398,6 @@ export class OwnerController<Extra extends object = object> {
       output: emptyOutput(),
       specView: agent.specView,
       submittedMono: mono,
-      inputOpen: false,
-      active: false,
-      outputReserved: true,
       inputs: new Set(),
       inputCount: 0,
       reportCount: 0,
@@ -1406,7 +1414,6 @@ export class OwnerController<Extra extends object = object> {
     run.announcing = true;
     if (agent.question) agent.question.reserved_by = record.run_id;
     this.agents.set(agent.id, agent);
-    this.reservedOutputChars += this.limits.output;
     this.runs.set(record.run_id, run);
     this.requests.set(record.request_id, record.run_id);
     this.queue.push(record.run_id);
@@ -1503,8 +1510,6 @@ export class OwnerController<Extra extends object = object> {
           this.failBeforeStart(run, dependencyFailure(unmet));
           continue;
         }
-        run.active = true;
-        this.active++;
         providers.get(run.record.spec.provider)!.active++;
         run.record.status = "running";
         run.record.phase = "initializing";
@@ -1582,6 +1587,7 @@ export class OwnerController<Extra extends object = object> {
     this.assertEffectAllowed();
     if (run.record.limit_reached || run.record.stop_reason || run.record.execution_exited) return;
     run.record.limit_reached = true;
+    this.presentationVersion++;
     if (run.sessionInputClosed) return;
     try {
       this.prepareInput(run, softBudgetMessage, "soft_budget");
@@ -1711,12 +1717,7 @@ export class OwnerController<Extra extends object = object> {
           const history = this.historyField(port, "history");
           run.history = history;
           if (history) {
-            const identity = {
-              owner_id: run.record.owner_id,
-              generation: run.record.generation,
-              agent_id: agent.id,
-              run_id: run.record.run_id,
-            };
+            const identity = runIdentity(run.record);
             const expected = this.observations.guardRead(() => {
               // Reading the adapter's identity is not a journal write. Even a
               // throwing accessor cannot diagnose damage to the shared parent.
@@ -1754,13 +1755,11 @@ export class OwnerController<Extra extends object = object> {
         this.assertOwnerAvailable();
         if (run.record.execution_exited) return; // Settled during begin(); its cleanup owns the session.
         run.record.phase = "executing";
-        run.inputOpen = true;
         this.presentationVersion++;
         const callbacks = this.runCallbacks(run, agent);
         // task_prompt carries the parent's instructions, including joined
         // messages. Dependency output is reference material, not an instruction.
         const updates = updatesText(agent.inbox);
-        run.promptComposed = true;
         const first = !agent.prompted;
         agent.prompted = true;
         const instructions = [updates, run.record.prompt].filter(Boolean).join("\n\n");
@@ -1780,10 +1779,7 @@ export class OwnerController<Extra extends object = object> {
             : task;
         run.sessionRunAttempted = true;
         facts = await port.run(prompt, callbacks, {
-          owner_id: run.record.owner_id,
-          generation: run.record.generation,
-          agent_id: run.record.agent_id,
-          run_id: run.record.run_id,
+          ...runIdentity(run.record),
           task: taskOrdinal(run, this.runs.values()),
           task_prompt: instructions,
         });
@@ -1852,15 +1848,10 @@ export class OwnerController<Extra extends object = object> {
   private async finish(run: LiveRun, raw: ExecutionFacts): Promise<void> {
     this.assertEffectAllowed();
     if (!this.current(run) || run.record.execution_exited) return;
-    run.inputOpen = false;
+    if (this.pumping && occupiesSlot(run)) this.pumping.get(run.record.spec.provider)!.active--;
     run.record.execution_exited = true;
     run.record.phase = "finalizing";
     run.turnStarted = undefined;
-    if (run.active) {
-      run.active = false;
-      this.active--;
-      if (this.pumping) this.pumping.get(run.record.spec.provider)!.active--;
-    }
     let agent: Agent;
     let accrued = false;
     let inputMissing = false;
@@ -2014,11 +2005,8 @@ export class OwnerController<Extra extends object = object> {
     // or an in-flight release owns the port, never the retained result record.
     run.history = undefined;
     run.session = undefined;
-    if (run.outputReserved) {
-      this.reservedOutputChars -= this.limits.output;
-      this.retainedOutputChars += run.output.text.length;
-      run.outputReserved = false;
-    }
+    this.retainedOutputChars += run.output.text.length;
+    run.settled_seq = ++this.settledSeq;
     run.record = finished; // Completion is live state, NOT a durability promise.
     if (run.quarantine && !agent.release) {
       // Volatile results may be observed while cleanup drains.
@@ -2035,7 +2023,6 @@ export class OwnerController<Extra extends object = object> {
     if (agent.exiting && !agent.release)
       this.track(this.releaseAgent(agent, "explicitly_released"));
     if (agent.cleanupComplete) agent.resident = false;
-    run.settled_seq = ++this.settledSeq;
     this.wake();
     this.pump();
   }
@@ -2044,7 +2031,7 @@ export class OwnerController<Extra extends object = object> {
   private communicationOpen(run: LiveRun): boolean {
     return (
       this.current(run) &&
-      run.inputOpen &&
+      run.record.phase === "executing" &&
       !run.record.execution_exited &&
       !run.record.stop_reason &&
       run.record.status === "running"
@@ -2077,13 +2064,12 @@ export class OwnerController<Extra extends object = object> {
     options: { prepare?: () => void; signal?: AbortSignal },
   ): Promise<RunView<Extra>> {
     if (!isQuestionId(question_id)) throw new OrchestrationError("INVALID_QUESTION_ID");
-    if (typeof answer !== "string" || !answer.trim() || answer.length > 16384)
+    if (typeof answer !== "string" || !answer.trim() || answer.length > TASK_LIMITS.answer)
       throw new OrchestrationError("INVALID_ANSWER");
     let original: LiveRun | undefined, admission: AdmissionState | undefined;
     let signal: AbortSignal | undefined, prepare: (() => void) | undefined;
     if (!this.requests.has(request_id)) {
-      admission = this.admissionState();
-      if (!admission?.enabled) throw new OrchestrationError("DELEGATION_OFF");
+      admission = this.requireEnabledAdmission();
       this.assertOwnerAvailable(); // New commands must remember observed authority loss.
       original = this.requirePendingQuestion(agent_id, question_id);
       ({ signal, prepare } = this.validateObservationEntry(() => ({
@@ -2182,8 +2168,7 @@ export class OwnerController<Extra extends object = object> {
     message: string,
     options: SendOptions,
   ): Promise<{ delivery: SendDisposition; view: RunView<Extra> }> {
-    if (typeof request_id !== "string" || !request_id || request_id.length > 256)
-      throw new OrchestrationError("INVALID_REQUEST_ID");
+    if (!validRequestId(request_id)) throw new OrchestrationError("INVALID_REQUEST_ID");
     validateMessage(message);
     const deferIfUpdates = this.validateObservationEntry(() => options.deferIfUpdates === true);
     const request_digest = sha256(stable({ agent_id, message, deferIfUpdates }));
@@ -2266,7 +2251,7 @@ export class OwnerController<Extra extends object = object> {
     this.assertInputOpen(run, kind);
     // Off blocks new external input, not the wrap-up reminder for accepted work.
     if (kind !== "soft_budget") {
-      this.assertExternalSteerAdmission();
+      this.requireEnabledAdmission();
       // The trusted admission callback may reenter; retain the original post-
       // callback Owner/input guards before recording or scheduling delivery.
       this.assertInputOpen(run, kind);
@@ -2331,7 +2316,6 @@ export class OwnerController<Extra extends object = object> {
     // Freeze reason AND attribution before a consumer can throw/reenter stop().
     run.record.stop_reason = reason;
     if (source !== undefined) run.record.stop_source = source;
-    run.inputOpen = false;
     run.stopRequestedMono = this.instant();
     try {
       this.changed(reason === "stop_requested" ? "stop" : reason, run);
@@ -2415,15 +2399,14 @@ export class OwnerController<Extra extends object = object> {
     const record = run.record,
       run_id = record.run_id,
       agent = this.requireAgent(record.agent_id);
-    const wait = queueWait(run, this.communicationHealthy() && leaseHeld, providers, (id) =>
-      this.requireRun(id),
-    );
+    const fault = this.ownerFaultCode(true);
+    const healthy = fault === undefined && leaseHeld;
+    const wait = queueWait(run, healthy, providers, (id) => this.requireRun(id));
     const unavailable =
-      this.ownerFaultCode(true)?.toLowerCase() ??
+      fault?.toLowerCase() ??
       (!leaseHeld
         ? "owner_lease_lost"
-        : (unavailableReason(agent) ??
-          (agent.exiting ? "exiting" : agent.current ? "agent_busy" : undefined)));
+        : (taskUnavailableReason(agent, run) ?? (agent.current ? "agent_busy" : undefined)));
     return projectRun(run, {
       drain: this.drainView(run),
       resident: agent.resident,
@@ -2443,10 +2426,15 @@ export class OwnerController<Extra extends object = object> {
           ? { amount: totals.cost, partial: totals.partial }
           : undefined,
       has_question: agent.question?.run_id === run_id,
-      question_id: actionableQuestionId(agent, run, this.communicationHealthy() && leaseHeld),
+      question_id: actionableQuestionId(agent, run, healthy),
       pending_updates,
       ...wait,
     });
+  }
+  private latestRun(agent_id: string): LiveRun<Extra> | undefined {
+    let latest: LiveRun<Extra> | undefined;
+    for (const run of this.runs.values()) if (run.record.agent_id === agent_id) latest = run;
+    return latest;
   }
   /** The task an Agent is addressed by: its current task, else the task whose
    * question is still unanswered (an answer that never started reopens it),
@@ -2455,7 +2443,7 @@ export class OwnerController<Extra extends object = object> {
     return (
       agent.current ??
       (agent.question && !agent.question.reserved_by ? agent.question.run_id : undefined) ??
-      [...this.runs.values()].findLast((run) => run.record.agent_id === agent.id)?.record.run_id
+      this.latestRun(agent.id)?.record.run_id
     );
   }
   /** Name lookup for hosts that address Agents by name; not a Run listing. */
@@ -2563,16 +2551,17 @@ export class OwnerController<Extra extends object = object> {
         settled_reasons[key] = (settled_reasons[key] ?? 0) + 1;
       } else if (record.execution_exited) finalizing++;
     }
+    const providers = [...this.providerActivity().values()];
     return {
-      active: this.active,
+      active: providers.reduce((sum, row) => sum + row.active, 0),
       queued: this.queue.length,
       concurrency_scope: "provider" as const,
-      providers: [...this.providerActivity().values()],
+      providers,
       ...(draining.length ? { draining } : {}),
       ...(Object.keys(settled_reasons).length ? { settled_reasons } : {}),
       ...(finalizingWaits.length ? { finalizing_waits: finalizingWaits } : {}),
       ...(stopping.length ? { stopping } : {}),
-      resident: [...this.agents.values()].filter((a) => a.resident).length,
+      resident: this.residentAgents().length,
       agents: this.agents.size,
       runs: this.runs.size,
       requests: this.requests.size,
@@ -2597,8 +2586,8 @@ export class OwnerController<Extra extends object = object> {
   hasOutstandingCommunication(): boolean {
     return this.observations.guardRead(() =>
       owesObservation({
-        agents: [...this.agents.values()],
-        runs: [...this.runs.values()],
+        agents: this.agents.values(),
+        runs: this.runs,
         pending: this.updates,
         admissionEnabled: readAdmissionState(this.options.admission).enabled,
         ownerHealthy: this.communicationHealthy() && this.observationLeaseHeld(),
@@ -2634,8 +2623,7 @@ export class OwnerController<Extra extends object = object> {
 
   getResult(run_id: string, options: { cursor?: string; limit?: number } = {}): ResultPage<Extra> {
     const run = this.requireRun(run_id),
-      limit = options.limit ?? 4096;
-    if (!positive(limit) || limit > 16384) throw new OrchestrationError("INVALID_LIMIT");
+      limit = resultLimit(options.limit ?? 4096);
     let offset = 0;
     if (options.cursor !== undefined) {
       if (typeof options.cursor !== "string" || options.cursor.length > 1024)
@@ -2732,8 +2720,8 @@ export class OwnerController<Extra extends object = object> {
         scope = { kind: "agents", agent_ids: agents.map((agent) => agent.id) };
       } else {
         targets = defaultObservationTargets(
-          [...this.agents.values()],
-          [...this.runs.values()],
+          this.agents.values(),
+          this.runs,
           enabled,
           this.communicationHealthy() && leaseHeld,
         );
@@ -2776,14 +2764,10 @@ export class OwnerController<Extra extends object = object> {
       request.kind === "read" || request.kind === "unsent"
         ? 0
         : (request.wait_ms ?? (request.kind === "wait" ? MODEL_WAIT_MAX_MS : 0));
-    if (!Number.isInteger(wait_ms) || wait_ms < 0 || wait_ms > MODEL_WAIT_MAX_MS)
-      throw new OrchestrationError("INVALID_WAIT");
-    const limit = request.kind === "read" ? (request.max_chars ?? 16384) : 16384;
-    if (!positive(limit) || limit > 16384) throw new OrchestrationError("INVALID_LIMIT");
+    if (!isModelWait(wait_ms)) throw new OrchestrationError("INVALID_WAIT");
+    const limit = resultLimit(request.kind === "read" ? request.max_chars : undefined);
     const reportedBlockAtStart = this.reportedBlock;
-    let snapshot: CommunicationCommitSnapshot<LiveRun>,
-      envelope: CommunicationEnvelope,
-      plan: CommunicationCommitPlan<LiveRun>;
+    let snapshot: CommunicationCommitSnapshot<LiveRun>, plan: CommunicationCommitPlan<LiveRun>;
     return this.observations.observe({
       policy:
         request.kind === "read"
@@ -2795,7 +2779,7 @@ export class OwnerController<Extra extends object = object> {
       ready: () =>
         communicationReadiness({
           targets,
-          agents: [...this.agents.values()],
+          agents: this.agents,
           mode,
           ownerHealthy: this.communicationHealthy() && leaseHeld,
           currentBlocked: this.ownerFaultCode(),
@@ -2819,29 +2803,36 @@ export class OwnerController<Extra extends object = object> {
         const unsent = request.kind === "unsent";
         // A concurrent successful publication may already have returned them.
         const finalReason = unsent && reason === "not_waited" && updates.length ? "update" : reason;
+        const rowFor = (run: LiveRun, agent = this.requireAgent(run.record.agent_id)) => {
+          const wait = queueWait(run, healthy, providers, (id) => this.requireRun(id));
+          const queued_for = modelQueueWait(wait.queued_for);
+          return communicationRow(run, agent, ordinals.get(run)!, healthy, queued_for);
+        };
+        const tasks = targets.map((run) => {
+          const agent = this.requireAgent(run.record.agent_id);
+          const question_id = actionableQuestionId(agent, run, healthy);
+          return communicationTask(run, request.kind === "read", {
+            row: rowFor(run, agent),
+            question_id,
+            result: this.communicationWindow(run, limit, cursor),
+            diagnostics: {
+              error: run.record.outcome?.error,
+              host_error: this.parentError ?? this.internalError,
+              unavailable_reason: !healthy
+                ? "delegation_unavailable"
+                : taskUnavailableReason(agent, run),
+            },
+          });
+        });
         const needsNext =
           (finalReason === "not_waited" || finalReason === "timeout") &&
-          targets.some((run) => {
-            if (!isCommunicationSettled(run)) return true;
-            const agent = this.agents.get(run.record.agent_id);
-            return agent !== undefined && canAnswerQuestion(agent, run, healthy);
-          });
+          tasks.some((task) => !task.settled || task.question_id !== undefined);
         const data: CommunicationSnapshot = {
           reason: finalReason,
           ...(action ? { action } : {}),
           ...(needsNext ? { next: true } : {}),
           ...(!enabled ? { delegation_off: true } : {}),
-          tasks: targets.map((run) =>
-            this.communicationTask(
-              run,
-              ordinals.get(run)!,
-              healthy,
-              providers,
-              limit,
-              cursor,
-              request.kind === "read",
-            ),
-          ),
+          tasks,
           updates: updates.map(({ run, message, source }) => ({
             agent: run.record.name,
             task: ordinals.get(run)!,
@@ -2849,24 +2840,25 @@ export class OwnerController<Extra extends object = object> {
             message,
             ...(source === undefined ? {} : { source }),
           })),
-          finished: finished.map((run) => ({
-            row: this.communicationRow(run, ordinals.get(run)!, healthy, providers),
-            label: taskMetadata(run.record).label,
-            ...(run.record.stop_source ? { stop_source: run.record.stop_source } : {}),
-            ...(run.record.user_steered ? { user_steered: true as const } : {}),
-            ...(targetIndices.has(run) ? { task_index: targetIndices.get(run)! } : {}),
-          })),
+          finished: finished.map((run) => {
+            const task_index = targetIndices.get(run);
+            return {
+              row: task_index === undefined ? rowFor(run) : tasks[task_index]!.row,
+              ...taskMetadata(run.record),
+              ...taskAttribution(run.record),
+              ...(task_index === undefined ? {} : { task_index }),
+            };
+          }),
           blocked: this.ownerFaultCode(),
         };
         snapshot = { data, targets, updates, finished, reportedBlockAtStart };
         return data;
       },
       publish: (data) => {
-        const packed = packCommunication(data);
-        envelope = packed.envelope;
-        return { result: packed.result, references: packed.references };
+        const { result, ...publication } = packCommunication(data);
+        return { result, references: publication };
       },
-      validateCommit: (references) => {
+      validateCommit: ({ references, envelope }) => {
         plan = validateCommunicationCommit({
           runs: [...this.runs.values()],
           pending: this.updates,
@@ -2898,48 +2890,6 @@ export class OwnerController<Extra extends object = object> {
     } catch {
       return false;
     }
-  }
-  private communicationRow(
-    run: LiveRun,
-    task: number,
-    healthy: boolean,
-    providers: ProviderActivity,
-  ): ThinTaskEntry {
-    const agent = this.requireAgent(run.record.agent_id);
-    return communicationRow(
-      run,
-      agent,
-      task,
-      healthy,
-      modelQueueWait(queueWait(run, healthy, providers, (id) => this.requireRun(id)).queued_for),
-    );
-  }
-  private communicationTask(
-    run: LiveRun,
-    task: number,
-    healthy: boolean,
-    providers: ProviderActivity,
-    limit: number,
-    cursor: string | undefined,
-    historical: boolean,
-  ): TaskSnapshot {
-    const agent = this.requireAgent(run.record.agent_id);
-    const question_id = actionableQuestionId(agent, run, healthy);
-    return communicationTask(run, historical, {
-      row: this.communicationRow(run, task, healthy, providers),
-      question_id,
-      result: this.communicationWindow(run, limit, cursor),
-      diagnostics: {
-        error: run.record.outcome?.error,
-        host_error: this.parentError ?? this.internalError,
-        unavailable_reason: !healthy
-          ? "delegation_unavailable"
-          : unavailableReason(
-              agent,
-              agent.unavailable ?? (agent.exiting ? "exiting" : run.quarantine),
-            ),
-      },
-    });
   }
   private resultIdentity(run: LiveRun): ResultCursorIdentity {
     const record = run.record;
@@ -3014,9 +2964,7 @@ export class OwnerController<Extra extends object = object> {
     agent.session = undefined;
     // Explicit release / idle shutdown happen after END. Keep their diagnostics
     // on the latest Run's live view without rewriting its task outcome/history.
-    const diagnosticRun =
-      run ??
-      [...this.runs.values()].findLast((candidate) => candidate.record.agent_id === agent.id);
+    const diagnosticRun = run ?? this.latestRun(agent.id);
     this.cleaning++;
     this.presentationVersion++;
     const releasing = Promise.resolve().then(async () => {
@@ -3166,11 +3114,11 @@ export class OwnerController<Extra extends object = object> {
     }
     // A concurrent release can have joined an Agent's disposal while we awaited it.
     while (this.tasks.size) await Promise.all([...this.tasks]);
-    if (!this.cleaning && !this.cleanupUncertain && !this.active && !this.stats().finalizing) {
-      // Unsaved history doesn't require keeping a fully drained Owner alive.
-      closeLease(this.options.owner);
-      this.closed = true;
-      this.presentationVersion++;
-    }
+    if (this.cleaning || this.cleanupUncertain) return;
+    for (const run of this.runs.values()) if (!isCommunicationSettled(run)) return;
+    // Unsaved history doesn't require keeping a fully drained Owner alive.
+    closeLease(this.options.owner);
+    this.closed = true;
+    this.presentationVersion++;
   }
 }

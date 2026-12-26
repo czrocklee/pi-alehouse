@@ -23,7 +23,8 @@ export interface UsageLedger {
   total: Record<UsageComponent, number>;
   /** Components with missing measurements or unconfirmed delivery to the parent. */
   partial: UsageComponent[];
-  /** The same money split by `provider/model`. */
+  /** The same money split by model. The Pi adapter escapes physical names
+   * that would otherwise collide with compaction or tool usage. */
   byModel: Record<string, Record<UsageComponent, number>>;
 }
 

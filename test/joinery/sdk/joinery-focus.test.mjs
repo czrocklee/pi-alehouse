@@ -14,6 +14,8 @@ import { fixtureWorkspace, isolateFixtureAgentDir } from "../../../scripts/check
 import {
   applyPanelAppearance,
   joinDock,
+  mountOverlay,
+  mountPassiveDock,
   panelAppearance,
   panelChrome,
   stackedOverlayOptions,
@@ -324,6 +326,26 @@ test("a covered footer measurement hook neither guesses room nor stacks wrappers
   assert.equal(f.tui.compositeScrollToEndIndicator, original);
 });
 
+test("a failing focus unsubscribe does not strand the dock's column slot", (t) => {
+  const f = fixture(t);
+  const add = f.tui.addInputListener.bind(f.tui);
+  f.tui.addInputListener = (listener) => {
+    const off = add(listener);
+    return () => {
+      off();
+      throw new Error("retiring renderer");
+    };
+  };
+  const before = dockRoom(f.tui);
+  const member = joinDock(f.tui);
+  member.measure(5);
+  assert.equal(dockRoom(f.tui), before - 5);
+  assert.throws(() => member.leave(), /retiring renderer/);
+  assert.equal(dockRoom(f.tui), before);
+  member.leave();
+  assert.equal(f.count(), f.nativeCount);
+});
+
 test("the first key after a dock stack disappears reaches its editor", (t) => {
   const f = fixture(t);
   const bottom = f.open("bottom");
@@ -565,6 +587,69 @@ test("closing a dock does not restore a noncapturing dialog that explicitly unfo
   assert.deepEqual(f.keys, [["editor", "x"]]);
 });
 
+for (const handoff of ["dock return", "popup yield", "popup yield after close"]) {
+  test(`a nested dock preserves the displaced popup only on a normal return (${handoff})`, (t) => {
+    const f = fixture(t);
+    const lower = f.open("lower");
+    const lowerView = f.tui.getFocusedComponent();
+    f.paint();
+    const popup = f.native({ title: "popup", nonCapturing: true });
+    popup.focus();
+    lower.panel.focus();
+    const upper = f.open("upper", otherJoinery);
+    assert.ok(upper.overlay.isFocused());
+    if (handoff === "dock return") upper.panel.close();
+    else {
+      popup.focus();
+      if (handoff === "popup yield after close") upper.panel.close();
+      popup.unfocus({ target: lowerView });
+    }
+    assert.ok(lower.overlay.isFocused());
+    lower.panel.close();
+    f.input("x");
+    assert.deepEqual(f.keys, [[handoff === "dock return" ? "popup" : "editor", "x"]]);
+  });
+}
+
+for (const interruption of ["passive sibling", "cancelled dialog return"]) {
+  test(`a popup yielding after a mouse click ends the earlier handoff (${interruption})`, (t) => {
+    const f = fixture(t);
+    const dock = f.open("dock");
+    const dockView = f.tui.getFocusedComponent();
+    const popup = f.tui.showOverlay(
+      {
+        render: () => ["Popup"],
+        invalidate: noop,
+        handleInput: (key) => f.keys.push(["popup", key]),
+        handleMouse: ({ type }) => (type === "click" ? { handled: true, focus: true } : undefined),
+      },
+      { nonCapturing: true, width: 12, row: 0, col: 0 },
+    );
+    t.after(() => popup.hide());
+    popup.focus();
+    dock.panel.focus();
+    assert.ok(dock.overlay.isFocused());
+    if (interruption === "passive sibling") {
+      f.native({ title: "passive", nonCapturing: true });
+      assert.ok(dock.overlay.isFocused());
+    } else {
+      f.tui.setFocus({ render: () => ["Question"], invalidate: noop });
+      f.paint();
+      f.tui.setFocus(f.root);
+      f.input("k");
+      assert.deepEqual(f.keys.splice(0), [["editor", "k"]]);
+    }
+    f.paint();
+    f.click(1, 0);
+    assert.ok(popup.isFocused());
+    popup.unfocus({ target: dockView });
+    assert.ok(dock.overlay.isFocused());
+    dock.panel.close();
+    f.input("z");
+    assert.deepEqual(f.keys, [["editor", "z"]]);
+  });
+}
+
 test("closing a refocused dock with its displaced dialog already closed returns input to the editor", (t) => {
   const f = fixture(t);
   const dock = f.open("dock");
@@ -725,41 +810,150 @@ test("a hidden predecessor's zero reservation does not let a new upper dock take
   assert.deepEqual(f.keys.at(-1), ["lower", "z"]);
 });
 
-test("a factory dock cannot take a key while a later-painted custom dock covers its frame", (t) => {
-  const f = fixture(t, 16);
-  let rows = 3;
-  const lower = joinDock(f.tui);
-  const overlay = f.tui.showOverlay(
-    {
-      invalidate: noop,
-      render() {
-        lower.measure(rows);
-        return Array(rows).fill("Lower custom dock");
-      },
-      handleInput: (key) => f.keys.push(["custom", key]),
+function openUpper(t, f, kind) {
+  if (kind === "factory") return f.open("upper");
+  const member = joinDock(f.tui);
+  const view = {
+    invalidate: noop,
+    handleInput: (key) => f.keys.push(["upper", key]),
+    render() {
+      member.measure(3);
+      return member.paintBounds().room >= 3 ? ["upper", "upper body", "end"] : [];
     },
-    stackedOverlayOptions(lower, { width: 36, nonCapturing: true }),
-  );
+  };
+  const layout = { width: 36, fitPainted: kind.startsWith("fitted") };
+  const panel = kind.endsWith("capturing")
+    ? mountOverlay(f.tui, view, stackedOverlayOptions(member, layout))
+    : mountPassiveDock(
+        f.tui,
+        {
+          ...view,
+          set focused(value) {
+            panel.onFocusChange(value);
+          },
+        },
+        member,
+        layout,
+      );
   t.after(() => {
-    overlay.hide();
-    lower.leave();
+    panel.hide();
+    member.leave();
+  });
+  return { panel, overlay: panel, member };
+}
+
+test("a height-only resize invalidates a passive dock's paint until the next frame", (t) => {
+  const f = fixture(t);
+  const { member } = openUpper(t, f, "natural passive");
+  f.paint();
+  assert.equal(member.isPainted(), true);
+  let duringPaint;
+  f.open("observer", joinery, f.tui, {
+    renderBody() {
+      duringPaint = member.isPainted();
+      return ["Observer body"];
+    },
+  });
+  f.terminal.rows--;
+  assert.equal(member.isPainted(), false);
+  f.tui.renderNow(true);
+  assert.equal(duringPaint, false, "the new pass has not replaced the old overlay bounds yet");
+  assert.equal(member.isPainted(), true);
+});
+
+function resizingColumn(t, kind) {
+  const f = fixture(t, 16);
+  f.open("lower", joinery, f.tui, {
+    renderBody: (width, budget) => Array(width < 30 ? budget : 1).fill("Lower body"),
   });
   f.paint();
-  const upper = f.open("upper");
+  const upper = openUpper(t, f, kind);
   assert.match(f.paint().join("\n"), /upper body/u);
-  overlay.focus(); // Pi paints the lower custom overlay last, over the fitted upper frame.
-  rows = 8;
-  assert.doesNotMatch(f.paint().join("\n"), /upper body/u);
-  assert.equal(upper.overlay.getBounds()?.height, 3, "a nonempty render is not enough");
-  upper.panel.focus();
-  f.input("x");
-  assert.deepEqual(f.keys, [["custom", "x"]]);
+  f.tui.setFocus(f.root);
+  return { f, upper };
+}
 
-  assert.match(f.paint().join("\n"), /upper body/u);
-  upper.panel.focus();
-  f.input("y");
-  assert.deepEqual(f.keys.at(-1), ["upper", "y"]);
-});
+for (const [name, invalidate] of [
+  ["requestRender(true)", (f) => f.tui.requestRender(true)],
+  ["setLayoutRoot", (f) => f.tui.setLayoutRoot(new VStack([{ component: f.root }]))],
+]) {
+  for (const kind of ["natural passive", "natural capturing", "fitted capturing"]) {
+    test(`a ${kind} dock keeps the first key after ${name} only at the painted size`, (t) => {
+      const { f, upper } = resizingColumn(t, kind);
+      upper.panel.focus();
+      assert.ok(upper.overlay.isFocused());
+      f.terminal.columns = 30;
+      invalidate(f);
+      f.input("x");
+      assert.deepEqual(f.keys.splice(0), [["editor", "x"]]);
+      assert.doesNotMatch(f.paint().join("\n"), /upper body/u);
+
+      f.terminal.columns = 80;
+      f.paint(); // Measure the shorter lower dock before Pi admits the upper one again.
+      assert.match(f.paint().join("\n"), /upper body/u);
+      upper.panel.focus();
+      invalidate(f);
+      f.input("v");
+      assert.deepEqual(f.keys, [["upper", "v"]]);
+    });
+  }
+}
+
+for (const kind of ["factory", "fitted passive", "natural passive"]) {
+  for (const timing of ["before", "after"]) {
+    test(`a ${kind} dock requesting focus ${timing} resize cannot take a key from stale bounds`, (t) => {
+      const { f, upper } = resizingColumn(t, kind);
+      if (timing === "before") {
+        upper.panel.focus();
+        assert.ok(upper.overlay.isFocused());
+      }
+      f.terminal.columns = 30;
+      if (timing === "after") {
+        upper.panel.focus();
+        assert.equal(upper.overlay.isFocused(), false);
+      }
+      f.input("x");
+      assert.deepEqual(f.keys, [["editor", "x"]]);
+      assert.doesNotMatch(f.paint().join("\n"), /upper body/u);
+    });
+  }
+
+  test(`a ${kind} dock cannot take a key while a later-painted custom dock covers its frame`, (t) => {
+    const f = fixture(t, 16);
+    let rows = 3;
+    const lower = joinDock(f.tui);
+    const overlay = f.tui.showOverlay(
+      {
+        invalidate: noop,
+        render() {
+          lower.measure(rows);
+          return Array(rows).fill("Lower custom dock");
+        },
+        handleInput: (key) => f.keys.push(["custom", key]),
+      },
+      stackedOverlayOptions(lower, { width: 36, nonCapturing: true }),
+    );
+    t.after(() => {
+      overlay.hide();
+      lower.leave();
+    });
+    f.paint();
+    const upper = openUpper(t, f, kind);
+    assert.match(f.paint().join("\n"), /upper body/u);
+    overlay.focus(); // Pi paints the lower custom overlay last, over the fitted upper frame.
+    rows = 8;
+    assert.doesNotMatch(f.paint().join("\n"), /upper body/u);
+    assert.equal(upper.overlay.getBounds()?.height, 3, "a nonempty render is not enough");
+    upper.panel.focus();
+    f.input("x");
+    assert.deepEqual(f.keys, [["custom", "x"]]);
+
+    assert.match(f.paint().join("\n"), /upper body/u);
+    upper.panel.focus();
+    f.input("y");
+    assert.deepEqual(f.keys.at(-1), ["upper", "y"]);
+  });
+}
 
 test("focus repair skips hidden foreign overlays but returns to a visible predecessor", (t) => {
   const f = fixture(t);
@@ -1113,6 +1307,31 @@ for (const [kind, width] of [
     clickTitle("inlaid");
   });
 }
+
+test("a renderer change during passive mount rolls back only that overlay", (t) => {
+  const old = fixture(t);
+  const current = fixture(t);
+  let renderer = old.tui;
+  const ref = Object.create(old.tui, {
+    valueOf: { value: () => renderer },
+    showOverlay: {
+      value: (...args) => {
+        const handle = old.tui.showOverlay(...args);
+        renderer = current.tui;
+        return handle;
+      },
+    },
+  });
+  const member = joinDock(ref);
+  const view = { render: () => ["pin"], invalidate: noop };
+  assert.throws(() => mountPassiveDock(ref, view, member, { width: 30 }), /renderer changed/i);
+  member.leave();
+  for (const f of [old, current]) {
+    assert.equal(f.count(), f.nativeCount);
+    assert.equal(f.tui.hasOverlayEntries, false);
+    assert.equal(f.tui.getFocusedComponent(), f.root);
+  }
+});
 
 test("cleanup through a stable reference remains on the mounted renderer", (t) => {
   const old = fixture(t);

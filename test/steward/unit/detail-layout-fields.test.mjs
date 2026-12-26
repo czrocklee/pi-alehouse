@@ -37,12 +37,7 @@ test("the title carries identity, task and the reuse cue, never the lifecycle st
   const title = renderDetailTitle(input(), theme, 100);
   assert.match(title, /^reviewer \(scout\/d5\) · r-8f3a Review the lifecycle contract/);
   assert(visibleWidth(title) <= 100, JSON.stringify(title));
-  assert.match(title, /reviewer/);
-  assert.match(title, /scout/);
   assert.doesNotMatch(title, /researcher/);
-  assert.match(title, /Review the lifecycle contract/);
-  assert.match(title, /r-8f3a/);
-  assert(visibleWidth(title) <= 100, JSON.stringify(title));
   // The one bottom summary row owns lifecycle state, so the title never repeats it.
   for (const [status, pending] of [
     ["queued", false],

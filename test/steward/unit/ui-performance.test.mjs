@@ -167,7 +167,7 @@ test("animation ticks avoid roster/stats/clones while clocks and independent act
   h.paint();
   assert.equal(h.counts().lists, held.lists + 1);
   assert.equal(h.counts().stats, held.stats + 1);
-  assert.match(h.paint().join("\n"), /↻4\/8|draining/);
+  assert.match(h.paint().join("\n"), /\b4\/8\b|draining/);
   const first = h.widget.presentationAgents()[0].view,
     count = h.counts().lists;
   time.advance(1000);
@@ -291,7 +291,8 @@ for (const kind of ["thinking", "text", "preparing"])
     const lines = h.paint();
     assert.equal(child.snapshot().tool_uses, 1);
     assert.doesNotMatch(lines[1], /▸\d/, "tool counts remain outside the compact row");
-    assert.match(lines[1], /ctx 17%/);
+    assert.match(lines[0], /\bCtx\b/);
+    assert.match(lines[1], / 17% /);
     assert.match(lines[1], /3 pending/);
     assert.match(lines[2], /replying: NEW_DELTA/);
     assert.equal(h.counts().lists, held.lists);
@@ -664,6 +665,37 @@ test("streaming frames fit only requested rows and preserve the captured tail ac
   assert.deepEqual(visible.map(stripTerminalSequences), [`${glyph.repeat(39)}…`]);
 });
 
+function openAgentsPanel(t, { widget, tui }, paneTheme) {
+  const shortcuts = new Map(),
+    bus = createEventBus();
+  const panels = new PanelCoordinator({
+    pi: { events: bus, registerShortcut: (name, spec) => shortcuts.set(name, spec) },
+    widget,
+    ready: () => true,
+  });
+  let pane;
+  panels.attachHost(
+    {
+      mode: "tui",
+      sessionManager: parentSession,
+      ui: {
+        notify(message) {
+          assert.fail(`synthetic panel unexpectedly notified: ${message}`);
+        },
+        custom(factory) {
+          return new Promise((resolve) => {
+            pane = factory(tui, paneTheme, {}, resolve);
+          });
+        },
+      },
+    },
+    bus,
+  );
+  t.after(() => panels.dispose());
+  const opening = shortcuts.get("alt+a").handler();
+  return { panels, opening, pane, paint: () => pane.render(160).join("\n") };
+}
+
 test("ordinary pane invalidation keeps assistant Markdown/parse caches; real palette changes rebuild ANSI correctly", async (t) => {
   initTheme("dark", false);
   t.after(() => initTheme(undefined, false));
@@ -742,34 +774,7 @@ test("ordinary pane invalidation keeps assistant Markdown/parse caches; real pal
       return palette;
     },
   };
-  const shortcuts = new Map(),
-    bus = createEventBus();
-  const panels = new PanelCoordinator({
-    pi: { events: bus, registerShortcut: (name, spec) => shortcuts.set(name, spec) },
-    widget: h.widget,
-    ready: () => true,
-  });
-  let pane;
-  panels.attachHost(
-    {
-      mode: "tui",
-      sessionManager: parentSession,
-      ui: {
-        notify() {
-          assert.fail("synthetic theme panel unexpectedly notified");
-        },
-        custom(factory) {
-          return new Promise((resolve) => {
-            pane = factory(h.tui, paneTheme, {}, resolve);
-          });
-        },
-      },
-    },
-    bus,
-  );
-  t.after(() => panels.dispose());
-  const opening = shortcuts.get("alt+a").handler();
-  const paint = () => pane.render(160).join("\n");
+  const { panels, opening, pane, paint } = openAgentsPanel(t, h, paneTheme);
   const markdownTheme = getMarkdownTheme(),
     darkHeading = markdownTheme.heading("PROBE");
   const darkCode = markdownTheme.highlightCode("const palette = 1;", "javascript").join("\n");
@@ -906,34 +911,7 @@ test("child history caches by session/leaf/count, including custom tails, branch
     "render",
     UserMessageComponent.prototype.render,
   );
-  const shortcuts = new Map(),
-    bus = createEventBus();
-  const panels = new PanelCoordinator({
-    pi: { events: bus, registerShortcut: (name, spec) => shortcuts.set(name, spec) },
-    widget: h.widget,
-    ready: () => true,
-  });
-  let pane;
-  panels.attachHost(
-    {
-      mode: "tui",
-      sessionManager: parentSession,
-      ui: {
-        notify() {
-          assert.fail("synthetic panel unexpectedly notified");
-        },
-        custom(factory) {
-          return new Promise((resolve) => {
-            pane = factory(h.tui, theme, {}, resolve);
-          });
-        },
-      },
-    },
-    bus,
-  );
-  t.after(() => panels.dispose());
-  const opening = shortcuts.get("alt+a").handler();
-  const paint = () => pane.render(160).join("\n");
+  const { panels, opening, pane, paint } = openAgentsPanel(t, h, theme);
   assert.match(paint(), /ABANDONED_BRANCH/);
   const held = {
     lists: h.counts().lists,

@@ -1,5 +1,17 @@
 import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 
+/** Fullscreen Pi always recomposes overlays, even when it reuses transcript
+ * rows. Never send an old mount's request through a redirected TUI reference.
+ * @param {object | undefined} host @param {object | undefined} renderer
+ * @param {() => void} fallback
+ */
+export function requestOverlayRender(host, renderer, fallback) {
+  if (renderer && renderer !== host && resolveTuiRenderer(host) !== renderer) return;
+  const viewOnly = renderer && Reflect.get(renderer, "requestViewRender");
+  if (typeof viewOnly === "function") Reflect.apply(viewOnly, renderer, []);
+  else fallback();
+}
+
 /** Pi 1.10.0 inserts before it focuses, hides the cursor and schedules paint.
  * There is no public by-entry removal until it returns a handle. Do not use
  * hideOverlay(): a host callback may have inserted a foreign overlay above us.

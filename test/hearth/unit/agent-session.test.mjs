@@ -30,6 +30,7 @@ const stubSession = (messages) => {
       return () => listeners.delete(listener);
     },
     listenerCount: () => listeners.size,
+    emit,
     clearQueue: () => ({ steering: [], followUp: [] }),
     getSteeringMessages: () => [],
     getFollowUpMessages: () => [],
@@ -162,15 +163,10 @@ const silentCallbacks = () => ({
   question() {},
   notify() {},
 });
-const run = async (messages) => {
-  const gate = new RunInputGate();
-  const port = new SdkRunPort({
-    session: stubSession(messages),
-    gate,
-    readiness: () => {},
-  });
-  return await port.run("go", silentCallbacks());
-};
+function runPort(session, { gate = new RunInputGate(), ...options } = {}) {
+  return new SdkRunPort({ session, gate, readiness() {}, ...options });
+}
+const run = (messages) => runPort(stubSession(messages)).run("go", silentCallbacks());
 const priced = (cost) => ({
   input: 100,
   output: 10,
@@ -233,11 +229,7 @@ for (const [label, started, result] of [
         willRetry: false,
       });
     };
-    const port = new SdkRunPort({
-      session,
-      gate: new RunInputGate(),
-      readiness() {},
-    });
+    const port = runPort(session);
     const facts = await port.run("go", silentCallbacks());
     assert.equal(facts.kind, "success");
     assert.equal(facts.output.text, "ok");
@@ -264,13 +256,7 @@ for (const [label, started, result] of [
 test("tool activity retains context and usage without inspecting edit/write paths", async () => {
   const session = stubSession([{ provider: "p", model: "m", usage: priced(2) }]);
   session.getContextUsage = () => ({ tokens: 50000, contextWindow: 100000 });
-  const subscribe = session.subscribe,
-    prompt = session.prompt;
-  let emit;
-  session.subscribe = (listener) => {
-    emit = listener;
-    return subscribe(listener);
-  };
+  const { emit, prompt } = session;
   session.prompt = async () => {
     for (const [toolCallId, toolName] of [
       ["edit-1", "edit"],
@@ -290,11 +276,7 @@ test("tool activity retains context and usage without inspecting edit/write path
     await prompt();
   };
   const snapshots = [],
-    port = new SdkRunPort({
-      session,
-      gate: new RunInputGate(),
-      readiness() {},
-    });
+    port = runPort(session);
   const facts = await port.run("go", {
     ...silentCallbacks(),
     runtime: (snapshot) => snapshots.push(snapshot),
@@ -309,6 +291,26 @@ test("tool activity retains context and usage without inspecting edit/write path
     assert.deepEqual(snapshot.context, { tokens: 50000, context_window: 100000 });
   assert.equal(snapshots.at(-1).usage.total.cost, 2);
   assert.equal(session.listenerCount(), 0);
+});
+
+test("a shared tool call ID stays active until both parallel calls end", async () => {
+  const session = stubSession([{ provider: "p", model: "m", usage: priced(2) }]);
+  const { emit, prompt } = session;
+  session.prompt = async () => {
+    emit({ type: "tool_execution_start", toolCallId: "shared" });
+    emit({ type: "tool_execution_start", toolCallId: "shared" });
+    emit({ type: "tool_execution_end", toolCallId: "shared" });
+    emit({ type: "tool_execution_end", toolCallId: "other" });
+    emit({ type: "tool_execution_end", toolCallId: "shared" });
+    await prompt();
+  };
+  const activity = [];
+  const facts = await runPort(session).run("go", {
+    ...silentCallbacks(),
+    runtime: (snapshot) => activity.push(snapshot.activity),
+  });
+  assert.equal(facts.kind, "success");
+  assert.deepEqual(activity.slice(1, 6), ["tool", "tool", "tool", "tool", "generating"]);
 });
 
 test("missing compaction end retains unknown usage and clears retry telemetry before cleanup", async () => {
@@ -330,11 +332,7 @@ test("missing compaction end retains unknown usage and clears retry telemetry be
     },
   };
   const snapshots = [],
-    port = new SdkRunPort({
-      session,
-      gate: new RunInputGate(),
-      readiness: () => {},
-    });
+    port = runPort(session);
   await assert.rejects(
     port.run("go", { ...silentCallbacks(), runtime: (snapshot) => snapshots.push(snapshot) }),
     (error) => {
@@ -376,11 +374,7 @@ test("root prompt exit closes input before waiting for SDK idle", async () => {
     assert.equal(gate.accepting, false);
     drained = true;
   };
-  const port = new SdkRunPort({
-    session,
-    gate,
-    readiness() {},
-  });
+  const port = runPort(session, { gate });
   await port.run("go", silentCallbacks());
   assert(drained);
   assert.equal(session.listenerCount(), 0);
@@ -402,11 +396,7 @@ test("stop closes input before clearing queues and aborts even if the first clea
   session.abort = async () => {
     record("abort");
   };
-  const port = new SdkRunPort({
-    session,
-    gate,
-    readiness() {},
-  });
+  const port = runPort(session, { gate });
   await assert.rejects(port.stop(), (error) => error === failure);
   assert.deepEqual(
     calls,
@@ -437,10 +427,7 @@ for (const synchronous of [false, true])
       return Promise.reject(failure);
     };
     let disposed = 0;
-    const port = new SdkRunPort({
-      session,
-      gate: new RunInputGate(),
-      readiness() {},
+    const port = runPort(session, {
       async dispose() {
         assert.equal(session.isIdle, true);
         disposed++;
@@ -522,7 +509,7 @@ test("usage is attributed to the model that answered, not to the alias asked for
 
 test("runtime and drain observations neither block a Run nor leak late failures", async () => {
   const session = stubSession([{ provider: "p", model: "m", usage: priced(1) }]);
-  const port = new SdkRunPort({ session, gate: new RunInputGate(), readiness() {} });
+  const port = runPort(session);
   const runtime = deferred(),
     drain = deferred();
   const seen = [];
@@ -570,9 +557,7 @@ for (const [hook, reason] of [
         if (hook === "unsubscribe") return late.promise;
       };
     };
-    const port = new SdkRunPort({
-      session,
-      gate: new RunInputGate(),
+    const port = runPort(session, {
       readiness() {
         if (hook === "readiness") return late.promise;
       },
@@ -597,10 +582,7 @@ test("reentrant disposal shares the host's pending cleanup and retains its rejec
   const cleanup = deferred();
   let nested,
     attempts = 0;
-  const port = new SdkRunPort({
-    session: stubSession([]),
-    gate: new RunInputGate(),
-    readiness() {},
+  const port = runPort(stubSession([]), {
     dispose() {
       attempts++;
       nested = port.dispose();
@@ -640,10 +622,8 @@ test("a throwing SDK subscription quarantines before delivery without wedging te
     calls.push("dispose");
     remove();
   };
-  const port = new SdkRunPort({
-    session,
+  const port = runPort(session, {
     gate,
-    readiness() {},
     dispose: () => disposeChildSession(session, { emit() {} }),
   });
   await assert.rejects(
@@ -682,7 +662,7 @@ test("a failed idle wait quarantines the port but permits disposal once idle", a
   };
   const clean = { shutdownExited: true, errors: [] };
   const dispose = t.mock.fn(async () => clean);
-  const port = new SdkRunPort({ session, gate, dispose, readiness() {} });
+  const port = runPort(session, { gate, dispose });
   await assert.rejects(port.run("go", silentCallbacks()), (error) => {
     assert.ok(error instanceof SessionUnavailableError);
     assert.match(error.message, /drain failed/);
@@ -723,11 +703,7 @@ for (const failure of ["first clear", "second clear", "unsubscribe"]) {
         };
       };
     }
-    const port = new SdkRunPort({
-      session,
-      gate: new RunInputGate(),
-      readiness() {},
-    });
+    const port = runPort(session);
     await assert.rejects(port.run("go", silentCallbacks()), (error) => {
       assert.ok(error instanceof SessionUnavailableError);
       assert.equal(error.usage.total.cost, 1);
@@ -746,11 +722,7 @@ test("a rejected prompt still carries usage when its drain succeeds", async () =
     await prompt();
     throw new Error("prompt failed");
   };
-  const port = new SdkRunPort({
-    session,
-    gate: new RunInputGate(),
-    readiness() {},
-  });
+  const port = runPort(session);
   await assert.rejects(port.run("go", silentCallbacks()), (error) => {
     assert.ok(error instanceof SessionUnavailableError);
     assert.equal(error.reason, "sdk_error");
@@ -772,11 +744,7 @@ test("prompt and drain failures retain both causes and the billed responses", as
   session.waitForIdle = async () => {
     throw drain;
   };
-  const port = new SdkRunPort({
-    session,
-    gate: new RunInputGate(),
-    readiness() {},
-  });
+  const port = runPort(session);
   await assert.rejects(port.run("go", silentCallbacks()), (error) => {
     assert.ok(error instanceof SessionUnavailableError);
     assert.equal(error.reason, "sdk_error", "keep the original quarantine reason");
@@ -798,7 +766,7 @@ for (const method of ["getEntryCount", "getEntries"]) {
     session.sessionManager[method] = () => {
       throw new Error("journal unavailable");
     };
-    const port = new SdkRunPort({ session, gate: new RunInputGate(), readiness() {} });
+    const port = runPort(session);
     const facts = await port.run("go", silentCallbacks());
     assert.equal(facts.kind, "success");
     assert.equal(facts.usage.total.cost, 1);
@@ -816,7 +784,7 @@ test("the Controller accounts a drain failure exactly once and releases the unav
     throw new Error("drain failed");
   };
   const dispose = t.mock.fn(async () => ({ shutdownExited: true, errors: [] }));
-  const port = new SdkRunPort({ session, gate: new RunInputGate(), dispose, readiness() {} });
+  const port = runPort(session, { dispose });
   const { controller } = await fixture(t, { controller: { createSession: async () => port } });
   const run = await controller.submit("drain-accounting", task("go"));
   await ended(controller, run);
@@ -870,11 +838,7 @@ test("a throwing control callback quarantines the port before tracked abort and 
       throw new Error("boom");
     },
   };
-  const port = new SdkRunPort({
-    session,
-    gate,
-    readiness: () => {},
-  });
+  const port = runPort(session, { gate });
   await assert.rejects(port.run("go", callbacks), (error) => {
     assert(error instanceof SessionUnavailableError);
     assert.match(error.message, /run_callback_failed/);
@@ -911,11 +875,7 @@ test("a synchronous throw from the tracked abort marks uncertainty after a contr
       throw new Error("boom");
     },
   };
-  const port = new SdkRunPort({
-    session,
-    gate,
-    readiness: () => {},
-  });
+  const port = runPort(session, { gate });
   await assert.rejects(port.run("go", callbacks), (error) => {
     assert(error instanceof SessionUnavailableError);
     assert.equal(error.reason, "run_callback_failed");
@@ -932,21 +892,11 @@ test("stop() bounds the SDK abort and reports a timeout as a failure, not as a h
   assert.equal(STOP_ABORT_TIMEOUT_MS, 30_000, "the stop bound is a documented contract, pin it");
   const session = stubSession([]);
   session.abort = () => new Promise(() => {}); // A wedged SDK abort that never settles.
-  const port = new SdkRunPort({
-    session,
-    gate: new RunInputGate(),
-    readiness: () => {},
-    stopTimeoutMs: 25,
-  });
+  const port = runPort(session, { stopTimeoutMs: 25 });
   await assert.rejects(port.stop(), /SDK_ABORT_TIMEOUT/);
   const rejected = stubSession([]);
   rejected.abort = () => Promise.reject(new Error("abort rejected")); // The timer must not leak on rejection either.
-  const rejecting = new SdkRunPort({
-    session: rejected,
-    gate: new RunInputGate(),
-    readiness: () => {},
-    stopTimeoutMs: 60_000,
-  });
+  const rejecting = runPort(rejected, { stopTimeoutMs: 60_000 });
   await assert.rejects(rejecting.stop(), /abort rejected/);
 });
 
@@ -954,11 +904,7 @@ test("a throwing isStreaming getter quarantines the port instead of escaping int
   const session = stubSession([]);
   const held = Promise.withResolvers();
   session.prompt = () => held.promise; // Keep the Run active while the probe runs.
-  const port = new SdkRunPort({
-    session,
-    gate: new RunInputGate(),
-    readiness: () => {},
-  });
+  const port = runPort(session);
   const running = port.run("go", silentCallbacks());
   assert.equal(port.canInput(), false, "the stub is not streaming, so no input is accepted");
   Object.defineProperty(session, "isStreaming", {
@@ -1000,11 +946,7 @@ test("a throwing session.model getter cannot lose compaction accounting", async 
       throw new Error("no model");
     },
   });
-  const port = new SdkRunPort({
-    session,
-    gate: new RunInputGate(),
-    readiness: () => {},
-  });
+  const port = runPort(session);
   const facts = await port.run("go", silentCallbacks());
   assert.equal(facts.kind, "success", "a diagnostics getter cannot fail the Run");
   assert.equal(

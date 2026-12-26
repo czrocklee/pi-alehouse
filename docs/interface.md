@@ -21,34 +21,53 @@ Run `/alehouse` in Pi to list subcommands contributed by the plugins you loaded 
 
 ## Subagents widget
 
-Steward's **Subagents** roster shows
-active work and recent outcomes. Click its heading in fullscreen to expand or
-collapse the roster, and use **Prev** / **Next** if it spans pages. The overview
-puts Agents with newly accepted tasks first. When space is tight, the compact
-view reserves a row for one unanswered question (`?`) and, if space permits,
-one row with live activity, filling remaining rows with the most recently
-accepted tasks. The widget uses at most a third of the terminal height, up to
-16 lines. When an activity line does not fit, its turn clock moves to the
-Agent's main row.
+Steward's **Subagents** roster shows active work and recent outcomes. In
+fullscreen, click the **Subagents** heading and status counts on the left to
+expand or collapse the roster. The column headings on the right of the same
+line aren't controls. Use **Prev** / **Next** if the roster spans pages.
 
-Read a row as **who** (nickname and `role/dN`), **with what** (model and
-admitted effort, turns used/allowed, observed context, cost and Run time), then
-**what** (the current task and any attention notes). In the list and Agent
-panel, `$0.40 ($1.25 total)` is **this Run's cost, then its Agent's total** in
-USD across that Agent's Runs in this session. Amounts that read the same appear once, and a
-narrow row gives up the total first:
+The overview puts Agents with newly accepted tasks first. When space is
+tight, the compact view reserves a row for one unanswered question (`?`) and,
+if space permits, one row with live activity. The remaining rows show the most
+recently accepted tasks. The widget uses at most a third of the terminal
+height, up to 16 lines. If the activity line does not fit, its clock moves
+to the Agent's main row (**This turn** in the table). Very narrow rows can
+hide the clock.
 
-- `≥$0.40 (≥$1.25 total)`: both amounts are floors. `$0.40 (≥$1.25 total)`: only
-  the total is.
-- Known amounts round to the nearest display unit; floors round down.
+Each row starts with a status mark and the Agent's name in accent color,
+bold for live work. Next come `role/dN` and the model and admitted effort.
+On a wide screen, **Turns** shows turns used/allowed, **Ctx** shows observed
+context usage, and **Time** shows elapsed Run time. **Task** comes last,
+with any attention notes.
+
+**Run** is this Run's cost in USD. **Total** includes all of that Agent's Runs
+in this session. A blank **Total** cell beside a cost means the displayed
+amounts match. If the Agent incurred costs on earlier Runs, the roster
+reserves space for **Total** while the current Run is live, even when the
+cell is blank. Afterward, the column can disappear if no amounts differ.
+
+- `$?` means unknown. It can appear alone when **Total** is hidden. If neither
+  amount is reported, `—` fills the **Run** cell when other rows have prices.
+- `≥$0.40` is a floor, distinct from `$0.40`. Known amounts round to the
+  nearest cent; floors round down.
 - `<$0.01` is a known positive cost that rounds to zero. `>$0.00` is a positive
   subtotal below one cent with more cost unknown.
-- `$?` is an unknown amount beside a known one: `$? ($1.25 total)`.
+
+A missing **Total** column does **not** mean the amounts match. Narrow views
+may hide it to keep the model visible. To check the Agent's total, open
+[Agent Detail](#agent-detail-and-transcript), press `I` for **Info** and
+look for `cost`.
+
+When the table no longer fits, costs appear inline as `$0.40 ($1.25 total)`.
+The total may still be omitted for space. Inline clocks can be unlabeled;
+when both appear, turn time comes before elapsed Run time.
 
 The role name comes from the [user role map](routing.md#agent-roles). Opening
-the pane can show pending updates and questions without consuming or answering
-them. A turn-limit note alone does not mean work stopped. Use **Info** for
-details when a row says `run warning`, `failed` or `draining`.
+Agent Detail can show pending updates and questions without consuming or answering
+them. `needs answer` means the parent can answer now. After release starts,
+`asked` refers to the earlier question, whose text remains in **Info** while
+the row is visible. A turn-limit note alone does not mean work stopped. Use
+**Info** for details when a row says `run warning`, `failed` or `draining`.
 
 An activity line can show a running tool, tool preparation, or a short public
 thinking or reply preview. `preparing` does not mean a tool ran, and
@@ -84,7 +103,7 @@ in a future interactive session.
 
 The [usage color settings](design/settings/README.md#usage-colors) apply wherever
 you see context occupancy or cache-read share: Lantern's footer, Context panel
-and **Cache** column in Cost, plus Steward's Subagents widget and Agent Detail.
+and **CHR** column in Cost, plus Steward's Subagents widget and Agent Detail.
 By default, normal, warning and critical levels use Pi's `success`, `warning`
 and `error` colors, respectively. You can change each color independently.
 These colors say nothing about prices or savings.
@@ -95,12 +114,12 @@ and cache share uses one decimal place. Neither rounds up across a threshold:
 with the defaults, 94.99% cached shows as `94.9%`, still a warning. At the
 extremes, `<0.1%` and `>99.9%` distinguish small differences from an actual
 `0.0%` or `100.0%` cache share. An unknown share disappears inline and shows
-as a dim `?` in the Cache column.
+as a dim `?` in the CHR column.
 
 ### Resize a centered panel
 
-In fullscreen, Joinery centered panels (such as **Stats** and **Agents**) can
-be resized without moving their center.
+In fullscreen, you can resize centered panels such as **Agents** without
+moving their center.
 Drag a bare left or right border to change width, a top or bottom border to
 change height, or a corner for both. Start on the frame itself, not on a label,
 button or scroll thumb. While the mouse is held, the grabbed edge turns double
@@ -116,9 +135,8 @@ button or scroll thumb. While the mouse is held, the grabbed edge turns double
 
 In **Agents**, adjusting only the width leaves an automatic height free to grow
 as transcript output arrives, and adjusting only the height leaves width
-responsive to the terminal. **Stats** fixes the other dimension at its current
-size when first resized. Sizes belong to the open
-panel, not to a saved setting; docked panels do not expose resize controls.
+responsive to the terminal. Sizes belong to the open panel, not to a saved
+setting. Docked panels do not expose resize controls.
 
 ### Panel text selection
 
@@ -209,7 +227,7 @@ for settled questions.
 
 In fullscreen Pi, `Alt+S`, `/alehouse-delegation` without arguments, or a click
 on the footer's `alehouse-delegation` status opens **Delegation** in the
-bottom-right [dock](#context-panel), so the conversation stays in view. It takes
+bottom-right [dock](#shared-dock), so the conversation stays in view. It takes
 the keyboard when it opens and when you click its title or one of its controls.
 Without the keyboard its edges are quiet, its `▸` is dim and no keys show.
 `Alt+S` or `Esc` closes it. If an approval leaves the panel on screen, edits
@@ -372,14 +390,17 @@ While a dialog in the editor's place has the keyboard (an approval prompt, or
 an extension's `select`, `confirm`, `input` or `editor`), every open Alehouse
 panel steps aside: Steward's Delegation panel and a fullscreen Agent Detail
 with its draft, and Lantern's Context, Cost and Stats. Each comes back in place
-when the dialog is answered, and a panel the dialog took the keyboard from has
-it again. Pi gives a dialog the keyboard before it paints it, so until the next
-frame a key is dropped rather than sent to a dialog the screen does not show
-yet. A press on a panel meanwhile does nothing, and one a panel already held
-ends. Lantern's footer clicks neither pin nor unpin Context or Cost then;
+when the dialog is answered. The previously focused panel normally regains
+the keyboard, but typing before a dock returns leaves it passive.
+
+Pi gives a dialog the keyboard before painting it. While a panel still covers
+the dialog, Joinery drops keys rather than sending them to a prompt you cannot
+see. Panel presses do nothing and held gestures end. Lantern's footer clicks
+do not pin or unpin Stats, Context or Cost then;
 `/context` and `/cost` pin their panel, which shows once the dialog is
-answered. In regular mode Pi shows the dialog in Agent Detail's place: Agent
-Detail closes for it and returns with its draft for the same Run.
+answered, while `/stats` prints a text summary. In regular mode Pi shows the
+dialog in Agent Detail's place: Agent Detail closes for it and returns with
+its draft for the same Run.
 
 When any permission integration emits [`pi-alehouse:shared:approval-ui:v1`](third-party-integrations.md#connecting-a-permission-plugin)
 on the foreground session, or a Pi dialog is pending, Agent Detail cancels any
@@ -408,19 +429,36 @@ running. Declining, or no UI, keeps the session. Idle Agents are released when
 the session shuts down. Never use Pi's `/reload` with an open Owner. See
 [lifecycle limits](limitations.md#lifecycle-and-stop).
 
+## Shared dock
+
+In fullscreen, Stats, Context, Cost and Steward's [Delegation panel](#delegation-panel)
+share the bottom-right column above the footer in opening order. Panels that
+don't fit wait for room. Replacing the footer leaves the monitoring panels
+pinned; switching Pi renderers retires those pins without resetting session
+observations.
+
+If a focused Stats or Context panel closes or runs out of room, the keyboard
+returns to the editor or panel it displaced, if still available. Even the
+first key goes there, not to the hidden panel. Closing a passive pin leaves
+the keyboard where it is.
+
+All three monitoring commands work without a custom footer. To unpin a hidden
+panel, add `close` to its [command](commands.md#shipped-plugin-commands),
+for example `/context close` or `/alehouse context close`.
+
 ## Footer and Cost panel
 
-Lantern leaves Pi's footer alone by default. Set the
-[user YAML footer recipe](joinery-footer.md) in `<agentDir>/alehouse.yaml` to
-mount a custom one-row footer, or `ui.footer: false` to keep it disabled; start
-a new interactive session to apply changes.
+Lantern leaves Pi's footer alone by default; the built-in footer is not
+interactive. Set the [user YAML footer recipe](joinery-footer.md) in
+`<agentDir>/alehouse.yaml` to mount a custom one-row footer, or `ui.footer: false`
+to keep it disabled; start a new interactive session to apply changes. Footer
+clicks require the corresponding part in the configured Lantern footer.
 
 In fullscreen, run `/cost` or click the footer's cost figures to pin the
 per-model **Cost** table without taking keyboard focus. Repeating `/cost` keeps
-it pinned. Click the figures again or `✕` to close it. `/cost close` and
-`/alehouse cost close` work even when the panel is hidden.
+it pinned. Click the figures again, click `✕` or run `/cost close` to close it.
 In regular mode `/cost` prints a text summary, adding the cache-read token count
-when positive. Both `/context` and `/cost` work without a custom footer.
+when positive.
 
 During compaction, the footer and Context indicator show elapsed time and, when
 reliable, elapsed time as a percentage of estimated duration (which can exceed
@@ -429,10 +467,12 @@ and pausing redraws while fully covered in fullscreen.
 
 Cost groups responses and child usage entries by answering provider/model.
 Unattributed tool usage on the parent goes in `tools`. Hearth's child tool
-remainder stays separate as `unknown/tools`, not an answering model. The
-fullscreen table shortens it to `tools` only when that label is unambiguous.
-`↑` shows input tokens, cached ones included, **Cache** the share of them read
-from the cache, and `↓` output tokens.
+remainder stays separate as `unknown/tools`, not an answering model. A model
+named `tools` keeps its provider or gets a `Model ·` prefix. When names still
+look alike after clipping, numeric prefixes distinguish the displayed rows
+where space permits.
+`↑` shows input tokens, cached ones included, **CHR** (cache-hit rate) the share
+of them read from the cache, and `↓` output tokens.
 `≥` marks a **partial observed cost**, rounded down. Complete costs round to
 the nearest thousandth of a dollar; `<$0.001` distinguishes a small positive
 amount that would round to zero from `$0.000`. `>$0.000` means a positive
@@ -451,41 +491,54 @@ the editor, or run `/context` for keyboard inspection (`Tab` / `Shift+Tab` or
 `Enter` for source details, `N` for notes). `Esc` returns from details or notes
 before it closes the panel. Click the current tab to return to the same list
 position without taking focus from the editor. Another tab starts at the top
-of its list. `✕` closes the panel directly. `h` `j` `k` `l` work as the arrows do,
-and the hints on the bottom edge can be clicked. Context
+of its list. `✕` or `/context close` closes the panel directly. `h` `j` `k` `l`
+work as the arrows do, and the hints on the bottom edge can be clicked. Context
 shows estimated main-session occupancy, keeping its pre-compaction snapshot while
 compaction runs. The notes say how the estimates relate to Pi's own total; the
 hint reads `! notes`, also without focus, when some sources could not be
 estimated. If occupancy is unknown after compaction, the footer omits
 the bar. Raw estimates in the text summary are not measured occupancy.
 
-In fullscreen, Joinery docks (such as Context, Cost and Steward's
-[Delegation panel](#delegation-panel)) share the bottom-right column above the
-footer in opening order. Replacing the footer leaves Context
-and Cost pinned; switching Pi renderers retires those pins without resetting
-session observations.
-
 ## Health and Stats
 
-Run `/stats` or click the footer's health indicator for **Overview**, **Models**
-and **Tools**. Switch with `Tab` / `Shift+Tab` or `1` / `2` / `3`, scroll with the
-[usual moving keys](#context-panel) and press `N` for notes. `Esc` leaves notes
-before closing the panel; `✕` closes it directly. In regular mode or while another
-dialog owns the UI, `/stats` gives a text summary. The indicator does nothing
-while a dialog is open.
+With a configured Lantern `ui.footer` showing `health`, click its health
+indicator to pin or unpin **Stats** without taking the keyboard from the
+editor. Click **Overview**, **Models** or **Tools** in the title to change
+views, and use the wheel to scroll. Clicking outside the panel leaves it pinned.
+
+Run `/stats` to open Stats with the keyboard or focus an existing pin. If Stats
+already has the keyboard, `/stats` closes it. Use `Tab` / `Shift+Tab` or
+`1` / `2` / `3` to switch views, the [usual moving keys](#context-panel) to
+scroll and `N` for notes. `Esc` leaves notes before closing the panel. Click
+the current tab to leave notes without taking focus. `✕` or `/stats close`
+closes the panel directly.
+
+Typing while Stats waits for room cancels its request for the keyboard, not
+the pin. A [reported prompt or foreground approval](#approval-dialog-yield)
+also cancels pending focus and any click in progress, even if it ends before
+you release the mouse. Until it ends, health clicks neither pin nor unpin
+Stats. `/stats close` still works. In regular mode or while a dialog owns
+the keyboard, `/stats` gives a text summary.
 
 Stats covers the current session window, starting main-only
 until a compatible producer [attaches a source](../packages/lantern/README.md#attach-a-source).
-The title then reads **Stats · main session + sources** (short:
-**Stats · main + sources**), separating main activity from **Attached sources**
-(**Open connections** and **Active runs**). Disconnecting reduces the open
-count while keeping observed timings in the session window.
+The title then reads **Stats · main session + sources**. A narrow panel may
+show **Stats · main+sources** or omit the scope entirely. **Attached sources**
+shows **Open connections** and **Active runs** separately from main activity.
+Disconnecting reduces the open count while keeping observed timings in the
+session window.
 
 The notes page explains the figures of the current view. Its hint reads
 `! notes` when some observations are missing. `?` was not reported, `0` is an
 observed zero and `—` does not apply. `≈` marks a mean or rate based on only
 some requests or calls. A model or tool marked `!` misses some of its data.
-Before a recent error, `!` marks a warning that is still active.
+Before a recent error, `!` marks a warning that is still active. `main` is the
+foreground session; `source:main` is an attached source named `main`.
+
+Stats keeps up to 31 named rows per table for the main session and 31 for
+attached sources together. Additional names, or provider, model or tool names
+longer than 1,024 UTF-16 units, contribute to `(other)`. Numeric prefixes
+distinguish rows whose labels would otherwise look the same.
 
 In **Models**, `tok/s` divides reported output tokens by the corresponding total
 SDK turn time, including preflight. Only requests with a positive duration and

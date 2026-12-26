@@ -487,24 +487,21 @@ async function openSession(
         owner.validateObservationEntry(() => owner.hasOutstandingCommunication()),
       ...(policy && { policy }),
     };
-    const userCommands = {
-      reader: owner.reader,
-      stopRun(runId: string) {
-        assertParentCurrent();
-        return owner.stop(runId, { source: "user" });
-      },
-      steerRun(runId: string, message: string) {
-        assertParentCurrent();
-        return requestUserSteer(owner, runId, message);
-      },
-    };
     return attachSessionBinding(
       {
         state: "open" as const,
         tools,
         roles: Object.keys(offered),
         shutdown,
-        ...userCommands,
+        reader: owner.reader,
+        stopRun(runId: string) {
+          assertParentCurrent();
+          return owner.stop(runId, { source: "user" });
+        },
+        steerRun(runId: string, message: string) {
+          assertParentCurrent();
+          return requestUserSteer(owner, runId, message);
+        },
       },
       binding,
     );

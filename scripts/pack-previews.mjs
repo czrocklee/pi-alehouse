@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { offlineNpmOptions, previewEnvironment } from "./preview-workspace.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const version = "0.1.0-preview.0";
@@ -55,24 +56,10 @@ function pack(destination) {
 
   const scratch = mkdtempSync(resolve(tmpdir(), "alehouse-previews-"));
   try {
-    const home = join(scratch, "home");
-    const temp = join(scratch, "tmp");
+    const env = previewEnvironment(scratch);
     const archives = join(scratch, "archives");
-    const userConfig = join(scratch, "user.npmrc");
-    const globalConfig = join(scratch, "global.npmrc");
-    for (const dir of [home, temp, archives]) mkdirSync(dir);
-    for (const file of [userConfig, globalConfig]) writeFileSync(file, "", { flag: "wx" });
-    const env = {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: home,
-      TMPDIR: temp,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      XDG_STATE_HOME: join(home, ".local", "state"),
-      // Do not let an npm shim bootstrap itself over the network either.
-      COREPACK_ENABLE_NETWORK: "0",
-    };
+    for (const dir of [env.HOME, env.TMPDIR, archives]) mkdirSync(dir);
+    const npmOptions = offlineNpmOptions(scratch);
 
     for (const product of products) {
       run(
@@ -93,18 +80,9 @@ function pack(destination) {
         [
           "pack",
           "--json",
-          "--offline",
-          "--ignore-scripts",
-          "--workspaces=false",
-          "--no-update-notifier",
+          ...npmOptions,
           "--prefix",
           scratch,
-          "--userconfig",
-          userConfig,
-          "--globalconfig",
-          globalConfig,
-          "--cache",
-          join(scratch, "npm-cache"),
           "--pack-destination",
           archives,
           ...products.map((product) => `./${product}`),

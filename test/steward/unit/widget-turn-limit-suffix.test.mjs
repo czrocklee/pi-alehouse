@@ -3,65 +3,21 @@ import test from "node:test";
 import { isolateHome } from "./isolated-home.mjs";
 
 await isolateHome("alehouse-turn-limit-suffix-");
-const { createJiti } = await import("jiti");
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
+const {
+  colors: CODE,
+  frame,
+  header,
+  italic,
+  plain: theme,
+  position,
+  run,
+  spans,
+  styled: ansi,
+} = await import("./widget-source.mjs");
 
-// Exercise current source without a build or a dependency on dist output.
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
-const theme = { fg: (_color, text) => text, bold: (text) => text };
-const CODE = { warning: 33, error: 31, dim: 90, muted: 35, text: 36, accent: 34 };
-const styled = {
-  fg: (color, text) => `\x1b[${CODE[color] ?? 37}m${text}\x1b[0m`,
-  bold: (text) => `\x1b[1m${text}\x1b[0m`,
-  italic: (text) => `\x1b[3m${text}\x1b[23m`,
-};
-const run = (id, overrides = {}) => ({
-  agent_id: id,
-  run_id: `${id}-run`,
-  resident: true,
-  status: "completed",
-  name: id,
-  role: "worker",
-  difficulty: 3,
-  model: "m",
-  effort: "high",
-  description: "Review task",
-  turns: 3,
-  max_turns: 256,
-  elapsed_ms: 12400,
-  active_tools: [],
-  preview: "",
-  pending_updates: 0,
-  has_run_warnings: false,
-  limit_reached: false,
-  question: false,
-  finishing: false,
-  ...overrides,
-});
-const frame = (runs, options = {}) =>
-  renderWidget({
-    runs,
-    owner: { blocked: false, resident: runs.length, resident_limit: 12 },
-    spinnerFrame: 0,
-    width: 160,
-    maxLines: 13,
-    theme,
-    shouldShowFinished: () => true,
-    ...options,
-  });
-const header = (result, id) => stripTerminalSequences(result.lines[result.hits.indexOf(id)]);
-const position = (line, token, end = false) => {
-  const index = line.indexOf(token);
-  assert(index >= 0, `${token}: ${line}`);
-  return visibleWidth(line.slice(0, index)) + (end ? visibleWidth(token) : 0);
-};
+const styled = { ...ansi, italic };
 const marker = /\((?:turn limit reached|limit)\)$/;
-const spans = (text) =>
-  text.split("\x1b[").flatMap((part) => {
-    const match = /^(\d+)m(.*)$/s.exec(part);
-    return match && Number(match[1]) !== 0 ? [[Number(match[1]), match[2]]] : [];
-  });
 
 test("a lone reached limit adds no attention column or hole before any roster label", () => {
   const rows = [
@@ -87,15 +43,13 @@ test("a lone reached limit adds no attention column or hole before any roster la
       starts.add(position(line, row.description));
       for (const token of ["worker/d3", "m/high"])
         assert.equal(position(line, token), position(old, token));
-      // Adding a limit suffix preserves this row's marker and numeric
-      // anchors relative to its no-limit baseline.
-      for (const [token, atEnd] of [
-        ["↻", false],
-        [`${row.turns}/256`, true],
-        [row.cost === 12.3 ? "$12.30" : row.cost ? "$0.27" : "$0.00", true],
-        ["12s", true],
+      assert.equal(position(result.lines[0], "Turns"), position(baseline.lines[0], "Turns"));
+      for (const token of [
+        `${row.turns}/256`,
+        row.cost === 12.3 ? "$12.30" : row.cost ? "$0.27" : "$0.00",
+        "12s",
       ])
-        assert.equal(position(line, token, atEnd), position(old, token, atEnd));
+        assert.equal(position(line, token, true), position(old, token, true));
       assert.match(line, /12s {2}(?:Review|复核)/, "only the ordinary two-space gap");
       assert.doesNotMatch(line, /\(\s*\)/, "no empty attention group trails a quiet row");
       if (row.limit_reached) assert(line.endsWith(`${row.description} (turn limit reached)`), line);
@@ -283,8 +237,8 @@ test("warning color belongs to the suffix, not the title; pressure and completed
       "the emitted suffix includes both warning-colored parentheses, never the title",
     );
     for (const [color, token] of [
-      ["warning", "↻80/100"],
-      ["error", "ctx 90%"],
+      ["warning", "80/100"],
+      ["error", "90%"],
       [
         status === "completed" ? "warning" : status === "failed" ? "error" : "accent",
         status === "completed" ? "✓" : status === "failed" ? "✗" : "⠋",

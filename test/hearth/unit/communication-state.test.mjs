@@ -81,6 +81,8 @@ function settledRun(name, sequence, options = {}) {
 function originalAgent(run, options = {}) {
   return { id: run.record.agent_id, resident: true, ...options };
 }
+const runMap = (runs) => new Map(runs.map((run) => [run.record.run_id, run]));
+const agentMap = (...agents) => new Map(agents.map((agent) => [agent.id, agent]));
 function pendingQuestion() {
   const run = settledRun("otter", 1, {
     run_id: "run-1",
@@ -659,7 +661,7 @@ test("Owner loss/closing/fault health blocks token; Off admission is separate an
     before = structuredClone({ run, agent });
   assert.equal(canAnswerQuestion(agent, run, false), false);
   assert.equal(actionableQuestionId(agent, run, false), undefined);
-  assert.deepEqual(defaultObservationTargets([agent], [run], false, true), []);
+  assert.deepEqual(defaultObservationTargets([agent], runMap([run]), false, true), []);
   assert.equal(
     actionableQuestionId(agent, run, true),
     "q_0dd7797d66c42bf3ef2b77a85ee5899c",
@@ -679,7 +681,7 @@ test("default On/Off binds current first, only On adds healthy settled questions
     originalAgent(running, { current: running.record.run_id }),
     originalAgent(idle),
   ];
-  const runs = [current, idle, question, running];
+  const runs = runMap([current, idle, question, running]);
   assert.deepEqual(defaultObservationTargets(agents, runs, true, true), [question, running]);
   assert.deepEqual(defaultObservationTargets(agents, runs, false, true), [running]);
   asking.current = current.record.run_id;
@@ -700,7 +702,7 @@ test("pre-input answer stop facts restore the original question regardless of fi
     token = actionableQuestionId(agent, original, true);
   original.finished_presented = true;
   const continuation = originalRun("otter", 8),
-    runs = [continuation, original];
+    runs = runMap([continuation, original]);
   agent.question.reserved_by = continuation.record.run_id;
   agent.current = continuation.record.run_id;
   assert.deepEqual(defaultObservationTargets([agent], runs, true, true), [continuation]);
@@ -733,11 +735,11 @@ test("default selection is a once-bound array: Off/On changes and newly enqueued
   const { run: question, agent: asking } = pendingQuestion(),
     current = originalRun("orca", 2);
   const agents = [asking, originalAgent(current, { current: current.record.run_id })],
-    runs = [question, current];
+    runs = runMap([question, current]);
   const offBound = defaultObservationTargets(agents, runs, false, true),
     onBound = defaultObservationTargets(agents, runs, true, true);
   const newRun = originalRun("marten", 3);
-  runs.push(newRun);
+  runs.set(newRun.record.run_id, newRun);
   agents.push(originalAgent(newRun, { current: newRun.record.run_id }));
   assert.deepEqual(offBound, [current]);
   assert.deepEqual(onBound, [question, current]);
@@ -757,7 +759,7 @@ test("default selection is a once-bound array: Off/On changes and newly enqueued
   assert.equal(
     communicationReadiness({
       targets: offBound,
-      agents,
+      agents: agentMap(...agents),
       mode: "all",
       ownerHealthy: true,
       pending: [],
@@ -772,7 +774,7 @@ test("default selection fails closed on missing or another Agent's current Run, 
   const run = originalRun("otter", 1),
     other = originalRun("orca", 2),
     agent = originalAgent(run, { current: "missing" });
-  const state = { runs: [run, other], agents: [agent] };
+  const state = { runs: runMap([run, other]), agents: [agent] };
   unchanged(
     state,
     () => defaultObservationTargets(state.agents, state.runs, true, true),
@@ -848,7 +850,7 @@ test("waiting readiness priority is fault > actionable question > issue > done >
   enqueueUpdate(pending, live, "inbox");
   const options = {
     targets: [question, issue, done, live],
-    agents: [asking, originalAgent(issue), originalAgent(done), originalAgent(live)],
+    agents: agentMap(asking, originalAgent(issue), originalAgent(done), originalAgent(live)),
     mode: "any",
     ownerHealthy: true,
     pending,
@@ -876,7 +878,7 @@ for (const status of ["failed", "stopped", "completed"])
     const issue = settledRun("otter", 1, { status, limit_reached: status === "completed" });
     const options = {
       targets: [issue],
-      agents: [],
+      agents: new Map(),
       mode: "all",
       ownerHealthy: true,
       pending: [],
@@ -896,7 +898,7 @@ for (const mode of ["all", "any"])
       pending = [],
       options = {
         targets: [],
-        agents: [originalAgent(historical, { resident: false, unavailable: "killed" })],
+        agents: agentMap(originalAgent(historical, { resident: false, unavailable: "killed" })),
         mode,
         ownerHealthy: true,
         pending,
@@ -913,7 +915,7 @@ test("historical/reserved needs_input cannot masquerade as actionable question r
   const { run, agent } = pendingQuestion(),
     options = {
       targets: [run],
-      agents: [agent],
+      agents: agentMap(agent),
       mode: "all",
       ownerHealthy: true,
       pending: [],
@@ -954,7 +956,7 @@ test("typed Owner/Agents/Run scopes separate inbox from task targets and retain 
   );
   const options = {
     targets: [current],
-    agents: [originalAgent(current)],
+    agents: agentMap(originalAgent(current)),
     mode: "all",
     ownerHealthy: true,
     pending,
@@ -1720,7 +1722,7 @@ test("currentBlocked vs snapshot validates broadcast A/B; another successful rep
   assert.equal(
     communicationReadiness({
       targets: [live],
-      agents: [],
+      agents: new Map(),
       mode: "all",
       ownerHealthy: false,
       currentBlocked: state.blocked,
@@ -1814,7 +1816,7 @@ function stateFixture(t, runs, agents = []) {
     scheduler = new ObservationScheduler(clock),
     state = {
       runs,
-      agents,
+      agents: agentMap(...agents),
       pending: [],
       blocked: undefined,
       reportedBlock: undefined,

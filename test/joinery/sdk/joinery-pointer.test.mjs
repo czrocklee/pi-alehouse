@@ -571,7 +571,13 @@ test("a resize cancellation that closes the panel also stops the pending key", (
   assert.deepEqual(keys, ["a"]);
 });
 
-for (const trigger of ["key after resize", "press after lost capture", "wheel"]) {
+for (const [trigger, dockRows] of [
+  ["key after resize"],
+  ["press after lost capture"],
+  ["wheel"],
+  ["key after a dock resize", 25],
+  ["key after a dock loses room", 3],
+]) {
   test(`a ${trigger} that opens a dialog on cancellation stops at the handoff`, (t) => {
     const press = trigger === "press after lost capture";
     const f = fixture(t, { observeCapture: !press });
@@ -588,7 +594,7 @@ for (const trigger of ["key after resize", "press after lost capture", "wheel"])
       },
     };
     const { events, keys } = open(t, f, {
-      docked: false,
+      docked: dockRows !== undefined,
       claim({ type }) {
         if (type === "cancel") {
           const overlay = f.tui.showOverlay(dialog);
@@ -606,8 +612,8 @@ for (const trigger of ["key after resize", "press after lost capture", "wheel"])
       f.press(point);
     } else if (trigger === "wheel") f.wheel(point);
     else {
-      f.terminal.rows++;
-      f.key("x");
+      f.terminal.rows = dockRows ?? f.terminal.rows + 1;
+      f.key(dockRows === undefined ? "x" : "\r");
     }
     assert.deepEqual(events, ["press 0,0", "cancel"]);
     assert.deepEqual(keys, []);
@@ -620,6 +626,19 @@ for (const trigger of ["key after resize", "press after lost capture", "wheel"])
     assert.deepEqual(received, ["y"]);
   });
 }
+
+test("an ordinary cancellation on a dock losing room leaves the first key with the editor", (t) => {
+  const f = fixture(t);
+  const editor = [];
+  f.root.handleInput = (data) => editor.push(data);
+  const { events, keys } = open(t, f);
+  f.press(f.at("alpha"));
+  f.terminal.rows = 3;
+  f.key("\r");
+  assert.deepEqual(events, ["press 0,0", "cancel"]);
+  assert.deepEqual(keys, []);
+  assert.deepEqual(editor, ["\r"]);
+});
 
 test("a stable pointer revision keeps a drag preview, not a changed target or frame", (t) => {
   const f = fixture(t);

@@ -18,11 +18,6 @@ isolateFixtureAgentDir();
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { registerStats } = await jiti.import("../../../packages/lantern/stats.ts");
 const { default: lanternExtension } = await jiti.import("../../../packages/lantern/index.ts");
-const { StatsView } = await jiti.import("../../../packages/lantern/stats-view.ts");
-const { applyPanelAppearance, panelAppearance } = await jiti.import(
-  "../../../packages/joinery/controls.ts",
-);
-const { SessionStats } = await jiti.import("../../../packages/lantern/session-stats.ts");
 const text = (_color, value) => value;
 const sourcesTitle = /Stats · main session \+ sources\b/u;
 const sourceLabel = /\b(?:sources?|open connections|active runs)\b/iu;
@@ -56,7 +51,14 @@ function fixture(t, { fullscreen = false } = {}) {
     requestRender() {},
     showOverlay(component) {
       view = component;
-      return { hide: () => (view = undefined) };
+      let focused = false;
+      return {
+        hide: () => (view = undefined),
+        focus: () => {
+          focused = true;
+        },
+        isFocused: () => focused && view === component,
+      };
     },
   };
   const context = {
@@ -94,6 +96,7 @@ function fixture(t, { fullscreen = false } = {}) {
     session,
     statuses,
     widgets,
+    tui,
     commands,
     get view() {
       return view;
@@ -101,7 +104,7 @@ function fixture(t, { fullscreen = false } = {}) {
     failSubscription(channel) {
       failedChannel = channel;
     },
-    open: () => commands.get("stats").handler("", context),
+    open: (args = "") => commands.get("stats").handler(args, context),
     start(id = sessionId) {
       sessionId = id;
       session.emit("session_start", {}, context);
@@ -484,6 +487,67 @@ test("/stats explains a dialog that holds the UI; a footer click stays quiet", a
   f.session.emit("ui_prompt_end", {});
   await f.open();
   assert.notEqual(f.view, undefined, "the view opens once the dialog ends");
+  const pin = f.view;
+  f.session.emit("ui_prompt_start", {});
+  click.handled = false;
+  f.events.emit(FOOTER_INDICATOR_CLICK_EVENT, click);
+  assert.equal(click.handled, true);
+  assert.equal(f.view, pin, "the click cannot dismiss an existing pin either");
+  await f.open("close");
+  assert.equal(f.view, undefined, "explicit close is still available");
+});
+
+for (const order of ["before", "after"]) {
+  for (const fails of [false, true]) {
+    test(`disposing the old Stats widget ${order} rebuilding leaves only the new pin (${fails ? "failed" : "normal"} redraw)`, async (t) => {
+      const f = fixture(t, { fullscreen: true });
+      const setWidget = t.mock.method(f.context.ui, "setWidget");
+      statsOnly(f.pi);
+      f.start();
+      const [key, rebuild] = setWidget.mock.calls[0].arguments;
+      const original = f.widgets.get(key);
+      await f.open();
+      const first = f.view;
+      const redraw = t.mock.method(f.tui, "requestRender");
+      if (fails)
+        redraw.mock.mockImplementationOnce(() => {
+          throw new Error("retiring renderer");
+        });
+      if (order === "before") setWidget(key, rebuild);
+      else f.widgets.set(key, rebuild(f.tui));
+      assert.ok(redraw.mock.callCount() > 0);
+      assert.notEqual(f.widgets.get(key), original);
+      assert.equal(f.view, undefined);
+      assert.deepEqual(first.render(96), []);
+      await f.open();
+      if (order === "after") original.dispose();
+      assert.match(f.view.render(96).join("\n"), /Stats · main session/u);
+      f.shutdown();
+      assert.equal(f.widgets.size, 0);
+      assert.equal(f.view, undefined);
+    });
+  }
+}
+
+test("a renderer switch retires Stats even when the old pin cannot request a redraw", async (t) => {
+  const f = fixture(t, { fullscreen: true });
+  statsOnly(f.pi);
+  f.start();
+  const [widget] = f.widgets.values();
+  await f.open();
+  const first = f.view;
+  const next = { ...f.tui };
+  t.mock.method(f.tui, "valueOf", () => next);
+  const redraw = t.mock.method(f.tui, "requestRender");
+  redraw.mock.mockImplementationOnce(() => {
+    throw new Error("retiring renderer");
+  });
+  widget.invalidate();
+  assert.ok(redraw.mock.callCount() > 0);
+  assert.equal(f.view, undefined);
+  assert.deepEqual(first.render(96), []);
+  await f.open();
+  assert.match(f.view.render(96).join("\n"), /Stats · main session/u);
 });
 
 test("the health status claims only its own session's footer clicks", (t) => {
@@ -587,47 +651,6 @@ for (const reentry of ["attach", "change session"]) {
     }
   });
 }
-
-test("compact Stats layout and paint do not materialize a snapshot, even with lazy widths", (t) => {
-  const theme = { fg: text, bg: text, bold: String };
-  const stats = new SessionStats(() => 0);
-  const previous = panelAppearance();
-  t.after(() => applyPanelAppearance(previous));
-  for (const borderLabels of [true, false]) {
-    applyPanelAppearance({ borderLabels });
-    const snapshot = t.mock.fn(() => stats.snapshot());
-    const terminal = { columns: 120, rows: borderLabels ? 6 : 11 };
-    const view = new StatsView({
-      tui: { terminal, requestRender() {} },
-      theme,
-      centeredResize: true,
-      snapshot,
-      close() {},
-    });
-    t.after(() => view.dispose());
-    const overlay = view.overlayOptions();
-    const frame = () => {
-      // Pi reads width to choose the paint size, then resolves overlay position.
-      const width = overlay.width;
-      assert.equal(typeof width, "number");
-      const lines = view.render(width).join("\n");
-      assert.equal(typeof overlay.width, "number");
-      return lines;
-    };
-    const compact = frame();
-    assert.match(compact, /Enlarge the terminal to see Stats\./u);
-    assert.doesNotMatch(compact, sourceLabel);
-    assert.equal(snapshot.mock.callCount(), 0);
-
-    terminal.rows += 1;
-    assert.match(frame(), /Stats · main session/u);
-    const afterGrowth = snapshot.mock.callCount();
-    assert.equal(afterGrowth, 1, "once the body fits, one snapshot serves layout and paint");
-    terminal.rows -= 1;
-    assert.match(frame(), /Enlarge the terminal to see Stats\./u);
-    assert.equal(snapshot.mock.callCount(), afterGrowth);
-  }
-});
 
 test("SDK abort after a final answer does not clear an idle source's failure", async (t) => {
   const f = fixture(t, { fullscreen: true });

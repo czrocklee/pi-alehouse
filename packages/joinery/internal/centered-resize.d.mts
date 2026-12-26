@@ -91,10 +91,9 @@ export interface ResizeToolkit {
   stripTerminalSequences(text: string): string;
   sliceByColumn(text: string, start: number, length: number): string;
   truncateToWidth(text: string, width: number, ellipsis: string, pad: boolean): string;
-  hints: ResizeHints;
+  hints(theme: ChromeTheme): ResizeHints;
 }
 export function createCenteredResize(
   layout: CenteredPanelLayout,
   toolkit: ResizeToolkit,
-  repaintFrame?: () => void,
 ): CenteredResize;

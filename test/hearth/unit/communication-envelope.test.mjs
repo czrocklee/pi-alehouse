@@ -365,5 +365,8 @@ test("proof/admission helpers allocate fresh data and never cache presentation s
   assert.deepEqual(retainedEnvelopeFixture(""), expectedRetainedShape(""));
   assert.equal(second.tasks.length, 16);
   assert.equal(second.updates[0].message, "second");
-  assert.deepEqual(updateAdmissionBudget("next"), updateAdmissionBudget("next"));
+  const budget = updateAdmissionBudget("next");
+  const repeated = updateAdmissionBudget("next");
+  assert.notEqual(repeated, budget);
+  assert.deepEqual(repeated, budget);
 });

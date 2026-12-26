@@ -152,6 +152,72 @@ test("real SDK: a previous tool batch does not extend an exact-budget final turn
   assert.equal(f.requests.length, 2);
 });
 
+test("real SDK: extension boundary compactions count once each, only on their own Run", async (t) => {
+  const draft = {
+    type: "compaction",
+    summary: "snapshot",
+    firstKeptEntryId: null,
+    usage: usage(2),
+  };
+  let first = true,
+    liveCost;
+  const f = await fixture(t, () => ({ text: "done" }), {
+    extensions: [
+      (pi) => {
+        pi.on("turn_end", () => (first ? { entries: [draft] } : undefined));
+        pi.on("agent_before_settle", () => {
+          if (!first) return;
+          first = false;
+          liveCost = f.controller.view(f.controller.listAgents()[0].run_id).usage?.total.cost;
+          return { entries: [draft] };
+        });
+      },
+    ],
+  });
+  const result = await f.end(await f.submit());
+  assert.equal(result.status, "completed");
+  assert.equal(f.manager.getEntries().filter((entry) => entry.type === "compaction").length, 2);
+  assert(!f.events.some((event) => event.type === "compaction_start"));
+  assert.equal(liveCost, 3, "the first summary is visible before settlement");
+  assert.equal(result.usage.total.cost, 5);
+  assert.equal(result.usage.total.input, 30);
+  assert.equal(result.usage.byModel["compaction/unknown"].cost, 4);
+  assert.deepEqual(result.usage.partial, []);
+  assert.deepEqual(f.controller.drainUsage(), result.usage);
+
+  const next = await f.end(await f.submit({ resume: result.agent_id, prompt: "Next" }));
+  assert.equal(next.status, "completed");
+  assert.equal(next.usage.total.cost, 1);
+});
+
+test("real SDK: a missed boundary charge survives failure without rebilling a paired summary", async (t) => {
+  const bill = usage(2);
+  const f = await fixture(t, ({ index }) => (index === 1 ? blob : { text: "done" }), {
+    extensions: [
+      (pi) => {
+        pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+          compaction: { summary: "regular", firstKeptEntryId, tokensBefore, usage: bill },
+        }));
+        pi.on("agent_before_settle", () => ({
+          entries: [{ type: "compaction", summary: "extra", firstKeptEntryId: null, usage: bill }],
+        }));
+      },
+    ],
+  });
+  const unsubscribe = f.session.subscribe(({ type, entry }) => {
+    if (type === "entry_appended" && entry.type === "compaction")
+      throw new Error("boundary listener failed");
+  });
+  const result = await f.end(await f.submit());
+  unsubscribe();
+  assert.equal(result.status, "failed");
+  assert.match(result.outcome.error, /boundary listener failed/);
+  assert.equal(result.usage.byModel["compaction/alehouse-long-run/controlled"].cost, 2);
+  assert.equal(result.usage.byModel["compaction/unknown"].cost, 2);
+  assert.equal(result.usage.total.cost, 6);
+  assert.deepEqual(f.controller.drainUsage(), result.usage);
+});
+
 test("real SDK: a missed standalone notification is reconciled once, even off the active branch", async (t) => {
   let starts = 0,
     liveCost;

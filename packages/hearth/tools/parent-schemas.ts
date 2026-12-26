@@ -1,7 +1,9 @@
 import { Type, type Static, type TObject, type TSchema } from "typebox";
 import { Check } from "typebox/value";
+import { TASK_LIMITS } from "../core/contracts.ts";
 import { discardNativePromise } from "../core/discard-async-result.ts";
 import {
+  COMMUNICATION_LIMITS,
   isModelAgentName,
   MODEL_AGENT_NAME_PATTERN,
   MODEL_WAIT_MAX_MS,
@@ -18,8 +20,8 @@ import {
 // The model's whole vocabulary: an Agent (named, with its own conversation)
 // does one task at a time. Agents are addressed by name; no Run ID is model-facing.
 
-const text = (maxLength: number, description?: string) =>
-  Type.String({ minLength: 1, maxLength, pattern: "\\S", ...(description ? { description } : {}) });
+const text = (maxLength: number, description: string) =>
+  Type.String({ minLength: 1, maxLength, pattern: "\\S", description });
 // Pi's pi-ai root StringEnum returns a pi-schema schema, while its extension
 // loader aliases that import to a TypeBox view. Keep local enums TypeBox-backed
 // for Static/Check under either resolution, with the same {type, enum} wire shape.
@@ -38,16 +40,23 @@ const agentNames = (maxItems: number, description: string, unique = false) =>
     ...(unique ? { uniqueItems: true } : {}),
   });
 const MODEL_WAIT_MAX_SEC = MODEL_WAIT_MAX_MS / 1000;
-const timeoutSec = (description: string, defaultValue = MODEL_WAIT_MAX_SEC) =>
-  Type.Integer({ minimum: 0, maximum: MODEL_WAIT_MAX_SEC, default: defaultValue, description });
 
 const labelField = text(
   MODEL_TASK_TITLE_UNITS,
   `Short task title in the task's language, not instructions or background; at most ${MODEL_TASK_TITLE_UNITS} characters.`,
 );
+const turnLimit = (description: string, defaultTurns?: number) =>
+  optional(
+    Type.Integer({
+      minimum: 1,
+      maximum: TASK_LIMITS.maxTurns,
+      description,
+      ...(defaultTurns !== undefined && { default: defaultTurns }),
+    }),
+  );
 const afterField = optional(
   agentNames(
-    4,
+    TASK_LIMITS.dependencies,
     "Start only after each named Agent's current or latest task completes, with its result attached; fails if any ends otherwise (turn_budget_reached still counts). For a pending question, wait until agent_answer returns before naming that Agent.",
     true,
   ),
@@ -158,14 +167,9 @@ export function createSpawnSchema(roles: RoleChoices, options: SpawnSchemaOption
       ),
       after: afterField,
       wait: waitField,
-      max_turns: optional(
-        Type.Integer({
-          minimum: 1,
-          maximum: 10000,
-          description:
-            "First task's soft turn budget and Agent default (default 256). Near it the Agent is asked to wrap up, then stopped cooperatively after a grace. No task wall-clock deadline; may leave partial results.",
-          default: 256,
-        }),
+      max_turns: turnLimit(
+        `First task's soft turn budget and Agent default (default ${TASK_LIMITS.defaultTurns}). Near it the Agent is asked to wrap up, then stopped cooperatively after a grace. No task wall-clock deadline; may leave partial results.`,
+        TASK_LIMITS.defaultTurns,
       ),
     },
     { additionalProperties: false },
@@ -186,13 +190,8 @@ export const runSchema = Type.Object(
     label: labelField,
     after: afterField,
     wait: waitField,
-    max_turns: optional(
-      Type.Integer({
-        minimum: 1,
-        maximum: 10000,
-        description:
-          "Per-task override of the soft turn budget; omit for spawn default, not last override. Near it the Agent is asked to wrap up, then stopped cooperatively after a grace; may leave partial results.",
-      }),
+    max_turns: turnLimit(
+      "Per-task override of the soft turn budget; omit for spawn default, not last override. Near it the Agent is asked to wrap up, then stopped cooperatively after a grace; may leave partial results.",
     ),
   },
   { additionalProperties: false },
@@ -232,7 +231,7 @@ export const waitSchema = Type.Object(
   {
     agents: optional(
       agentNames(
-        16,
+        COMMUNICATION_LIMITS.agents,
         `Bind now: each Agent's active (running/queued) task, else pending question, else latest finished task. Duplicate names are ignored. Updates span those Agents. Omit for unfinished tasks, answerable questions and all Agents' updates.`,
       ),
     ),
@@ -244,7 +243,12 @@ export const waitSchema = Type.Object(
       }),
     ),
     timeout_sec: optional(
-      timeoutSec(`Wait limit in seconds; default and max ${MODEL_WAIT_MAX_SEC} (0 checks once).`),
+      Type.Integer({
+        minimum: 0,
+        maximum: MODEL_WAIT_MAX_SEC,
+        default: MODEL_WAIT_MAX_SEC,
+        description: `Wait limit in seconds; default and max ${MODEL_WAIT_MAX_SEC} (0 checks once).`,
+      }),
     ),
   },
   { additionalProperties: false },
@@ -271,10 +275,9 @@ export const readSchema = Type.Object(
     max_chars: optional(
       Type.Integer({
         minimum: 1,
-        maximum: 16384,
-        default: 16384,
-        description:
-          "Result page size; default/max 16384 characters. Reply limits may shorten it; the recorded question is returned separately.",
+        maximum: TASK_LIMITS.resultPage,
+        default: TASK_LIMITS.resultPage,
+        description: `Result page size; default/max ${TASK_LIMITS.resultPage} characters. Reply limits may shorten it; the recorded question is returned separately.`,
       }),
     ),
   },
@@ -317,8 +320,9 @@ export function checkParentToolArguments<S extends TObject>(
   raw: unknown,
   spawnFields?: SpawnFields,
 ): Static<S> {
+  const fields = raw as Record<string, unknown>;
   if (raw && typeof raw === "object" && name === "agent_spawn") {
-    const { role } = raw as Record<string, unknown>;
+    const { role } = fields;
     const { enum: allowed } = schema.properties.role as { enum: readonly unknown[] };
     if (role !== undefined && !allowed.includes(role)) {
       throw new OrchestrationError("INVALID_ROLE", {
@@ -326,12 +330,11 @@ export function checkParentToolArguments<S extends TObject>(
         allowed: [...allowed],
       });
     }
-    if (discardNativePromise(spawnFields?.check?.(raw as Record<string, unknown>)))
+    if (discardNativePromise(spawnFields?.check?.(fields)))
       throw new OrchestrationError("INVALID_ROUTER");
   }
   checkParentTextArguments(name, raw);
   if (!Check(schema, raw)) throw parentSchemaFailure(schema, raw);
-  const fields = raw as Record<string, unknown>;
   // Retain the public field/index if core's complete-name rule disagrees with the schema.
   if (fields.agent !== undefined && !isModelAgentName(fields.agent)) invalidAgentName("agent");
   for (const key of ["agents", "after"] as const) {

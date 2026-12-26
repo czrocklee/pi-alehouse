@@ -57,6 +57,8 @@ export const NEXT_WAIT_REMINDER =
   "Agents never notify you: call agent_wait to collect results and questions before you reply.";
 /** Maximum model-facing wait (4 minutes, inside Anthropic's 5-minute prompt cache TTL). */
 export const MODEL_WAIT_MAX_MS = 240_000;
+export const isModelWait = (ms: number): boolean =>
+  Number.isInteger(ms) && ms >= 0 && ms <= MODEL_WAIT_MAX_MS;
 /** Single runtime source of the known projected model-facing outcome-reason
  * vocabulary. The projected type, the admission predicate and the conservative
  * fixture's longest value all derive from this one tuple, so a new projected
@@ -128,6 +130,10 @@ export type CommunicationReason =
   | "update"
   | "nothing_pending"
   | "timeout";
+
+/** Aborts and timeouts may show task state but consume no communication. */
+export const presentsCommunication = (reason: CommunicationReason): boolean =>
+  reason !== "aborted" && reason !== "timeout";
 
 /** Required retained facts. No diagnostics or arbitrary strings may be added here.
  * agent matches ^[a-z][a-z0-9-]{0,23}$; task is a positive safe integer. */

@@ -18,9 +18,32 @@ import {
   InMemoryModelsStore,
 } from "@earendil-works/pi-ai";
 import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-observer.js";
+import { longRunFixture } from "../../support/long-run-fixture.mjs";
 import { renderActivity } from "../../../dist/packages/steward/ui/format.js";
 
 const theme = { fg: (_color, text) => text, bold: (text) => text };
+
+test("parallel SDK calls that share a provider ID each count as a tool use", async (t) => {
+  const activity = new ChildActivity("/work");
+  activity.begin(1);
+  const tools = Array.from({ length: 2 }, () => ({
+    type: "toolCall",
+    id: "same",
+    name: "blob",
+    arguments: {},
+  }));
+  let executed = 0;
+  const f = await longRunFixture(t, ({ index }) => (index === 1 ? { tools } : { text: "done" }), {
+    extensions: [activity.extension],
+    toolExecute: async () => {
+      executed++;
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+  });
+  assert.equal((await f.end(await f.submit())).status, "completed");
+  assert.equal(executed, 2);
+  assert.equal(activity.snapshot().tool_uses, executed);
+});
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 test(

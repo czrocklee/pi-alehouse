@@ -67,8 +67,17 @@ capture, selection and resize in `packages/joinery/`. A plugin can open a text
 panel from `@pi-alehouse/joinery` or use `@pi-alehouse/joinery/controls` to
 frame its own view. Stats, Context and Cost belong to Lantern; Agent Detail
 and Delegation belong to Steward. Each owns its content and actions, and none
-imports Joinery's private `internal/` files. Lantern uses
-`packages/lantern/footer.ts` to mount a [configured row](joinery-footer.md) and
+imports Joinery's private `internal/` files.
+
+In [Lantern's dock adapter](../packages/lantern/monitor-dock.ts),
+`createPinnedDockSlot` owns the pin, its mount and teardown for all three
+views. Cost uses only that layer and never requests the keyboard.
+`createInspectorDock` adds command and delayed focus requests for Stats and
+Context. Lantern decides when to request or cancel focus; [Joinery](contract-joinery.md#content-and-host-effects)
+handles the transfer and return. The footer can pin any of the three without
+moving focus.
+
+Lantern uses `packages/lantern/footer.ts` to mount a [configured row](joinery-footer.md) and
 `footer-layout.ts` to paint it from user-only `ui.footer` at interactive
 session start, leaving the host footer alone by default. Lantern also applies
 YAML `ui.borderLabels` to Joinery's shared panel appearance at interactive
@@ -134,13 +143,23 @@ history: a Run's transcript and result last only while its Owner retains them.
 
 Observed child usage sets a floor. The Pi adapter counts responses,
 compactions, standalone usage entries and tool results from this Run through
-drain, never a reused child's earlier journal. Standalone notifications update
-live usage. After drain, Hearth checks entries appended since the Run began,
-across branches, and counts any missed standalone entries by ID. If the journal
-cannot be checked, Hearth marks the reported figures incomplete.
+drain, never a reused child's earlier journal. Standalone usage and compactions
+submitted by extensions at turn or activity boundaries update live usage. Those
+compactions report no model, so their charges go to `compaction/unknown`.
+After drain, Hearth checks entries appended since the Run began across branches.
+It counts missed notifications by entry ID and excludes each summary already
+billed at `compaction_end` by matching Pi 1.10.0's usage object once per charge.
+If the journal cannot be checked, Hearth marks the reported figures incomplete.
 Tool results already include nested calls. Hearth counts each result once,
 assigning validated model shares and recording the remainder as `unknown/tools`.
-Totals derive from model shares.
+Totals derive from model shares. Before adding charges, Hearth prefixes a
+physical model key with `/model/` if it starts with `compaction/` or `/model/`
+or equals `unknown/tools`. This keeps replies separate from summaries and tool
+remainders even across Runs. Hearth removes that escape on delivery and marks
+[the source](development.md#compatibility-index) on ambiguous records. Older
+child records without a marker still count `compaction/…` as summaries and
+`unknown/tools` as tool usage. Charges already combined cannot be split again.
+
 If the executor reports no usage, the Owner marks the roll-up incomplete
 without inventing a model share or charge. A Run that never reached the
 executor adds no such marker.
@@ -166,8 +185,11 @@ Hearth and Lantern use [usage attribution](../src/shared/usage-attribution.mjs)
 to interpret Pi entries. Steward and Lantern use [usage figures](../src/shared/usage-figures.mjs)
 for the selected Run and the whole session respectively, and Joinery's
 [formatters](../packages/joinery/README.md#figures) to print them. They share calculations,
-not a live ledger. A component's observed subtotal and whether
-anything was missing are separate facts:
+not a live ledger. Hearth supplies Run and Agent totals. Steward decides how
+to fit those figures in the [Subagents widget](interface.md#subagents-widget);
+hiding a column changes neither the ledger nor Agent Detail.
+
+A component's observed subtotal and whether anything was missing are separate facts:
 
 | Observed subtotal | Complete        | Incomplete     |
 | ----------------- | --------------- | -------------- |

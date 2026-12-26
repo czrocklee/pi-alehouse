@@ -8,7 +8,6 @@ import {
 } from "@earendil-works/pi-tui";
 import { createClickTargets } from "./click-targets.ts";
 import { fitKeyHints, joinGroups, movingKey, type PartTheme } from "./panel-parts.ts";
-import { resolveTuiRenderer } from "./tui-renderer-identity.mjs";
 import {
   createCenteredResize,
   type CenteredResize,
@@ -64,30 +63,17 @@ function resizeHints(chrome: CenteredPanelLayout["theme"]): ResizeHints {
   };
 }
 
-/** Same Pi adapter for every centered panel, such as Agents and Stats. Pi's
- * fullscreen compositor always paints overlays. A pure frame change doesn't need to ask
- * the underlying transcript for new content; other hosts can repaint normally. */
+const toolkit: ResizeToolkit = {
+  resizeKey,
+  sliceByColumn,
+  stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
+  hints: resizeHints,
+};
+
 export function createCenteredPanel(options: CenteredPanelLayout): CenteredResize {
-  const { host } = options;
-  const renderer = resolveTuiRenderer(host);
-  const repaintFrame = () => {
-    if (renderer && renderer !== host && resolveTuiRenderer(host) !== renderer) return;
-    const viewOnly: unknown = renderer && Reflect.get(renderer, "requestViewRender");
-    if (typeof viewOnly === "function") Reflect.apply(viewOnly, renderer, []);
-    else options.requestRender();
-  };
-  return createCenteredResize(
-    options,
-    {
-      resizeKey,
-      sliceByColumn,
-      stripTerminalSequences,
-      truncateToWidth,
-      visibleWidth,
-      hints: resizeHints(options.theme),
-    },
-    repaintFrame,
-  );
+  return createCenteredResize(options, toolkit);
 }
 
 /** Pi evaluates custom overlayOptions once, but reads the returned object's

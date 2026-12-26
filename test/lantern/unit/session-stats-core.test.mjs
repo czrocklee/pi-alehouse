@@ -1189,19 +1189,19 @@ test("binding supplies request metadata and retired/missing collectors cannot pu
   assert.equal(samples.length, 1, "even retained callback references stay inert after teardown");
 });
 
-test("event binding uses foreground turns and ignores uncorrelated provider/cache events", () => {
+function boundStats(onChange = () => {}) {
   const c = clock();
   const stats = new SessionStats(c.now);
   const f = eventFixture();
+  const dispose = bindStatsEvents(f.pi, () => stats, onChange, f.options);
+  return { c, stats, f, dispose };
+}
+
+test("event binding uses foreground turns and ignores uncorrelated provider/cache events", () => {
   let changes = 0;
-  const dispose = bindStatsEvents(
-    f.pi,
-    () => stats,
-    () => {
-      changes++;
-    },
-    f.options,
-  );
+  const { c, stats, f, dispose } = boundStats(() => {
+    changes++;
+  });
   const ctx = { model: { id: "main", provider: "p" } };
 
   f.emit("before_provider_request", { payload: { secret: "CACHE_WARM_SECRET" } }, ctx);
@@ -1291,15 +1291,7 @@ test("streaming observes every delta but notifies only on cheap health transitio
 });
 
 test("binding forwards only non-empty effective deltas and aggregates actual model identity", () => {
-  const c = clock();
-  const stats = new SessionStats(c.now);
-  const f = eventFixture();
-  bindStatsEvents(
-    f.pi,
-    () => stats,
-    () => {},
-    f.options,
-  );
+  const { c, stats, f } = boundStats();
   f.emit("agent_start");
   c.set(5);
   f.emit(
@@ -1326,15 +1318,7 @@ test("binding forwards only non-empty effective deltas and aggregates actual mod
 });
 
 test("binding measures idle/overlapping permission asks without exposing IDs or event data", () => {
-  const c = clock();
-  const stats = new SessionStats(c.now);
-  const f = eventFixture();
-  bindStatsEvents(
-    f.pi,
-    () => stats,
-    () => {},
-    f.options,
-  );
+  const { c, stats, f } = boundStats();
   c.set(5);
   f.approval("open", "SECRET_APPROVAL_A", { prompt: "SECRET_PROMPT" });
   assert.equal(
@@ -1377,15 +1361,7 @@ test("binding measures idle/overlapping permission asks without exposing IDs or 
 });
 
 test("binding takes Pi's execution time, so a gated wait is approval time, not tool time", () => {
-  const c = clock(),
-    stats = new SessionStats(c.now),
-    f = eventFixture();
-  bindStatsEvents(
-    f.pi,
-    () => stats,
-    () => {},
-    f.options,
-  );
+  const { c, stats, f } = boundStats();
   f.emit("agent_start");
   c.set(10);
   f.emit("tool_execution_start", { toolCallId: "approved", toolName: "bash" });
@@ -1423,18 +1399,10 @@ test("binding takes Pi's execution time, so a gated wait is approval time, not t
 });
 
 test("approval UI settlement needs the original ID and serving session", () => {
-  const c = clock(),
-    stats = new SessionStats(c.now),
-    f = eventFixture();
   let changes = 0;
-  const dispose = bindStatsEvents(
-    f.pi,
-    () => stats,
-    () => {
-      changes++;
-    },
-    f.options,
-  );
+  const { c, stats, f, dispose } = boundStats(() => {
+    changes++;
+  });
   f.emit("agent_start");
   f.approval("open", "foreign", { sessionId: "worker-session" });
   f.bus("permissions:ui_prompt", {
@@ -1515,15 +1483,7 @@ test("event observers and redraws are fail-open; unsubscribe is idempotent", () 
 });
 
 test("malformed bus and message objects cannot escape observers", (t) => {
-  const c = clock();
-  const stats = new SessionStats(c.now);
-  const f = eventFixture();
-  bindStatsEvents(
-    f.pi,
-    () => stats,
-    () => {},
-    f.options,
-  );
+  const { c, stats, f } = boundStats();
   f.emit("agent_start");
   c.set(1);
   f.emit("turn_start", { turnIndex: 0, timestamp: 0 }, { model: { id: "m", provider: "p" } });

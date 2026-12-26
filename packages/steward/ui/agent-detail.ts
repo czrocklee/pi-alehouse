@@ -58,14 +58,13 @@ export type { DetailInput, DetailLive };
 
 const CONFIRM_LIFETIME_MS = 10_000;
 const STEER_NOTICE_MS = 5_000;
-type StopTarget = RunIdentity;
 interface PaintDimensions {
   columns: number;
   rows: number;
   width: number;
 }
 interface StopConfirmation {
-  target: StopTarget;
+  target: RunIdentity;
   expiresAt: number;
   dimensions: PaintDimensions;
 }
@@ -73,9 +72,9 @@ interface PaintEvidence {
   readonly dimensions: PaintDimensions;
   readonly canSubmit: boolean;
   chrome?: ChromeHit[];
-  menu?: StopTarget;
-  compose?: { target: StopTarget; action?: DetailFooterFrame["messageAction"] };
-  stop?: { target: StopTarget; action: DetailFooterAction };
+  menu?: RunIdentity;
+  compose?: { target: RunIdentity; action?: DetailFooterFrame["messageAction"] };
+  stop?: { target: RunIdentity; action: DetailFooterAction };
 }
 type DetailPointerHit = {
   dimensions: PaintDimensions;
@@ -86,7 +85,7 @@ type DetailPointerHit = {
         y: number;
         from: number;
         to: number;
-        target: StopTarget;
+        target: RunIdentity;
       };
 };
 type DetailAction = DetailPointerHit["action"];
@@ -96,7 +95,7 @@ interface DetailPress {
   state: "held" | "released" | "cancelled";
 }
 interface TranscriptRead {
-  target: StopTarget;
+  target: RunIdentity;
   source: TranscriptRows;
   width: number;
   anchor: unknown;
@@ -108,11 +107,11 @@ interface RetainedResultRead {
 }
 /** An unsent user message, bound to the Run it was started for. */
 export interface DetailDraft {
-  target: StopTarget;
+  target: RunIdentity;
   text: string;
 }
 interface Compose {
-  target: StopTarget;
+  target: RunIdentity;
   input: Input;
   empty: boolean;
   paste: string | undefined;
@@ -141,7 +140,7 @@ const overLimit = (compose: Compose): boolean =>
  * The shared sanitizer preserves script/emoji joiners, selectors and graphemes. */
 const composeText = (text: string): string =>
   plainText(text.replace(/\t/g, "    ")).replace(/\n+/g, " ");
-const sameRun = (target: StopTarget, view: StopTarget | undefined): boolean =>
+const sameRun = (target: RunIdentity, view: RunIdentity | undefined): boolean =>
   !!view &&
   view.agent_id === target.agent_id &&
   view.owner_id === target.owner_id &&
@@ -154,17 +153,18 @@ const sameAction = (a: DetailAction, b: DetailAction): boolean =>
   (!("agent_id" in a) || ("agent_id" in b && a.agent_id === b.agent_id));
 const sameCell = (a: PaneMouseEvent, b: PaneMouseEvent): boolean =>
   a.x === b.x && a.y === b.y && a.screenX === b.screenX && a.screenY === b.screenY;
-/** Messages only reach live execution: a queued, stopping or settled Run has no
- * open input path, and this control never starts a continuation. */
+/** A queued Run can be stopped, but only a running one can take a message. */
 const steerable = (view: HearthRunView): boolean =>
   view.status === "running" && !view.execution_exited && !view.stop_reason;
-const sameStop = (target: StopTarget, view: HearthRunView | undefined, selected: string): boolean =>
-  selected === target.agent_id && !!view && sameRun(target, view) && stoppable(view);
-/** Unlike a message, Stop can also cancel a queued Run before execution starts. */
 const stoppable = (view: HearthRunView): boolean =>
   (view.status === "queued" || view.status === "running") &&
   !view.execution_exited &&
   !view.stop_reason;
+const sameStop = (
+  target: RunIdentity,
+  view: HearthRunView | undefined,
+  selected: string,
+): boolean => selected === target.agent_id && !!view && sameRun(target, view) && stoppable(view);
 const DOCKED_HEIGHT_PCT = 70;
 export const FLOATING_PANE_HEIGHT_PCT = 84;
 export const FLOATING_PANE_MIN_WIDTH = 40;
@@ -262,10 +262,10 @@ export class DetailPane {
   private clickedCell: PaneMouseEvent | undefined;
   private paint: PaintEvidence | undefined;
   private actionsMenu:
-    { target: StopTarget; dimensions: PaintDimensions; selected: 0 | 1 } | undefined;
+    { target: RunIdentity; dimensions: PaintDimensions; selected: 0 | 1 } | undefined;
   private menuDismissPress = false;
   /** Admission only: the UI has no delivery acknowledgement to correlate. */
-  private recentSteer: { target: StopTarget; expiresAt: number } | undefined;
+  private recentSteer: { target: RunIdentity; expiresAt: number } | undefined;
   private confirmation: StopConfirmation | undefined;
   /** Message mode. Separate from Stop intent: it has no side effect until Enter
    * and survives repaints, scrolling and permission hiding. */
@@ -389,15 +389,17 @@ export class DetailPane {
   }
 
   /** Commands and clicks bypass the presentation cache, even in the same frame. */
-  private freshEntries(): DetailEntry[] {
-    return (this.options.freshSnapshot ?? this.options.snapshot)();
+  private freshEntry(agent_id: string): DetailEntry | undefined {
+    return (this.options.freshSnapshot ?? this.options.snapshot)().find(
+      (entry) => entry.agent_id === agent_id,
+    );
   }
 
   /** A roster click selects an Agent; clicking the selected row again closes
    * the pane outright. */
   activate(agent_id: string): void {
     if (this.closed) return;
-    if (!this.freshEntries().some((entry) => entry.agent_id === agent_id)) return;
+    if (!this.freshEntry(agent_id)) return;
     if (agent_id === this.selected) {
       this.closed = true;
       this.resetCloseHover();
@@ -537,7 +539,7 @@ export class DetailPane {
 
   /** Actions get fresh authority; rendering reuses its one captured snapshot. */
   private validStop(paint: PaintEvidence, stop: NonNullable<PaintEvidence["stop"]>): boolean {
-    const entry = this.freshEntries().find((entry) => entry.agent_id === stop.target.agent_id);
+    const entry = this.freshEntry(stop.target.agent_id);
     // The fresh host read can itself hide, resize or repaint this pane.
     return (
       sameStop(stop.target, entry?.input.view, this.selected) &&
@@ -592,7 +594,7 @@ export class DetailPane {
     this.options.tui.requestRender();
   }
 
-  private beginCompose(target: StopTarget, text = ""): void {
+  private beginCompose(target: RunIdentity, text = ""): void {
     this.replacePrompt();
     this.recentSteer = undefined;
     const input = new Input({
@@ -662,8 +664,7 @@ export class DetailPane {
   private canSteerDraft(): boolean {
     const compose = this.compose;
     if (!compose || this.selected !== compose.target.agent_id) return false;
-    const entry = this.freshEntries().find((entry) => entry.agent_id === compose.target.agent_id);
-    const view = entry?.input.view;
+    const view = this.freshEntry(compose.target.agent_id)?.input.view;
     return !!view && sameRun(compose.target, view) && steerable(view);
   }
 
@@ -711,7 +712,7 @@ export class DetailPane {
     this.options.tui.requestRender();
   }
 
-  private requestCompose(expected?: StopTarget): void {
+  private requestCompose(expected?: RunIdentity): void {
     const paint = this.paint,
       compose = paint?.compose;
     if (
@@ -723,8 +724,7 @@ export class DetailPane {
     )
       return;
     const { target } = compose;
-    const entry = this.freshEntries().find((entry) => entry.agent_id === target.agent_id);
-    const view = entry?.input.view;
+    const view = this.freshEntry(target.agent_id)?.input.view;
     // A host read can synchronously repaint, hide, or replace this pane. Never
     // open a draft using evidence that the read itself retired or superseded.
     if (
@@ -1176,7 +1176,9 @@ export class DetailPane {
     if (this.confirmation && !sameStop(this.confirmation.target, view, this.selected))
       this.resetStopInteraction();
     const { owner_id, generation, agent_id, run_id } = view;
-    const target = this.confirmation?.target ?? { owner_id, generation, agent_id, run_id };
+    const runTarget = { owner_id, generation, agent_id, run_id };
+    // Confirmation requires the original target object, not just equal fields.
+    const stopTarget = this.confirmation?.target ?? runTarget;
     // A single bottom metrics row stays separate from the scroll coordinates.
     // Diagnostics may add bounded rows, but routine activity stays in the
     // transcript/Info rather than duplicating a preview beside the reader.
@@ -1260,7 +1262,7 @@ export class DetailPane {
           ? {
               source,
               width: contentWidth,
-              target: { owner_id, generation, agent_id, run_id },
+              target: runTarget,
               anchor,
             }
           : undefined;
@@ -1283,6 +1285,7 @@ export class DetailPane {
     const compose = this.compose;
     if (compose && this.resize) compose.input.focused = this.focused && !this.resize.modal;
     const waitingForPaste = !!compose && pasting(compose);
+    const sameTask = !!compose && sameRun(compose.target, view);
     const inFooter = compose !== undefined && composeRows === 0 && !this.confirmation;
     this.inlineComposePainted = inFooter;
     const footer: DetailFooterFrame = inFooter
@@ -1290,7 +1293,7 @@ export class DetailPane {
           width: chrome,
           x: this.options.frame ? panelChrome.labelColumn() : 0,
           input: (room) => compose.input.render(room)[0] ?? "",
-          sendable: sameRun(compose.target, view) && steerable(view),
+          sendable: sameTask && steerable(view),
           empty: compose.empty,
           tooLong: overLimit(compose),
           hiddenNotes,
@@ -1314,7 +1317,6 @@ export class DetailPane {
     this.animating ||= waitingForPaste;
     this.paintedHeight = bands.fixedHeight + viewportHeight + composeRows + this.layout.rows;
     this.paintedFooterTabs = footer.tabs;
-    const runTarget: StopTarget = { owner_id, generation, agent_id, run_id };
     if (!footer.action) this.resetStopInteraction();
     // Geometry is published once per paint; formatting never admits input.
     const paint: PaintEvidence = {
@@ -1322,7 +1324,7 @@ export class DetailPane {
       // Even after Esc, Enter cannot send through a still-painted Stop prompt.
       canSubmit: inputAvailable && !this.confirmation,
       ...(canCompose ? { compose: { target: runTarget, action: footer.messageAction } } : {}),
-      ...(footer.action ? { stop: { target, action: footer.action } } : {}),
+      ...(footer.action ? { stop: { target: stopTarget, action: footer.action } } : {}),
     };
     const layer = this.escapeLayer();
     this.shownPrompt = layer === "pane" || layer === "info" ? undefined : layer;
@@ -1354,9 +1356,9 @@ export class DetailPane {
       const heading = renderDetailComposeHeading({
         width: contentWidth,
         x: contentX,
-        name: sameRun(compose.target, view) ? view.name || "Agent" : "original task",
-        task: sameRun(compose.target, view) ? view.task : undefined,
-        sendable: sameRun(compose.target, view) && steerable(view),
+        name: sameTask ? view.name || "Agent" : "original task",
+        task: sameTask ? view.task : undefined,
+        sendable: sameTask && steerable(view),
         empty: compose.empty,
         tooLong: overLimit(compose),
         quiet: this.resize?.modal || !!this.confirmation || waitingForPaste,
@@ -1414,8 +1416,6 @@ export class DetailPane {
     this.pendingToolAnchor = undefined;
     this.detachBackdrop();
   }
-
-  // ---- Private ----
 
   private wrapInfo(text: string, width: number): string[] {
     const cached = this.wrapped.get(text);
@@ -1600,11 +1600,7 @@ export class DetailPane {
       return;
     }
     if (hit.kind === "agent") {
-      if (
-        hit.agent_id !== this.selected &&
-        this.freshEntries().some((entry) => entry.agent_id === hit.agent_id)
-      )
-        this.adopt(hit.agent_id);
+      if (hit.agent_id !== this.selected && this.freshEntry(hit.agent_id)) this.adopt(hit.agent_id);
       this.options.tui.requestRender();
       return;
     }
@@ -1660,7 +1656,7 @@ export class DetailPane {
     const paint = this.paint,
       target = paint?.menu;
     if (!paint || !target || this.compose || this.confirmation) return;
-    const view = this.freshEntries().find((entry) => entry.agent_id === this.selected)?.input.view;
+    const view = this.freshEntry(this.selected)?.input.view;
     if (
       this.paint !== paint ||
       paint.menu !== target ||

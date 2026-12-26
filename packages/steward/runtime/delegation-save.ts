@@ -6,10 +6,13 @@ import {
   writeSettingsFile,
   type ReviewedSettingsTarget,
 } from "../../../src/shared/settings-write.mjs";
-import { parseSettingsLayers, type SettingsLayers } from "../../../src/settings/layers.ts";
+import {
+  parseSettingsLayers,
+  settingsLeaf,
+  type SettingsLayers,
+} from "../../../src/settings/layers.ts";
 import {
   editSettings,
-  settingsLeaf,
   type SettingsChange,
   type SettingsScope,
 } from "../../../src/settings/save.ts";
@@ -144,7 +147,7 @@ function plan(routing: SessionRouting, layers: SettingsLayers, scope: SettingsSc
   const preset = routing.preset;
   if (preset !== undefined && preset !== models?.defaultPreset)
     settled.defaultPreset = add(DEFAULT_PRESET, preset, "default preset", [
-      { label: "default preset", from: models?.defaultPreset ?? "none", to: preset },
+      { label: "default preset", from: models?.defaultPreset ?? "(not set)", to: preset },
     ]);
   const session = routing.models();
   for (const name of routing.presets) {
@@ -152,9 +155,10 @@ function plan(routing: SessionRouting, layers: SettingsLayers, scope: SettingsSc
     const old =
       models?.presets && Object.hasOwn(models.presets, name) ? models.presets[name] : undefined;
     const next = definition(session.presets[name]!, old);
-    const whole = settingsLeaf(layers[scope], presetPath(name)) === undefined;
+    const path = presetPath(name);
+    const whole = settingsLeaf(layers[scope], path) === undefined;
     const more = presetLines(name, next, old, whole);
-    if (more.length && add(presetPath(name), next, name, more)) settled.presets.push(name);
+    if (more.length && add(path, next, name, more)) settled.presets.push(name);
   }
   return { lines, overridden, changes, settled };
 }

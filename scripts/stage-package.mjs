@@ -14,14 +14,10 @@ import {
   allowsStewardExternal,
   allowsStewardLocalEdge,
   assertStewardEntrypoints,
-  stewardCommandOutputs,
   stewardData,
   stewardEntrypoints,
   stewardModules,
-  stewardReportOutputs,
-  stewardSaveOutputs,
   stewardSiblingSourceEntries,
-  stewardYamlOutputs,
 } from "./checks/steward-artifact.mjs";
 
 const root = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
@@ -98,12 +94,10 @@ const specs = new Map([
         entry.slice("./lib/".length).replace(/\.js$/, ".ts"),
       ),
       siblingEntries: stewardSiblingSourceEntries,
-      extraOutputs: [
-        ...stewardCommandOutputs,
-        ...stewardReportOutputs,
-        ...stewardSaveOutputs,
-        ...stewardYamlOutputs,
-      ],
+      extraOutputs: [...stewardMembers].filter(
+        (member) =>
+          member.startsWith("lib/src/commands/") || member.startsWith("lib/src/settings/"),
+      ),
       copies: [...stewardMembers]
         .filter((member) => member.startsWith("lib/src/shared/"))
         .map((member) => sharedCopy(member.slice("lib/".length))),
@@ -273,13 +267,18 @@ function auditImports(modules, manifest, spec, siblingEntries) {
   ]);
   const publicEntries = new Set(siblingEntries.values());
   const runtimeImports = new Set();
+  // The entry audit walks both closures over these same verified imports.
+  const imports = new Map();
   for (const [member, contents] of modules) {
     const core = spec.isolatedCore;
     const inCore = core && member.startsWith(core);
+    const edges = [];
+    imports.set(member, edges);
     moduleReferences(member, contents.toString(), ({ text: specifier }, node) => {
       const typeOnly = isDeclaration(member) || ts.isImportTypeNode(node);
-      if (isRelative(specifier)) {
-        const target = join(dirname(member), specifier);
+      const target = isRelative(specifier) ? join(dirname(member), specifier) : undefined;
+      edges.push({ specifier, target, typeOnly });
+      if (target) {
         const file = typeOnly ? target.replace(/\.(m?)js$/, ".d.$1ts") : target;
         if (!modules.has(file) || (inCore && !file.startsWith(core)))
           throw new Error(`${member} imports ${specifier} outside its package closure`);
@@ -297,30 +296,29 @@ function auditImports(modules, manifest, spec, siblingEntries) {
   }
   if (spec.requiredSiblingEntry && !runtimeImports.has(spec.requiredSiblingEntry))
     throw new Error(`Missing runtime import of ${spec.requiredSiblingEntry}`);
+  spec.audit?.(imports);
 }
 
-function auditSteward(modules) {
+function auditSteward(imports) {
   for (const [entry, { import: js, types }] of Object.entries(stewardEntrypoints)) {
     const expected = new Set(stewardModules[entry]);
     const visited = new Set();
     function visit(member) {
       if (visited.has(member)) return;
-      if (!expected.has(member) || !modules.has(member))
+      if (!expected.has(member) || !imports.has(member))
         throw new Error(`Unexpected or missing Steward ${entry} module: ${member}`);
       visited.add(member);
       // The same per-module edge rules also keep the shared settings readers
       // independent of the plugin-only writer.
-      moduleReferences(member, modules.get(member).toString(), ({ text: specifier }, node) => {
-        const target = isRelative(specifier) ? join(dirname(member), specifier) : undefined;
+      for (const { specifier, target, typeOnly } of imports.get(member)) {
         if (target) {
-          const typeOnly = isDeclaration(member) || ts.isImportTypeNode(node);
           if (!allowsStewardLocalEdge(member, target, { typeOnly }))
             throw new Error(`${member}: unexpected Steward local module ${specifier}`);
           visitPair(target);
         } else if (!allowsStewardExternal(member, specifier)) {
           throw new Error(`${member}: unexpected Steward external module ${specifier}`);
         }
-      });
+      }
     }
 
     function visitPair(path) {
@@ -336,7 +334,7 @@ function auditSteward(modules) {
     for (const member of expected)
       if (!visited.has(member)) throw new Error(`Missing Steward ${entry} module: ${member}`);
   }
-  for (const member of modules.keys())
+  for (const member of imports.keys())
     if (!stewardMembers.has(member)) throw new Error(`Unexpected Steward module: ${member}`);
 }
 
@@ -367,7 +365,6 @@ function stage(product, output, spec) {
   for (const entry of entries)
     if (!modules.has(entry.slice(2))) throw new Error(`Missing package entry: ${entry}`);
   auditImports(modules, manifest, spec, siblingEntries);
-  spec.audit?.(modules);
 
   for (const [member, contents] of modules) {
     const path = join(output, member);

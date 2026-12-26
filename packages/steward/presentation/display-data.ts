@@ -100,31 +100,27 @@ export function copyDisplayData(
       }
 
       const out: Record<string, unknown> = {};
-      const keys = new Set<string>();
       for (const key of Object.getOwnPropertyNames(input)) {
         const admitted = spend();
         let descriptor: PropertyDescriptor | undefined;
-        let descriptorFailed = false;
         if (admitted) {
           try {
             descriptor = Object.getOwnPropertyDescriptor(input, key);
-            if (descriptor === undefined || !descriptor.enumerable) continue;
+            if (!descriptor?.enumerable) continue;
           } catch {
-            // Preserve healthy siblings when only this descriptor trap fails.
-            descriptorFailed = true;
+            // Only the failed descriptor gets a malformed marker.
           }
         }
         // The exhaustion marker uses the next original key too. Check it for
         // transformed-key collisions rather than overwriting earlier evidence.
         const projectedKey = text(key);
-        if (keys.has(projectedKey)) return DISPLAY_MARKERS.ambiguous;
-        keys.add(projectedKey);
+        if (Object.hasOwn(out, projectedKey)) return DISPLAY_MARKERS.ambiguous;
         Object.defineProperty(out, projectedKey, {
           value: !admitted
             ? DISPLAY_MARKERS.elided
-            : descriptorFailed
+            : !descriptor
               ? DISPLAY_MARKERS.malformed
-              : descriptor && "value" in descriptor
+              : "value" in descriptor
                 ? copy(descriptor.value)
                 : DISPLAY_MARKERS.accessor,
           enumerable: true,

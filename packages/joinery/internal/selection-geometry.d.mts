@@ -4,6 +4,8 @@ export type Layout = Point & { width: number; height: number };
 export type Size = { columns: number; rows: number };
 export type Geometry = { body: Layout; press: Point; empty: boolean };
 
+export function isInteger(value: unknown): value is number;
+export function validBounds(box: Partial<Record<keyof Layout, unknown>> | undefined): box is Layout;
 export function validRect(rect: Rect | undefined): rect is Rect;
 export function sameRect(left: Rect | undefined, right: Rect | undefined): boolean;
 export function screenBody(layout: Layout, rect: Rect): Layout | undefined;

@@ -101,9 +101,9 @@ function notify(
 
 /** Say what a new session kept of the previous session's choices. */
 function reportCarried(ctx: ExtensionContext, routing: SessionRouting, dropped: string[]): void {
-  const kept = `Kept the previous session's delegation choices: ${routing.status()}.`;
-  if (!dropped.length) notify(ctx, kept, "info");
-  else notify(ctx, `${kept} The settings no longer define ${dropped.join(", ")}; left out.`);
+  if (dropped.length)
+    notify(ctx, `Delegation: ${routing.status()}. Could not carry over ${dropped.join(", ")}.`);
+  else notify(ctx, `Kept the previous session's delegation choices: ${routing.status()}.`, "info");
 }
 
 interface LiveDelegation {
@@ -135,7 +135,6 @@ export default function steward(pi: ExtensionAPI): void {
       const saved = readStewardSessionOptions(ctx);
       if (saved.state !== "configured") return { state: saved.state };
       const routing = new SessionRouting(saved.settings, Object.keys(saved.options.roles));
-      const dropped = carried ? routing.restore(carried) : [];
       const hasUI = ctx.hasUI;
       const session = await openPluginSession(pi, ctx, {
         ...saved.options,
@@ -175,6 +174,7 @@ export default function steward(pi: ExtensionAPI): void {
       };
       try {
         routing.offer(session.roles);
+        const dropped = carried ? routing.restore(carried) : [];
         live.preset = bindSessionPreset(
           pi,
           ctx,

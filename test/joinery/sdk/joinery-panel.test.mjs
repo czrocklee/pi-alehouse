@@ -164,6 +164,27 @@ test("a JS body returning a promise fails the synchronous contract without a lat
   assert.equal(errors.length, 1);
 });
 
+test("an invalid async back callback falls back to close without a late rejection", async (t) => {
+  const { tui, paint, sendKey } = fixture(t);
+  const pending = Promise.withResolvers();
+  const errors = [];
+  const panel = openDockedPanel(tui, theme, {
+    title: "Invalid back",
+    renderBody: () => ["one"],
+    back: () => pending.promise,
+    onError: (error) => errors.push(error),
+  });
+  t.after(() => panel.close());
+  assert.match(paint().join("\n"), /Esc close/);
+  assert(errors[0] instanceof TypeError);
+  sendKey("\x1b");
+  assert.equal(tui.hasOverlay(), false);
+  const reported = errors.length;
+  pending.reject(new Error("back rejected after close"));
+  await setImmediate();
+  assert.equal(errors.length, reported);
+});
+
 test("body spans take the theme's colors, lose their own sequences and clip inside the frame", (t) => {
   const { tui } = fixture(t);
   const codes = { accent: 36, muted: 90, warning: 33 };
