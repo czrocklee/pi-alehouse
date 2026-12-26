@@ -183,10 +183,12 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       requests,
       firstRequest: firstRequest.promise,
       release: responses.resolve,
-      async status(command = "/alehouse-delegation settings --json") {
+      async status() {
         assert.deepEqual(notices, []);
         const dispositions = [];
-        await parent.prompt(command, { preflightResult: (value) => dispositions.push(value) });
+        await parent.prompt("/alehouse-delegation settings --json", {
+          preflightResult: (value) => dispositions.push(value),
+        });
         assert.deepEqual(dispositions, ["handled"]);
         assert.equal(notices.length, 1);
         return JSON.parse(notices.pop());
@@ -439,7 +441,6 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.deepEqual(f.notices.splice(0), [noRoutes]);
     const expected = { state: "configured", enabled: true, roles: ["fixture"], preset: "team" };
     assert.deepEqual(await f.status(), expected);
-    assert.deepEqual(await f.status("/alehouse delegation settings --json"), expected);
     assert.deepEqual(f.requests, []);
   });
 
@@ -792,6 +793,17 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const status = async () => choiceIn((await command("/alehouse-delegation"))[0][0]);
     return { runtime, notices, command, status };
   }
+
+  test("the active Delegation summary keeps Pi's suffix for a duplicate command", async (t) => {
+    const { command } = await handoffFixture(t, {
+      extensionFactories: [
+        (pi) => pi.registerCommand("alehouse-delegation", { handler: unexpected("peer command") }),
+      ],
+    });
+    const [[summary]] = await command("/alehouse-delegation:1");
+    assert.equal(choiceIn(summary), "lead/team");
+    assert.match(summary, /\/alehouse-delegation:1 on, off\b/u);
+  });
 
   test("opening an Owner needs no late Pi registrations and leaves the session reusable", async (t) => {
     const sessionManager = sdk.SessionManager.inMemory(cwd);

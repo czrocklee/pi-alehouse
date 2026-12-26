@@ -107,28 +107,29 @@ const {
   SettingsManager,
 } = await import("@earendil-works/pi-coding-agent");
 const cwd = process.cwd();
-// Load order decides who owns the root. Pi's registration order is not menu order.
+
 function checkRegistrations(commands, order, hostCommand, hostPath) {
-  const expected = [];
-  if (hostCommand) expected.push([hostCommand === "stats" ? "stats:1" : "alehouse", hostPath]);
-  for (const product of order) {
-    const names = product === "steward" ? ["alehouse-delegation"] : ["stats", "context", "cost"];
-    if (product === order[0] && hostCommand !== "alehouse") names.push("alehouse");
-    for (const name of names)
-      expected.push([name === hostCommand ? `${name}:2` : name, entries.get(product)]);
-  }
+  const duplicate = hostCommand === "alehouse-stats";
+  const expected = [
+    ["alehouse-delegation", entries.get("steward")],
+    ["alehouse-context", entries.get("lantern")],
+    ["alehouse-cost", entries.get("lantern")],
+    [duplicate ? "alehouse-stats:2" : "alehouse-stats", entries.get("lantern")],
+  ];
+  if (hostCommand) expected.push([duplicate ? "alehouse-stats:1" : hostCommand, hostPath]);
   assert.deepEqual(
     commands.map(({ name, sourceInfo }) => [name, sourceInfo.path]).sort(),
     expected.sort(),
     `Command names and owners in ${order.join(" then ")} order (host: ${hostCommand ?? "none"})`,
   );
-  for (const { source, sourceInfo } of commands) {
+  for (const { source, sourceInfo, description } of commands) {
     assert.equal(source, "extension");
     if (sourceInfo.path === hostPath) continue;
     assert.equal(sourceInfo.origin, "package");
     assert.equal(sourceInfo.scope, "user");
     const product = order.find((name) => entries.get(name) === sourceInfo.path);
     assert.equal(sourceInfo.baseDir, productDir(product));
+    assert.match(description, product === "steward" ? /\bSteward\b/u : /\bLantern\b/u);
   }
 }
 
@@ -218,17 +219,6 @@ async function inspectInPi(order, inspect, hostCommand) {
   return result;
 }
 
-async function menuFor(notify, expected) {
-  const menu = await notify("/alehouse");
-  const [usage, ...rows] = menu.split("\n");
-  assert.equal(usage, "Usage: /alehouse <subcommand> [arguments]");
-  assert.deepEqual(
-    rows.map((row) => /^ {2}(\S+) {2}\S/.exec(row)?.[1]),
-    expected,
-  );
-  return menu;
-}
-
 function checkUsageReport(report) {
   const lines = report.split("\n");
   assert(
@@ -247,7 +237,6 @@ function checkUsageReport(report) {
 
 const roles = ["reader", "scout"];
 async function reports(notify) {
-  const menu = await menuFor(notify, ["context", "cost", "delegation", "stats"]);
   const delegation = await notify("/alehouse-delegation settings --json");
   // Even an explicit route equal to the default must survive inspection.
   // The unknown provider and the unavailable scout tool do not filter saved roles.
@@ -258,20 +247,31 @@ async function reports(notify) {
     preset: "team",
     rolePresets: { scout: "team" },
   });
-  assert.equal(await notify("/alehouse delegation settings --json"), delegation);
-  const footer = await notify("/stats footer");
+  for (const [name, actions] of [
+    ["stats", "close|footer"],
+    ["context", "close"],
+    ["cost", "close"],
+    ["delegation", "on|off|<preset>|settings [--json]"],
+  ]) {
+    const help = await notify(`/alehouse-${name} --help`);
+    assert.equal(help.split("\n")[0], `Usage: /alehouse-${name} [${actions}]`);
+    assert.doesNotMatch(
+      help,
+      /(?:^|[\s(`"'])\/(?:alehouse|stats|context|cost|delegation)(?![\w/-]|\.\w)/u,
+    );
+  }
+  const footer = await notify("/alehouse-stats footer");
   assert.match(footer, /^Lantern settings \|/u);
   assert.match(footer, /ui\.footer \(user-only\):/u);
   checkUsageReport(footer);
-  assert.equal(await notify("/alehouse stats footer"), footer);
-  return { menu, delegation, footer };
+  return { delegation, footer };
 }
 
 const first = await inspectInPi(plugins, async (notify) => {
   // No Owner is open here, so there is no session choice to make.
   assert.equal(
     await notify("/alehouse-delegation off"),
-    "Delegation is not open in this session; run /alehouse-delegation settings for its settings.",
+    "Delegation is not open in this session. To inspect saved settings, run /alehouse-delegation settings.",
   );
   assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
     state: "no_roles",
@@ -306,38 +306,33 @@ const first = await inspectInPi(plugins, async (notify) => {
   writeFileSync(yamlPath, yaml);
   const saved = await reports(notify);
   assert.match(
-    await notify("/alehouse delegation"),
+    await notify("/alehouse-delegation"),
     /Delegation is not open/,
     "Fresh inspection must not open an Owner in the no-roles session",
   );
   return saved;
 });
 // New RPC processes, same installation and saved settings. This time a configured
-// session must return the very same menu and reports, with Lantern owning the root.
+// session must return the same reports with the plugin order reversed.
 assert.deepEqual(await inspectInPi(plugins.toReversed(), reports), first);
 await inspectInPi(
   plugins,
   async (notify) => {
     assert.equal(await notify("/alehouse"), "host alehouse:");
-    assert.equal(await notify("/alehouse stats footer"), "host alehouse:stats footer");
+    assert.equal(await notify("/alehouse host-only"), "host alehouse:host-only");
     assert.equal(await notify("/alehouse-delegation settings --json"), first.delegation);
-    assert.equal(await notify("/stats footer"), first.footer);
+    assert.equal(await notify("/alehouse-stats footer"), first.footer);
   },
   "alehouse",
 );
 await inspectInPi(
   plugins,
   async (notify) => {
-    const menu = await menuFor(notify, ["context", "cost", "delegation"]);
-    assert.equal(
-      await notify("/alehouse stats footer", "warning"),
-      `Unknown or unavailable Alehouse subcommand.\n${menu}`,
-    );
-    assert.equal(await notify("/stats:1 footer"), "host stats:footer");
-    assert.equal(await notify("/stats:2 footer"), first.footer);
-    assert.equal(await notify("/alehouse delegation settings --json"), first.delegation);
+    assert.equal(await notify("/alehouse-stats:1 footer"), "host alehouse-stats:footer");
+    assert.match(await notify("/alehouse-stats:2 --help"), /^Usage: \/alehouse-stats:2 /u);
+    assert.equal(await notify("/alehouse-stats:2 footer"), first.footer);
   },
-  "stats",
+  "alehouse-stats",
 );
 
 const themePath = join(productDir("joinery"), "themes/alehouse-base16-terminal.json");

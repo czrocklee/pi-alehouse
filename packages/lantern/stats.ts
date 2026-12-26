@@ -4,6 +4,7 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  ResolvedCommand,
 } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import {
@@ -12,7 +13,6 @@ import {
   type FooterIndicatorClick,
 } from "../../src/shared/overlay-protocol.mjs";
 import { STATS_SOURCE_ATTACH } from "../../src/shared/stats-protocol.mjs";
-import { alehouseCommands } from "../../src/commands/entry.ts";
 import { approvalLedger, observeSdkPrompts } from "../../src/shared/ui-prompt-observer.mjs";
 import { dialogHasKeyboard } from "../joinery/controls.ts";
 import { bestEffort, createInspectorDock } from "./monitor-dock.ts";
@@ -54,7 +54,7 @@ function recordThroughput(sample: SuccessfulRequestSample): void {
 export function registerStats(
   pi: ExtensionAPI,
   showFooterHelp?: (context: ExtensionCommandContext) => void,
-  commands?: Pick<ExtensionAPI, "registerCommand">,
+  commands: Pick<ExtensionAPI, "registerCommand"> = pi,
 ): () => number | undefined {
   let ctx: ExtensionContext | undefined;
   let stats: SessionStats | undefined;
@@ -134,7 +134,7 @@ export function registerStats(
     const data = snapshot(observed, sources);
     context.ui.notify([statsTitle(data), "", ...statsSummary(data), "", note].join("\n"), "info");
   };
-  /** `requested`: the user ran /stats, so a refusal says why. A footer click
+  /** `requested`: the user ran the Stats command, so a refusal says why. A footer click
    * while a dialog owns the UI stays quiet and leaves an open view stepped
    * aside (Joinery). */
   const toggle = (requested = false): void => {
@@ -336,11 +336,11 @@ export function registerStats(
     lifetime.push(pi.on("session_shutdown", dispose));
     // Pi has no command unregistration. Register it last so a subscription
     // failure can't leave a command installed by this factory.
-    (commands ?? alehouseCommands(pi)).registerCommand("stats", {
+    commands.registerCommand("alehouse-stats", {
       description:
-        "Inspect session performance; /stats close unpins the panel" +
-        (showFooterHelp ? "; /stats footer shows saved settings" : ""),
-      handler: async (args, context) => {
+        'Lantern: inspect session performance; add "close" to unpin' +
+        (showFooterHelp ? ' or "footer" to show saved settings' : ""),
+      async handler(this: ResolvedCommand | undefined, args, context) {
         const action = args.trim();
         if (!action) toggleSafely(true);
         else if (action === "close") dock?.hide();
@@ -348,7 +348,7 @@ export function registerStats(
           if (live && context.hasUI) showFooterHelp(context);
         } else
           context.ui.notify(
-            `Usage: /stats [${showFooterHelp ? "close|footer" : "close"}]\nInspect elapsed time, request latency, throughput and tools. /stats close unpins the panel.`,
+            `Usage: /${this?.invocationName ?? "alehouse-stats"} [${showFooterHelp ? "close|footer" : "close"}]\nInspect elapsed time, request latency, throughput and tools. Add "close" to unpin the panel.`,
             "info",
           );
       },

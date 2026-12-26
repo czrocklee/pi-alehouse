@@ -12,14 +12,18 @@ the Agents.
 ## Standalone npm preview
 
 A prebuilt plugin installed in Pi is the only supported product
-delivery target. Loading `@pi-alehouse/steward` adds `/alehouse-delegation`
-and contributes `delegation` to `/alehouse`. If a
-same-name prompt template is listed at session start, Steward leaves the name
-to it and omits the contribution.
-Bare `/alehouse` lists available subcommands; `--help` on the direct or short
-delegation command shows usage without reading settings. Once delegation opens in
-the TUI, the plugin also shows the Subagents widget above the editor, Agent
-Detail (`Alt+A`) for transcripts, Run info, Stop and messages, and the
+delivery target. After installing `@pi-alehouse/steward`, type `/alehouse-`
+and look for **Steward** in the picker description. Use the full command name,
+but don't hard-code a `:N` suffix in scripts: it can change during the session.
+
+Steward skips `/alehouse-delegation` if Pi lists a prompt template with that
+exact unsuffixed name at session start. On Steward's command, `--help` shows
+usage without reading settings. On a template it can send a prompt to the
+model. Avoid template names like `alehouse-delegation:2.md`: if Pi assigns
+that name to an extension, selecting the template runs the command instead.
+
+Once delegation opens in the TUI, the plugin shows the Subagents widget above
+the editor, Agent Detail (`Alt+A`) for transcripts, Run info, Stop and messages, and the
 fullscreen Delegation panel (`Alt+S`) to turn delegation on or off and change this
 session's mode, preset and slot models and efforts; see the
 [panel guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/interface.md#subagents-widget).

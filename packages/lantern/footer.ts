@@ -136,7 +136,7 @@ function createFooterPointer(
 type Presentation = { footer: FooterRecipe | false | undefined; thresholds?: UsageThresholds };
 
 /** Capture the footer recipe and apply the shared panel appearance before
- * mounting views. `/stats footer` reads the files separately and must not
+ * mounting views. `/alehouse-stats footer` reads the files separately and must not
  * replace this session's choices. Invalid appearance leaves the current one. */
 export function registerLanternSettings<T>(
   pi: ExtensionAPI,

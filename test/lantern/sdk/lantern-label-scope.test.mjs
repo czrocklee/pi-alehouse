@@ -116,7 +116,8 @@ async function viewHost(t, manager) {
     tui,
     overlays,
     start,
-    async open(name) {
+    async open(panel) {
+      const name = `alehouse-${panel}`;
       const command = runner.getCommand(name);
       assert.ok(command, `/${name} registered`);
       await command.handler("", runner.createCommandContext());

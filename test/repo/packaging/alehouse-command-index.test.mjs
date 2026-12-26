@@ -39,8 +39,7 @@ function registeredNames(path) {
   function visit(node) {
     if (ts.isCallExpression(node) && registersCommand(node.expression)) {
       const name = node.arguments[0];
-      if (name && ts.isStringLiteralLike(name) && /^alehouse(?:-|$)/.test(name.text))
-        names.push(name.text);
+      if (name && ts.isStringLiteralLike(name)) names.push(name.text);
     }
     ts.forEachChild(node, visit);
   }
@@ -48,26 +47,20 @@ function registeredNames(path) {
   return names;
 }
 
-function sortedOwnerRecord(map) {
-  return Object.fromEntries(
-    [...map.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, paths]) => [name, [...paths].sort()]),
-  );
-}
-
-test("docs/commands.md indexes each literal Alehouse slash command once", () => {
+test("each Alehouse command is registered once by its plugin and listed once in docs/commands.md", () => {
   const owners = new Map();
   for (const path of [...sourceFiles("packages"), ...sourceFiles("src")]) {
     for (const name of registeredNames(path)) {
       if (!owners.has(name)) owners.set(name, []);
-      owners.get(name).push(path);
+      owners.get(name).push(path.split("/", 2).join("/"));
     }
   }
 
-  assert.deepEqual(sortedOwnerRecord(owners), {
-    alehouse: ["src/commands/entry.ts"],
-    "alehouse-delegation": ["packages/steward/index.ts"],
+  assert.deepEqual(Object.fromEntries(owners), {
+    "alehouse-context": ["packages/lantern"],
+    "alehouse-cost": ["packages/lantern"],
+    "alehouse-delegation": ["packages/steward"],
+    "alehouse-stats": ["packages/lantern"],
   });
 
   const markdown = readFileSync(join(repo, "docs/commands.md"), "utf8");

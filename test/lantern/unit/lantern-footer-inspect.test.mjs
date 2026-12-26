@@ -40,7 +40,7 @@ async function fixture(t, { extension = lanternExtension, trusted = false } = {}
   return {
     ...f,
     notices,
-    stats: (args, ctx = f.ctx) => f.commands.get("stats").handler(args, ctx),
+    stats: (args, ctx = f.ctx) => f.commands.get("alehouse-stats").handler(args, ctx),
   };
 }
 
@@ -52,16 +52,15 @@ function assertFilesUnchanged(user = initialUser, ws = initialWorkspace) {
   assert.equal(readFileSync(workspacePath, "utf8"), ws);
 }
 
-test("Lantern keeps bare /stats and contributes its existing commands to /alehouse", async (t) => {
+test("/alehouse-stats without arguments shows session activity without changing settings", async (t) => {
   const f = await fixture(t);
-  assert.deepEqual([...f.commands.keys()].sort(), ["alehouse", "context", "cost", "stats"]);
   await f.stats("");
   assert.equal(f.notices.length, 1);
   assert.match(f.notices[0].message, /^Stats · main session\n/u);
   assertFilesUnchanged();
 });
 
-test("/stats footer reports saved ui.footer and ui.borderLabels with trust boundaries", async (t) => {
+test("/alehouse-stats footer reports saved ui.footer and ui.borderLabels with trust boundaries", async (t) => {
   const untrusted = await fixture(t, { trusted: false });
   await untrusted.stats(" footer ");
   assert.equal(untrusted.notices.length, 1);
@@ -84,7 +83,7 @@ test("/stats footer reports saved ui.footer and ui.borderLabels with trust bound
   assertFilesUnchanged();
 });
 
-test("/stats footer shows user thresholds, including a safe diagnostic and the affected defaults", async (t) => {
+test("/alehouse-stats footer shows user thresholds, including a safe diagnostic and the affected defaults", async (t) => {
   const f = await fixture(t);
   t.after(() => writeFileSync(userPath, initialUser));
   const saved = `version: 1
@@ -109,7 +108,7 @@ ui:
   assertFilesUnchanged(saved);
 });
 
-test("/stats footer marks explicitly saved default thresholds as user values", async (t) => {
+test("/alehouse-stats footer marks explicitly saved default thresholds as user values", async (t) => {
   const f = await fixture(t);
   t.after(() => writeFileSync(userPath, initialUser));
   const saved = `version: 1
@@ -133,7 +132,7 @@ ui:
   assertFilesUnchanged(saved);
 });
 
-test("/stats footer refuses unavailable project trust and redacts unsafe YAML errors", async (t) => {
+test("/alehouse-stats footer refuses unavailable project trust and redacts unsafe YAML errors", async (t) => {
   const f = await fixture(t);
   let cwdReads = 0;
   await f.stats("footer", {
@@ -178,5 +177,5 @@ test("registerStats without showFooterHelp does not opt into the standalone foot
   const f = await fixture(t, { extension: (pi) => registerStats(pi) });
   await f.stats("footer");
   assert.equal(f.notices.length, 1);
-  assert.match(f.notices[0].message, /^Usage: \/stats \[close\]\n/u);
+  assert.match(f.notices[0].message, /^Usage: \/alehouse-stats \[close\]\n/u);
 });

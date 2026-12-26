@@ -7,7 +7,7 @@ Edit `<Pi agent directory>/alehouse.yaml` (normally `~/.pi/agent/alehouse.yaml`,
 Inspect saved values in Pi with the plugin that owns them. Neither command applies edits or writes YAML:
 
 - **Steward:** [`/alehouse-delegation settings`](../../commands.md#alehouse-delegation) shows the saved values and their sources. Add `--json` for `configured` or `no_roles`, `enabled`, sorted roles, the default preset if set and any explicit role presets. If the read fails or delegation settings are invalid, JSON reports only `{"state":"invalid_settings"}`. It never includes role instructions. `configured` does not mean the models or tools are available. [Plugin delegation](../../contract-steward.md#plugin-installation-target) and the [explicit host entry](../../contract-steward.md#explicit-host-integration) each take one snapshot per Owner; only the plugin offers a [gated save](#gated-writer-source).
-- **Lantern:** `/stats footer` shows the saved [footer recipe](../../joinery-footer.md), panel label placement and [usage colors](#usage-colors). Edits take effect at the next interactive session start.
+- **Lantern:** `/alehouse-stats footer` shows the saved [footer recipe](../../joinery-footer.md), panel label placement and [usage colors](#usage-colors). Edits take effect at the next interactive session start.
 
 Nothing watches the files or applies edits to a live Owner. See the [offline editor schema](alehouse.schema.json) for document shape and the [interface guide](../../interface.md) for session controls.
 
@@ -67,7 +67,7 @@ The [optional `alehouse-base16-terminal` theme](../../products.md#optional-pi-th
 
 For example, add `colors: { normal: cyan, warning: orange, critical: red }` under `contextUsage` or `cacheHitRate`. This selects `base0C`, `base09` and `base08`, respectively.
 
-Check both groups with `/stats footer` or `/alehouse-delegation settings`. The text reports show validation messages and individual sources for `colors.normal`, `colors.warning` and `colors.critical`. If a group is invalid (including an unknown key or bad color) or appears in a trusted workspace file, the plugin reports the problem and uses **all defaults for that group only**. Even valid user overrides for that group are ignored. Other settings still apply.
+Check both groups with `/alehouse-stats footer` or `/alehouse-delegation settings`. The text reports show validation messages and individual sources for `colors.normal`, `colors.warning` and `colors.critical`. If a group is invalid (including an unknown key or bad color) or appears in a trusted workspace file, the plugin reports the problem and uses **all defaults for that group only**. Even valid user overrides for that group are ignored. Other settings still apply.
 
 Lantern reads [usage colors](../../interface.md#usage-colors) at interactive session start, even without a footer. Steward reads them when it opens an Owner. Unlike `borderLabels`, these choices are not shared process-wide.
 
@@ -127,7 +127,7 @@ Consumers read one optional `<cwd>/.pi/alehouse.yaml` overlay for Pi's current t
 
 Fresh-session precedence is defaults → user → trusted workspace. A scalar overrides only when present, including explicit `false`. A same-name workspace preset replaces the **entire** user definition, efforts included.
 
-Steward uses the host's public `ctx.isProjectTrusted()` value on each explicit `/alehouse-delegation settings` read or startup snapshot, including a snapshot for an explicit host open. Lantern checks trust at interactive session start and on `/stats footer`. Each consumer validates the fields it owns in the admitted workspace layer. This trust signal is not proof of the user's explicit consent. Pi 1.10.0 does not treat `.pi/alehouse.yaml` alone as a trust-requiring resource and can report such a directory trusted without prompting, even with `defaultProjectTrust: never`. A stored denial or `--no-approve` withholds it. Neither plugin infers trust from the file nor creates a Pi resource to trigger a prompt. Do not use this trust signal as authorization for delegation.
+Steward uses the host's public `ctx.isProjectTrusted()` value on each explicit `/alehouse-delegation settings` read or startup snapshot, including a snapshot for an explicit host open. Lantern checks trust at interactive session start and on `/alehouse-stats footer`. Each consumer validates the fields it owns in the admitted workspace layer. This trust signal is not proof of the user's explicit consent. Pi 1.10.0 does not treat `.pi/alehouse.yaml` alone as a trust-requiring resource and can report such a directory trusted without prompting, even with `defaultProjectTrust: never`. A stored denial or `--no-approve` withholds it. Neither plugin infers trust from the file nor creates a Pi resource to trigger a prompt. Do not use this trust signal as authorization for delegation.
 
 ### Editor schema checks
 

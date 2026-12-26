@@ -58,6 +58,20 @@ test("the delegation status claims only its own session's footer clicks", (t) =>
   assert.equal(click(PARENT_SESSION), true);
 });
 
+test("Alt+S accounts for a missing Steward command without guessing its name", (t) => {
+  const notices = [];
+  const { panels, shortcuts, ctx } = panelFixture(t, {
+    notify: (message) => notices.push(message),
+  });
+  const open = () => shortcuts.get("alt+s").handler(ctx);
+  open();
+  panels.attachDelegation({ routing: { subscribe: () => () => {} } });
+  open();
+  assert.match(notices[0], /\bif\b.*picker.*Steward.*settings/iu);
+  assert.match(notices[1], /\bif\b.*picker.*Steward.*\bon\b.*\boff\b/iu);
+  for (const notice of notices) assert.doesNotMatch(notice, /\/alehouse-delegation\b/u);
+});
+
 test("a coordinator rejects every second host attachment without orphaning its first binding", async (t) => {
   const bus = createEventBus(),
     on = bus.on.bind(bus);

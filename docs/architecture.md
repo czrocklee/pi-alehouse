@@ -20,9 +20,9 @@ The map below locates the implementation in this repository.
 | `packages/steward/index.ts`, `host.ts`                    | Pi delegation plugin (`.`) and explicit host entry.                                                           |
 | `packages/steward/router.ts`, `runtime/`, `settings/`     | Role routing, YAML snapshots and reports, save planning and commit, child activity and optional Stats source. |
 | `packages/steward/supervision.ts`, `ui/`, `presentation/` | The Subagents widget, Agent Detail, Delegation and save review, plus width-independent text projections.      |
-| `packages/lantern/`                                       | Standalone Pi monitoring plugin (`/stats`, `/context`, `/cost`) and optional footer.                          |
+| `packages/lantern/`                                       | Pi monitoring plugin (`/alehouse-stats`, `/alehouse-context`, `/alehouse-cost`) and optional footer.          |
 | `packages/joinery/`                                       | Centered and docked panels, focus, selection, resize controls and shared number formatting for Pi TUI.        |
-| `src/commands/`, `src/settings/`, `src/shared/`           | Shared `/alehouse` registrar, YAML envelope/appearance/report helpers and protocols.                          |
+| `src/commands/`, `src/settings/`, `src/shared/`           | Per-plugin command registration helper, YAML envelope/appearance/report helpers and protocols.                |
 
 In the [packed previews](products.md#preview-slice), Hearth's typed package
 root is the Pi subagent runtime (`openPluginSession`, `openHearthSession`,
@@ -85,7 +85,7 @@ session start; Steward applies the same value from each Owner's snapshot.
 Each plugin resolves [usage colors](design/settings/README.md#usage-colors) from
 its own snapshot, outside Joinery. None of Lantern's views depends on Steward or Hearth.
 
-Lantern's `/stats footer` reads `<Pi agent directory>/alehouse.yaml` and, only
+Lantern's `/alehouse-stats footer` reads `<Pi agent directory>/alehouse.yaml` and, only
 with current Pi project trust, `<cwd>/.pi/alehouse.yaml` on demand to report
 the saved footer, label placement and usage colors, plus the user file path to edit.
 Users can edit `alehouse.yaml` directly. Only the Steward plugin's

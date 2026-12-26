@@ -49,8 +49,8 @@ before changing ownership or dependencies. Read `docs/development.md`,
   `@pi-alehouse/joinery/controls` for custom views and
   `@pi-alehouse/joinery/format` for figures. Product consumers must not import
   its internals.
-- `src/commands`, `src/settings`, `src/shared`: shared `/alehouse` command
-  registrar, shared `alehouse.yaml` envelope, appearance and read-only report
+- `src/commands`, `src/settings`, `src/shared`: per-plugin command registration,
+  shared `alehouse.yaml` envelope, appearance and read-only report
   helpers, and neutral cross-product protocols and helpers (including the
   settings file reader). The gated settings editor and writer are reachable
   only from Steward's fullscreen Pi plugin save review.
@@ -60,8 +60,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
   plus shared `test/support` (`npm run test:<product>`, `npm run test:unit`,
   `npm run test:sdk`, `npm run test:packaging`).
 - Root `pi.extensions: []` keeps Pi from treating the repository root as a
-  `pi install` extension. Steward's plugin contributes `delegation`
-  to `/alehouse` in Pi, changes this session's delegation on
+  `pi install` extension. Steward's plugin changes this session's delegation on
   `/alehouse-delegation` (`on`, `off`, `<preset>`, or opens the Delegation
   panel), and inspects saved YAML delegation settings on
   `/alehouse-delegation settings [--json]`.
@@ -94,11 +93,12 @@ before changing ownership or dependencies. Read `docs/development.md`,
   code, comments, tests, docs and model- or user-facing text.
 - Use **Hearth**, **Steward**, **Lantern** and **Joinery** for product names
   and matching `packages/<name>/` directories. Use “core” and “orchestration” to describe
-  responsibilities, not as alternate product names. Keep existing Alehouse
-  commands (`/alehouse-*`) and plain panel labels (Agents, Delegation, Cost).
-  `/alehouse` lists the loaded plugins' subcommands; only an explicit name
-  invokes the owning handler. Keep direct commands usable, preserve a host
-  `/alehouse` on collision, and do not route arbitrary Pi commands.
+  responsibilities, not as alternate product names. Keep plain panel labels
+  (Agents, Delegation, Cost).
+- Register each [command](docs/commands.md) once as `/alehouse-NAME` in
+  its owning plugin. Use Pi's command picker for discovery. Do not register
+  `/alehouse`, bare aliases or a dispatcher. Skip registration if Pi lists a
+  prompt template with the exact unsuffixed command name at session start.
 - English first. Other languages only where behavior needs them, such as
   CJK/grapheme fixtures.
 

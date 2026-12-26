@@ -41,14 +41,14 @@ verifies opened file descriptors through `/proc/self/fd`.
 | Valid user `ui.footer` recipe                                        | Mount that recipe               |
 | Bad or unreadable YAML root, bad recipe, or trusted workspace footer | Warn; do not mount              |
 
-**Optional inspection.** Run `/stats footer` to print a read-only report of
+**Optional inspection.** Run `/alehouse-stats footer` to print a read-only report of
 saved `ui.footer`, `ui.borderLabels` and [usage colors](design/settings/README.md#usage-colors),
 plus the user `alehouse.yaml` path to edit. It shows file values, not the live
 row; it never writes or applies the recipe.
 
 If a different extension replaces this row, Lantern yields
 without restoring itself, removing its replacement or closing the monitoring
-panels. `/stats`, `/context` and `/cost` work even with no custom footer.
+panels. `/alehouse-stats`, `/alehouse-context` and `/alehouse-cost` work even with no custom footer.
 
 ## Compose a row
 

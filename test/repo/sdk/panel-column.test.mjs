@@ -67,7 +67,7 @@ function attachStats(t, f) {
   });
   t.after(() => session.emit("session_shutdown", {}));
   session.emit("session_start", {}, ctx);
-  return () => commands.get("stats").handler("", ctx);
+  return () => commands.get("alehouse-stats").handler("", ctx);
 }
 
 function column(t, borderLabels) {

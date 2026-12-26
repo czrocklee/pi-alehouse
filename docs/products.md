@@ -81,12 +81,12 @@ desktop configuration.
 
 ### Lantern: observe a Pi session without changing it
 
-- Ship `/stats`: observed session activity, model latency and throughput,
+- Ship `/alehouse-stats`: observed session activity, model latency and throughput,
   tool timings and errors. Show attached source observations only after a
   compatible producer attaches to the current session. Do not create an Owner
   to fill an empty panel.
-- `/context` opens the [Context panel](interface.md#context-panel) for
-  main-session occupancy and its estimated composition. `/cost` opens the
+- `/alehouse-context` opens the [Context panel](interface.md#context-panel) for
+  main-session occupancy and its estimated composition. `/alehouse-cost` opens the
   Cost panel: Pi-accounted session cost and tokens by model. Both work without a
   custom footer, Steward or a running Agent.
 - Keep Pi-accounted totals separate from per-Run observations: they overlap,
@@ -149,8 +149,8 @@ the embedding contract and example.
 
 ### Steward preview
 
-When loaded in Pi, Steward adds [`/alehouse-delegation`](commands.md#alehouse-delegation)
-and contributes `delegation` to `/alehouse`. This plugin is Steward's only Pi autoload.
+Steward's plugin is its only Pi autoload. It registers
+[`/alehouse-delegation`](commands.md#alehouse-delegation).
 `/alehouse-delegation settings` reads fresh YAML on demand to print a text
 report of saved delegation settings, their sources and [usage colors](design/settings/README.md#usage-colors).
 `--json` reports sorted role names, the effective default preset, any explicit
@@ -205,8 +205,8 @@ The host supplies Pi and TypeBox. See
 
 ### Lantern preview
 
-Lantern contributes `stats`, `context` and `cost` to `/alehouse`; the direct
-commands remain available. `/stats` shows live observations since the session
+Lantern registers [three commands](commands.md#shipped-plugin-commands).
+`/alehouse-stats` shows live observations since the session
 opened, not a replacement footer or a billing history. Stats starts with the
 main session only until a compatible in-process producer attaches a source to
 that session via the optional
@@ -214,14 +214,14 @@ that session via the optional
 The source ID identifies an observation stream, not a Steward role. Neither
 Steward nor Hearth is required.
 
-Run `/context` or `/cost` for the current session's context composition or
+Run `/alehouse-context` or `/alehouse-cost` for the current session's context composition or
 Pi-accounted cost and tokens. Fullscreen commands open pinned Joinery panels; regular mode
 gives a text summary. Changing the footer does not reset accounting or close
 those panels. The host supplies Pi AI, the coding agent SDK and TUI; Lantern
 depends on `@pi-alehouse/joinery` for panel controls and on `yaml@2.9.1` for its
 [footer recipe](joinery-footer.md), panel label placement and [usage colors](design/settings/README.md#usage-colors).
 Set `ui.footer` in the Pi agent directory's `alehouse.yaml`; absent a recipe,
-Lantern leaves the host footer alone. `/stats footer` prints a read-only report
+Lantern leaves the host footer alone. `/alehouse-stats footer` prints a read-only report
 of saved values for all three along with the user YAML path to edit. Lantern
 registers no model tools, account poller, routing policy or Owner.
 
@@ -316,10 +316,10 @@ Hearth and Joinery are libraries; do not register them as plugins. With no
 roles, or while delegation is Off, Steward provides settings inspection without
 parent tools. The plugin does not
 invoke `@pi-alehouse/steward/host` on your behalf. Start `pi` without
-`--no-extensions` to load the configured plugins. Run `/alehouse` to list
-available subcommands, or use the [direct commands](commands.md) if another
-extension owns that name. With both plugins and no name conflicts, look for
-`context`, `cost`, `delegation` and `stats`. `/alehouse delegation settings --json`
+`--no-extensions` to load the configured plugins. Type `/alehouse-` in Pi's
+native command picker to discover the [direct commands](commands.md). With both
+plugins and no name conflicts, look for `/alehouse-context`, `/alehouse-cost`,
+`/alehouse-delegation` and `/alehouse-stats`. `/alehouse-delegation settings --json`
 can report `no_roles` on a successful installation; [configure roles and routes](routing.md)
 before trying to delegate.
 

@@ -1,7 +1,7 @@
 # Interface
 
-This guide covers the terminal views across **Lantern** (`/stats`, `/context`,
-`/cost` and the optional `ui.footer`) and **Steward's** supervision view
+This guide covers the terminal views across **Lantern** (`/alehouse-stats`, `/alehouse-context`,
+`/alehouse-cost` and the optional `ui.footer`) and **Steward's** supervision view
 (Subagents widget and Agent Detail) and Delegation panel.
 
 In Pi's fullscreen renderer, Joinery-backed panels float and support mouse
@@ -14,9 +14,9 @@ does not fit.
 
 [Slash command index](commands.md) · [Documentation home](README.md) · [Agents, tasks and sessions](orchestration.md)
 
-Run `/alehouse` in Pi to list subcommands contributed by the plugins you loaded without opening a panel. In Pi:
+Type `/alehouse-` in Pi to see which commands are available:
 
-- **Lantern** provides `/stats`, `/context` and `/cost` (plus `/stats footer` for read-only footer and panel-label settings inspection).
+- **Lantern** provides `/alehouse-stats`, `/alehouse-context` and `/alehouse-cost` (plus `/alehouse-stats footer` for read-only footer and panel-label settings inspection).
 - **Steward** provides [`/alehouse-delegation`](commands.md#alehouse-delegation) (including `settings [--json]` for read-only YAML inspection) and, once [plugin delegation](contract-steward.md#plugin-installation-target) opens in the TUI, the Subagents widget, Agent Detail and the Delegation panel below. Its explicit host entry has no UI.
 
 ## Subagents widget
@@ -97,7 +97,7 @@ process, including Agent Detail. A trusted workspace value takes precedence,
 including `false`; absent a setting, labels are Inlaid, and an invalid value
 leaves the current placement. Edit the file to change it; the change applies
 in a future interactive session.
-`/stats footer` shows the saved value and its source.
+`/alehouse-stats footer` shows the saved value and its source.
 
 ### Usage colors
 
@@ -380,7 +380,7 @@ check both the settings file and the marker.
 
 ## Settings inspection
 
-Steward's `/alehouse-delegation settings` and Lantern's `/stats footer` print
+Steward's `/alehouse-delegation settings` and Lantern's `/alehouse-stats footer` print
 read-only notifications of saved `alehouse.yaml` values and their source layers.
 Neither command writes `alehouse.yaml`.
 
@@ -397,8 +397,8 @@ Pi gives a dialog the keyboard before painting it. While a panel still covers
 the dialog, Joinery drops keys rather than sending them to a prompt you cannot
 see. Panel presses do nothing and held gestures end. Lantern's footer clicks
 do not pin or unpin Stats, Context or Cost then;
-`/context` and `/cost` pin their panel, which shows once the dialog is
-answered, while `/stats` prints a text summary. In regular mode Pi shows the
+`/alehouse-context` and `/alehouse-cost` pin their panel, which shows once the dialog is
+answered, while `/alehouse-stats` prints a text summary. In regular mode Pi shows the
 dialog in Agent Detail's place: Agent Detail closes for it and returns with
 its draft for the same Run.
 
@@ -409,7 +409,7 @@ settled, neither the Delegation panel, Agent Detail nor Stats opens, and a
 Subagents row click neither closes Agent Detail nor switches its Agent. Stats
 counts overlapping reported approvals once, from when it starts observing.
 If too many approvals overlap to track, those panels cannot reopen until a
-fresh session. `/stats` still gives a text summary.
+fresh session. `/alehouse-stats` still gives a text summary.
 
 ## Session replacement confirmation
 
@@ -444,7 +444,7 @@ the keyboard where it is.
 
 All three monitoring commands work without a custom footer. To unpin a hidden
 panel, add `close` to its [command](commands.md#shipped-plugin-commands),
-for example `/context close` or `/alehouse context close`.
+for example `/alehouse-context close`.
 
 ## Footer and Cost panel
 
@@ -454,10 +454,10 @@ interactive. Set the [user YAML footer recipe](joinery-footer.md) in
 to keep it disabled; start a new interactive session to apply changes. Footer
 clicks require the corresponding part in the configured Lantern footer.
 
-In fullscreen, run `/cost` or click the footer's cost figures to pin the
-per-model **Cost** table without taking keyboard focus. Repeating `/cost` keeps
-it pinned. Click the figures again, click `✕` or run `/cost close` to close it.
-In regular mode `/cost` prints a text summary, adding the cache-read token count
+In fullscreen, run `/alehouse-cost` or click the footer's cost figures to pin the
+per-model **Cost** table without taking keyboard focus. Repeating `/alehouse-cost` keeps
+it pinned. Click the figures again, click `✕` or run `/alehouse-cost close` to close it.
+In regular mode `/alehouse-cost` prints a text summary, adding the cache-read token count
 when positive.
 
 During compaction, the footer and Context indicator show elapsed time and, when
@@ -486,12 +486,12 @@ Extension statuses (`ctx.ui.setStatus`) appear in the footer according to the
 ## Context panel
 
 Click the footer's context area to pin **Context** without moving focus from
-the editor, or run `/context` for keyboard inspection (`Tab` / `Shift+Tab` or
+the editor, or run `/alehouse-context` for keyboard inspection (`Tab` / `Shift+Tab` or
 `←` / `→` for categories, `↑` / `↓`, paging and `Home` / `End` to navigate,
 `Enter` for source details, `N` for notes). `Esc` returns from details or notes
 before it closes the panel. Click the current tab to return to the same list
 position without taking focus from the editor. Another tab starts at the top
-of its list. `✕` or `/context close` closes the panel directly. `h` `j` `k` `l`
+of its list. `✕` or `/alehouse-context close` closes the panel directly. `h` `j` `k` `l`
 work as the arrows do, and the hints on the bottom edge can be clicked. Context
 shows estimated main-session occupancy, keeping its pre-compaction snapshot while
 compaction runs. The notes say how the estimates relate to Pi's own total; the
@@ -506,19 +506,19 @@ indicator to pin or unpin **Stats** without taking the keyboard from the
 editor. Click **Overview**, **Models** or **Tools** in the title to change
 views, and use the wheel to scroll. Clicking outside the panel leaves it pinned.
 
-Run `/stats` to open Stats with the keyboard or focus an existing pin. If Stats
-already has the keyboard, `/stats` closes it. Use `Tab` / `Shift+Tab` or
+Run `/alehouse-stats` to open Stats with the keyboard or focus an existing pin. If Stats
+already has the keyboard, `/alehouse-stats` closes it. Use `Tab` / `Shift+Tab` or
 `1` / `2` / `3` to switch views, the [usual moving keys](#context-panel) to
 scroll and `N` for notes. `Esc` leaves notes before closing the panel. Click
-the current tab to leave notes without taking focus. `✕` or `/stats close`
+the current tab to leave notes without taking focus. `✕` or `/alehouse-stats close`
 closes the panel directly.
 
 Typing while Stats waits for room cancels its request for the keyboard, not
 the pin. A [reported prompt or foreground approval](#approval-dialog-yield)
 also cancels pending focus and any click in progress, even if it ends before
 you release the mouse. Until it ends, health clicks neither pin nor unpin
-Stats. `/stats close` still works. In regular mode or while a dialog owns
-the keyboard, `/stats` gives a text summary.
+Stats. `/alehouse-stats close` still works. In regular mode or while a dialog owns
+the keyboard, `/alehouse-stats` gives a text summary.
 
 Stats covers the current session window, starting main-only
 until a compatible producer [attaches a source](../packages/lantern/README.md#attach-a-source).
@@ -548,9 +548,9 @@ reported output (including zero) contribute.
 nearest thousandth of a dollar. `<$0.001` means a positive subtotal that would
 round to zero, not a limit on the cost of unpriced requests.
 `$0.000` means a reported zero.
-Stats observations are not added to the session total in `/cost`.
+Stats observations are not added to the session total in `/alehouse-cost`.
 
-`/stats footer` reports the saved footer, label placement and [usage colors](#usage-colors)
+`/alehouse-stats footer` reports the saved footer, label placement and [usage colors](#usage-colors)
 along with the user `alehouse.yaml` path to edit. It never applies edits.
 Model and tool durations can overlap. Tool execution time excludes Pi's
 permission gate; the age of a running tool includes that wait. See

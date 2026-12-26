@@ -92,7 +92,7 @@ async function observeInPi(
   if (fromSettings) assert.deepEqual(settingsManager.getPackages(), [packageDir]);
   if (costTemplate) {
     mkdirSync(join(agentDir, "prompts"));
-    writeFileSync(join(agentDir, "prompts/cost.md"), "Installed host template: $1\n");
+    writeFileSync(join(agentDir, "prompts/alehouse-cost.md"), "Installed host template: $1\n");
   }
   const eventBus = createEventBus();
   const resourceLoader = new DefaultResourceLoader({
@@ -307,7 +307,9 @@ async function observeInPi(
         .getRegisteredCommands()
         .map(({ invocationName }) => invocationName)
         .sort(),
-      costTemplate ? ["alehouse", "context", "stats"] : ["alehouse", "context", "cost", "stats"],
+      costTemplate
+        ? ["alehouse-context", "alehouse-stats"]
+        : ["alehouse-context", "alehouse-cost", "alehouse-stats"],
     );
     assert.deepEqual(runner.getAllRegisteredTools(), []);
     assert.equal(
@@ -325,18 +327,15 @@ async function observeInPi(
     if (costTemplate) {
       assert.deepEqual(
         resourceLoader.getPrompts().prompts.map(({ name }) => name),
-        ["cost"],
+        ["alehouse-cost"],
       );
-      await command("alehouse", "--help");
-      assert.match(notices[0].message, /^ {2}stats {2}/mu);
-      assert.doesNotMatch(notices[0].message, /^ {2}cost {2}/mu);
       await runner.emit({ type: "session_shutdown", reason: "quit" });
       assert.deepEqual(errors, []);
       assert.deepEqual(unexpectedUI, []);
       assert.equal(fetches, 0);
       return;
     }
-    const showStats = () => command("stats");
+    const showStats = () => command("alehouse-stats");
     function assertPanelLabel(screen, title) {
       const lines = screen.split("\n");
       const top = lines.findIndex((line) => line.includes("╭"));
@@ -366,7 +365,7 @@ async function observeInPi(
           assert.match(paint(), /\bStats\b/u, "the right health control opens Stats");
           assert.equal(tui.getFocusedComponent(), editor, "pinning leaves focus alone");
           await showStats();
-          assert.notEqual(tui.getFocusedComponent(), editor, "/stats focuses the pin");
+          assert.notEqual(tui.getFocusedComponent(), editor, "/alehouse-stats focuses the pin");
           assert.match(paint(), /Esc close/u);
           click("○");
           assert.equal(tui.hasOverlay(), false);
@@ -389,28 +388,23 @@ async function observeInPi(
       assert.match(statsScreen, /\bStats\b/u);
       if (fromSettings) assertPanelLabel(statsScreen, /\bStats\b/u);
       await showStats();
-      assert.equal(tui.hasOverlay(), false, "a second /stats closes Stats");
-      await command("context");
+      assert.equal(tui.hasOverlay(), false, "a second /alehouse-stats closes Stats");
+      await command("alehouse-context");
       const contextScreen = paint();
       assert.match(contextScreen, /\bContext\b/iu);
       if (fromSettings) assertPanelLabel(contextScreen, /\bContext\b/u);
-      for (const [name, open, close] of [
-        ["cost", "", "close"],
-        ["alehouse", "cost", "cost close"],
-      ]) {
-        await command(name, open);
-        assert.match(paint(), /[─│] {1,2}Cost /u);
-        assert.match(paint(), /Model +↑ +CHR +↓ +Cost/u);
-        assert.match(paint(), /\bfixture-model\b[^\n]*\$0\.125\b/u);
-        await command(name, close);
-        assert.doesNotMatch(paint(), /[─│] {1,2}Cost /u);
-        assert.match(paint(), /\bContext\b/iu, "closing Cost leaves Context open");
-      }
-      await command("cost");
+      await command("alehouse-cost");
+      assert.match(paint(), /[─│] {1,2}Cost /u);
+      assert.match(paint(), /Model +↑ +CHR +↓ +Cost/u);
+      assert.match(paint(), /\bfixture-model\b[^\n]*\$0\.125\b/u);
+      await command("alehouse-cost", "close");
+      assert.doesNotMatch(paint(), /[─│] {1,2}Cost /u);
+      assert.match(paint(), /\bContext\b/iu, "closing Cost leaves Context open");
+      await command("alehouse-cost");
       await runner.emit({ type: "session_shutdown", reason: "quit" });
       assert.equal(widgets.size, 0, "session shutdown releases the widget host");
-      await command("context");
-      await command("cost");
+      await command("alehouse-context");
+      await command("alehouse-cost");
       assert.equal(tui.hasOverlay(), false, "session shutdown retires standalone panels");
       if (warns) {
         assert.equal(notices.length, 1, "invalid settings warn once and do not mount a footer");
@@ -427,8 +421,8 @@ async function observeInPi(
       return;
     }
 
-    await command("stats", "footer");
-    assert.equal(notices.length, 1, "/stats footer inspects saved settings via notify");
+    await command("alehouse-stats", "footer");
+    assert.equal(notices.length, 1, "/alehouse-stats footer inspects saved settings via notify");
     if (configuredFooter === invalidFooter) {
       assert.equal(notices[0].level, "error");
       assert.match(
@@ -445,8 +439,8 @@ async function observeInPi(
     }
     notices.length = 0;
 
-    await command("context");
-    await command("cost");
+    await command("alehouse-context");
+    await command("alehouse-cost");
     assert.equal(notices.length, 2);
     assert(notices.every(({ level }) => level === "info"));
     assert.match(notices[0].message, /^Context\n/u);

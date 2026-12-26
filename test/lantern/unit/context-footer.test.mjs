@@ -479,7 +479,7 @@ if (process.argv[2] !== "--worker") {
           for (const [, callbacks] of staleChannels) {
             for (const callback of callbacks) callback({ sessionId, sourceId: "stale-source" });
           }
-          await registeredCommands.get("stats").handler("", context);
+          await registeredCommands.get("alehouse-stats").handler("", context);
           assert.equal(retiredReads, 0, "old Stats callbacks no longer consult session/context");
           assert.equal(uiCalls, beforeUI, "old Stats callbacks retain no live UI activity");
           assert.equal(
@@ -612,7 +612,7 @@ if (process.argv[2] !== "--worker") {
       for (const item of live()) item.component.render(item.options.width);
       assert.equal(live()[0].options.width, live()[1].options.width, "one shared column width");
 
-      await commands.get("context").handler("", ctx);
+      await commands.get("alehouse-context").handler("", ctx);
       assert.equal(
         focused,
         contextPanel.component,
@@ -1052,7 +1052,7 @@ if (process.argv[2] !== "--worker") {
         /≈50% 2m18s/,
         "completed history survives fresh factory registration",
       );
-      await commands.get("context").handler("", ctx);
+      await commands.get("alehouse-context").handler("", ctx);
       assert.equal(live().length, 1, "new factory can open its own context panel");
       assert.notEqual(live()[0].component, contextPanel.component);
       await replaceFooterFactory(true);
@@ -1293,7 +1293,7 @@ if (process.argv[2] !== "--worker") {
       sessionGeneration++;
       registerFooterFactory();
       await emit("session_start");
-      await commands.get("context").handler("", ctx);
+      await commands.get("alehouse-context").handler("", ctx);
       assert.equal(
         live().length,
         0,
@@ -1331,10 +1331,10 @@ if (process.argv[2] !== "--worker") {
       await emit("session_before_compact", manual);
       assert.equal(timers.size, 0);
       currentUsage = { tokens: 10000, contextWindow: 500000, percent: 2 };
-      await commands.get("context").handler("", ctx);
+      await commands.get("alehouse-context").handler("", ctx);
       assert.match(notifications.at(-1), /357k\s*\/\s*500k/);
       hostIdle = true;
-      await commands.get("context").handler("", ctx);
+      await commands.get("alehouse-context").handler("", ctx);
       assert.match(notifications.at(-1), /10k\s*\/\s*500k/);
       assert(renders > 0);
       console.log("PASS: context footer integration (synthetic, no model/network)");
