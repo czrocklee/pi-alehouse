@@ -31,20 +31,6 @@ function mapping(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** The value at `path` in one layer, or undefined when it is not set there. */
-export function settingsLeaf(
-  layer: SettingsEnvelope | undefined,
-  path: readonly string[],
-): unknown {
-  let value: unknown = layer;
-  for (const key of path) {
-    const parent = mapping(value);
-    if (!parent || !Object.hasOwn(parent, key)) return undefined;
-    value = parent[key];
-  }
-  return value;
-}
-
 function owns(writer: SettingsWriter, path: readonly string[]): boolean {
   return WRITABLE[writer].some(
     (pattern) =>

@@ -27,7 +27,6 @@ const WIDGET_TITLE = "Subagents";
 const ROW_ELLIPSIS = "…";
 const attention = (run: WidgetRun): boolean =>
   run.has_run_warnings || run.pending_updates > 0 || run.limit_reached;
-const live = (run: WidgetRun): boolean => active(run) && run.status !== "queued";
 const hasEarlierQuestion = (run: WidgetRun | undefined): boolean =>
   run?.reopenedQuestionTask !== undefined;
 // Fixed vocabulary for truthful overflow counts, not Agent display order.
@@ -40,9 +39,9 @@ const ROW_STATES = [
   { state: "finished", short: "fin" },
 ] as const;
 type RowState = (typeof ROW_STATES)[number]["state"];
-function stateOf(run: WidgetRun): RowState {
+function stateOf(run: WidgetRun, running: boolean): RowState {
+  if (running) return "running";
   if (run.status === "needs_input") return "needs input";
-  if (live(run)) return "running";
   // A limit/warning flag must not relabel a real failure as generic attention.
   if (run.status === "failed") return "failed";
   if (attention(run)) return "attention";
@@ -91,7 +90,6 @@ interface RowGroup {
   run?: WidgetRun;
   state: RowState;
   count: number;
-  activity: boolean;
 }
 interface AllocatedGroup {
   group: RowGroup;
@@ -146,47 +144,45 @@ export function renderWidget(params: {
     ? Math.max(0, Math.min(MAX_WIDGET_LINES, Math.floor(params.maxLines!)))
     : 6;
   if (maxLines === 0) return { lines: [], hits: [] };
-  const eligible = runs
-    .filter(
-      (run) =>
-        active(run) ||
-        expanded ||
-        run.status === "needs_input" ||
-        hasEarlierQuestion(run) ||
-        run.pending_updates > 0 ||
-        shouldShowFinished(run.agent_id, run.status),
+  const eligible: RowGroup[] = [];
+  const counts = new Map<WidgetRun["status"], number>();
+  let hasActive = false,
+    earlierQuestions = 0,
+    rosterCost = 0;
+  for (const run of runs) {
+    const unfinished = active(run);
+    const running = unfinished && run.status !== "queued";
+    const earlier = hasEarlierQuestion(run);
+    hasActive ||= unfinished;
+    rosterCost += running ? 2 : 1;
+    if (
+      unfinished ||
+      expanded ||
+      run.status === "needs_input" ||
+      earlier ||
+      run.pending_updates > 0 ||
+      shouldShowFinished(run.agent_id, run.status)
     )
-    .map((run): RowGroup => ({ run, state: stateOf(run), count: 1, activity: live(run) }));
-  const hasActive = runs.some(active);
+      eligible.push({ run, state: stateOf(run, running), count: 1 });
+    // Released failures remain inspectable, but capacity counts only residents.
+    if (!run.resident) continue;
+    const status = running ? "running" : run.status;
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+    if (earlier) earlierQuestions++;
+  }
   // Keep the full-capacity heading even with no active rows. A new Agent
   // needs a free slot; reusing a resident Agent does not.
   const saturated = owner.resident_limit > 0 && owner.resident >= owner.resident_limit;
-  if (
-    !hasActive &&
-    !eligible.length &&
-    !owner.blocked &&
-    !saturated &&
-    (!disclosure || owner.resident === 0)
-  )
+  if (!eligible.length && !owner.blocked && !saturated && (!disclosure || owner.resident === 0))
     return { lines: [], hits: [] };
 
   const clip = (line: string) => truncateToWidth(withoutBreaks(line), width, ROW_ELLIPSIS);
   const color = owner.blocked ? "error" : hasActive ? "accent" : "dim";
-  // Status counts describe the same resident population as capacity. Released
-  // failure diagnostics still retain their body rows, inspection and clicks.
-  const counts = new Map<WidgetRun["status"], number>();
-  let earlierQuestions = 0;
-  for (const run of runs) {
-    if (!run.resident) continue;
-    const status = live(run) ? "running" : run.status;
-    counts.set(status, (counts.get(status) ?? 0) + 1);
-    if (hasEarlierQuestion(run)) earlierQuestions++;
-  }
   const states = ["needs_input", "running", "queued", "completed", "failed", "stopped"] as const;
   const summary = states
-    .filter((status) => (counts.get(status) ?? 0) > 0)
-    .map((status) => {
-      const count = counts.get(status) ?? 0;
+    .flatMap((status) => {
+      const count = counts.get(status);
+      if (!count) return [];
       // Keep summary glyphs static; animation belongs to individual Agent rows.
       if (status === "running") return theme.fg("accent", `${GLYPHS.running}${count}`);
       const presentation = runPresentation(status);
@@ -203,7 +199,6 @@ export function renderWidget(params: {
   // Reserve warning space before body allocation, never at the clipped bottom.
   const chrome = 1 + (owner.blocked && maxLines > 1 ? 1 : 0);
   const bodyBudget = maxLines - chrome;
-  const rosterCost = runs.reduce((sum, run) => sum + (live(run) ? 2 : 1), 0);
   const needsPages = rosterCost > bodyBudget;
   const controlWidth = visibleWidth(`Prev ${runs.length}/${runs.length} Next`);
   const inspectable =
@@ -247,42 +242,11 @@ export function renderWidget(params: {
   const summaryWidth = visibleWidth(heading);
   const headingWidth = canDisclose && visibleWidth(headingText) <= width ? summaryWidth : 0;
 
-  // Allocate identities, previews and complete pages BEFORE preparing metrics.
-  // A surviving header gets the turn clock only when its activity will be absent.
-  let shown: AllocatedGroup[] = [];
-  let hidden: RowGroup[] = [];
-  let pages: AllocatedGroup[][] = [];
-  let page = 0;
-  if (expanded && inspectable) {
-    const budget = bodyBudget - (needsPages ? 1 : 0);
-    pages = [[]];
-    let used = 0;
-    for (const group of eligible) {
-      const activity = group.activity && budget >= 2;
-      const cost = activity ? 2 : 1;
-      if (used + cost > budget) {
-        pages.push([]);
-        used = 0;
-      }
-      pages[pages.length - 1]!.push({ group, activity });
-      used += cost;
-    }
-    page = Math.max(0, Math.min(pages.length - 1, Math.floor(params.page ?? 0) || 0));
-    shown = pages[page]!;
-  } else if (!expanded) {
-    // Keep a single inert count at the first ordinary queued Run's position.
-    const groups: RowGroup[] = [];
-    let queued: RowGroup | undefined;
-    for (const group of eligible) {
-      if (group.state !== "queued") groups.push(group);
-      else if (queued) queued.count++;
-      else {
-        queued = { state: "queued", count: 1, activity: false };
-        groups.push(queued);
-      }
-    }
-    ({ shown, hidden } = fitGroups(groups, bodyBudget));
-  }
+  const pages = expanded && inspectable ? paginate(eligible, bodyBudget - Number(needsPages)) : [];
+  const page = Math.max(0, Math.min(pages.length - 1, Math.floor(params.page ?? 0) || 0));
+  const { shown, hidden } = expanded
+    ? { shown: pages[page] ?? [], hidden: [] }
+    : fitGroups(eligible, bodyBudget);
   // Compact columns follow painted Agent headers; expanded columns span pages.
   // Only a live row that lost its activity line needs the clock in its header.
   const prepared = new Map<WidgetRun, WidgetRow>();
@@ -290,7 +254,7 @@ export function renderWidget(params: {
     if (group.run)
       prepared.set(
         group.run,
-        prepareWidgetRow(group.run, group.activity && !activity, params.thresholds),
+        prepareWidgetRow(group.run, group.state === "running" && !activity, params.thresholds),
       );
   }
   const indent = visibleWidth(BRANCH) + 1;
@@ -298,18 +262,19 @@ export function renderWidget(params: {
   const roster = [...prepared.values()];
   const columns = widgetColumns(roster, rowWidth, summaryWidth - indent);
   const layout = columns ?? inlineLayout(roster, rowWidth);
-  const paint = ({ group, activity }: AllocatedGroup): Row[] => {
+  const rows: Row[] = [
+    { line: columns ? heading + theme.fg("muted", theme.bold(columns.labels)) : heading },
+  ];
+  const branch = (text: string, agent?: string) => {
+    rows.push({ line: clip(`${theme.fg("dim", BRANCH)} ${text}`), agent, kind: "branch" });
+  };
+  if (owner.blocked && maxLines > 1) branch(`${theme.fg("error", GLYPHS.failure)} ${warning}`);
+  for (const { group, activity } of shown) {
     const run = group.run;
     if (!run) {
-      const presentation = runPresentation("queued");
-      return [
-        {
-          line: clip(
-            `${theme.fg("dim", BRANCH)} ${theme.fg(presentation.color, presentation.glyph)} ${theme.fg("dim", `${group.count} queued`)}`,
-          ),
-          kind: "branch",
-        },
-      ];
+      const { color, glyph } = runPresentation("queued");
+      branch(`${theme.fg(color, glyph)} ${theme.fg("dim", `${group.count} queued`)}`);
+      continue;
     }
     const row = prepared.get(run)!;
     const presentation = runPresentation(run.status, spinnerFrame, run.finishing);
@@ -317,72 +282,84 @@ export function renderWidget(params: {
       run.status === "completed" && run.limit_reached ? "warning" : presentation.color,
       presentation.glyph,
     );
-    const header = renderHeader(row, icon, group.activity, theme, rowWidth, layout);
-    return [
-      { line: clip(`${theme.fg("dim", BRANCH)} ${header}`), agent: run.agent_id, kind: "branch" },
-      ...(activity
-        ? [
-            {
-              line: clip(theme.fg("dim", TRUNK) + renderRunningActivity(run, theme, rowWidth)),
-              agent: run.agent_id,
-              kind: "activity" as const,
-            },
-          ]
-        : []),
-    ];
-  };
-  const rows: Row[] = [
-    { line: columns ? heading + theme.fg("muted", theme.bold(columns.labels)) : heading },
-  ];
-  if (owner.blocked && maxLines > 1)
-    rows.push({
-      line: clip(`${theme.fg("dim", BRANCH)} ${theme.fg("error", GLYPHS.failure)} ${warning}`),
-      kind: "branch",
-    });
-  rows.push(...shown.flatMap(paint));
+    branch(
+      renderHeader(row, icon, group.state === "running", theme, rowWidth, layout),
+      run.agent_id,
+    );
+    if (activity)
+      rows.push({
+        line: clip(theme.fg("dim", TRUNK) + renderRunningActivity(run, theme, rowWidth)),
+        agent: run.agent_id,
+        kind: "activity",
+      });
+  }
   let pagination: WidgetFrame["pagination"];
-  if (expanded && inspectable) {
-    if (needsPages) {
-      // Pagination is click-only: no mnemonic emphasis may imply P/N keys.
-      const prev = shortcutHint(theme, "Prev", undefined, {
-        color: page > 0 ? "muted" : "dim",
-      });
-      const next = shortcutHint(theme, "Next", undefined, {
-        color: page + 1 < pages.length ? "muted" : "dim",
-      });
-      const prefix = prev + theme.fg("dim", ` ${page + 1}/${pages.length} `);
-      const nextFrom = visibleWidth(prefix);
-      pagination = {
-        page,
-        pages: pages.length,
-        row: rows.length,
-        ...(page > 0 ? { prev: [0, visibleWidth(prev)] as [number, number] } : {}),
-        ...(page + 1 < pages.length
-          ? { next: [nextFrom, nextFrom + visibleWidth(next)] as [number, number] }
-          : {}),
-      };
-      rows.push({ line: prefix + next });
+  if (pages.length && needsPages) {
+    // Pagination is click-only: no mnemonic emphasis may imply P/N keys.
+    const hasNext = page + 1 < pages.length;
+    const prev = shortcutHint(theme, "Prev", undefined, { color: page ? "muted" : "dim" });
+    const next = shortcutHint(theme, "Next", undefined, { color: hasNext ? "muted" : "dim" });
+    const prefix = prev + theme.fg("dim", ` ${page + 1}/${pages.length} `);
+    pagination = { page, pages: pages.length, row: rows.length };
+    if (page) pagination.prev = [0, visibleWidth(prev)];
+    if (hasNext) {
+      const from = visibleWidth(prefix);
+      pagination.next = [from, from + visibleWidth(next)];
     }
-  } else if (expanded) {
-    if (runs.length > 0 && bodyBudget > 0)
-      rows.push({ line: clip(shortcutHint(theme, "to inspect", "Alt+A", { color: "dim" })) });
-  } else if (hidden.length) rows.push(renderOverflow(hidden, width, clip, theme));
-  const closed = closeLast(rows);
+    rows.push({ line: prefix + next });
+  } else if (expanded && !inspectable && runs.length && bodyBudget > 0) {
+    rows.push({ line: clip(shortcutHint(theme, "to inspect", "Alt+A", { color: "dim" })) });
+  } else if (hidden.length) branch(renderOverflow(hidden, width, theme));
+  closeLast(rows);
   return {
-    lines: closed.map((row) => row.line),
-    hits: closed.map((row) => row.agent),
+    lines: rows.map((row) => row.line),
+    hits: rows.map((row) => row.agent),
     headingWidth,
     ...(pagination ? { pagination } : {}),
   };
 }
 
+function paginate(groups: readonly RowGroup[], budget: number): AllocatedGroup[][] {
+  const pages: AllocatedGroup[][] = [[]];
+  let used = 0;
+  for (const group of groups) {
+    const activity = group.state === "running" && budget >= 2;
+    const cost = activity ? 2 : 1;
+    if (used + cost > budget) {
+      pages.push([]);
+      used = 0;
+    }
+    pages.at(-1)!.push({ group, activity });
+    used += cost;
+  }
+  return pages;
+}
+
 function fitGroups(
-  groups: readonly RowGroup[],
+  eligible: readonly RowGroup[],
   maxBody: number,
 ): { shown: AllocatedGroup[]; hidden: RowGroup[] } {
   if (maxBody <= 0) return { shown: [], hidden: [] };
-  const overflow = groups.length > maxBody;
-  const slots = Math.max(0, maxBody - (overflow ? 1 : 0));
+  // Replace ordinary queued Runs with one inert count at the first one's position.
+  const groups: RowGroup[] = [];
+  let queued: RowGroup | undefined;
+  for (const group of eligible) {
+    if (group.state !== "queued") groups.push(group);
+    else if (queued) queued.count++;
+    else {
+      queued = { state: "queued", count: 1 };
+      groups.push(queued);
+    }
+  }
+  if (groups.length <= maxBody) {
+    let room = maxBody - groups.length;
+    const shown = groups.map((group) => ({
+      group,
+      activity: group.state === "running" && room-- > 0,
+    }));
+    return { shown, hidden: [] };
+  }
+  const slots = maxBody - 1; // Leave the last line for the overflow count.
   // Newer ordinary rows must not hide all blocked questions or live work.
   // A question wins the only slot; with two slots both identities are reserved.
   const reserved = [
@@ -390,7 +367,7 @@ function fitGroups(
       (group) =>
         hasEarlierQuestion(group.run) || (group.state === "needs input" && group.run?.has_question),
     ),
-    groups.find((group) => group.activity),
+    groups.find((group) => group.state === "running"),
   ]
     .filter((group): group is RowGroup => group !== undefined)
     .slice(0, slots);
@@ -399,24 +376,17 @@ function fitGroups(
     if (selected.size >= slots) break;
     selected.add(group);
   }
-  const hidden = groups.filter((group) => !selected.has(group));
-  let activityRoom = maxBody - selected.size - (hidden.length ? 1 : 0);
-  // Reservation changes membership, never the MRU order of the painted rows.
-  const shown = groups
-    .filter((group) => selected.has(group))
-    .map((group) => ({
-      group,
-      activity: group.activity && activityRoom-- > 0,
-    }));
+  // Reserve identities without changing the roster order. No room for activity.
+  const shown: AllocatedGroup[] = [];
+  const hidden: RowGroup[] = [];
+  for (const group of groups) {
+    if (selected.has(group)) shown.push({ group, activity: false });
+    else hidden.push(group);
+  }
   return { shown, hidden };
 }
 
-function renderOverflow(
-  groups: readonly RowGroup[],
-  width: number,
-  clip: (line: string) => string,
-  theme: Theme,
-): Row {
+function renderOverflow(groups: readonly RowGroup[], width: number, theme: Theme): string {
   const counts = new Map<RowState, number>();
   let total = 0,
     earlier = 0;
@@ -445,27 +415,16 @@ function renderOverflow(
     `+${total} (${earlierSignal}${[...signals, ...(other ? [`other${other}`] : [])].join(" ")})`,
   ];
   const text = choices.find((text) => visibleWidth(`${BRANCH} ${text}`) <= width) ?? choices[2]!;
-  return {
-    line: clip(`${theme.fg("dim", BRANCH)} ${theme.fg("dim", text)}`),
-    kind: "branch",
-  };
+  return theme.fg("dim", text);
 }
-/**
- * Close the tree: the final branch becomes └─, and a trailing activity line
- * loses its trunk to the header above it, which owns the corner instead.
- *
- * Which of the two applies is read off the rows, never predicted from what went
- * into them: on overflow the last row is the "+N more" count rather than the
- * activity line a running Agent would otherwise have ended on, and a prediction
- * closed the wrong row -- that is, closed nothing, and left ├─ dangling.
- */
-function closeLast(rows: Row[]): Row[] {
+// Close the last painted branch, which might be an overflow count. A trailing
+// activity line loses its trunk; the header above it owns the corner.
+function closeLast(rows: Row[]): void {
   const last = rows.findLastIndex((row) => row.kind !== undefined);
-  if (last < 1) return rows;
+  if (last < 1) return;
   const trailing = rows[last]!;
   if (trailing.kind === "activity" && rows[last - 1]?.kind === "branch") {
     rows[last - 1]!.line = rows[last - 1]!.line.replace(BRANCH, LAST);
     trailing.line = trailing.line.replace(TRUNK, "   ");
   } else trailing.line = trailing.line.replace(BRANCH, LAST);
-  return rows;
 }

@@ -3,10 +3,10 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
+import { detailEntry, detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 
 function fixture(
   t,
@@ -18,41 +18,23 @@ function fixture(
     stops = [],
     sent = [],
     closes = [];
-  const entries = ["amber", "birch"].slice(0, agents).map((id) => ({
-    agent_id: id,
-    input: {
-      view: {
-        owner_id: "owner",
-        generation: "generation",
-        agent_id: id,
-        run_id: `run-${id}`,
-        name: id,
-        task: 1,
-        description: "Inspect 界面 layout",
-        status,
-        phase: status === "running" ? "executing" : "settled",
-        execution_exited: status !== "running",
-        finalization_pending: false,
-        resident: true,
-        resumable: false,
-        pending_updates: 0,
-        elapsed_ms: 1000,
-        turns: 1,
-        max_turns: 80,
-        cleanup_errors: [],
-        discarded_inputs: [],
-        spec: {
-          role: "worker",
-          difficulty: 3,
-          model: "controlled",
-          thinking: "off",
-          tools: ["read"],
-          cwd: "/tmp",
-        },
+  const entries = ["amber", "birch"].slice(0, agents).map((id) => {
+    const view = detailView(id, {
+      description: "Inspect 界面 layout",
+      status,
+      phase: status === "running" ? "executing" : "settled",
+      execution_exited: status !== "running",
+      spec: {
+        role: "worker",
+        difficulty: 3,
+        model: "controlled",
+        thinking: "off",
+        tools: ["read"],
+        cwd: "/tmp",
       },
-      live: { active_tools: [], tool_uses: 0, preview: "" },
-    },
-  }));
+    });
+    return detailEntry(view);
+  });
   const pane = new DetailPane({
     tui: { terminal, requestRender() {} },
     theme,

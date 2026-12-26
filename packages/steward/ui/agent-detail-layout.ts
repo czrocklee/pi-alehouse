@@ -4,7 +4,12 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { scrollThumb, type PanelScroll } from "../../joinery/controls.ts";
+import {
+  panelChrome,
+  scrollThumb,
+  type FrameEdges,
+  type PanelScroll,
+} from "../../joinery/controls.ts";
 import type { DetailFooterFrame, EscapeLayer } from "./agent-detail-controls.ts";
 import {
   getDetailAttentionNotes,
@@ -15,13 +20,6 @@ import {
 } from "./agent-detail-fields.ts";
 import type { DetailActionsMenu } from "./detail-actions-menu.ts";
 import type { Theme } from "./format.ts";
-import {
-  panelBottom,
-  panelDivider,
-  panelLabelRows,
-  panelSide,
-  type FrameEdges,
-} from "./panel-frame.ts";
 
 export const MIN_VIEWPORT = 3;
 /** One side cell and one gutter cell on each side of a framed pane. */
@@ -204,21 +202,25 @@ export function renderDetailFrame(
   },
 ): string[] {
   const { width, title, body, footer, insetFooter, hovered, edges, scroll, divider } = options;
-  const left = panelSide(theme, edges, "left");
-  const right = panelSide(theme, edges, "right");
-  const top = panelLabelRows(theme, width, title, "top", true, hovered, undefined, edges);
+  const left = panelChrome.side(theme, edges);
+  const right = panelChrome.side(theme, edges, "right");
+  const top = panelChrome.labelRows(theme, width, title, "top", {
+    closable: true,
+    closeHovered: hovered,
+    edges,
+  });
   // Reserve the bottom band even when no label fits, so changing the footer
   // cannot shift the viewport or the hit targets of painted controls.
   const bottom =
     footer.text || insetFooter
-      ? panelLabelRows(theme, width, footer.text, "bottom", false, false, footer.flush, edges)
-      : [panelBottom(theme, width, edges)];
+      ? panelChrome.labelRows(theme, width, footer.text, "bottom", { flush: footer.flush, edges })
+      : [panelChrome.rule(theme, width, "bottom", { edges })];
   const columns = width - DETAIL_INSET * 2;
   const thumb = scroll ? scrollThumb(theme, scroll) : undefined;
   return [
     ...top,
     ...body.map((row, i) => {
-      if (i === divider) return panelDivider(theme, width, edges);
+      if (i === divider) return panelChrome.rule(theme, width, "divider", { edges });
       const edge = thumb?.(i - scroll!.from) ?? right;
       const line = truncateToWidth(row, columns, "…");
       return left + " " + line + " ".repeat(Math.max(0, columns - visibleWidth(line))) + " " + edge;

@@ -235,6 +235,42 @@ const result = (id, text, isError = false) => ({
   isError,
 });
 
+test("parallel calls sharing an ID keep each result on its own card", (t) => {
+  const messages = [assistant([call("shared", "left"), call("shared", "right")])];
+  const content = contentOver(messages);
+  t.after(() => content.dispose());
+  messages.push({ ...result("shared", "RIGHT_OUTPUT"), toolName: "right" });
+  assert.match(paint(content), /left.*command: npm test.*right.*RIGHT_OUTPUT/s);
+  messages.push(
+    { ...result("shared", "RIGHT_OUTPUT"), toolName: "right" },
+    { ...result("shared", "LEFT_OUTPUT"), toolName: "left" },
+  );
+  assert.deepEqual(paint(content).match(/left|right|LEFT_OUTPUT|RIGHT_OUTPUT/g), [
+    "left",
+    "LEFT_OUTPUT",
+    "right",
+    "RIGHT_OUTPUT",
+  ]);
+});
+
+test("same-name calls sharing an ID take results in call order within their turn", () => {
+  const text = paneOver([
+    assistant([call("shared")]),
+    assistant([
+      { ...call("shared"), arguments: { command: "FIRST_COMMAND" } },
+      { ...call("shared"), arguments: { command: "SECOND_COMMAND" } },
+    ]),
+    result("shared", "FIRST_OUTPUT"),
+    result("shared", "SECOND_OUTPUT"),
+  ])();
+  assert.deepEqual(text.match(/(?:FIRST|SECOND)_(?:COMMAND|OUTPUT)/g), [
+    "FIRST_COMMAND",
+    "FIRST_OUTPUT",
+    "SECOND_COMMAND",
+    "SECOND_OUTPUT",
+  ]);
+});
+
 test("settled successful cards collapse by default and follow the pane's toggle", () => {
   const output = Array.from({ length: 15 }, (_, i) => `OUT_LINE_${i}`).join("\n");
   const messages = [assistant([call("t1")]), result("t1", output)];

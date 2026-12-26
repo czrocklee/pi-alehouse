@@ -31,11 +31,7 @@ export interface ChildActivityObservation {
   readonly task?: number;
   /** Pure invalidation hints; optional for structural observation sources. */
   readonly presentationRevision?: number;
-  /** Stable opaque token whose identity changes only when the live renderer
-   * binding changes (bind/unbind/retire). Renderer lookups and stream
-   * messages never change it, so a UI epoch keyed on this token rebuilds
-   * callback-bearing blocks only across a real binding change — not on every
-   * presentationRevision bump. */
+  /** Rebuild callback-bearing cards on renderer binding changes, not stream updates. */
   readonly toolRenderersRevision?: unknown;
   historyState?(): ActivityHistoryState | undefined;
   snapshot(): ChildActivitySnapshot;
@@ -56,7 +52,8 @@ const observedToolName = (name: string): string => boundedPreview(singleLineText
 
 /** Per-child activity observer. It does not own the SDK session. */
 export class ChildActivity implements ChildActivityObservation {
-  private readonly running = new Map<string, ActiveTool>();
+  // Pi can execute several calls with the same provider ID in parallel.
+  private readonly running = new Map<string, ActiveTool[]>();
   private streaming: unknown;
   private readonly prose = new LinePreview();
   private readonly thought = new LinePreview();
@@ -74,10 +71,8 @@ export class ChildActivity implements ChildActivityObservation {
   /** Presentation-only sidecar: retained history keeps its original labels
    * after disposal, without serializing metadata or retaining message objects. */
   private readonly inputOrigins = new WeakMap<object, InputOrigin>();
-  /** Live renderer resolver; undefined after unbind/retire (raw fallback). */
   private rendererLookup?: ToolRendererLookup;
-  /** Stable per-instance opaque token; replaced only on binding changes. */
-  private rendererToken: unknown = Object.freeze({});
+  private rendererToken = Object.freeze({});
   constructor(private readonly cwd: string) {}
 
   private clearPreviews(): void {
@@ -102,17 +97,18 @@ export class ChildActivity implements ChildActivityObservation {
       this.retireToolRenderers();
       this.revision++;
     });
-    pi.on("turn_start", () => this.clearGeneration());
-    pi.on("agent_start", () => this.clearGeneration());
-    pi.on("agent_end", () => this.clearGeneration());
-    pi.on("session_before_compact", () => this.clearGeneration());
-    pi.on("agent_settled", () => {
+    const clearGeneration = () => this.clearGeneration();
+    const settle = () => {
       this.clearGeneration();
       this.running.clear();
-    });
+    };
+    pi.on("turn_start", clearGeneration);
+    pi.on("agent_start", clearGeneration);
+    pi.on("agent_end", clearGeneration);
+    pi.on("session_before_compact", clearGeneration);
+    pi.on("agent_settled", settle);
     pi.on("session_shutdown", () => {
-      this.clearGeneration();
-      this.running.clear();
+      settle();
       // Pi can signal shutdown before Hearth confirms disposal and calls unbind.
       // Retire callbacks now, but keep history for a lingering failed Run.
       this.retireToolRenderers();
@@ -121,16 +117,28 @@ export class ChildActivity implements ChildActivityObservation {
       this.revision++;
       const detail = identifyingToolArgs(event.toolName, event.args, this.cwd);
       this.preparingTool = undefined;
-      this.running.set(event.toolCallId, {
+      const call = {
         name: observedToolName(event.toolName),
         detail: detail ? boundedPreview(detail, 4096) : undefined,
-      });
+      };
+      const group = this.running.get(event.toolCallId);
+      if (group) group.push(call);
+      else this.running.set(event.toolCallId, [call]);
     });
-    pi.on("tool_execution_end", (event) => {
-      if (this.running.delete(event.toolCallId)) {
-        this.uses++;
-        this.revision++;
+    pi.on("tool_execution_end", ({ toolCallId, toolName }) => {
+      const group = this.running.get(toolCallId);
+      if (!group) return;
+      if (group.length === 1) this.running.delete(toolCallId);
+      else {
+        const name = observedToolName(toolName);
+        const index = group.findIndex((call) => call.name === name);
+        if (index < 0) return;
+        group.splice(index, 1);
+        // End events have no arguments. Don't guess which same-name call is left.
+        for (const [i, call] of group.entries()) if (call.name === name) group[i] = { name };
       }
+      this.uses++;
+      this.revision++;
     });
     pi.on("message_start", (event) => {
       if (event.message.role !== "assistant") return;
@@ -154,19 +162,17 @@ export class ChildActivity implements ChildActivityObservation {
         this.preparingTool = block?.type === "toolCall" ? observedToolName(block.name) : "";
         return;
       }
+      const thinking =
+        update.type === "thinking_start" ||
+        update.type === "thinking_delta" ||
+        update.type === "thinking_end";
       if (
-        update.type !== "thinking_start" &&
-        update.type !== "thinking_delta" &&
-        update.type !== "thinking_end" &&
+        !thinking &&
         update.type !== "text_start" &&
         update.type !== "text_delta" &&
         update.type !== "text_end"
       )
         return;
-      const thinking =
-        update.type === "thinking_start" ||
-        update.type === "thinking_delta" ||
-        update.type === "thinking_end";
       this.preparingTool = undefined;
       this.channel = thinking ? "thinking" : "text";
       (thinking ? this.thought : this.prose).update(update);
@@ -185,7 +191,7 @@ export class ChildActivity implements ChildActivityObservation {
   snapshot(): ChildActivitySnapshot {
     const thinking = this.thought.value();
     return {
-      active_tools: [...this.running.values()],
+      active_tools: [...this.running.values()].flat(),
       tool_uses: this.uses,
       preview: this.prose.value(),
       ...(thinking ? { thinking } : {}),
@@ -237,38 +243,30 @@ export class ChildActivity implements ChildActivityObservation {
       ? this.inputOrigins.get(message)
       : undefined;
   }
-  /** Bind the live renderer resolver. The returned unbind is idempotent and
-   * matched to this call's own binding token, not to the lookup function:
-   * rebinding the same function still supersedes the older unbind, and no
-   * unbind can ever clear a newer binding. Only bind/unbind/retire change
-   * the opaque token — never a lookup — and each change bumps
-   * presentationRevision to wake the UI. */
-  bindToolRenderers(lookup: ToolRendererLookup): () => void {
-    const binding = Object.freeze({});
+  private replaceRenderers(lookup: ToolRendererLookup | undefined) {
     this.rendererLookup = lookup;
-    this.rendererToken = binding;
+    this.rendererToken = Object.freeze({});
     this.revision++;
+    return this.rendererToken;
+  }
+  /** A stale unbind must not retire a later binding, even of the same function. */
+  bindToolRenderers(lookup: ToolRendererLookup): () => void {
+    const binding = this.replaceRenderers(lookup);
     return () => {
       if (this.rendererToken === binding) this.retireToolRenderers();
     };
   }
-  /** Drop the live resolver (registry/factory cleanup, a new session's
-   * session_start, session_shutdown). Retained history and entries stay;
-   * the UI falls back to its own raw rendering. */
+  /** Keep history available for raw rendering after the child session closes. */
   retireToolRenderers(): void {
-    if (this.rendererLookup === undefined) return;
-    this.rendererLookup = undefined;
-    this.rendererToken = Object.freeze({});
-    this.revision++;
+    if (this.rendererLookup !== undefined) this.replaceRenderers(undefined);
   }
   get toolRenderersRevision(): unknown {
     return this.rendererToken;
   }
   toolRenderers(name: string): ToolRenderers | undefined {
     const lookup = this.rendererLookup;
-    if (lookup === undefined) return undefined;
     try {
-      return lookup(name);
+      return lookup?.(name);
     } catch {
       return undefined;
     }

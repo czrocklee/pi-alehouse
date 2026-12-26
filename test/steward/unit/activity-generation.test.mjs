@@ -149,6 +149,36 @@ test("non-assistant lifecycle messages cannot clear or pollute the current previ
   assert.equal(h.child.inFlight(), streaming);
 });
 
+test("overlapping IDs retain distinct tools but not an ambiguous argument after one ends", () => {
+  const h = observer();
+  const start = (toolName, args) =>
+    h.emit("tool_execution_start", { toolCallId: "x", toolName, args });
+  const end = (toolName) => h.emit("tool_execution_end", { toolCallId: "x", toolName });
+  start("read", { path: "/w/a.ts" });
+  start("bash", { command: "make" });
+  start("read", { path: "/w/b.ts" });
+  const before = h.snapshot();
+  assert.deepEqual(
+    before.active_tools.map((tool) => tool.detail),
+    ["a.ts", "make", "b.ts"],
+  );
+  end("bash");
+  assert.deepEqual(
+    h.snapshot().active_tools.map((tool) => tool.detail),
+    ["a.ts", "b.ts"],
+  );
+  end("read");
+  const pending = h.snapshot();
+  assert.equal(pending.tool_uses, 2);
+  assert.equal(pending.active_tools.length, 1);
+  assert.equal(pending.active_tools[0].name, "read");
+  assert.equal(pending.active_tools[0].detail, undefined);
+  assert.equal(before.active_tools[2].detail, "b.ts", "do not rewrite an earlier snapshot");
+  end("read");
+  end("read");
+  assert.deepEqual(h.snapshot(), { active_tools: [], tool_uses: 3, preview: "" });
+});
+
 test("actual tools win over generation, drafted tool arguments never count as execution", () => {
   const h = observer();
   h.update("thinking_delta", "current thought");

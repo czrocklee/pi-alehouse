@@ -1,43 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJiti } from "jiti";
-import { stripTerminalSequences, styleTextWithAnsi, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  activityRun as run,
+  italic,
+  italicTheme,
+  paintRunning,
+  plain as plainTheme,
+  renderRunningActivity,
+} from "./widget-source.mjs";
 
-// Load the production source, not a potentially stale dist renderer.
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderRunningActivity, renderWidget } = await jiti.import(
-  "../../../packages/steward/ui/widget-render.ts",
-);
-
-const plainTheme = { fg: (_color, text) => text, bold: (text) => text };
-const italic = (text) => styleTextWithAnsi(text, undefined, undefined, { italic: true });
-const italicTheme = { ...plainTheme, italic };
-const run = (overrides = {}) => ({
-  agent_id: "a-editor",
-  run_id: "r-current",
-  resident: true,
-  name: "editor",
-  role: "editor",
-  model: "test-model",
-  difficulty: 3,
-  effort: "medium",
-  description: "Review the compact activity gap",
-  status: "running",
-  finishing: false,
-  execution_exited: false,
-  turns: 2,
-  max_turns: 20,
-  elapsed_ms: 193_000,
-  turn_elapsed_ms: 1_200,
-  tool_uses: 3,
-  active_tools: [],
-  preview: "",
-  question: false,
-  limit_reached: false,
-  pending_updates: 0,
-  has_run_warnings: false,
-  ...overrides,
-});
 const activity = (current, theme = plainTheme, width = 100) =>
   renderRunningActivity(current, theme, width);
 
@@ -52,30 +24,14 @@ test("the compact gap between clock and activity is exactly one ASCII space", ()
     [run({ active_tools: [{ name: "bash", detail: "printf hello" }] }), "running printf hello"],
     [run({ active_tools: [{ name: "grep", detail: "gap|pattern" }] }), "searching gap|pattern"],
   ]) {
-    const line = activity(current);
-    assert.equal(stripTerminalSequences(line), `  ⎿  1s ${tail}`);
-    // Exact equality pins precisely one space; this only documents the intent.
-    assert.ok(line.includes(`1s ${tail}`), JSON.stringify(line));
-    assert.doesNotMatch(line, / · /, "no dot separator");
+    assert.equal(activity(current), `  ⎿  1s ${tail}`);
   }
 });
 
 test("without a current turn the subline has neither clock nor stray gap", () => {
-  for (const current of [
-    run({ turn_elapsed_ms: undefined }),
-    run({ finishing: true }),
-    run({ status: "stopping" }),
-  ]) {
-    const line = activity(current);
-    assert.match(line, /^ {2}⎿ {2}\S/, JSON.stringify(line));
-    assert.doesNotMatch(line, / · |^\s{3,}\S/);
-  }
-  assert.equal(
-    stripTerminalSequences(activity(run({ turn_elapsed_ms: undefined }))),
-    "  ⎿  thinking…",
-  );
-  assert.equal(stripTerminalSequences(activity(run({ finishing: true }))), "  ⎿  finishing…");
-  assert.equal(stripTerminalSequences(activity(run({ status: "stopping" }))), "  ⎿  stopping…");
+  assert.equal(activity(run({ turn_elapsed_ms: undefined })), "  ⎿  thinking…");
+  assert.equal(activity(run({ finishing: true })), "  ⎿  finishing…");
+  assert.equal(activity(run({ status: "stopping" })), "  ⎿  stopping…");
 });
 
 test("the clock stays upright and warning-tinted at one minute while the activity italicizes", () => {
@@ -93,14 +49,7 @@ test("the clock stays upright and warning-tinted at one minute while the activit
       italic,
     };
     const current = run({ channel: "text", preview: "检查 👩‍💻", turn_elapsed_ms });
-    const [, header, line] = renderWidget({
-      runs: [current],
-      owner: { blocked: false, resident: 1, resident_limit: 8 },
-      theme,
-      spinnerFrame: 0,
-      width: 100,
-      shouldShowFinished: () => true,
-    }).lines;
+    const [header, line] = paintRunning(current, theme, 100);
     assert.ok(
       paints.some(([paint, text]) => paint === color && text === clock),
       JSON.stringify(paints),

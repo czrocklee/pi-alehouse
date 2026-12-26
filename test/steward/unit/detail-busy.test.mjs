@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
 
 // Source-import regression for a normal busy Agent: `agent_busy` describes
 // reuse availability, never a session fault. It must not reach the attention
@@ -22,7 +23,6 @@ const { memoryLease } = await import("../../support/memory-lease.mjs");
 const { describeHearthSpec } = await jiti.import("../../../packages/hearth/runtime/session.ts");
 const { boundedOutput } = await jiti.import("../../../packages/hearth/core/result-text.ts");
 
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const live = { active_tools: [], tool_uses: 0, preview: "" };
 const spec = {
   provider: "fixture",
@@ -109,36 +109,18 @@ async function busyFixture(t) {
 }
 
 /** A synthetic view of the same shape the controller projects. */
-const view = (id, extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id: id,
-  run_id: `run-${id}`,
-  name: id,
-  task: 1,
-  description: "Current task",
-  status: "completed",
-  phase: "settled",
-  execution_exited: true,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  pending_updates: 0,
-  elapsed_ms: 1000,
-  turns: 1,
-  max_turns: 80,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  spec: {
-    role: "worker",
-    model: "model",
-    thinking: "high",
-    difficulty: 3,
-    cwd: "/workspace",
-    context_mode: "none",
-  },
-  ...extra,
-});
+const view = (id, extra) =>
+  detailView(id, {
+    spec: {
+      role: "worker",
+      model: "model",
+      thinking: "high",
+      difficulty: 3,
+      cwd: "/workspace",
+      context_mode: "none",
+    },
+    ...extra,
+  });
 
 const transcript = () => ({
   frame: () => ({

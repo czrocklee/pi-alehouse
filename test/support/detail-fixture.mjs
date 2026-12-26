@@ -38,6 +38,15 @@ export const detailView = (id, extra = {}) => ({
   ...extra,
 });
 
+export const runningDetailView = (id, extra) =>
+  detailView(id, {
+    status: "running",
+    phase: "executing",
+    execution_exited: false,
+    owner_blocked: false,
+    ...extra,
+  });
+
 export const detailEntry = (view) => ({
   agent_id: view.agent_id,
   input: { view, live: { active_tools: [], tool_uses: 0, preview: "" } },

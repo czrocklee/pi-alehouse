@@ -1,62 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJiti } from "jiti";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  formatClock,
+  formatDuration,
+  frame,
+  header,
+  italic,
+  plain as theme,
+  position,
+  prepareWidgetRow,
+  run as widgetRun,
+  styled as ansi,
+  widgetColumns,
+} from "./widget-source.mjs";
 
-// Exercise current source without a build or a dependency on dist output.
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
-const { prepareWidgetRow, widgetColumns } = await jiti.import(
-  "../../../packages/steward/ui/widget-row.ts",
-);
-const { formatClock, formatDuration } = await jiti.import("../../../packages/joinery/format.ts");
-const theme = { fg: (_color, text) => text, bold: (text) => text };
-const styled = {
-  fg: (color, text) =>
-    `\x1b[${color === "warning" ? 33 : color === "error" ? 31 : 36}m${text}\x1b[0m`,
-  bold: (text) => `\x1b[1m${text}\x1b[0m`,
-  italic: (text) => `\x1b[3m${text}\x1b[23m`,
-};
-const run = (id, overrides = {}) => ({
-  agent_id: id,
-  run_id: `${id}-run`,
-  resident: true,
-  status: "completed",
-  name: id,
-  role: "editor",
-  difficulty: 3,
-  model: "m",
-  effort: "high",
-  description: "Review task",
-  turns: 3,
-  max_turns: 256,
-  elapsed_ms: 12_400,
-  active_tools: [],
-  preview: "",
-  pending_updates: 0,
-  has_run_warnings: false,
-  limit_reached: false,
-  question: false,
-  finishing: false,
-  ...overrides,
-});
-const frame = (runs, options = {}) =>
-  renderWidget({
-    runs,
-    owner: { blocked: false, resident: runs.length, resident_limit: 12 },
-    spinnerFrame: 0,
-    width: 160,
-    maxLines: 13,
-    theme,
-    shouldShowFinished: () => true,
-    ...options,
-  });
-const header = (result, id) => stripTerminalSequences(result.lines[result.hits.indexOf(id)]);
-const position = (line, token, end = false) => {
-  const index = line.indexOf(token);
-  assert(index >= 0, `${token}: ${line}`);
-  return visibleWidth(line.slice(0, index)) + (end ? visibleWidth(token) : 0);
-};
+const styled = { ...ansi, italic };
+const run = (id, overrides) => widgetRun(id, { role: "editor", ...overrides });
+
 /** The elapsed column shares one width across the roster; 160 - 3 is the
  * painted row width the widget hands to widgetColumns. */
 const elapsedWidth = (runs, width = 157) => {

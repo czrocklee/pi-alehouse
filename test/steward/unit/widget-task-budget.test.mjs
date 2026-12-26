@@ -1,64 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJiti } from "jiti";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  colors,
+  frame as renderFrame,
+  header,
+  inlineLayout,
+  paintedHeader,
+  plain,
+  prepareWidgetRow,
+  renderHeader,
+  styled,
+  taskRun as run,
+} from "./widget-source.mjs";
 
-// Public current-source projections only: no build, dist, host, provider or network.
-// Run with HOME/XDG/PI/TMP isolated in the invoking shell, before these imports.
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
-const { renderHeader, prepareWidgetRow, inlineLayout } = await jiti.import(
-  "../../../packages/steward/ui/widget-row.ts",
-);
-const plain = { fg: (_color, text) => text, bold: (text) => text };
-const colors = { error: 31, warning: 33, dim: 90, muted: 35, text: 36, accent: 34, success: 32 };
-const styled = {
-  fg: (color, text) => `\x1b[${colors[color] ?? 37}m${text}\x1b[0m`,
-  bold: (text) => `\x1b[1m${text}\x1b[0m`,
-};
-const run = (id, overrides = {}) => ({
-  agent_id: id,
-  run_id: `${id}-run`,
-  resident: true,
-  status: "completed",
-  name: "otter",
-  role: "worker",
-  difficulty: 3,
-  model: "m",
-  effort: "high",
-  description: "Review task",
-  turns: 3,
-  max_turns: 256,
-  elapsed_ms: 12_400,
-  active_tools: [],
-  preview: "",
-  pending_updates: 0,
-  has_run_warnings: false,
-  limit_reached: false,
-  question: false,
-  finishing: false,
-  ...overrides,
-});
 const frame = (runs, options = {}) => {
-  const result = renderWidget({
-    runs,
-    owner: { blocked: false, resident: runs.length, resident_limit: 12 },
-    spinnerFrame: 0,
-    width: 160,
-    maxLines: 13,
-    theme: plain,
-    shouldShowFinished: () => true,
-    ...options,
-  });
+  const result = renderFrame(runs, options);
   assert(result.lines.every((line) => visibleWidth(line) <= (options.width ?? 160)));
   return result;
 };
-const paintedHeader = (result, id) => {
-  const index = result.hits.indexOf(id);
-  assert(index >= 0, `missing identity hit ${id}: ${result.lines}`);
-  return result.lines[index];
-};
-const header = (result, id) => stripTerminalSequences(paintedHeader(result, id));
 const warningPending = { has_run_warnings: true, pending_updates: 1 };
 const question = () =>
   run("question", { ...warningPending, status: "needs_input", question: true });

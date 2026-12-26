@@ -12,6 +12,8 @@ import {
   SLOTS,
   cantTurnOff,
   layoutDelegation,
+  modelIndex,
+  paintKey,
   type DelegationPaint,
   type Focus,
   type Note,
@@ -91,10 +93,6 @@ export class DelegationPanel {
     return this.source.routing;
   }
 
-  private rows(): readonly string[] {
-    return this.routing.presets;
-  }
-
   /** The mode bar's stops: Off, then every mode in settings order. */
   private stops(): readonly string[] {
     return [OFF, ...this.routing.modes];
@@ -105,14 +103,9 @@ export class DelegationPanel {
     return this.routing.enabled ? this.routing.mode : OFF;
   }
 
-  /** Work that keeps delegation from turning off now. */
-  private blocking(): number {
-    return this.routing.enabled ? this.source.unfinished() : 0;
-  }
-
   /** The highlighted preset, whose slots show. */
   private shown(): string | undefined {
-    return this.rows()[this.row];
+    return this.routing.presets[this.row];
   }
 
   private slot(): DelegationSlot {
@@ -142,6 +135,12 @@ export class DelegationPanel {
     return this.paint.rows.some(({ keys }, row) => row < paintedBodyRows && keys?.includes(key));
   }
 
+  private requireVisible(key: string, paintedBodyRows: number): boolean {
+    if (this.visible(key, paintedBodyRows)) return true;
+    this.note = HIDDEN;
+    return false;
+  }
+
   /** Count fitted entries, including slots whose ID but not model fits. */
   private pageSize(paintedBodyRows: number): number {
     const kind = { presets: "preset", slots: "slot", models: "model" }[this.focus];
@@ -162,14 +161,11 @@ export class DelegationPanel {
       const next = key === "up" || key === "pageUp" ? at - step : at + step;
       return Math.max(0, Math.min(total - 1, next));
     };
-    if (this.focus === "presets") this.row = moved(this.row, this.rows().length);
+    if (this.focus === "presets") this.row = moved(this.row, this.routing.presets.length);
     else if (this.focus === "slots") this.slotRow = moved(this.slotRow, SLOTS.length);
     else {
       const models = this.matches();
-      const index = Math.max(
-        0,
-        models.findIndex(({ ref }) => ref === this.modelRef),
-      );
+      const index = modelIndex(models, this.modelRef);
       this.modelRef = models[moved(index, models.length)]?.ref;
     }
   }
@@ -182,7 +178,7 @@ export class DelegationPanel {
   }
 
   render(width: number, maxRows: number, keyboard = true): PanelRow[] {
-    const blocking = this.blocking();
+    const blocking = this.routing.enabled ? this.source.unfinished() : 0;
     const preset = this.shown();
     const picking = this.focus === "models" && preset !== undefined;
     const catalogue = preset === undefined ? [] : this.source.models();
@@ -274,7 +270,7 @@ export class DelegationPanel {
     const mode = this.current();
     return [
       move("←→", "mode"),
-      ...(this.rows().length > 1 ? [move("↑↓", "preset")] : []),
+      ...(this.routing.presets.length > 1 ? [move("↑↓", "preset")] : []),
       ...(this.routing.followsDefault && preset !== this.routing.preset ? [use] : []),
       ...(preset === undefined ? [] : [{ key: "E", label: "edit", ...onSelection("e") }]),
       {
@@ -403,9 +399,9 @@ export class DelegationPanel {
         if (!this.modeVisible(paintedBodyRows)) return;
         return this.choose(this.stepped(target.delta));
       case "preset":
-        if (!this.visible(`preset:${target.name}`, paintedBodyRows)) return;
+        if (!this.visible(paintKey.preset(target.name), paintedBodyRows)) return;
         this.focus = "presets";
-        this.row = Math.max(0, this.rows().indexOf(target.name));
+        this.row = Math.max(0, this.routing.presets.indexOf(target.name));
         return this.apply(target.name);
       case "slot":
       case "model-cell":
@@ -415,11 +411,9 @@ export class DelegationPanel {
         // A key may have moved the preset highlight since these slots were painted.
         if (
           target.kind !== "slot" &&
-          !this.visible(`slot:${preset}:${target.slot}`, paintedBodyRows)
-        ) {
-          this.note = HIDDEN;
+          !this.requireVisible(paintKey.slot(preset, target.slot), paintedBodyRows)
+        )
           return;
-        }
         this.focus = "slots";
         this.slotRow = SLOTS.indexOf(target.slot);
         if (target.kind === "model-cell") this.openModels(preset);
@@ -441,12 +435,11 @@ export class DelegationPanel {
     if (move && !sideways) this.moveList(move, paintedBodyRows);
     else if (matchesKey(data, "enter")) {
       const name = this.shown();
-      if (name === undefined) return;
-      if (this.visible(`preset:${name}`, paintedBodyRows)) this.apply(name);
-      else this.note = HIDDEN;
+      if (name !== undefined && this.requireVisible(paintKey.preset(name), paintedBodyRows))
+        this.apply(name);
     } else if (sideways || pressed(data, "o")) {
-      if (!this.visible("mode", paintedBodyRows)) this.note = HIDDEN;
-      else if (sideways) this.choose(this.stepped(move === "left" ? -1 : 1));
+      if (!this.requireVisible("mode", paintedBodyRows)) return;
+      if (sideways) this.choose(this.stepped(move === "left" ? -1 : 1));
       else this.toggle();
     } else if (matchesKey(data, "tab") || pressed(data, "e")) {
       if (this.shown() !== undefined) this.focus = "slots";
@@ -455,22 +448,18 @@ export class DelegationPanel {
 
   private apply(name: string): void {
     const { routing } = this;
-    const choice = routing.usePreset(name);
-    this.note =
-      choice === "unchanged"
-        ? {
-            text: "Every role in this session uses its own role preset; the default changes no route.",
-            tone: "warning",
-          }
-        : routing.enabled
-          ? {
-              text: `New Agents in roles without a role preset use ${name}.`,
-              tone: "success",
-            }
-          : {
-              text: `New Agents in roles without a role preset use ${name} once delegation is on.`,
-              tone: "success",
-            };
+    if (routing.usePreset(name) === "unchanged") {
+      this.note = {
+        text: "Every role in this session uses its own role preset; the default changes no route.",
+        tone: "warning",
+      };
+      return;
+    }
+    const when = routing.enabled ? "" : " once delegation is on";
+    this.note = {
+      text: `New Agents in roles without a role preset use ${name}${when}.`,
+      tone: "success",
+    };
   }
 
   /** The stop `delta` steps along the mode bar, held at its ends so that Off is
@@ -516,10 +505,7 @@ export class DelegationPanel {
     const move = movingKey(data);
     const sideways = move === "left" || move === "right";
     const edits = sideways || pressed(data, "m") || pressed(data, "r");
-    if (edits && !this.visible(`slot:${preset}:${this.slot()}`, paintedBodyRows)) {
-      this.note = HIDDEN;
-      return;
-    }
+    if (edits && !this.requireVisible(paintKey.slot(preset, this.slot()), paintedBodyRows)) return;
     if (digit !== undefined) this.slotRow = SLOTS.indexOf(`d${digit}` as DelegationSlot);
     else if (sideways) this.stepEffort(preset, move === "left" ? -1 : 1);
     else if (move) this.moveList(move, paintedBodyRows);
@@ -597,10 +583,7 @@ export class DelegationPanel {
     const preset = this.shown();
     const ref = this.modelRef;
     if (preset === undefined || ref === undefined) return;
-    if (!this.visible(`model:${preset}:${this.slot()}:${ref}`, paintedBodyRows)) {
-      this.note = HIDDEN;
-      return;
-    }
+    if (!this.requireVisible(paintKey.model(preset, this.slot(), ref), paintedBodyRows)) return;
     const choice = this.matches().find((model) => model.ref === ref);
     if (!choice) {
       this.note = { text: "The selected model is no longer available in Pi.", tone: "warning" };

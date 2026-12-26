@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
-import { detailEntry, detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
+import {
+  detailEntry,
+  detailView,
+  runningDetailView,
+  plainTheme as theme,
+} from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { getDetailAttentionNotes, renderDetailAttention, renderDetailInfo, renderDetailSummary } =
@@ -15,6 +21,8 @@ test("Info, attention and tab hits project the same unanswered Run without consu
   const view = detailView("a", {
     name: "\x1b[31m艾\x1b[0m",
     status: "needs_input",
+    has_question: true,
+    question_id: "q_current",
     outcome: { question: "Which\nbranch?" },
     pending_updates: 2,
   });
@@ -65,6 +73,46 @@ test("Info, attention and tab hits project the same unanswered Run without consu
   assert.deepEqual(tiny.tabs, [{ agent_id: "a", from: 3, to: 7 }]);
   assert.deepEqual(entries, before);
   assert.deepEqual(getDetailAttentionNotes(input), notes);
+});
+
+test("a finishing Run shows the question before an answer token exists", () => {
+  const { input } = detailEntry(
+    detailView("a", {
+      status: "running",
+      phase: "finalizing",
+      finalization_pending: true,
+      has_question: false,
+      outcome: { status: "needs_input", question: "Which branch?" },
+    }),
+  );
+  assert.match(renderDetailSummary(input, theme, 80)[0], /finishing/);
+  assert.match(renderDetailAttention(input, theme, 80)[0], /asked: Which branch\?/);
+});
+
+test("Info does not report a turn-limit stop before the child exits", () => {
+  const { input } = detailEntry(
+    runningDetailView("a", { status: "stopping", stop_reason: "hard_budget", limit_reached: true }),
+  );
+  assert.match(renderDetailInfo(input, theme, 80).join("\n"), /limit\s+turn limit reached/);
+});
+
+test("narrow Info wraps the full question and cleanup diagnostic inside the pane", () => {
+  const question = "Which branch? ABCDEFGHIJKLMNO";
+  const cleanup = "未完成清理 👩‍💻 workspace-abcdefghijkl";
+  const { input } = detailEntry(
+    detailView("a", {
+      status: "needs_input",
+      outcome: { question },
+      cleanup_errors: [cleanup],
+    }),
+  );
+  for (const width of [12, 13, 16, 19, 20]) {
+    const rows = renderDetailInfo(input, theme, width);
+    assert(rows.every((row) => visibleWidth(row) <= width));
+    const content = rows.join("").replaceAll(" ", "");
+    for (const value of [question, cleanup])
+      assert(content.includes(value.replaceAll(" ", "")), `${width}: ${rows.join("\n")}`);
+  }
 });
 
 test("compose paints the caller's draft once in the remaining cells, even after input closes", () => {

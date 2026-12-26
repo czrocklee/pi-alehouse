@@ -169,7 +169,13 @@ test("recency reordering opens the painted immutable identity and retires earlie
 
 test("a reserved older question opens its painted Agent identity", (t) => {
   const views = [
-    { ...viewOf("question-id", "needs_input"), name: "old-question", enqueue_sequence: 1 },
+    {
+      ...viewOf("question-id", "needs_input"),
+      name: "old-question",
+      enqueue_sequence: 1,
+      question_id: "q_current",
+      outcome: { status: "needs_input", question: "Which branch?" },
+    },
     ...Array.from({ length: 5 }, (_, i) => ({
       ...viewOf(`done-${i}`, "completed"),
       name: `done${i}`,
@@ -191,6 +197,7 @@ test("mounted reservation uses the current question, not a newer cleared outcome
   const pending = {
     ...viewOf("pending-id", "needs_input"),
     name: "pending-question",
+    question_id: "q_current",
     enqueue_sequence: 1,
     outcome: { status: "needs_input", question: "Pending?" },
   };
@@ -210,7 +217,7 @@ test("mounted reservation uses the current question, not a newer cleared outcome
   assert.match(lines[2], /\+2 more \(1 needs input, 1 running\)$/);
   assert.deepEqual(h.component().handleMouse({ ...headingClick, y: 1 }), { handled: true });
   assert.deepEqual(opened, ["pending-id"]);
-  h.set([{ ...pending, has_question: false }, live, cleared]);
+  h.set([{ ...pending, has_question: false, question_id: undefined }, live, cleared]);
   h.widget.wake();
   lines = h.lines();
   assert.match(lines[1], /live/);

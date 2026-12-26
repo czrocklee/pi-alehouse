@@ -3,14 +3,11 @@ import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { PANEL_FRAME, panelCloseHit } from "../../../packages/joinery/internal/panel-frame.mjs";
 import { panelInlayWidth } from "../../../packages/joinery/internal/panel-chrome.mjs";
-import {
-  panelBottom,
-  panelDivider,
-  panelLabelRows,
-  panelRow,
-  panelSide,
-  panelTitleRows,
-} from "../../../dist/packages/steward/ui/panel-frame.js";
+import { panelChrome } from "../../../dist/packages/joinery/controls.js";
+import { renderDetailFrame } from "../../../dist/packages/steward/ui/agent-detail-layout.js";
+
+const { labelRows, titleRows } = panelChrome;
+const closable = { closable: true };
 
 const record = () => {
   const colors = [];
@@ -26,7 +23,7 @@ const record = () => {
 
 test("panel chrome has rounded accent corners with muted spans and sides", () => {
   const { colors, theme } = record();
-  const top = panelTitleRows(theme, 24, "Worker routing")[0];
+  const top = titleRows(theme, 24, "Worker routing")[0];
   assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h}`));
   assert.match(top, new RegExp(`${PANEL_FRAME.tr}$`));
   assert.ok(top.includes(" Worker routing "));
@@ -34,30 +31,37 @@ test("panel chrome has rounded accent corners with muted spans and sides", () =>
   assert.equal(visibleWidth(top), 24);
 
   colors.length = 0;
-  const row = panelRow(theme, " hello", 10);
+  const [, row] = renderDetailFrame(theme, {
+    width: 12,
+    title: "",
+    body: ["hello"],
+    footer: { text: "" },
+    hovered: false,
+    insetFooter: false,
+  });
   assert.equal(row[0], PANEL_FRAME.v);
   assert.equal(row.at(-1), PANEL_FRAME.v);
   assert.equal(colors[0], "borderMuted");
   assert.equal(visibleWidth(row), 12);
 
   colors.length = 0;
-  const divider = panelDivider(theme, 24);
+  const divider = panelChrome.rule(theme, 24, "divider");
   assert.match(divider, new RegExp(`^${PANEL_FRAME.ml}${PANEL_FRAME.h}+${PANEL_FRAME.mr}$`));
   assert.deepEqual(colors, ["borderMuted"]);
 
   colors.length = 0;
-  const bottom = panelBottom(theme, 24);
+  const bottom = panelChrome.rule(theme, 24, "bottom");
   assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h}+${PANEL_FRAME.br}$`));
   assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted"]));
-  assert.equal(panelSide(theme), PANEL_FRAME.v);
+  assert.equal(panelChrome.side(theme), PANEL_FRAME.v);
 });
 
 test("an inlaid edge keeps the same outer colors and never leaves the box open", () => {
   const { colors, theme } = record();
   for (const width of [20, 40, 80]) {
     colors.length = 0;
-    const top = panelLabelRows(theme, width, "reviewer  ⠋ running", "top")[0];
-    const bottom = panelLabelRows(theme, width, "1/1 agents", "bottom")[0];
+    const top = labelRows(theme, width, "reviewer  ⠋ running", "top")[0];
+    const bottom = labelRows(theme, width, "1/1 agents", "bottom")[0];
     assert.equal(visibleWidth(top), width);
     assert.equal(visibleWidth(bottom), width);
     assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h} `));
@@ -70,11 +74,11 @@ test("an inlaid edge keeps the same outer colors and never leaves the box open",
 
 test("inlays and titles are cut with a one-cell ellipsis", () => {
   const { theme } = record();
-  const line = panelLabelRows(theme, 20, "long-label-".repeat(10), "top")[0];
+  const line = labelRows(theme, 20, "long-label-".repeat(10), "top")[0];
   assert.ok(line.includes("…"), line);
   assert.ok(!line.includes("..."), line);
   assert.equal(visibleWidth(line), 20);
-  assert.ok(panelTitleRows(theme, 20, "long-label-".repeat(10))[0].includes("…"));
+  assert.ok(titleRows(theme, 20, "long-label-".repeat(10))[0].includes("…"));
 });
 
 test("a filled closable inlay keeps exactly one space before ✕ without shifting its hit area", () => {
@@ -90,7 +94,7 @@ test("a filled closable inlay keeps exactly one space before ✕ without shiftin
         "标题".repeat(40),
         "",
       ]) {
-        const top = panelLabelRows(th, width, caption, "top", true)[0];
+        const top = labelRows(th, width, caption, "top", closable)[0];
         const plain = stripTerminalSequences(top);
         assert.equal(visibleWidth(top), width, plain);
         assert.match(plain, / ✕ ─╮$/);
@@ -105,31 +109,28 @@ test("a filled closable inlay keeps exactly one space before ✕ without shiftin
 test("a closable edge ends in ` ✕ ─╮` exactly where the shared hit test looks", () => {
   const { theme } = record();
   for (const width of [9, 24, 80]) {
-    const title = panelTitleRows(theme, width, "Worker routing", true)[0];
-    const inlay = panelLabelRows(theme, width, "reviewer", "top", true)[0];
+    const title = titleRows(theme, width, "Worker routing", closable)[0];
+    const inlay = labelRows(theme, width, "reviewer", "top", closable)[0];
     for (const top of [title, inlay]) {
       assert.equal(visibleWidth(top), width, top);
       assert.ok(top.endsWith(` ${PANEL_FRAME.close} ${PANEL_FRAME.h}${PANEL_FRAME.tr}`), top);
       const x = visibleWidth(top.slice(0, top.indexOf(PANEL_FRAME.close)));
       assert.deepEqual(panelCloseHit(width), { x, width: 1 });
     }
-    assert.equal(
-      visibleWidth(panelLabelRows(theme, width, "x".repeat(200), "top", true)[0]),
-      width,
-    );
+    assert.equal(visibleWidth(labelRows(theme, width, "x".repeat(200), "top", closable)[0]), width);
   }
   // Too narrow to carry the control: plain corner, and no invisible hit area.
   assert.equal(panelCloseHit(8), undefined);
   for (const top of [
-    panelTitleRows(theme, 8, "Worker routing", true)[0],
-    panelLabelRows(theme, 8, "reviewer", "top", true)[0],
+    titleRows(theme, 8, "Worker routing", closable)[0],
+    labelRows(theme, 8, "reviewer", "top", closable)[0],
   ]) {
     assert.equal(visibleWidth(top), 8, top);
     assert.ok(top.endsWith(PANEL_FRAME.tr) && !top.includes(PANEL_FRAME.close), top);
   }
   // Bottom edges never carry it, and opting out keeps the old edge.
-  assert.ok(!panelLabelRows(theme, 40, "footer", "bottom", true)[0].includes(PANEL_FRAME.close));
-  assert.ok(!panelTitleRows(theme, 40, "Worker routing")[0].includes(PANEL_FRAME.close));
+  assert.ok(!labelRows(theme, 40, "footer", "bottom", closable)[0].includes(PANEL_FRAME.close));
+  assert.ok(!titleRows(theme, 40, "Worker routing")[0].includes(PANEL_FRAME.close));
   assert.equal(panelInlayWidth(40, "top", true), 32);
   assert.equal(panelInlayWidth(40, "top"), 34);
 });

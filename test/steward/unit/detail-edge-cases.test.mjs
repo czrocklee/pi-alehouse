@@ -4,6 +4,7 @@ import { createJiti } from "jiti";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { spec } from "../../support/controller-fixture.mjs";
+import { runningDetailView } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
@@ -13,30 +14,9 @@ const { renderDetailFields } = await jiti.import(
 const { graphemes } = await jiti.import("../../../packages/steward/presentation/plain-text.ts");
 initTheme(undefined, false);
 const plain = (lines) => lines.map(stripTerminalSequences);
-const view = (extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id: "amber",
-  run_id: "run-amber",
-  name: "amber",
-  task: 1,
-  description: "Study detail panel layout",
-  spec: spec,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 1000,
-  turns: 1,
-  max_turns: 80,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...extra,
-});
+const view = (extra) =>
+  runningDetailView("amber", { description: "Study detail panel layout", spec, ...extra });
+
 function fixture(
   t,
   {

@@ -3,7 +3,6 @@ import {
   observeApprovalUi,
   type ApprovalSnapshot,
 } from "../../../src/shared/ui-prompt-observer.mjs";
-import { OverlayRequest } from "./overlay-request.ts";
 
 /**
  * Watches `pi-alehouse:shared:approval-ui:v1` spans so the detail pane can get out of the
@@ -26,17 +25,7 @@ export interface ApprovalHandlers {
   /** All reported approval spans have closed. This says nothing about decisions. */
   onIdle(): void;
 }
-/**
- * A docked detail pane that closed to make way for an approval dialog, kept
- * across the close itself.
- *
- * Docked, the pane holds Pi's prompt queue, so it is torn down outright -- and
- * `done()` settles `ui.custom` on a microtask, so the mount's own cleanup runs
- * long before the user answers the dialog. An intent that cleanup cleared would
- * always be gone by the time the decision arrives, and the pane would never
- * come back. Keeping it here, where only `end()` clears it, survives that race.
- * A floating pane needs none of this: Joinery steps it aside for the dialog.
- */
+/** Reopen intent outlives the docked pane's teardown. Only `end()` consumes it. */
 export class PaneYield {
   private closed = false;
   /** True while the pane is out of the way. */
@@ -84,19 +73,56 @@ export interface YieldHost {
 export const mountable = (yielding: PaneYield, pending: number): boolean =>
   !yielding.active && !pending;
 
-/** One mount attempt for the detail pane: a docked `ui.custom` or a floating
- * overlay. See `OverlayRequest` for the settlement contract. */
-export class PaneRequest extends OverlayRequest {
-  constructor(beforeSettle: () => void = () => {}) {
-    super(beforeSettle);
-  }
+/** One Agent Detail mount. A queued `ui.custom` can be cancelled before Pi
+ * supplies `done`: latch the reason immediately, then settle on dequeue. */
+export class PaneRequest {
+  private cancelled = false;
+  private done?: () => void;
+  private component?: { dispose(): void };
+
+  constructor(private beforeSettle?: () => void) {}
 
   mount(done: () => void, yielding: PaneYield, pending: number): boolean {
-    // An ask that landed while this attempt was queued must find the prompt
-    // queue free, so re-arm the yield before settling empty-handed.
-    return this.attach(done, !mountable(yielding, pending), () => {
-      if (pending) yielding.begin();
-    });
+    this.done = done;
+    if (!this.cancelled && mountable(yielding, pending)) return true;
+    // A dialog that arrived while queued still needs the prompt slot.
+    if (pending) yielding.begin();
+    this.close();
+    return false;
+  }
+
+  own<C extends { dispose(): void }>(component: C): C {
+    if (this.cancelled) component.dispose();
+    else this.component = component;
+    return component;
+  }
+
+  readonly close = (): void => {
+    this.cancelled = true;
+    // Consume both callbacks before host code can reenter close().
+    const { beforeSettle, done } = this;
+    this.beforeSettle = undefined;
+    this.done = undefined;
+    try {
+      beforeSettle?.();
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
+    try {
+      this.dispose();
+    } finally {
+      done?.();
+    }
+  };
+
+  /** Host teardown can bypass close. Never settle a queue slot already handed on. */
+  dispose(): void {
+    this.cancelled = true;
+    this.done = undefined;
+    const component = this.component;
+    this.component = undefined;
+    component?.dispose();
   }
 }
 
@@ -172,20 +198,12 @@ export class ApprovalWatch {
     if (this.shown.has(requestId)) return;
     if (this.shown.size < MAX_OPEN_APPROVALS) this.shown.add(requestId);
     else this.#saturated = true;
-    // A throwing observer must not take the dialog down with it.
-    try {
-      this.handlers.onPrompt();
-    } catch {
-      /* the dialog still shows */
-    }
+    // observeApprovalUi isolates handler failures from the dialog.
+    this.handlers.onPrompt();
   }
   private complete(requestId: string): void {
     // Only a dialog seen opening can end a yield; `close` is not a decision.
     if (!this.shown.delete(requestId) || this.pending > 0) return;
-    try {
-      this.handlers.onIdle();
-    } catch {
-      /* nothing left to release */
-    }
+    this.handlers.onIdle();
   }
 }

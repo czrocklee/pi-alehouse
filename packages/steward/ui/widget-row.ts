@@ -32,10 +32,12 @@ interface HeaderState {
  * wrap-up can still be running, ask a question, fail or be stopped. */
 function headerState(run: WidgetRun): HeaderState | undefined {
   if (run.status === "completed" || (run.status === "running" && !run.finishing)) return;
-  const { label, compact, color } = runPresentation(run.status, 0, run.finishing, !!run.question);
-  return run.status === "failed"
-    ? { text: label, color, detail: run.error ?? run.reason }
-    : { text: label, compact, color };
+  const { label, compact, color } = runPresentation(run.status, 0, run.finishing, run);
+  if (run.status === "failed") {
+    const cause = run.error ?? run.reason;
+    return { text: label, color, detail: cause && singleLineText(cause) };
+  }
+  return { text: label, compact, color };
 }
 const plainTheme: Theme = { fg: (_color, text) => text, bold: (text) => text };
 const ICON_ROOM = 2; // One status cell and the space before the name.
@@ -49,6 +51,8 @@ const METRICS = [
   { key: "elapsed", label: "Time" },
 ] as const;
 type Metric = (typeof METRICS)[number]["key"];
+const TASK_STYLES = [0, 1, 2] as const;
+type TaskStyle = (typeof TASK_STYLES)[number];
 interface Cell {
   text: string;
   color: FigureColor;
@@ -67,7 +71,7 @@ export interface WidgetColumns {
   afterIdentity: string;
   labels: string;
   task: number;
-  taskStyle: 0 | 1 | 2;
+  taskStyle: TaskStyle;
   metrics: { key: Metric; width: number }[];
 }
 type WidgetLayout = WidgetColumns | ReturnType<typeof inlineLayout>;
@@ -88,7 +92,7 @@ export interface WidgetRow {
 function attentionText(
   { run, state }: WidgetRow,
   theme: Theme,
-  compact: 0 | 1 | 2,
+  compact: TaskStyle,
   detailRoom: number,
 ): string {
   const signals: string[] = [];
@@ -99,8 +103,7 @@ function attentionText(
       theme.fg("warning", `${run.pending_updates}${compact === 2 ? "pend" : " pending"}`),
     );
   if (state) {
-    const cause =
-      compact === 0 && state.detail ? readableText(singleLineText(state.detail), detailRoom) : "";
+    const cause = compact === 0 && state.detail ? readableText(state.detail, detailRoom) : "";
     const detail = cause ? `: ${cause}` : "";
     signals.push(
       theme.fg(state.color, (compact === 2 ? (state.compact ?? state.text) : state.text) + detail),
@@ -174,7 +177,7 @@ const SHORT_LIMIT_SUFFIX = "(limit)";
 function taskSuffix(
   row: WidgetRow,
   theme: Theme,
-  style: 0 | 1 | 2,
+  style: TaskStyle,
   detailRoom: number,
   limit = LIMIT_SUFFIX,
 ): string {
@@ -195,8 +198,7 @@ function readableText(text: string, width: number): string {
   return visibleWidth(prefix) >= Math.min(4, visibleWidth(text)) ? clipped : "";
 }
 const readableMinimum = (text: string): number => {
-  const width = visibleWidth(text);
-  return width <= 4 ? width : 5;
+  return Math.min(5, visibleWidth(text));
 };
 function preferredTaskWidth(row: WidgetRow): number {
   // Reserve up to 24 cells for the title alone, before attention notes.
@@ -209,22 +211,21 @@ function preferredTaskWidth(row: WidgetRow): number {
 /** One row's actual task budget, shared by measurement and painting. The
  * complete short limit participates in fit before facts/cause are shortened;
  * it can disappear only as a whole when even that marker cannot fit. */
-function planTask(row: WidgetRow, width: number, style: 0 | 1 | 2, allowOmitLimit = true) {
+function planTask(row: WidgetRow, width: number, style: TaskStyle, allowOmitLimit = true) {
   const suffixWidth = (detail: number, limit: string): number =>
     visibleWidth(taskSuffix(row, plainTheme, style, detail, limit));
-  const cause = style === 0 && row.state?.detail ? singleLineText(row.state.detail) : "";
+  const cause = style === 0 ? (row.state?.detail ?? "") : "";
   const maximumDetail = Math.min(60, visibleWidth(cause));
   const minimumDetail = readableMinimum(cause);
   const minimumTitle = readableMinimum(row.description);
   let limit = row.run.limit_reached ? LIMIT_SUFFIX : "";
-  const titleGap = minimumTitle ? minimumTitle + (suffixWidth(maximumDetail, limit) ? 1 : 0) : 0;
-  if (row.run.limit_reached && suffixWidth(maximumDetail, limit) + titleGap > width)
+  if (limit && suffixWidth(maximumDetail, limit) + (minimumTitle ? minimumTitle + 1 : 0) > width)
     limit = SHORT_LIMIT_SUFFIX;
-  if (suffixWidth(0, limit) > width) {
-    if (!allowOmitLimit) return undefined;
+  let base = suffixWidth(0, limit);
+  if (base > width && limit && allowOmitLimit) {
     limit = "";
+    base = suffixWidth(0, limit);
   }
-  const base = suffixWidth(0, limit);
   if (base > width) return undefined;
   // A readable title is a soft floor. If it cannot coexist with a useful
   // cause, the title yields; extra title space never displaces cause cells.
@@ -237,7 +238,7 @@ function planTask(row: WidgetRow, width: number, style: 0 | 1 | 2, allowOmitLimi
     ? Math.min(maximumDetail, Math.max(0, width - base - titleReserve - 2))
     : 0;
   if (detailRoom < minimumDetail) detailRoom = 0;
-  const suffix = suffixWidth(detailRoom, limit);
+  const suffix = detailRoom ? suffixWidth(detailRoom, limit) : base;
   const title = readableText(row.description, width - suffix - (suffix ? 1 : 0));
   return { title, detailRoom, limit };
 }
@@ -249,7 +250,7 @@ function taskText(
   theme: Theme,
   tint: string,
   width: number,
-  style: 0 | 1 | 2,
+  style: TaskStyle,
 ): string {
   const plan = planTask(row, width, style);
   if (!plan) return "";
@@ -364,11 +365,11 @@ export function widgetColumns(
     runCost.width++;
   const room = contentRoom();
   if (wanted && room < "Task".length) return undefined;
-  const fitsFacts = (style: 0 | 1 | 2) =>
+  const fitsFacts = (style: TaskStyle) =>
     rows.every(
       (row) => visibleWidth(taskSuffix(row, plainTheme, style, 0, SHORT_LIMIT_SUFFIX)) <= room,
     );
-  const taskStyle = room >= wanted ? 0 : ([0, 1, 2] as const).find(fitsFacts);
+  const taskStyle = room >= wanted ? 0 : TASK_STYLES.find(fitsFacts);
   if (taskStyle === undefined) return undefined;
   const task = wanted ? room : 0;
   const gap = identity() - headingWidth;
@@ -416,7 +417,7 @@ function planInline(row: WidgetRow, width: number) {
   const hasFacts = attentionText(row, plainTheme, 2, 0) !== "";
   const gapRoom = hasFacts ? 2 : 3;
   let limit = run.limit_reached ? SHORT_LIMIT_SUFFIX : "";
-  const suffixWidth = (style: 0 | 1 | 2, detail = 0, marker = limit): number =>
+  const suffixWidth = (style: TaskStyle, detail = 0, marker = limit): number =>
     visibleWidth(taskSuffix(row, plainTheme, style, detail, marker));
   let minimumSuffix = suffixWidth(2);
   let tagRoom = tag ? visibleWidth(` (${tag})`) : 0;
@@ -438,7 +439,7 @@ function planInline(row: WidgetRow, width: number) {
     return { earlier, nameWidth: Math.max(0, Math.min(32, room - visibleWidth(earlier))) };
   }
   const factsRoom = room - tagRoom - wantedName - clockRoom - gapRoom;
-  const taskStyle = ([0, 1, 2] as const).find((style) => suffixWidth(style) <= factsRoom) ?? 2;
+  const taskStyle = TASK_STYLES.find((style) => suffixWidth(style) <= factsRoom) ?? 2;
   const preferred = planTask(row, factsRoom, taskStyle, false);
   const detailRoom = preferred?.detailRoom ?? 0;
   const marker = preferred?.limit ?? limit;
@@ -502,35 +503,32 @@ export function renderHeader(
   const clock = row.cells.turnClock;
   const clockText = plan.clockRoom ? separator + paintFigure(theme, clock.color, clock.text) : "";
   const head = `${icon} ${paintName(shortName)}${tagText}${clockText}`;
-  let cells = METRICS.filter(({ key }) => key !== "turnClock" && key !== "total")
-    .map(({ key }) => ({
-      key,
-      ...row.cells[key],
-      text: row.cells[key].inline ?? row.cells[key].text,
-    }))
-    .filter((cell) => cell.text);
-  const renderMetrics = (): string =>
-    cells.length
-      ? separator + cells.map((cell) => paintFigure(theme, cell.color, cell.text)).join(separator)
-      : "";
+  // The clock is already in the heading; Total is part of the inline cost.
+  const figures = new Map<Metric, string>();
+  for (const { key } of METRICS) {
+    if (key === "turnClock" || key === "total") continue;
+    const cell = row.cells[key];
+    const text = cell.inline ?? cell.text;
+    if (text) figures.set(key, separator + paintFigure(theme, cell.color, text));
+  }
   const minimumTitle = width >= 48 ? Math.min(12, visibleWidth(description)) : titleReserve;
   const taskMinimum = suffixRoom + minimumTitle + (suffixRoom && minimumTitle ? 1 : 0);
-  const elevated = (key: Metric) => row.cells[key].elevated;
-  const fits = (): boolean => width - visibleWidth(head + renderMetrics()) - gapRoom >= taskMinimum;
-  // The Agent's total yields first, then whole figures.
-  if (!fits())
-    cells = cells
-      .map((cell) => ({ ...cell, text: cell.short ?? cell.text }))
-      .filter((cell) => cell.text);
-  const optionalOrder: Metric[] = ["context", "turns", "elapsed", "cost"];
-  for (const key of [
-    ...optionalOrder.filter((key) => !elevated(key)),
-    ...optionalOrder.filter(elevated),
-  ]) {
-    if (fits()) break;
-    cells = cells.filter((cell) => cell.key !== key);
+  const renderMetrics = () => [...figures.values()].join("");
+  let metrics = renderMetrics();
+  const fits = () => visibleWidth(head + metrics) + gapRoom + taskMinimum <= width;
+  // Shorten cost before dropping whole figures. Elevated figures yield last.
+  const cost = row.cells.cost;
+  if (cost.short !== cost.inline && !fits()) {
+    if (cost.short) figures.set("cost", separator + paintFigure(theme, cost.color, cost.short));
+    else figures.delete("cost");
+    metrics = renderMetrics();
   }
-  const metrics = renderMetrics();
+  const optionalOrder: Metric[] = ["context", "turns", "elapsed", "cost"];
+  const elevated = (key: Metric) => Number(!!row.cells[key].elevated);
+  for (const key of optionalOrder.sort((a, b) => elevated(a) - elevated(b))) {
+    if (fits()) break;
+    if (figures.delete(key)) metrics = renderMetrics();
+  }
   const allocation = model ? ` ${theme.fg("dim", `[${model}]`)}` : "";
   const wantedTitle = Math.min(24, visibleWidth(description));
   const wantedTask = Math.max(24, suffixRoom + wantedTitle + (suffixRoom && wantedTitle ? 1 : 0));

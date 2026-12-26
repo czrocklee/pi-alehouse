@@ -337,11 +337,14 @@ export function renderComposeFooter(
   const room = hint.width ? available - hint.width - 2 : available;
   const row = cue + input.input(room);
   if (!hint.width) return { text: row };
-  return { text: `${row}  ${hint.text}`, ...draftAreas(hint, x + visibleWidth(row) + 2) };
+  return { text: `${row}  ${hint.text}`, ...footerAreas(hint, x + visibleWidth(row) + 2) };
 }
 
-/** Where `Enter send` and `Esc discard` are, from the hints' first pane column. */
-function draftAreas({ areas }: FooterPart, x: number): Pick<DetailFooterFrame, "send" | "escape"> {
+/** Convert Joinery's hint offsets to pane columns once, at the painted origin. */
+function footerAreas(
+  { areas }: FooterPart,
+  x: number,
+): Partial<Record<FooterControl | "tail", { from: number; to: number }>> {
   return Object.fromEntries(
     areas.map(({ start, end, action }) => [action, { from: x + start, to: x + end }]),
   );
@@ -367,7 +370,7 @@ export function renderDetailComposeHeading(
   const at = visibleWidth(left) + gap;
   return {
     text: truncateToWidth(left + " ".repeat(gap) + hint.text, width, "…"),
-    ...(at + hint.width <= width ? draftAreas(hint, x + at) : {}),
+    ...(at + hint.width <= width ? footerAreas(hint, x + at) : {}),
   };
 }
 
@@ -594,17 +597,7 @@ export function renderDetailFooter(input: {
     : inlaid && gap - lead - 1 >= 1
       ? " ".repeat(lead) + th.fg("borderMuted", stroke.repeat(gap - lead - 1)) + " "
       : " ".repeat(gap);
-  const area = (action: FooterControl | "tail"): { from: number; to: number } | undefined => {
-    const found = actions.areas.find((candidate) => candidate.action === action);
-    const from = base + leftWidth + gap;
-    return found && { from: from + found.start, to: from + found.end };
-  };
-  const stop = area("stop");
-  const confirm = area("confirm");
-  const message = area("message");
-  const menu = area("menu");
-  const tail = area("tail");
-  const escape = area("escape");
+  const { stop, confirm, message, ...areas } = footerAreas(actions, base + leftWidth + gap);
   const stripFrom = base + leftWidth - visibleWidth(left.text);
   return {
     // An edge with nothing on it is plain border, drawn by the frame itself.
@@ -633,8 +626,6 @@ export function renderDetailFooter(input: {
         ? { action: { kind: "stop" as const, ...stop } }
         : {}),
     ...(message ? { messageAction: { kind: "message" as const, ...message } } : {}),
-    ...(menu ? { menu } : {}),
-    ...(tail ? { tail } : {}),
-    ...(escape ? { escape } : {}),
+    ...areas,
   };
 }

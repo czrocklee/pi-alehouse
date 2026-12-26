@@ -11,13 +11,18 @@ import type {
 } from "../runtime/activity-observer.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
 import type { Theme, UsageThresholds } from "./format.ts";
-import { active, type ActivityState } from "./run-presentation.ts";
+import {
+  active,
+  questionFacts,
+  type ActivityState,
+  type QuestionFacts,
+} from "./run-presentation.ts";
 import { lineBudget, renderWidget, type WidgetFrame } from "./widget-render.ts";
 
 export { renderWidget, type WidgetFrame } from "./widget-render.ts";
 
 /** One rendered Agent row: the Agent's latest Run plus its ephemeral activity. */
-export interface WidgetRun extends GenerationPreview, ActivityState {
+export interface WidgetRun extends GenerationPreview, ActivityState, QuestionFacts {
   agent_id: string;
   task: number;
   resident: boolean;
@@ -39,11 +44,8 @@ export interface WidgetRun extends GenerationPreview, ActivityState {
   agent_cost?: RunView["agent_cost"];
   tool_uses: number;
   active_tools: readonly ActiveTool[];
-  /** Latest Run's Owner question flag, distinct from historical outcome text. */
-  has_question: boolean;
   /** Task ordinal for a still-pending question on an earlier Run. */
   reopenedQuestionTask?: number;
-  question: boolean;
   limit_reached: boolean;
   error?: string;
   reason?: string;
@@ -144,6 +146,7 @@ interface WidgetReader extends Partial<Pick<HearthReader, "pendingQuestion">> {
     limits?: { resident: number };
     parent_error?: string;
     internal_error?: string;
+    cleaning?: number;
     cleanup_uncertain: boolean;
   };
 }
@@ -157,6 +160,7 @@ interface WidgetMount {
 interface WidgetSnapshot {
   runs: WidgetRun[];
   owner: WidgetOwner;
+  refresh: "animate" | "cleanup" | "idle";
 }
 /** A factory may be invoked more than once. Only its current instance owns the
  * renderer and hit geometry; replacing either identity retires old callbacks. */
@@ -411,10 +415,9 @@ export class SubagentsWidget {
           }
         : undefined,
       drain: view.drain ? { ...view.drain } : undefined,
-      has_question: view.has_question,
+      ...questionFacts(view),
       reopenedQuestionTask: view.reopenedQuestion?.task,
-      question: !!view.outcome?.question,
-      limit_reached: !!view.outcome?.limit_reached,
+      limit_reached: view.limit_reached || !!view.outcome?.limit_reached,
       error: view.outcome?.error,
       reason: view.outcome?.reason,
       pending_updates: view.pending_updates,
@@ -494,6 +497,7 @@ export class SubagentsWidget {
       (stats.cleanup_uncertain ? "cleanup uncertain" : undefined);
     return {
       runs: views.map((view) => this.project(view)),
+      refresh: views.some(active) ? "animate" : stats.cleaning ? "cleanup" : "idle",
       owner: {
         blocked: !!error,
         error,
@@ -537,12 +541,11 @@ export class SubagentsWidget {
       /* Optional subscriber cannot break widget updates. */
     }
     const { runs, owner } = snapshot;
-    const animating = runs.some(active);
     // Keep the cached component available for renderer discovery/inspection.
     // Only fullscreen paints an ordinary idle heading; other modes retain
     // capacity/attention facts, not a mouse entry they cannot activate.
     const showing =
-      animating ||
+      snapshot.refresh !== "idle" ||
       owner.blocked ||
       owner.resident > 0 ||
       runs.some((run) => terminal(run.status) && this.lingering(run.agent_id, run.status));
@@ -550,9 +553,7 @@ export class SubagentsWidget {
       this.clear();
       return;
     }
-    // Only active work animates; a static idle or lingering roster has no loop.
-    if (animating) this.timer ??= setInterval(() => this.updateFromTimer(), 80);
-    else this.stopTimer();
+    this.syncTimer(snapshot);
 
     this.frame++;
     // RPC/print hosts can omit the widget and inspect /alehouse-delegation settings instead.
@@ -768,6 +769,7 @@ export class SubagentsWidget {
             this.clear();
             return undefined;
           }
+          this.syncTimer(this.snapshot);
           this.expanded = !this.expanded;
           instance.page = 0;
         } else instance.page += hit.kind === "prev" ? -1 : 1;
@@ -839,6 +841,13 @@ export class SubagentsWidget {
     if (this.repaint?.timer !== pending) this.cancelRepaint();
   }
 
+  // Kill can return before disposal finishes. Watch the Owner revision until
+  // cleanup settles, even if the last Run is already terminal.
+  private syncTimer(snapshot: WidgetSnapshot): void {
+    if (snapshot.refresh === "idle") this.stopTimer();
+    else this.timer ??= setInterval(() => this.updateFromTimer(), 80);
+  }
+
   private updateFromTimer(): void {
     try {
       if (
@@ -849,11 +858,12 @@ export class SubagentsWidget {
         this.update();
         return;
       }
+      if (this.sampled.refresh !== "animate") return;
       // No list/stats/clones on an animation tick. Clocks and activity have
       // independent invalidation; an unchanged Owner revision cannot hide them.
       const delta = Math.max(0, performance.now() - this.sampledAt);
       this.snapshot = {
-        owner: this.sampled.owner,
+        ...this.sampled,
         runs: this.sampled.runs.map((run) => {
           const live = this.live(run);
           return {

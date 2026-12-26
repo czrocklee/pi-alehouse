@@ -223,8 +223,8 @@ test("the streaming tail anchors by component identity", () => {
       role: "assistant",
       content: [{ type: "text", text: "STREAMING_REPLY_TEXT\nMORE_STREAMING_ROWS" }],
     };
-    const grown = resolveAnchor(content, width, anchor);
-    assert.ok(grown !== undefined, "the same component still resolves");
+    content.setToolsExpanded(true);
+    assert.equal(resolveAnchor(content, width, anchor), row, "growth retains the held line");
     // Streaming ended: the component is gone, so there is no position to keep.
     streaming = undefined;
     content.frame(width);
@@ -237,6 +237,33 @@ test("the streaming tail anchors by component identity", () => {
     content.dispose();
   }
 });
+
+for (const [change, advance] of [
+  ["the first reply settles", (messages, reply) => [...messages, reply, result("t1", "done")]],
+  ["history is rewritten", () => [{ role: "user", content: "OTHER_BRANCH", timestamp: 2 }]],
+])
+  test(`a new stream cannot inherit an anchor when ${change} between paints`, (t) => {
+    let messages = [{ role: "user", content: "INITIAL_MESSAGE", timestamp: 0 }];
+    let streaming = assistant([{ type: "text", text: "FIRST_REPLY" }, call("t1")]);
+    const content = contentOver({
+      messages: () => messages,
+      inFlight: () => streaming,
+      toolDefinition: () => undefined,
+    });
+    t.after(() => content.dispose());
+    const first = content.frame(80);
+    const row = first.slice(0, first.lineCount).findIndex((line) => line.includes("FIRST_REPLY"));
+    const anchor = first.anchorAt(row);
+    assert.ok(anchor);
+
+    // Info can hide the transcript for the entire gap between replies.
+    messages = advance(messages, streaming);
+    streaming = assistant([{ type: "text", text: "NEXT_REPLY" }]);
+    const next = content.frame(80);
+    assert.match(next.slice(0, next.lineCount).join("\n"), /NEXT_REPLY/);
+    assert.equal(next.resolveAnchor(anchor), undefined);
+    assert.equal(first.resolveAnchor(anchor), row, "the held frame keeps its own stream");
+  });
 
 test("invalid, forged and out-of-range anchors resolve to nothing", () => {
   const messages = [

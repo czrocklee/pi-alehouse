@@ -64,8 +64,10 @@ when both appear, turn time comes before elapsed Run time.
 
 The role name comes from the [user role map](routing.md#agent-roles). Opening
 Agent Detail can show pending updates and questions without consuming or answering
-them. A turn-limit note alone does not mean work stopped. Use **Info** for
-details when a row says `run warning`, `failed` or `draining`.
+them. `needs answer` means the parent can answer now. After release starts,
+`asked` refers to the earlier question, whose text remains in **Info** while
+the row is visible. A turn-limit note alone does not mean work stopped. Use
+**Info** for details when a row says `run warning`, `failed` or `draining`.
 
 An activity line can show a running tool, tool preparation, or a short public
 thinking or reply preview. `preparing` does not mean a tool ran, and

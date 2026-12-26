@@ -62,7 +62,6 @@ export class TranscriptToolCard implements Component {
   private failed = false;
   private rawBroken = false;
   private fallbackPending = false;
-  private epoch = 0;
   private depth = 0;
   private invalidating = false;
   private pendingInvalidate = false;
@@ -114,6 +113,7 @@ export class TranscriptToolCard implements Component {
   }
 
   setExpanded(expanded: boolean): void {
+    if (this.expanded === expanded) return;
     this.expanded = expanded;
     if (!this.rawBroken) this.run(() => this.sdk?.setExpanded(expanded));
   }
@@ -131,7 +131,6 @@ export class TranscriptToolCard implements Component {
 
   retire(): void {
     this.retired = true;
-    this.epoch++;
     this.pendingInvalidate = false;
     this.sdk = undefined;
     this.result = undefined;
@@ -160,8 +159,9 @@ export class TranscriptToolCard implements Component {
     }
   }
 
-  private customCurrent(epoch = this.epoch): boolean {
-    return !this.failed && epoch === this.epoch && this.current();
+  /** Failure and retirement are permanent. A new binding gets a new card. */
+  private customCurrent(): boolean {
+    return !this.failed && this.current();
   }
 
   private wrap(renderers: ToolRenderers): ToolRenderers {
@@ -189,7 +189,6 @@ export class TranscriptToolCard implements Component {
   }
 
   private context(context: RenderContext, args: unknown): RenderContext {
-    const epoch = this.epoch;
     return {
       ...context,
       args,
@@ -197,7 +196,7 @@ export class TranscriptToolCard implements Component {
         ? (this.originals.get(context.lastComponent) ?? context.lastComponent)
         : undefined,
       invalidate: () => {
-        if (this.customCurrent(epoch)) this.scopedInvalidate();
+        if (this.customCurrent()) this.scopedInvalidate();
       },
     };
   }
@@ -222,25 +221,18 @@ export class TranscriptToolCard implements Component {
       throw new Error("Invalid tool component");
     const existing = this.facades.get(component);
     if (existing) return existing;
-    const epoch = this.epoch;
+    const invoke = <T>(operation: () => T): T => {
+      try {
+        return this.withChildren(component, operation);
+      } catch (error) {
+        this.fail();
+        throw error;
+      }
+    };
     const facade: Component = {
-      render: (width) => {
-        if (!this.customCurrent(epoch)) return [];
-        try {
-          return this.withChildren(component, () => lines(component.render(width)));
-        } catch (error) {
-          this.fail();
-          throw error;
-        }
-      },
+      render: (width) => (this.customCurrent() ? invoke(() => lines(component.render(width))) : []),
       invalidate: () => {
-        if (!this.customCurrent(epoch)) return;
-        try {
-          this.withChildren(component, () => synchronous(component.invalidate()));
-        } catch (error) {
-          this.fail();
-          throw error;
-        }
+        if (this.customCurrent()) invoke(() => synchronous(component.invalidate()));
       },
     };
     this.originals.set(facade, component);
@@ -354,7 +346,6 @@ export class TranscriptToolCard implements Component {
       return;
     }
     this.failed = true;
-    this.epoch++;
     this.pendingInvalidate = false;
     this.fallbackPending = true;
   }

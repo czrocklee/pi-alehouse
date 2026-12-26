@@ -236,7 +236,7 @@ export class PanelCoordinator {
       notice("The Delegation panel needs fullscreen Pi. Use /alehouse-delegation <on|off|name>.");
       return false;
     }
-    if (dialogHasKeyboard(tui) || !mountable(this.yielding, this.dialogs())) {
+    if (this.inputBlocked(tui)) {
       notice(
         this.approvals.saturated
           ? "Too many simultaneous approvals to track. Delegation panel unavailable until a new session."
@@ -249,8 +249,7 @@ export class PanelCoordinator {
       this.host !== host ||
       this.delegationPanel !== handle ||
       !this.options.ready() ||
-      dialogHasKeyboard(tui) ||
-      !mountable(this.yielding, this.dialogs());
+      this.inputBlocked(tui);
     const panel = new DelegationPanel(
       source,
       save && canReviewDelegationSave(tui)
@@ -439,6 +438,11 @@ export class PanelCoordinator {
     return this.approvals.pending + (this.piDialog() ? 1 : 0);
   }
 
+  /** Pi can focus a selector before reporting its prompt span. */
+  private inputBlocked(tui: TUI | undefined): boolean {
+    return (!!tui && dialogHasKeyboard(tui)) || !mountable(this.yielding, this.dialogs());
+  }
+
   /** The renderer Agent Detail floats on and the Delegation panel opens on:
    * the captured fullscreen TUI. Without one, Agent Detail docks. */
   private floatingTui(): TUI | undefined {
@@ -496,8 +500,7 @@ export class PanelCoordinator {
   private async openDetail(agent_id?: string): Promise<void> {
     if (this.closePane || !this.options.ready() || !this.host) return;
     const ctx = this.host;
-    if ((this.tui && dialogHasKeyboard(this.tui)) || !mountable(this.yielding, this.dialogs()))
-      return;
+    if (this.inputBlocked(this.tui)) return;
     const agents = this.options.widget.agents();
     if (!agents.length) {
       discardDisplayResult(ctx.ui.notify("No agents are available to inspect.", "info"));
@@ -523,16 +526,12 @@ export class PanelCoordinator {
       keepDraft ??= this.yielding.active;
     });
     this.closePane = request.close;
-    this.paneFloats = floatingTui !== undefined;
+    const floating = floatingTui !== undefined;
+    this.paneFloats = floating;
     const ownsMount = () => this.host === ctx && this.closePane === request.close;
     const mounts = createTranscriptMounts<TranscriptContent>();
     let currentAgents = new Map<string, AgentDetail>();
-    // Keep live getters on the options object: Pi calls the options factory
-    // only at mount but reads this object's dimensions on every paint.
-    let paneColumns: (() => number) | undefined;
-    let mountedPane: DetailPane | undefined;
     try {
-      const floating = floatingTui !== undefined;
       let markdownTheme = getMarkdownTheme();
       this.paneAgent = agent_id ?? agents[0]!.agent_id;
       // Opening another Agent supersedes a permission-yield restore, even if
@@ -542,10 +541,9 @@ export class PanelCoordinator {
       const build = (tui: TUI, theme: PaneTheme, keybindings: HostKeys, done: () => void) => {
         if (!ownsMount()) {
           done();
-          return inert();
+          return;
         }
-        paneColumns = () => tui.terminal.columns;
-        if (!request.mount(done, this.yielding, this.dialogs())) return inert();
+        if (!request.mount(done, this.yielding, this.dialogs())) return;
         // The SDK's public colors getter returns a frozen palette generation,
         // replaced on theme/terminal-color changes even though its Theme Proxy
         // is stable. Structural hosts without that capability stay conservative.
@@ -584,7 +582,7 @@ export class PanelCoordinator {
             const agents =
               this.options.widget.presentationAgents?.() ?? this.options.widget.agents();
             currentAgents = new Map(agents.map((agent) => [agent.agent_id, agent]));
-            mounts.dropAbsent(new Set(currentAgents.keys()));
+            mounts.dropAbsent(currentAgents);
             return agents.map(detailEntry);
           },
           freshSnapshot: () => this.options.widget.agents().map(detailEntry),
@@ -714,30 +712,19 @@ export class PanelCoordinator {
             typeof keybindings.matches === "function" &&
             keybindings.matches(data, "app.tools.expand"),
         });
-        mountedPane = pane;
         if (ownsMount()) this.detailPane = pane;
         return request.own(pane);
       };
       if (floatingTui) {
-        await this.floatPane(floatingTui, ctx.ui.theme, build, {
-          options: () =>
-            centeredPanelOptions(() => mountedPane?.resize, {
-              get width() {
-                return floatingPaneWidth(paneColumns?.());
-              },
-              minWidth: FLOATING_PANE_MIN_WIDTH,
-              maxHeight: `${FLOATING_PANE_HEIGHT_PCT}%`,
-            }),
-          placed: (handle) => {
-            const pane = this.detailPane;
-            if (this.closePane !== request.close || !pane?.isOpen()) return;
-            pane.attachBackdrop(handle);
-          },
-        });
+        const theme = ctx.ui.theme;
+        await this.floatPane(floatingTui, (done) =>
+          build(floatingTui, theme, getKeybindings(), done),
+        );
       } else {
         this.dockedSpan = request;
         await ctx.ui.custom<void>(
-          (tui, theme, keybindings, done) => build(tui, theme, keybindings, () => done(undefined)),
+          (tui, theme, keybindings, done) =>
+            build(tui, theme, keybindings, () => done(undefined)) ?? inert(),
           { overlay: false },
         );
       }
@@ -776,15 +763,7 @@ export class PanelCoordinator {
    * would be Pi's prompt span, and Pi reports no dialog opened inside one, so
    * the pane could not step aside for it. Settles when `build`'s `done` runs.
    */
-  private floatPane(
-    tui: TUI,
-    theme: PaneTheme,
-    build: (tui: TUI, theme: PaneTheme, keys: HostKeys, done: () => void) => Component,
-    overlay: {
-      options: () => Parameters<TUI["showOverlay"]>[1];
-      placed: (handle: OverlayHandle) => void;
-    },
-  ): Promise<void> {
+  private floatPane(tui: TUI, build: (done: () => void) => DetailPane | undefined): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let handle: OverlayHandle | undefined;
       let settled = false;
@@ -798,14 +777,20 @@ export class PanelCoordinator {
         }
       };
       try {
-        const component = build(tui, theme, getKeybindings(), done);
-        if (settled) return;
-        // A throw after Pi inserted the pane removes that entry, not another.
-        // Joinery steps the pane aside while a dialog has the keyboard.
-        handle = mountOverlay(tui, component, overlay.options());
+        const pane = build(done);
+        if (!pane || settled) return done();
+        // Pi reads these dimensions on every paint, including after a resize.
+        const placement = centeredPanelOptions(() => pane.resize, {
+          get width() {
+            return floatingPaneWidth(tui.terminal.columns);
+          },
+          minWidth: FLOATING_PANE_MIN_WIDTH,
+          maxHeight: `${FLOATING_PANE_HEIGHT_PCT}%`,
+        });
+        handle = mountOverlay(tui, pane, placement);
         // A close while Pi focused the overlay leaves it settled but shown.
         if (settled) handle.hide();
-        else overlay.placed(handle);
+        else if (this.detailPane === pane && pane.isOpen()) pane.attachBackdrop(handle);
       } catch (error) {
         if (settled) {
           // Closed already; a failed removal is the only thing left to say.
@@ -847,12 +832,8 @@ export class PanelCoordinator {
     observeDisplay(() => ctx?.ui.notify(`Steward panel failed: ${String(error)}`, "error"));
   }
 
-  /** Pi can focus a selector before reporting its prompt span. */
-  private readonly rosterInputRevision = (): number | null => {
-    const tui = this.floatingTui();
-    if ((tui && dialogHasKeyboard(tui)) || !mountable(this.yielding, this.dialogs())) return null;
-    return this.dialogEpoch;
-  };
+  private readonly rosterInputRevision = (): number | null =>
+    this.inputBlocked(this.floatingTui()) ? null : this.dialogEpoch;
 
   private async activateFromWidget(agent_id: string): Promise<void> {
     if (this.closePane && agent_id) {

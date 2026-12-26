@@ -58,7 +58,7 @@ export interface TranscriptMounts<T extends { dispose(): void }> {
   /** Visit live mounts. Theme refresh does not dispose them. */
   each(visit: (content: T) => void): void;
   /** Dispose mounts whose agent left the roster. */
-  dropAbsent(present: ReadonlySet<string>): void;
+  dropAbsent(present: Pick<ReadonlySet<string>, "has">): void;
   /**
    * Live component for this cwd, or undefined after disposing a cwd change so
    * the caller can construct a replacement with a fresh message cache.

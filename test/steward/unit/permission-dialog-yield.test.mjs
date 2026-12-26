@@ -464,6 +464,25 @@ test("a close before dequeue cannot consume the queued pane's reopen intent", as
   await tick();
 });
 
+test("a reentrant close and failed pane disposal still release the prompt slot exactly once", () => {
+  const calls = [];
+  const request = new PaneRequest(() => calls.push("closing"));
+  assert.equal(
+    request.mount(() => calls.push("done"), new PaneYield(), 0),
+    true,
+  );
+  request.own({
+    dispose() {
+      calls.push("dispose");
+      request.close();
+      throw new Error("failed to dispose pane");
+    },
+  });
+  assert.throws(request.close, /failed to dispose pane/);
+  request.close();
+  assert.deepEqual(calls, ["closing", "dispose", "done"]);
+});
+
 test("mount rechecks pending approvals even without a prior cancellation callback", () => {
   const request = new PaneRequest(),
     yielding = new PaneYield();

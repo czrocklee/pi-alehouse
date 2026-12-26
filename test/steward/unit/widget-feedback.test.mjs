@@ -60,6 +60,7 @@ test("questions and pending updates persist through ageing and inspection withou
     {
       ...viewOf("question", "needs_input"),
       name: "asked",
+      question_id: "q_current",
       outcome: { status: "needs_input", question: "Which choice?" },
     },
     { ...viewOf("pending", "completed"), name: "pending", pending_updates: 2 },

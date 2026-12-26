@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
+import { runningDetailView } from "../../support/detail-fixture.mjs";
 import { assertHintsAct, assertPanelRules, edgeLabel } from "../../support/panel-rules.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -29,12 +30,9 @@ const theme = {
 const agent = (name, overrides = {}) => ({
   agent_id: name,
   input: {
-    view: {
+    view: runningDetailView(name, {
       owner_id: "o",
       generation: "g",
-      agent_id: name,
-      run_id: `run-${name}`,
-      name,
       task: 2,
       description: "Review the parser",
       spec: {
@@ -46,18 +44,9 @@ const agent = (name, overrides = {}) => ({
         cwd: "/work",
         context_mode: "none",
       },
-      status: "running",
-      phase: "executing",
-      execution_exited: false,
-      finalization_pending: false,
-      resident: true,
-      resumable: false,
-      owner_blocked: false,
-      pending_updates: 0,
       elapsed_ms: 64_900,
       turn_elapsed_ms: 9_400,
       turns: 4,
-      max_turns: 80,
       runtime: { activity: "generating", context: { tokens: 42_000, context_window: 200_000 } },
       usage: addToLedger(
         undefined,
@@ -65,10 +54,8 @@ const agent = (name, overrides = {}) => ({
         "anthropic/opus",
       ),
       agent_cost: { amount: 1.25, partial: false },
-      cleanup_errors: [],
-      discarded_inputs: [],
       ...overrides,
-    },
+    }),
     live: { active_tools: [], tool_uses: 12, preview: "" },
   },
 });

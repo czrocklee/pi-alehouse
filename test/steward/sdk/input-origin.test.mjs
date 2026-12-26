@@ -42,7 +42,7 @@ test.after(async () => {
 });
 
 const sdk = await import("@earendil-works/pi-coding-agent");
-const ai = await import("@earendil-works/pi-ai");
+const { scriptedRuntime, textDelta } = await import("./scripted-runtime.mjs");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { ChildRunGate, PiAgentSessionAdapter } = await jiti.import(
   "../../../packages/hearth/runtime/agent-session.ts",
@@ -62,14 +62,6 @@ const { softBudgetMessage } = await jiti.import(
 sdk.initTheme(undefined, false);
 
 const deferred = () => Promise.withResolvers();
-const usage = {
-  input: 1,
-  output: 2,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 3,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
-};
 
 const timingText = (task, accepted, body) =>
   `[Alehouse timing: When this parent instruction was accepted for task #${task}, child updates queued on that task: ${accepted}. This does not acknowledge or approve later updates.]\n\n${body}`;
@@ -83,13 +75,6 @@ const textOf = (message) =>
     .filter((part) => part?.type === "text")
     .map((part) => part.text)
     .join("");
-
-function textDelta(stream, message, text, index = 0) {
-  const part = { type: "text", text };
-  message.content[index] = part;
-  stream.push({ type: "text_start", contentIndex: index, partial: message });
-  stream.push({ type: "text_delta", contentIndex: index, delta: text, partial: message });
-}
 
 /** A real SDK session over the scripted provider, with the production adapter,
  * gate and activity observer wired exactly as the child factory wires them. */
@@ -111,58 +96,7 @@ async function fixture(t, respond, { observe = true } = {}) {
     });
   const gate = new ChildRunGate();
   const events = [];
-  let attempts = 0;
-  const runtime = await sdk.ModelRuntime.create({
-    credentials: new ai.InMemoryCredentialStore(),
-    modelsPath: null,
-    modelsStore: new ai.InMemoryModelsStore(),
-    refreshOnCreate: false,
-  });
-  runtime.registerProvider("input-origin", {
-    api: "input-origin",
-    apiKey: "synthetic-not-a-credential",
-    baseUrl: "https://invalid.invalid",
-    models: [
-      {
-        id: "controlled",
-        name: "Controlled input origin",
-        reasoning: true,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 32000,
-        maxTokens: 1024,
-      },
-    ],
-    streamSimple(model, context) {
-      const attempt = ++attempts,
-        stream = ai.createAssistantMessageEventStream();
-      const message = {
-        role: "assistant",
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        content: [],
-        stopReason: "pending",
-        usage: structuredClone(usage),
-        timestamp: Date.now(),
-      };
-      void (async () => {
-        stream.push({ type: "start", partial: message });
-        try {
-          await respond({ attempt, stream, message, context });
-          if (message.stopReason === "pending") message.stopReason = "stop";
-        } catch (error) {
-          message.stopReason = "error";
-          message.errorMessage = String(error);
-        }
-        if (message.stopReason === "error")
-          stream.push({ type: "error", reason: "error", error: message });
-        else stream.push({ type: "done", reason: message.stopReason, message });
-        stream.end();
-      })();
-      return stream;
-    },
-  });
+  const runtime = await scriptedRuntime("input-origin", "Controlled input origin", respond);
   const settings = sdk.SettingsManager.inMemory({ compaction: { enabled: false } });
   const loader = new sdk.DefaultResourceLoader({
     cwd: root,

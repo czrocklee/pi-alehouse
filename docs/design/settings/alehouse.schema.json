@@ -180,7 +180,7 @@
           "not": { "type": "string", "pattern": "[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]" }
         },
         "tools": {
-          "description": "Tools the role's child gets from the parent's session: Pi's own or one an installed extension registers. An empty list is valid; every child also has tell_parent and ask_parent. A tool name is not a permission grant, and a role whose tools a child cannot get is not offered.",
+          "description": "An empty list is valid; every child also has tell_parent and ask_parent. A tool name is not a permission grant. The Steward plugin checks active parent tools and their sources before offering a role. Hearth refuses to start work if the child cannot load those tools from the same sources.",
           "type": "array",
           "uniqueItems": true,
           "maxItems": 64,

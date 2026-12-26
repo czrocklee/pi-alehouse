@@ -236,7 +236,7 @@ test("nested source paths cannot hide cross-layer dependencies", () => {
   for (const specifier of [
     "../../runtime/agent-session.ts",
     "../../tools/parent-tools.ts",
-    "../../../steward/ui/panel-frame.ts",
+    "../../../steward/ui/agent-detail-layout.ts",
     "../../../../src/shared/usage-attribution.mjs",
   ])
     assert.throws(
@@ -409,7 +409,7 @@ test("lazy and inline type imports obey the runtime-to-UI boundary", () => {
     (path) => `type Observations = typeof import("${path}");`,
   ]) {
     for (const path of [
-      "../../ui/panel-frame.ts",
+      "../../ui/agent-detail-layout.ts",
       "../../../joinery/controls.ts",
       "@pi-alehouse/joinery",
       "@pi-alehouse/joinery/controls",
@@ -757,7 +757,7 @@ test("Steward rejects cross-entry, private Hearth and unreviewed edges", () => {
     [stewardIndex, 'import { openSession } from "../hearth/runtime/session.ts";'],
     [stewardIndex, 'import * as hearth from "../hearth/index.ts";'],
     [stewardIndex, 'export * from "../hearth/index.ts";'],
-    [stewardIndex, 'import "./ui/panel-frame.ts";'],
+    [stewardIndex, 'import "./ui/agent-detail-layout.ts";'],
     [stewardHost, 'import "./index.ts";'],
     [stewardHost, 'import { claimParent } from "../hearth/runtime/parent-claims.ts";'],
     [stewardRouter, 'import "./host.ts";'],
@@ -778,7 +778,7 @@ test("Steward rejects unshipped implementation types and undeclared packages", (
     ["./host", stewardHost, "./runtime/activity-observer.ts"],
     ["./host", stewardHost, "./presentation/observe-display.ts"],
     ["./host", stewardHost, "./ui/panel-coordinator.ts"],
-    ["./host", stewardHost, "./ui/panel-frame.ts"],
+    ["./host", stewardHost, "./ui/agent-detail-layout.ts"],
     ["./host", stewardHost, "../../src/settings/layers.ts"],
     ["./host", stewardHost, "node:module"],
     ["./host", stewardHost, "pi-web-access"],

@@ -6,7 +6,7 @@ import {
   panelRule,
   panelTitleRow,
 } from "../../../packages/joinery/internal/panel-frame.mjs";
-import { panelTitleRows } from "../../../dist/packages/steward/ui/panel-frame.js";
+import { panelChrome } from "../../../dist/packages/joinery/controls.js";
 
 const theme = { fg: (_color, text) => text, bold: (text) => text };
 const metrics = {
@@ -18,7 +18,7 @@ for (const width of [0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 24, 64])
   for (const title of ["Stats", "用量 · 👩‍💻", "a very long title that must be clipped"])
     test(`shared title frame preserves width and close placement: ${width}/${title}`, () => {
       const row = panelTitleRow(theme, width, title, metrics, true);
-      assert.equal(row, panelTitleRows(theme, width, title, true)[0]);
+      assert.equal(row, panelChrome.titleRows(theme, width, title, { closable: true })[0]);
       // Exactly the requested width: narrow edges degrade instead of overflowing.
       assert.equal(visibleWidth(row), width);
       if (width >= 4) assert(row.startsWith("╭─"));

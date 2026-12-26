@@ -1,52 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJiti } from "jiti";
 import { stripTerminalSequences, styleTextWithAnsi, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  activityRun as run,
+  italic,
+  italicTheme,
+  paintRunning,
+  plain as plainTheme,
+  renderActivity,
+} from "./widget-source.mjs";
 
-// Load the production source, not a potentially stale dist renderer.
-const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderActivity } = await jiti.import("../../../packages/steward/ui/format.ts");
-const { renderWidget } = await jiti.import("../../../packages/steward/ui/widget-render.ts");
-const paintRunning = (current, spinnerFrame, theme, width) =>
-  renderWidget({
-    runs: [current],
-    owner: { blocked: false, resident: 1, resident_limit: 8 },
-    spinnerFrame,
-    theme,
-    width,
-    shouldShowFinished: () => true,
-  }).lines.slice(1);
-
-const plainTheme = { fg: (_color, text) => text, bold: (text) => text };
-const italic = (text) => styleTextWithAnsi(text, undefined, undefined, { italic: true });
-const italicTheme = { ...plainTheme, italic };
 const live = (overrides = {}) => ({ preview: "", ...overrides });
-const run = (overrides = {}) => ({
-  agent_id: "a-editor",
-  run_id: "r-current",
-  resident: true,
-  name: "editor",
-  role: "editor",
-  model: "test-model",
-  difficulty: 3,
-  effort: "medium",
-  description: "Review activity previews",
-  status: "running",
-  finishing: false,
-  execution_exited: false,
-  turns: 2,
-  max_turns: 20,
-  elapsed_ms: 193_000,
-  turn_elapsed_ms: 1_200,
-  tool_uses: 3,
-  active_tools: [],
-  preview: "",
-  question: false,
-  limit_reached: false,
-  pending_updates: 0,
-  has_run_warnings: false,
-  ...overrides,
-});
 
 function recordingTheme() {
   const colors = [];
@@ -198,8 +162,8 @@ test("the first row, tree branch and current-turn clock remain upright", () => {
       turn_elapsed_ms,
       pending_updates: 2,
     });
-    const plain = paintRunning(current, 0, plainTheme, 100);
-    const styled = paintRunning(current, 0, italicTheme, 100);
+    const plain = paintRunning(current, plainTheme, 100);
+    const styled = paintRunning(current, italicTheme, 100);
     const clock = turn_elapsed_ms === 1_200 ? "1s" : "1m01s";
     const prefix = `     ⎿  ${clock} `;
     assert.equal(styled[0], plain[0], "no first-row styling change");
@@ -207,7 +171,7 @@ test("the first row, tree branch and current-turn clock remain upright", () => {
     assert.equal(stripTerminalSequences(styled[1]), plain[1]);
     assert.doesNotMatch(styled[1], /3m13s|turn /, "the clock is turn duration, not Run elapsed");
     const { theme, colors } = recordingTheme();
-    paintRunning(current, 0, theme, 100);
+    paintRunning(current, theme, 100);
     assert.ok(
       colors.some(
         ([color, text]) =>
@@ -217,8 +181,8 @@ test("the first row, tree branch and current-turn clock remain upright", () => {
   }
   for (const width of [12, 20, 32, 60]) {
     const current = run({ channel: "thinking", thinking: "检查 👩‍💻".repeat(10) });
-    const plain = paintRunning(current, 0, plainTheme, width);
-    const styled = paintRunning(current, 0, italicTheme, width);
+    const plain = paintRunning(current, plainTheme, width);
+    const styled = paintRunning(current, italicTheme, width);
     assert.equal(styled[0], plain[0], "narrow first-row rendering is unchanged");
     assert.deepEqual(styled.map(stripTerminalSequences), plain.map(stripTerminalSequences));
     for (const row of styled) assert.ok(visibleWidth(row) <= width);
@@ -234,13 +198,13 @@ test("retry and stop system statuses stay upright, but active tools do not", () 
   ]) {
     const current = run(overrides);
     const { theme, italics } = recordingTheme();
-    paintRunning(current, 0, theme, 100);
+    paintRunning(current, theme, 100);
     assert.deepEqual(italics, [], "system status is not an ordinary activity preview");
     assert.deepEqual(
-      paintRunning(current, 0, italicTheme, 100),
-      paintRunning(current, 0, plainTheme, 100),
+      paintRunning(current, italicTheme, 100),
+      paintRunning(current, plainTheme, 100),
     );
-    paintRunning({ ...current, active_tools: [{ name: "read", detail: "a.ts" }] }, 0, theme, 100);
+    paintRunning({ ...current, active_tools: [{ name: "read", detail: "a.ts" }] }, theme, 100);
     assert.equal(italics.length, 1, "real tools still use the shared activity style");
     assert.equal(stripTerminalSequences(italics[0]), "reading a.ts");
   }

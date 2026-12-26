@@ -4,6 +4,7 @@ import { createJiti } from "jiti";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { spec } from "../../support/controller-fixture.mjs";
+import { plainTheme as theme, runningDetailView } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url);
 const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
@@ -11,37 +12,21 @@ const { floatingPaneWidth } = await jiti.import(
   "../../../packages/steward/ui/panel-coordinator.ts",
 );
 initTheme(undefined, false);
-const theme = { fg: (_color, text) => text, bold: (text) => text };
 const plain = (lines) => lines.map(stripTerminalSequences);
 const ESC = "\x1b";
 const HOME = "\x1b[H";
 const END = "\x1b[F";
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
-const view = (name = "amber", extra = {}) => ({
-  owner_id: "owner",
-  generation: "generation",
-  agent_id: name,
-  run_id: `run-${name}`,
-  name,
-  task: 1,
-  description: "Review lifecycle changes",
-  spec: spec,
-  status: "running",
-  phase: "executing",
-  execution_exited: false,
-  finalization_pending: false,
-  resident: true,
-  resumable: false,
-  owner_blocked: false,
-  pending_updates: 0,
-  elapsed_ms: 95000,
-  turns: 3,
-  max_turns: 80,
-  cleanup_errors: [],
-  discarded_inputs: [],
-  ...extra,
-});
+const view = (name = "amber", extra) =>
+  runningDetailView(name, {
+    description: "Review lifecycle changes",
+    spec,
+    elapsed_ms: 95000,
+    turns: 3,
+    ...extra,
+  });
+
 function setup(t, { frame = true, views = [view()], count = 500, rows = 40, expandToolsKey } = {}) {
   const sent = [],
     stops = [],

@@ -175,9 +175,9 @@ for future Owners, edit YAML directly or use the panel's separate
 [`G`/`W` save review](interface.md#save-startup-defaults) in fullscreen Pi 1.10.0.
 Plain children load the extensions Pi loads for every session in that directory,
 without Alehouse's own plugins, and get the role's tools from the parent's
-active ones plus the communication tools. No permission plugin is required; an
-installed one binds children as it binds the parent, unless it was passed with
-`-e`.
+active ones plus the communication tools. No permission plugin is required.
+If you rely on one, [check its child-session support](third-party-integrations.md#connecting-a-permission-plugin).
+Extensions passed with `-e` stay with the parent.
 
 The tarball's separate `@pi-alehouse/steward/host` subpath exports
 [`openStewardSession`](contract-steward.md#explicit-host-integration) and

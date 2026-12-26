@@ -7,7 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as sdk from "@earendil-works/pi-coding-agent";
-import * as ai from "@earendil-works/pi-ai";
+import { scriptedRuntime, textDelta } from "./scripted-runtime.mjs";
 import { createJiti } from "jiti";
 import { OwnerController } from "../../../dist/packages/hearth/core/owner-controller.js";
 import { hearthView } from "../../support/memory-lease.mjs";
@@ -30,14 +30,6 @@ const { createTranscriptMessageCache } = await jiti.import(
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const theme = { fg: (_color, text) => text, bold: (text) => text };
-const usage = {
-  input: 1,
-  output: 2,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 3,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
-};
 
 async function fixture(t, respond, { retry = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "alehouse-activity-lifecycle-"));
@@ -59,59 +51,12 @@ async function fixture(t, respond, { retry = false } = {}) {
   const activity = new ChildActivity(root),
     gate = new ChildRunGate(),
     events = [];
-  let attempts = 0,
-    shutdowns = 0;
-  const runtime = await sdk.ModelRuntime.create({
-    credentials: new ai.InMemoryCredentialStore(),
-    modelsPath: null,
-    modelsStore: new ai.InMemoryModelsStore(),
-    refreshOnCreate: false,
-  });
-  runtime.registerProvider("activity-lifecycle", {
-    api: "activity-lifecycle",
-    apiKey: "synthetic-not-a-credential",
-    baseUrl: "https://invalid.invalid",
-    models: [
-      {
-        id: "controlled",
-        name: "Controlled activity lifecycle",
-        reasoning: true,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 32000,
-        maxTokens: 1024,
-      },
-    ],
-    streamSimple(model) {
-      const attempt = ++attempts,
-        stream = ai.createAssistantMessageEventStream();
-      const message = {
-        role: "assistant",
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        content: [],
-        stopReason: "pending",
-        usage: structuredClone(usage),
-        timestamp: Date.now(),
-      };
-      void (async () => {
-        stream.push({ type: "start", partial: message });
-        try {
-          await respond({ attempt, stream, message });
-          if (message.stopReason === "pending") message.stopReason = "stop";
-        } catch (error) {
-          message.stopReason = "error";
-          message.errorMessage = String(error);
-        }
-        if (message.stopReason === "error")
-          stream.push({ type: "error", reason: "error", error: message });
-        else stream.push({ type: "done", reason: message.stopReason, message });
-        stream.end();
-      })();
-      return stream;
-    },
-  });
+  let shutdowns = 0;
+  const runtime = await scriptedRuntime(
+    "activity-lifecycle",
+    "Controlled activity lifecycle",
+    respond,
+  );
   const settings = sdk.SettingsManager.inMemory({
     compaction: { enabled: false },
     retry: {
@@ -275,13 +220,6 @@ test("opaque activity history keys keep transcript caching stable across append,
   assert.deepEqual(replacement, afterBranch);
   assert.notEqual(replacement[0], first[0], "a different session discards the per-entry cache");
 });
-
-function textDelta(stream, message, text, index = 0) {
-  const part = { type: "text", text };
-  message.content[index] = part;
-  stream.push({ type: "text_start", contentIndex: index, partial: message });
-  stream.push({ type: "text_delta", contentIndex: index, delta: text, partial: message });
-}
 
 test(
   "real SDK: retry response restores Owner generating and detail previews before auto_retry_end",
