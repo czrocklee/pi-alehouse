@@ -470,6 +470,7 @@ node --test test/hearth/packaging/hearth-package.test.mjs
 
 The output directory must be new. Install the staged tarball in your own
 consumer, not the uncompiled source directory. This stages Hearth alone. The
-packaging test installs the tarball in a separate temporary consumer with no
-Pi SDK, checks that the core works there and that the root then fails to load
-its missing Pi peer; Steward's packaging and SDK tests exercise the root.
+packaging test builds its own tarball, not the one in `$scratch`. It installs
+that separate build in a temporary consumer without the Pi SDK, checks that
+the core works and that the root fails to load its missing Pi peer. Steward's
+packaging and SDK tests exercise the root with Pi installed.

@@ -67,9 +67,9 @@ plugin. `alehouse.yaml` holds no permission policy.
 - **Host credentials and model catalogue:** children use the host's existing
   `ModelRuntime` and authentication; Steward never copies Pi's stored API keys
   or OAuth tokens (its auth storage) into child settings, context snapshots or
-  journals. Opening Pi's
-  native model selector or issuing a model request can contact providers and
-  refresh host auth state unless offline.
+  journals. Opening Pi's native model selector or issuing a model request can
+  contact providers and refresh host auth state. Pi's `--offline` disables
+  startup network operations, not network access by model requests or tools.
 - **Bounded context and journals:** opt-in `inherit_context` (off by default)
   copies at most 64 KiB of user and assistant message text and compaction and
   branch summaries verbatim, without redaction: a secret typed, pasted or

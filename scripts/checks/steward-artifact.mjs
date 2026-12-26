@@ -15,7 +15,7 @@ const presentation = (name) => `${steward}/presentation/${name}`;
 const shared = (name) => `lib/src/shared/${name}`;
 const router = `${steward}/router`;
 const difficulty = `${steward}/difficulty`;
-const resolveRoute = `${steward}/runtime/resolve-route`;
+const resolveRoute = runtime("resolve-route");
 const delegationSettings = runtime("delegation-settings");
 const delegationSave = runtime("delegation-save");
 const packagedModes = runtime("packaged-modes");
@@ -27,15 +27,7 @@ const moduleStem = (path) => path.replace(/\.(d\.mts|mjs|d\.ts|ts|js)$/, "");
 const entrypoint = (stem) => Object.freeze({ types: `./${stem}.d.ts`, import: `./${stem}.js` });
 const pairs = (stems) => stems.flatMap((stem) => [`${stem}.js`, `${stem}.d.ts`]);
 
-export const stewardCommandOutputs = Object.freeze(pairs([commandEntry]));
-export const stewardYamlOutputs = Object.freeze(
-  pairs(["document", "fields", "layers", "ui"].map(settingsModule)),
-);
-/** Settings report helpers, used only by the plugin's settings inspection. */
-export const stewardReportOutputs = Object.freeze(pairs([settingsModule("report")]));
-/** YAML edit helpers, used only by the plugin's reviewed saves. */
-export const stewardSaveOutputs = Object.freeze(pairs(["save", "source-edit"].map(settingsModule)));
-const stewardYamlHelpers = Object.freeze([`${settingsFiles}.mjs`, `${settingsFiles}.d.mts`]);
+const helpers = (stems) => stems.flatMap((stem) => [`${stem}.mjs`, `${stem}.d.mts`]);
 export const stewardEntrypoints = Object.freeze({
   ".": entrypoint(autoloadEntry),
   "./host": entrypoint(hostEntry),
@@ -49,9 +41,9 @@ const sharedClosure = Object.freeze([
     packagedModes,
     settings("delegation"),
     settings("roles"),
+    ...["document", "fields", "layers", "ui"].map(settingsModule),
   ]),
-  ...stewardYamlOutputs,
-  ...stewardYamlHelpers,
+  ...helpers([settingsFiles]),
 ]);
 // The Subagents widget, Agent Detail and Delegation panel, with the child
 // observers and parent actions they use. Only the plugin entry loads them.
@@ -98,19 +90,19 @@ const supervisionClosure = Object.freeze([
       presentation,
     ),
   ]),
-  ...["overlay-protocol", "stats-protocol", "ui-prompt-observer", "usage-figures"].flatMap(
-    (name) => [`${shared(name)}.mjs`, `${shared(name)}.d.mts`],
+  ...helpers(
+    ["overlay-protocol", "stats-protocol", "ui-prompt-observer", "usage-figures"].map(shared),
   ),
 ]);
 export const stewardModules = Object.freeze({
   ".": Object.freeze([
-    ...pairs([autoloadEntry]),
-    ...stewardCommandOutputs,
-    ...stewardReportOutputs,
-    ...stewardSaveOutputs,
-    ...pairs([delegationSave]),
-    `${settingsWrite}.mjs`,
-    `${settingsWrite}.d.mts`,
+    ...pairs([
+      autoloadEntry,
+      commandEntry,
+      ...["report", "save", "source-edit"].map(settingsModule),
+      delegationSave,
+    ]),
+    ...helpers([settingsWrite]),
     ...sharedClosure,
     ...supervisionClosure,
   ]),

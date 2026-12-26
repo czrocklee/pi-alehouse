@@ -247,8 +247,10 @@ trusted source. A matching checksum identifies the bytes, not the publisher.
 For an offline install of all four tarballs into a new consumer, supply
 `yaml@2.9.1` for Steward and Lantern from a prepopulated npm cache or a
 verified local tarball. Use Bash, replace the example paths and choose a new
-consumer directory. Stop if any step fails. The install checks for `OK` on
-all four archives before creating the consumer:
+consumer directory. Stop if any step fails. Keep `SHA256SUMS` in the packer's
+original order and format. Before creating the consumer, the example computes
+all four checksums and compares the complete list with that file. `cmp` is
+silent on success.
 
 ```bash
 previews=/absolute/path/to/verified-previews
@@ -271,8 +273,11 @@ and Joinery and Lantern's exact Joinery requirements from the local tarballs:
 
 ```bash
 (
-  set -e
-  (cd "$previews" && sha256sum -c SHA256SUMS)
+  set -eo pipefail
+  archives=(pi-alehouse-{hearth,joinery,lantern,steward}-0.1.0-preview.0.tgz)
+  (cd "$previews" && sha256sum -- "${archives[@]}" | cmp - SHA256SUMS)
+  inputs=()
+  for archive in "${archives[@]}"; do inputs+=("$previews/$archive"); done
   trial=$(mktemp -d)
   mkdir "$consumer" "$trial/npm-home"
   touch "$trial/user.npmrc" "$trial/global.npmrc"
@@ -281,17 +286,13 @@ and Joinery and Lantern's exact Joinery requirements from the local tarballs:
     npm install --prefix "$consumer" --offline --ignore-scripts --legacy-peer-deps \
     --omit=dev --no-audit --no-fund --no-update-notifier --workspaces=false \
     --userconfig "$trial/user.npmrc" --globalconfig "$trial/global.npmrc" --cache "$cache" \
-    "$previews/pi-alehouse-hearth-0.1.0-preview.0.tgz" \
-    "$previews/pi-alehouse-steward-0.1.0-preview.0.tgz" \
-    "$previews/pi-alehouse-lantern-0.1.0-preview.0.tgz" \
-    "$previews/pi-alehouse-joinery-0.1.0-preview.0.tgz" \
-    "$yaml_input"
+    "${inputs[@]}" "$yaml_input"
 )
 ```
 
 If npm reports `ENOTCACHED`, the offline install did **not** complete. Do not
-retry online as part of this procedure. Pass only the tarballs you need:
-Lantern needs Joinery and `yaml@2.9.1`, and Steward needs Hearth, Joinery and
+retry online as part of this procedure. To install a subset, keep the four-file
+check and narrow only the inputs to npm. Lantern needs Joinery and `yaml@2.9.1`, and Steward needs Hearth, Joinery and
 `yaml@2.9.1`. Hearth and Joinery
 alone can install with an empty scratch cache. `--legacy-peer-deps` keeps
 automatic peer installation off. Use your separately installed compatible Pi
@@ -330,7 +331,7 @@ editing settings (substitute `lantern` for `steward`):
 pi --offline --no-extensions -e "$consumer/node_modules/@pi-alehouse/steward"
 ```
 
-`--offline` disables Pi's automatic network activity; it does not block network
+`--offline` disables Pi's startup network activity; it does not block network
 access by prompts or tools, isolate extension code or authorize a live-provider trial.
 
 #### Optional Pi theme: alehouse-base16-terminal
