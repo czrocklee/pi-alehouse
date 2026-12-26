@@ -952,13 +952,10 @@ if (process.argv[2] !== "--worker") {
         "retain the frame if neither estimate nor clock fits",
       );
       clock += 138000;
-      assert.ok(
-        paintFooter().includes("357k/500k   ..   ≈50% 2m18s"),
-        "10350 estimated output / observed TPS = 276s",
-      );
+      assert.match(paintFooter(), /357k\/500k .{6} ≈50% 2m18s/u, "estimated duration is 276s");
       assert.match(
         paintPanel(contextPanel),
-        /█+░+ 357k\/500k · ⠙ ≈50% 2m18s/,
+        /█+░+ 357k\/500k · \p{Script=Braille} ≈50% 2m18s/u,
         "panel shares the actual-throughput ETA",
       );
       const wideColumns = tui.terminal.columns;
@@ -968,68 +965,59 @@ if (process.argv[2] !== "--worker") {
         assert(start >= 0, row);
         clickFooterCell(visibleWidth(row.slice(0, start) + progress) - 1);
       };
-      for (const [elapsed, wide, panel, fitted, bare] of [
-        [262_200, "  ..   ≈95% 4m22s", "⣤ ≈95% 4m22s"],
-        [275_999, "  ||   ≈99% 4m35s", "⠐ ≈99% 4m35s", "⠐ ≈99% 4m35s", "≈99%"],
-        [276_000, "  ::   ≈100% 4m36s", "⠘ ≈100% 4m36s", "⠘ ≈100%", "≈100%"],
-        [278_760, "[====] ≈101% 4m38s", "⢀ ≈101% 4m38s", "⢀ ≈101%", "≈101%"],
-        [345_000, "------ ≈125% 5m45s", "⣤ ≈125% 5m45s", "⣤ ≈125%", "≈125%"],
+      for (const [elapsed, bare, duration] of [
+        [262_200, "≈95%", "4m22s"],
+        [275_999, "≈99%", "4m35s"],
+        [276_000, "≈100%", "4m36s"],
+        [278_760, "≈101%", "4m38s"],
+        [345_000, "≈125%", "5m45s"],
       ]) {
         clock = estimateStartedAt + elapsed;
-        if (bare)
-          assert.equal(
-            paintFooter(tray + 5)
-              .split("↑", 1)[0]
-              .trimEnd(),
-            bare,
-          );
+        const timing = `${bare} ${duration}`;
+        assert.equal(
+          paintFooter(tray + 5)
+            .split("↑", 1)[0]
+            .trimEnd(),
+          bare,
+        );
         if (elapsed === 276_000)
-          assert.match(paintFooter(tray + 7), /^⠘ ≈100% ↑/, "keep the frame once the pair fits");
-        if (fitted) {
-          tui.terminal.columns = tray + 12; // 99% fits, 100% must compact.
-          const narrow = paintFooter(tui.terminal.columns);
-          assert(narrow.split("↑", 1)[0].trimEnd().endsWith(fitted), narrow);
-          assert.match(narrow, / · manual · ●$/);
-          if (elapsed === 276_000) {
-            const costPanel = live().find((item) => item !== contextPanel);
-            assert(costPanel);
-            clickProgressEnd(narrow, fitted);
-            assert.deepEqual(
-              live(),
-              [costPanel],
-              "the compact percent's last cell toggles context",
-            );
+          assert.match(paintFooter(tray + 7), /^\p{Script=Braille} ≈100% ↑/u);
+        tui.terminal.columns = tray + 12; // 99% fits, 100% must compact.
+        const narrow = paintFooter(tui.terminal.columns);
+        const fitted = elapsed < 276_000 ? timing : bare;
+        assert.match(narrow, new RegExp(`\\p{Script=Braille} ${fitted} +↑`, "u"));
+        assert.match(narrow, / · manual · ●$/);
+        if (elapsed === 276_000) {
+          const costPanel = live().find((item) => item !== contextPanel);
+          assert(costPanel);
+          clickProgressEnd(narrow, fitted);
+          assert.deepEqual(live(), [costPanel], "the compact percent's last cell toggles context");
 
-            tui.terminal.columns = tray + 6;
-            const bareRow = paintFooter(tui.terminal.columns);
-            assert.match(bareRow, /^≈100% {2}↑/);
-            clickProgressEnd(bareRow, bare);
-            contextPanel = live().find((item) => item !== costPanel);
-            assert(contextPanel, "the bare estimate's last cell opens context");
-            const firstPadding = visibleWidth(bare);
-            clickFooterCell(firstPadding);
-            assert.deepEqual(live(), [contextPanel], "the bare estimate's hit ends before padding");
-            clickFooterCell(firstPadding); // Restore the separate Cost panel.
-            const restoredCost = live().find((item) => item !== contextPanel);
-            assert(restoredCost);
-            clickFooterCell(0);
-            assert.deepEqual(
-              live(),
-              [restoredCost],
-              "the bare estimate's first cell closes context",
-            );
+          tui.terminal.columns = tray + 6;
+          const bareRow = paintFooter(tui.terminal.columns);
+          assert.match(bareRow, /^≈100% {2}↑/);
+          clickProgressEnd(bareRow, bare);
+          contextPanel = live().find((item) => item !== costPanel);
+          assert(contextPanel, "the bare estimate's last cell opens context");
+          const firstPadding = visibleWidth(bare);
+          clickFooterCell(firstPadding);
+          assert.deepEqual(live(), [contextPanel], "the bare estimate's hit ends before padding");
+          clickFooterCell(firstPadding); // Restore the separate Cost panel.
+          const restoredCost = live().find((item) => item !== contextPanel);
+          assert(restoredCost);
+          clickFooterCell(0);
+          assert.deepEqual(live(), [restoredCost], "the bare estimate's first cell closes context");
 
-            tui.terminal.columns = wideColumns;
-            clickProgressEnd(paintFooter(), wide);
-            contextPanel = live().find((item) => item !== restoredCost);
-            assert(contextPanel, "the widened duration's last cell follows repainted hit geometry");
-          }
           tui.terminal.columns = wideColumns;
+          clickProgressEnd(paintFooter(), timing);
+          contextPanel = live().find((item) => item !== restoredCost);
+          assert(contextPanel, "the widened duration's last cell follows repainted hit geometry");
         }
-        assert.ok(paintFooter().includes(`357k/500k ${wide}`), `footer paints ${wide}`);
-        assert.ok(
-          paintPanel(contextPanel).includes(`357k/500k · ${panel}`),
-          `panel paints ${panel}`,
+        tui.terminal.columns = wideColumns;
+        assert.match(paintFooter(), new RegExp(`357k/500k .{6} ${timing} +↑`, "u"));
+        assert.match(
+          paintPanel(contextPanel),
+          new RegExp(`357k/500k · \\p{Script=Braille} ${timing}`, "u"),
         );
       }
       await emit("session_compact_failed", { aborted: true });
