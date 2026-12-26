@@ -373,7 +373,7 @@ export function createSessionReader(
     return cycle;
   }
   function startClock(current: CompactionCycle) {
-    // Pi 1.10 captures the native model before the hooks, but reads effort after them.
+    // Pi 1.10.0 captures the native model before the hooks, but reads effort after them.
     const { nativeModel, attempt, previousOutputTokens } = current;
     const target = attempt?.target;
     const effort =
