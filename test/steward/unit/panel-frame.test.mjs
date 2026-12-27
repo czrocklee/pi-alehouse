@@ -10,10 +10,10 @@ const { labelRows, titleRows } = panelChrome;
 const closable = { closable: true };
 
 const record = () => {
-  const colors = [];
+  const colors = new Map();
   const theme = {
     fg: (color, text) => {
-      colors.push(color);
+      colors.set(color, (colors.get(color) ?? "") + text);
       return text;
     },
     bold: (text) => text,
@@ -27,10 +27,12 @@ test("panel chrome has rounded accent corners with muted spans and sides", () =>
   assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h}`));
   assert.match(top, new RegExp(`${PANEL_FRAME.tr}$`));
   assert.ok(top.includes(" Worker routing "));
-  assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted", "accent"]));
+  assert.equal(colors.get("borderAccent"), "╭╮");
+  assert.equal(colors.get("borderMuted"), "─".repeat(6));
+  assert.equal(colors.get("accent").trim(), "Worker routing");
   assert.equal(visibleWidth(top), 24);
 
-  colors.length = 0;
+  colors.clear();
   const [, row] = renderDetailFrame(theme, {
     width: 12,
     title: "",
@@ -41,25 +43,26 @@ test("panel chrome has rounded accent corners with muted spans and sides", () =>
   });
   assert.equal(row[0], PANEL_FRAME.v);
   assert.equal(row.at(-1), PANEL_FRAME.v);
-  assert.equal(colors[0], "borderMuted");
+  assert.ok(colors.get("borderMuted").includes(PANEL_FRAME.v));
   assert.equal(visibleWidth(row), 12);
 
-  colors.length = 0;
+  colors.clear();
   const divider = panelChrome.rule(theme, 24, "divider");
   assert.match(divider, new RegExp(`^${PANEL_FRAME.ml}${PANEL_FRAME.h}+${PANEL_FRAME.mr}$`));
-  assert.deepEqual(colors, ["borderMuted"]);
+  assert.equal(colors.get("borderMuted"), divider);
 
-  colors.length = 0;
+  colors.clear();
   const bottom = panelChrome.rule(theme, 24, "bottom");
   assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h}+${PANEL_FRAME.br}$`));
-  assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted"]));
+  assert.equal(colors.get("borderAccent"), "╰╯");
+  assert.equal(colors.get("borderMuted"), "─".repeat(22));
   assert.equal(panelChrome.side(theme), PANEL_FRAME.v);
 });
 
 test("an inlaid edge keeps the same outer colors and never leaves the box open", () => {
   const { colors, theme } = record();
   for (const width of [20, 40, 80]) {
-    colors.length = 0;
+    colors.clear();
     const top = labelRows(theme, width, "reviewer  ⠋ running", "top")[0];
     const bottom = labelRows(theme, width, "1/1 agents", "bottom")[0];
     assert.equal(visibleWidth(top), width);
@@ -68,7 +71,9 @@ test("an inlaid edge keeps the same outer colors and never leaves the box open",
     assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h} `));
     assert.doesNotMatch(top, / {3}/);
     assert.doesNotMatch(bottom, / {3}/);
-    assert.deepEqual(new Set(colors), new Set(["borderAccent", "borderMuted"]));
+    assert.equal(colors.get("borderAccent"), "╭╮╰╯");
+    assert.equal(colors.get("borderMuted"), (top + bottom).replaceAll(/[^─]/gu, ""));
+    assert.equal(colors.size, 2);
   }
 });
 

@@ -93,6 +93,10 @@ default), which places titles, tabs, close controls and action hints on the
 panel frame, and **Inset** (`false`), which keeps the border continuous and
 places them inside the frame.
 
+In either layout, a highlighted name identifies the panel, not the keyboard
+focus. Look for emphasized corners and key hints to see which panel takes keys.
+Cost never takes the keyboard.
+
 In Pi, Lantern reads `ui.borderLabels` from user and trusted workspace
 `alehouse.yaml` at interactive session start, and Steward reads it when it
 opens the session's Owner. Each applies it to every Joinery panel in the

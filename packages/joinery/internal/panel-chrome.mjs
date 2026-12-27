@@ -8,13 +8,16 @@
 import {
   PANEL_FRAME,
   PANEL_CLOSE_COLUMNS,
+  clipTitle,
   frameGlyphs,
   panelCloseHit,
   panelCloseTail,
+  panelName,
   panelRule,
   panelSide,
   panelStroke,
   panelTitleRow,
+  titleRun,
 } from "./panel-frame.mjs";
 
 const REGISTRY_KEY = Symbol.for("pi-alehouse:joinery:panel-appearance:v1");
@@ -322,7 +325,7 @@ function insetBodyRow(theme, width, label, top, metrics, options) {
  * @param {boolean} [hovered]
  * @param {FrameEdges} [edges]
  * @param {boolean} [borderLabels] Omit to follow the shared panel appearance.
- * @param {boolean} [focused] False leaves the title in plain bold.
+ * @param {boolean} [focused]
  * @returns {string[]}
  */
 export function panelTitleRows(
@@ -339,7 +342,9 @@ export function panelTitleRows(
   const columns = normalizeWidth(width);
   if (borderLabels)
     return [panelTitleRow(theme, columns, title, metrics, closable, hovered, edges, focused)];
-  const label = focused ? theme.fg("accent", theme.bold(title)) : theme.bold(title);
+  const room = panelLabelWidth(columns, "top", closable, false);
+  const text = clipTitle(title, room, metrics);
+  const label = panelName(theme, titleRun(text, metrics));
   return panelInsetLabelRows(theme, columns, label, "top", metrics, {
     closable,
     closeHovered: hovered,

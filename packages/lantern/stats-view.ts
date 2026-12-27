@@ -53,21 +53,22 @@ const TAB_SEPARATOR = " · ";
 const FULL_TAB_SPACE = TAB_SEPARATOR.length + TABS.map(([label]) => label).join("  ").length;
 const MIN_TAB_SPACE = TAB_SEPARATOR.length + TABS.map((labels) => labels.at(-1)).join(" ").length;
 const TITLE = "Stats";
-const MAIN_TITLE = `${TITLE} · main session`;
-const SOURCE_TITLE = `${MAIN_TITLE} + sources`;
 
-export function statsTitle(snapshot: StatsDashboardSnapshot | undefined): string {
-  return snapshot ? (snapshot.sources ? SOURCE_TITLE : MAIN_TITLE) : TITLE;
+function statsScope(snapshot: StatsDashboardSnapshot): string {
+  return snapshot.sources ? "main session + sources" : "main session";
 }
 
-function dockTitle(snapshot: StatsDashboardSnapshot | undefined, room: number): string {
-  if (!snapshot) return TITLE;
-  const full = statsTitle(snapshot);
-  if (visibleWidth(full) + FULL_TAB_SPACE <= room) return full;
-  const short = snapshot.sources
-    ? ["Stats · main + sources", "Stats · main+sources"]
-    : ["Stats · main"];
-  return short.find((title) => visibleWidth(title) + MIN_TAB_SPACE <= room) ?? TITLE;
+export function statsTitle(snapshot: StatsDashboardSnapshot | undefined): string {
+  return snapshot ? `${TITLE} · ${statsScope(snapshot)}` : TITLE;
+}
+
+function dockScope(snapshot: StatsDashboardSnapshot | undefined, room: number): string | undefined {
+  if (!snapshot) return undefined;
+  const available = room - visibleWidth(`${TITLE} · `);
+  const full = statsScope(snapshot);
+  if (visibleWidth(full) + FULL_TAB_SPACE <= available) return full;
+  const short = snapshot.sources ? ["main + sources", "main+sources"] : ["main"];
+  return short.find((scope) => visibleWidth(scope) + MIN_TAB_SPACE <= available);
 }
 
 // At least a header and a figure must fit below the title tabs.
@@ -395,11 +396,10 @@ export class StatsView {
   ): string[] {
     const { theme } = this.options;
     const room = panelChrome.labelWidth(width, "top", true, borderLabels);
-    const title = dockTitle(snapshot, room);
-    const name = theme.bold(title);
-    let prefix = focused ? theme.fg("accent", name) : name;
+    let prefix = panelChrome.title(theme, TITLE, dockScope(snapshot, room), room);
     if (showTabs)
-      prefix += visibleWidth(title) + MIN_TAB_SPACE <= room ? theme.fg("dim", TAB_SEPARATOR) : "  ";
+      prefix +=
+        visibleWidth(prefix) + MIN_TAB_SPACE <= room ? theme.fg("dim", TAB_SEPARATOR) : "  ";
     const tabX = visibleWidth(prefix);
     const tabs = fitTabs(
       theme,

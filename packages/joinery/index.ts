@@ -29,6 +29,7 @@ import { mountOverlay } from "./dialog-guard.ts";
 import { createDockFocus } from "./dock-focus.ts";
 // A factory dock's focus coordination registers it with the renderer on mount.
 import { joinDock, keyboardOnDialog } from "./internal/dock.mjs";
+import { factoryTitle } from "./internal/panel-chrome-surface.ts";
 import { watchPanelCapture } from "./internal/panel-close-hover.mjs";
 import {
   createFactoryPanelTextSelection,
@@ -98,6 +99,8 @@ type BackAction = Pick<ClickTarget, "name" | "run">;
 export interface PanelOptions {
   /** A blank title displays as "Panel", including in the title-only layout. */
   title: string;
+  /** Optional context after the title, omitted when it would not fit. */
+  scope?: string;
   /** Key hints for the bottom edge, read on each paint, before Joinery's own
    * `Esc close`. A dock shows them only while it has the keyboard, except one with
    * `attention`. Clicks run a hint's `action`. */
@@ -200,7 +203,6 @@ function watchResize(invalidate: () => void) {
   };
 }
 
-const clipTitle = (text: string, width: number) => truncateToWidth(text, width, "…");
 const plain = (text: string) =>
   stripTerminalSequences(text)
     .replace(/\p{Bidi_Control}/gu, "")
@@ -323,7 +325,9 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
   if (tui.mode !== "fullscreen") throw new Error("Joinery panels require a fullscreen Pi TUI");
   const width = spec.width ?? 56;
   if (!Number.isSafeInteger(width) || width < 1) throw new RangeError("Expected a positive width");
-  const title = label(spec.title) || "Panel";
+  const name = plain(spec.title);
+  const title = visibleWidth(name.trim()) ? name : "Panel";
+  const scope = label(spec.scope ?? "");
   const footer = spec.footer === undefined ? undefined : label(spec.footer);
   function chromeLayout() {
     const { top, bottom } = panelChrome.layout({ framed: true });
@@ -693,7 +697,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
           // that no longer fits must paint nothing, not even its compact title.
           const wantsTitle = columns > 0 && maxHeight > 0 && (!stack || room > 0);
           const showTitle = wantsTitle && (!stack || stack.paintBounds().room > 0);
-          const lines = showTitle ? [clipTitle(title, columns)] : [];
+          const lines = showTitle ? [panelChrome.title(theme, title, scope, columns)] : [];
           if (showTitle && focused && closeEnabled() && !resize?.modal)
             keyboardLayer = escapeAction().name;
           if (closed) return [];
@@ -723,13 +727,15 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         const closable = closeEnabled();
         control.paint(columns, closable && !resize?.modal, chrome.rows + height);
         const sizing = inputBlocked ? undefined : resize;
-        const head = sizing && columns >= 30 ? clipTitle(title, sizing.titleWidth(columns)) : title;
-        const titleRows = panelChrome.titleRows(theme, columns, head, {
-          closable,
-          closeHovered: control.hovered,
-          edges,
-          focused,
-        });
+        const limit = sizing && columns >= 30 ? sizing.titleWidth(columns) : undefined;
+        const { rows: titleRows, columns: titleWidth } = factoryTitle(
+          theme,
+          columns,
+          title,
+          scope,
+          { closable, closeHovered: control.hovered, edges, focused },
+          limit,
+        );
         // While resizing, the title carries the only keys that work.
         const showHints = footer === undefined && !resize?.modal;
         const escape = focused && closable && !resize?.modal ? escapeAction() : undefined;
@@ -758,7 +764,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
             : panelChrome.labelRows(theme, columns, bottom, "bottom", { edges, focused })),
         ];
         dockTitleY = chrome.titleY;
-        const painted = sizing?.paint(lines, columns, visibleWidth(head)) ?? lines;
+        const painted = sizing?.paint(lines, columns, titleWidth) ?? lines;
         const size = { viewport: paintedViewport, width: columns, height: painted.length };
         const next = fitFrame(size, titleRows.length, fitted);
         if (closed) return [];

@@ -10,7 +10,7 @@ test("panel frame preserves its glyphs and theme roles", () => {
   const theme = { fg: (role, text) => Array.from(text, (glyph) => `${role}:${glyph}`).join("") };
   const accent = (text) => theme.fg("borderAccent", text);
   const muted = (text) => theme.fg("borderMuted", text);
-  assert.equal(panelRule(theme, 5, "top"), accent("╭─") + muted("─") + accent("─╮"));
+  assert.equal(panelRule(theme, 5, "top"), accent("╭") + muted("───") + accent("╮"));
   assert.equal(panelRule(theme, 2, "bottom"), accent("╰╯"));
   assert.equal(panelRule(theme, 4, "divider"), muted("├──┤"));
   assert.equal(panelRule(theme, 0, "top"), "");

@@ -9,6 +9,7 @@ import { stripTerminalSequences, styleText, visibleWidth } from "@earendil-works
 import { resolveUsageThresholds } from "../../../src/settings/ui.ts";
 import { assertPanelRules, edgeLabel } from "../../support/panel-rules.mjs";
 import { costBill } from "../../support/cost-bill.mjs";
+import { assertAnsiStyle, styledText } from "../../support/panel-style.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 const piExecutable = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -24,10 +25,10 @@ const { applyPanelAppearance, panelAppearance } = await jiti.import(
   join(root, "packages/joinery/controls.ts"),
 );
 
-const used = new Set();
+const inks = { accent: 36, dim: 37, border: 94, borderMuted: 90, borderAccent: 34 };
 const theme = {
-  style: (text, { fg }) => (used.add(fg), text),
-  fg: (color, text) => (used.add(color), text),
+  style: (text, { fg }) => theme.fg(fg, text),
+  fg: (color, text) => (inks[color] ? `\x1b[${inks[color]}m${text}\x1b[39m` : text),
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
 };
 const usage = (key, overrides = {}) => ({
@@ -50,10 +51,7 @@ const bill = costBill([
   }),
   usage("google/界é-very-long-model-name-2026", { cost: 0 }),
 ]);
-const paint = (table, width) => {
-  used.clear();
-  return createCostFramePainter().paint(table, theme, width);
-};
+const paint = (table, width) => createCostFramePainter().paint(table, theme, width);
 
 for (const borderLabels of [true, false])
   test(`Cost keeps the shared frame and stays quiet (border labels=${borderLabels})`, (t) => {
@@ -71,9 +69,18 @@ for (const borderLabels of [true, false])
         const where = `${name} at ${width}`;
         assertPanelRules(lines, { width, borderLabels, focused: false, where });
         assert.match(edgeLabel(lines, "top", borderLabels), /^─? +Cost .*✕/u, where);
-        assert(used.has("border"), `quiet corners, ${where}`);
-        assert(!used.has("borderAccent"), `no focused edge, ${where}`);
-        assert(!used.has("accent"), `no focused title, ${where}`);
+        assertAnsiStyle(lines[borderLabels ? 0 : 1], "Cost", [1, inks.accent]);
+        assertAnsiStyle(lines[0], "╭", [inks.border]);
+        assertAnsiStyle(lines[0], "─", [inks.borderMuted]);
+        assertAnsiStyle(lines.at(-1), "╯", [inks.border]);
+        const cells = lines.flatMap(styledText);
+        const painted = (ink) =>
+          cells
+            .filter(([, style]) => style.includes(ink))
+            .map(([glyph]) => glyph)
+            .join("");
+        assert.equal(painted(inks.borderAccent), "", where);
+        assert.equal(painted(inks.accent).trim(), "Cost", where);
       }
   });
 
@@ -166,28 +173,26 @@ test("Cost paints the price it measured once, then reads it again on the next pa
   assert.equal(reads, 2);
 });
 
-test("Cost distinguishes its column labels even when muted and text look alike", () => {
+test("Cost distinguishes its column labels even when dim and text look alike", () => {
   const table = costTable(bill, 10);
-  const lines = paint(table, costWidth(table));
-  const heading = lines.find((line) => line.includes("CHR"));
+  const palette = { ...theme, fg: (_role, text) => text };
+  const lines = createCostFramePainter().paint(table, palette, costWidth(table));
+  const row = (text) => lines.find((line) => stripTerminalSequences(line).includes(text));
+  const heading = row("CHR");
   const labels = stripTerminalSequences(heading).match(/Model.*Cost/u)[0];
-  assert.ok(heading.includes(theme.bold(labels)), heading);
-  assert.ok(!lines.find((line) => line.includes("opus")).includes("\x1b[1m"));
+  assertAnsiStyle(heading, labels, [1]);
+  assert.ok(!styledText(row("opus")).some(([, style]) => style.includes(1)));
+  assertAnsiStyle(row("Total"), "Total", [1]);
 });
 
-test("clipping Model keeps the Cost heading muted and bold", () => {
+test("clipping Model keeps the Cost heading dim and bold", () => {
   const table = costTable(costBill([usage("a/model", { cost: 1 })]), 1);
-  const palette = {
-    ...theme,
-    fg: (role, text) => (role === "muted" ? `\x1b[35m${text}\x1b[39m` : text),
-  };
-  const painter = createCostFramePainter();
   for (const width of [13, 14, 15, 16]) {
-    const lines = painter.paint(table, palette, width);
-    const header = lines.find((line) => line.includes("…") && line.includes("Cost"));
+    const lines = paint(table, width);
+    const header = lines.find((line) => /….*Cost/u.test(stripTerminalSequences(line)));
     assert.ok(header, `expected a clipped Model and whole Cost at ${width}`);
     const labels = stripTerminalSequences(header).slice(2, -2);
-    assert.ok(header.includes(palette.fg("muted", palette.bold(labels))), header);
+    assertAnsiStyle(header, labels, [1, inks.dim]);
   }
 });
 
@@ -199,9 +204,13 @@ test("Cost shows every column at the width it asks for", () => {
     ["long names", costTable(bill, 10)],
   ]) {
     const width = costWidth(table);
-    const lines = paint(table, width).map((line) => stripTerminalSequences(line));
-    assert.match(lines.join("\n"), /│ Model +↑ +CHR +↓ +Cost │/u, name);
-    assert.doesNotMatch(lines.join("\n"), /…/u, name);
+    const lines = paint(table, width);
+    const header = lines.find((line) => stripTerminalSequences(line).includes("CHR"));
+    assert.ok(header, name);
+    assert.match(stripTerminalSequences(header), /│ Model +↑ +CHR +↓ +Cost │/u, name);
+    for (const label of ["Model", "↑", "CHR", "↓", "Cost"])
+      assertAnsiStyle(header, label, [1, inks.dim]);
+    assert.doesNotMatch(stripTerminalSequences(lines.join("\n")), /…/u, name);
   }
 });
 

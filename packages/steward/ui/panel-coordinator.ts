@@ -263,7 +263,8 @@ export class PanelCoordinator {
     );
     // Docked: the conversation stays in view while the mode and its guideline change.
     const handle: PanelHandle = openDockedPanel(tui, host.ui.theme, {
-      title: "Delegation · this session",
+      title: "Delegation",
+      scope: "this session",
       width: 84,
       // A host may never announce the end of an approval. Leave a way out
       // without resuming edits or claiming that the approval is over.

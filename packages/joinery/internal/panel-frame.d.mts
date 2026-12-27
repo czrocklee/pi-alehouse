@@ -60,6 +60,16 @@ export function panelCloseTail(
   edges?: FrameEdges,
   focused?: boolean,
 ): string;
+export function clipTitle(
+  text: string,
+  columns: number,
+  metrics: { clip(text: string, columns: number): string },
+): string;
+export function titleRun(text: string, metrics: { width(text: string): number }): string;
+export function panelName(
+  theme: { fg(color: "accent", text: string): string; bold(text: string): string },
+  name: string,
+): string;
 export function panelTitleRow(
   theme: CloseTheme & { bold(text: string): string },
   width: number,

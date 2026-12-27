@@ -52,25 +52,27 @@ const SGR = /\x1b\[[\d;:]*m/gu;
 
 /** Pi's live theme proxies property reads, not `in` checks. A host's palette
  * says nothing about which roles its `fg` accepts.
- * @param {FrameTheme & { style?(text: string, options: { fg: "border" }): unknown }} theme
+ * @param {FrameTheme & { bold?(text: string): unknown, style?(text: string, options: { fg: "border" }): unknown }} theme
  * @param {boolean} focused
  * @param {string} text */
 function paintCorner(theme, focused, text) {
-  if (focused) return theme.fg("borderAccent", text);
+  let corner = text;
   try {
-    const painted = theme.style?.(text, { fg: "border" });
-    if (typeof painted === "string" && painted.replace(SGR, "") === text) return painted;
-    // An unrelated async style method can reject after the muted edge is drawn.
+    const painted = focused ? theme.bold?.(text) : theme.style?.(text, { fg: "border" });
+    if (typeof painted === "string" && painted.replace(SGR, "") === text) {
+      if (!focused) return painted;
+      corner = painted;
+    }
+    // A foreground-only adapter can have an unrelated async method.
     if (painted !== null && (typeof painted === "object" || typeof painted === "function"))
       void Promise.resolve(painted).catch(() => {});
   } catch {
-    // A host may reject the optional role.
+    // Neither optional method is part of the minimum frame theme.
   }
-  return theme.fg("borderMuted", text);
+  return theme.fg(focused ? "borderAccent" : "borderMuted", corner);
 }
 
-/** Only frame glyphs reach this helper. Each corner takes at most one
- * adjacent stroke cell, never part of a label or a control.
+/** Only the corner glyphs carry focus, not the adjoining strokes.
  * @param {FrameTheme} theme
  * @param {boolean} focused
  * @param {string} left
@@ -78,15 +80,10 @@ function paintCorner(theme, focused, text) {
  * @param {string} right
  */
 export function panelStroke(theme, focused, left, line, right) {
-  const text = left + line + right;
-  if (!left && !right) return theme.fg("borderMuted", text);
-  const start = left ? 2 : 0;
-  const end = text.length - (right ? 2 : 0);
-  if (start >= end) return paintCorner(theme, focused, text);
   return (
-    (left ? paintCorner(theme, focused, text.slice(0, start)) : "") +
-    theme.fg("borderMuted", text.slice(start, end)) +
-    (right ? paintCorner(theme, focused, text.slice(end)) : "")
+    (left ? paintCorner(theme, focused, left) : "") +
+    (line ? theme.fg("borderMuted", line) : "") +
+    (right ? paintCorner(theme, focused, right) : "")
   );
 }
 
@@ -156,6 +153,33 @@ export function panelCloseTail(theme, hovered = false, edges, focused = true) {
   );
 }
 
+/** Pi inserts resets around a clipped ellipsis. Keep it in the name's style
+ * without stripping styles from an already painted label.
+ * @param {string} text
+ * @param {number} columns
+ * @param {{clip: (text: string, columns: number) => string}} metrics */
+export function clipTitle(text, columns, metrics) {
+  const clipped = metrics.clip(text, columns);
+  return clipped === text || text.includes("\x1b") ? clipped : clipped.replace(SGR, "");
+}
+
+/** Pi measures through ANSI boundaries but slices each run separately. Keep
+ * any cells a modifier borrows from a neighboring space inside its own run.
+ * @param {string} text
+ * @param {{width: (text: string) => number}} metrics */
+export function titleRun(text, metrics) {
+  const width = metrics.width(text);
+  const left = Math.max(0, width + 1 - metrics.width(" " + text));
+  const right = Math.max(0, width + 1 - metrics.width(text + " "));
+  return " ".repeat(left) + text + " ".repeat(right);
+}
+
+/** @param {{ fg(color: "accent", text: string): string, bold(text: string): string }} theme
+ * @param {string} name */
+export function panelName(theme, name) {
+  return name ? theme.fg("accent", theme.bold(name)) : "";
+}
+
 /** Shared simple title edge, without inlaid actions or additional hit targets.
  * Consumers supply terminal metrics so this leaf has no SDK dependency.
  * Always exactly `width` columns (empty at 0 or less): below room for a
@@ -167,7 +191,7 @@ export function panelCloseTail(theme, hovered = false, edges, focused = true) {
  * @param {boolean} [closable]
  * @param {boolean} [closeHovered]
  * @param {FrameEdges} [edges]
- * @param {boolean} [focused] False leaves the title in plain bold.
+ * @param {boolean} [focused]
  */
 export function panelTitleRow(
   theme,
@@ -185,11 +209,11 @@ export function panelTitleRow(
   const tailWidth = close ? PANEL_CLOSE_COLUMNS : 1;
   if (width < tailWidth + 3) return panelRule(theme, width, "top", edges, focused);
   const room = width - 1 - tailWidth;
-  const label = metrics.clip(` ${title} `, Math.max(1, room - 1));
+  const label = clipTitle(` ${title} `, Math.max(1, room - 1), metrics);
   const fill = top.repeat(Math.max(0, room - metrics.width(label) - 1));
   return (
     panelStroke(theme, focused, tl, top, "") +
-    (focused ? theme.fg("accent", theme.bold(label)) : theme.bold(label)) +
+    panelName(theme, label) +
     panelStroke(theme, focused, "", fill, close ? "" : tr) +
     (close ? panelCloseTail(theme, closeHovered, edges, focused) : "")
   );

@@ -12,6 +12,7 @@ import {
   selectedTab,
 } from "../../support/panel-rules.mjs";
 import { standaloneStatsHost } from "../../support/stats-view.mjs";
+import { assertAnsiStyle } from "../../support/panel-style.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
 const piExecutable = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -23,15 +24,21 @@ const jiti = createJiti(import.meta.url, {
 const { StatsView } = await jiti.import(join(root, "packages/lantern/stats-view.ts"));
 const { applyPanelAppearance } = await jiti.import(join(root, "packages/joinery/controls.ts"));
 
-const inks = { border: 94, borderAccent: 34, borderMuted: 90, warning: 33 };
+const inks = {
+  border: 94,
+  borderAccent: 34,
+  borderMuted: 90,
+  warning: 33,
+  accent: 36,
+  dim: 37,
+  muted: 90,
+};
 const theme = {
   style(text, { fg }) {
     return this.fg(fg, text);
   },
   fg(color, text) {
-    const paint = (value) => `\x1b[${inks[color]}m${value}\x1b[39m`;
-    if (color.startsWith("border")) return Array.from(text, paint).join("");
-    return inks[color] ? paint(text) : text;
+    return inks[color] ? `\x1b[${inks[color]}m${text}\x1b[39m` : text;
   },
   bold: (text) => `\x1b[1m${text}\x1b[22m`,
   underline: (text) => `\x1b[4m${text}\x1b[24m`,
@@ -288,20 +295,76 @@ test("each state has its own mark, so color is never the only sign", () => {
     assert.ok(open(snapshot({ health })).plain()[0].includes(`${words} · open `), health);
 });
 
+test("Stats accents only the name in its title and leaves the scope dim", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    for (const focused of [true, false])
+      for (const [data, columns, scope] of [
+        [snapshot(), 120, " · main session"],
+        [snapshot({ sources }), 120, " · main session + sources"],
+        [snapshot({ sources }), 48, " · main + sources"],
+      ]) {
+        const panel = open(data, { focused, columns });
+        t.after(panel.dispose);
+        const title = panel.paint()[borderLabels ? 0 : 1];
+        assertAnsiStyle(title, "Stats", [1, inks.accent]);
+        assertAnsiStyle(title, scope, [inks.dim]);
+        if (columns === 120) {
+          assertAnsiStyle(title, "Overview", focused ? [1, 4, inks.accent] : [1, 4]);
+          assertAnsiStyle(title, "● busy", [inks.accent]);
+        }
+      }
+  }
+});
+
+test("Stats keeps its bold accent even when only the title ellipsis fits", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    const panel = open(snapshot(), { columns: 9, focused: false });
+    t.after(panel.dispose);
+    const title = panel.paint()[borderLabels ? 0 : 1];
+    assertAnsiStyle(title, borderLabels ? "…" : "S…", [1, inks.accent]);
+  }
+});
+
+test("Stats distinguishes column labels from section titles and group names", (t) => {
+  const recentErrors = [{ message: "failed", ageMs: 0 }];
+  const panel = open(snapshot({ sources, recentErrors }), { focused: false });
+  t.after(panel.dispose);
+  const row = (name) => panel.paint().find((line) => stripTerminalSequences(line).includes(name));
+  for (const [title, ...columns] of [
+    ["Time", "Main", "Attached sources"],
+    ["Recent errors", "When", "Model", "Message"],
+  ]) {
+    const header = row(title);
+    assertAnsiStyle(header, title, [1]);
+    for (const column of columns) assertAnsiStyle(header, column, [1, inks.dim]);
+  }
+  panel.click("Models");
+  const models = row("Req");
+  for (const label of ["Model", "Req", "Err"]) assertAnsiStyle(models, label, [1, inks.dim]);
+  for (const group of ["Main", "Attached sources"]) assertAnsiStyle(row(group), group, [1]);
+});
+
 test("Stats corners and scroll thumb reflect keyboard focus", (t) => {
   for (const focused of [true, false]) {
     const panel = open(snapshot(), { rows: 8, focused });
     t.after(panel.dispose);
     const rows = panel.paint();
-    const corner = focused ? "borderAccent" : "border";
+    const corner = focused ? [1, inks.borderAccent] : [inks.border];
     for (const [row, left, right] of [
-      [rows[0], "╭─", "─╮"],
-      [rows.at(-1), "╰─", "─╯"],
+      [rows[0], "╭", "╮"],
+      [rows.at(-1), "╰", "╯"],
     ]) {
-      assert.ok(row.includes(theme.fg(corner, left)));
-      assert.ok(row.includes(theme.fg(corner, right)));
+      assertAnsiStyle(row, left, corner);
+      assertAnsiStyle(row, "─", [inks.borderMuted]);
+      assertAnsiStyle(row, "─", [inks.borderMuted], panel.width - 2);
+      assertAnsiStyle(row, right, corner);
     }
-    assert.ok(rows[1].includes(theme.fg(focused ? "borderAccent" : "borderMuted", "┃")));
+    assertAnsiStyle(rows[1], "│", [inks.borderMuted]);
+    assertAnsiStyle(rows[1], "┃", [focused ? inks.borderAccent : inks.borderMuted]);
   }
 });
 

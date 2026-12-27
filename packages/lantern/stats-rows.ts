@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { joinGroups } from "../joinery/controls.ts";
+import { joinGroups, panelChrome } from "../joinery/controls.ts";
 import {
   formatAge,
   formatClock,
@@ -278,8 +278,8 @@ function grid<Row>(theme: StatsTheme, width: number, table: Grid<Row>): string[]
   const columns = shown.map(({ header, size }) => gap + padStart(header, size)).join("");
   const lines = [
     table.titled
-      ? theme.bold(head) + theme.fg("muted", theme.bold(columns))
-      : theme.fg("muted", theme.bold(head + columns)),
+      ? theme.bold(head) + panelChrome.columnHeader(theme, columns)
+      : panelChrome.columnHeader(theme, head + columns),
   ];
   for (const { section, indent, rows } of sections) {
     if (section.title) lines.push(theme.bold(section.title));
@@ -403,7 +403,7 @@ function errorTable(theme: StatsTheme, width: number, snapshot: StatsDashboardSn
     "Message";
   const lines = [
     theme.bold(padEnd(truncateToWidth(title, keyWidth, "…"), keyWidth)) +
-      theme.fg("muted", theme.bold(columns)),
+      panelChrome.columnHeader(theme, columns),
   ];
   for (const cell of cells) {
     const tone = cell.cleared ? "dim" : "text";

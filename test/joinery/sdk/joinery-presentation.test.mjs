@@ -3,6 +3,7 @@ import test from "node:test";
 import { stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
 import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
+import { assertAnsiStyle } from "../../support/panel-style.mjs";
 import { plainTheme as theme, testTerminal } from "./terminal.mjs";
 
 const noop = () => {};
@@ -481,6 +482,108 @@ test("centered Inset resize can reach the one-body-row minimum without a footer"
   assert.match(screen[top + 1], /RESIZE ME.*□.*✕/);
   assert.match(screen[top + 3], /BODY/);
   assert.match(screen[top + 4], /╰─+╯/);
+});
+
+const titleTheme = {
+  fg: (role, text) => `\x1b[${role === "accent" ? 36 : role === "dim" ? 90 : 37}m${text}\x1b[39m`,
+  bold: (text) => `\x1b[1m${text}\x1b[22m`,
+};
+
+test("narrow titles keep their padding and use the space left by a hidden close button", (t) => {
+  const f = fixture(t);
+  for (const [borderLabels, options, row, blocked = false] of [
+    [true, { title: "Builds", width: 15 }, "╭─ Builds  ✕ ─╮"],
+    [true, { title: "Builds", width: 11 }, "╭─ Builds ╮", true],
+    [true, { title: "A\u0d4e", scope: "local", width: 17 }, "╭─ A\u0d4e ─────── ✕ ─╮"],
+    [
+      true,
+      { title: "Delegation", scope: "this session", width: 34 },
+      "╭─ Delegation · this session  ✕ ─╮",
+    ],
+    [false, { title: "\u0300Builds", width: 13 }, "│ \u0300Builds ✕  │"],
+  ]) {
+    applyPanelAppearance({ borderLabels });
+    const dock = f.open(openDockedPanel, options, titleTheme);
+    dock.setInputBlocked(blocked);
+    assert.ok(
+      f.paint().some((line) => line.includes(row)),
+      row,
+    );
+    dock.close();
+  }
+});
+
+test("a clipped framed title keeps its ellipsis in bold accent", (t) => {
+  const f = fixture(t);
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    const width = borderLabels ? 12 : 11;
+    const dock = f.open(openDockedPanel, { title: "Builds", width }, titleTheme);
+    const y = f.paint().findIndex((line) => line.includes("✕"));
+    assertAnsiStyle(f.tui.getScreenLines()[y], "Bui…", [1, 36]);
+    dock.close();
+  }
+});
+
+test("title and scope modifiers keep zoom and close in their painted cells", (t) => {
+  const f = fixture(t);
+  const width = 30;
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    for (const [open, title, scope] of [
+      [openCenteredPanel, "🏽 Status"],
+      [openCenteredPanel, "🏽 Status", "local"],
+      [openCenteredPanel, "A\u0d4e", "local"],
+      [openCenteredPanel, "Builds", "x\u0d4e"],
+      [openDockedPanel, "Builds", "x\u0d4e"],
+    ]) {
+      let closes = 0;
+      f.open(open, { title, scope, width, onClose: () => closes++ }, titleTheme);
+      const screen = f.paint();
+      const y = screen.findIndex((line) => line.includes(title));
+      const row = screen[y];
+      assert.ok(row, `missing ${title}`);
+      if (scope) assert.ok(row.includes(` · ${scope}`), row);
+      const start = row.indexOf(borderLabels ? "╭" : "│");
+      assert.ok(start >= 0);
+      for (const [glyph, offset] of [
+        ...(open === openCenteredPanel ? [["□", 6]] : []),
+        ["✕", 4],
+        [borderLabels ? "╮" : "│", 1],
+      ]) {
+        assert.equal(visibleWidth(row.slice(start, row.lastIndexOf(glyph))), width - offset, row);
+      }
+      const close = [visibleWidth(row.slice(0, row.indexOf("✕"))), y];
+      f.press(close);
+      f.release(close);
+      assert.equal(closes, 1, row);
+    }
+  }
+});
+
+test("a dock keeps its literal name and fits the sanitized scope as a whole", (t) => {
+  const f = fixture(t);
+  const title = "Run · #1";
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    const exact = visibleWidth(`${title} · 范围`) + (borderLabels ? 8 : 7);
+    for (const width of [exact - 1, exact]) {
+      const dock = f.open(
+        openDockedPanel,
+        { title, scope: "\x1b[31m范\u202e围", width },
+        titleTheme,
+      );
+      f.focusRoot();
+      const y = f.paint().findIndex((line) => line.includes(title));
+      const row = f.tui.getScreenLines()[y];
+      assertAnsiStyle(row, title, [1, 36]);
+      const text = stripTerminalSequences(row);
+      if (width === exact) assertAnsiStyle(row, " · 范围", [90]);
+      else assert.doesNotMatch(text.slice(text.indexOf(title) + title.length), /[·范围…]/u);
+      assert.ok(text.includes("✕"));
+      dock.close();
+    }
+  }
 });
 
 test("Joinery removes bidi controls without trimming labels or removing joiners", (t) => {

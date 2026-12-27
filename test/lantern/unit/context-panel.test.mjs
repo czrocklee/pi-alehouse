@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { createJiti } from "jiti";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
 import { assertHintsAct, assertPanelRules } from "../../support/panel-rules.mjs";
+import { assertAnsiStyle } from "../../support/panel-style.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const { ContextView } = await jiti.import("../../../packages/lantern/context-view.ts");
@@ -65,6 +66,21 @@ function mount(t, { data = contextData(), rows = 30, focused = true } = {}) {
   t.after(() => view.dispose());
   return { view, closes: () => closes };
 }
+
+test("Context keeps its name accented in both frames and compact summaries", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const borderLabels of [true, false]) {
+    applyPanelAppearance({ borderLabels });
+    for (const focused of [true, false])
+      for (const rows of [30, 3, 1]) {
+        const { view } = mount(t, { rows, focused });
+        const lines = view.render(96);
+        const title = lines.find((line) => line.includes("Context"));
+        assertAnsiStyle(title, "Context", [1, colors.accent]);
+        if (rows === 30) assertAnsiStyle(title, "All", focused ? [1, 4, colors.accent] : [1, 4]);
+      }
+  }
+});
 
 const pages = {
   list: [],

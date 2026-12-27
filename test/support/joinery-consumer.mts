@@ -54,6 +54,8 @@ const deepImport: string = "@pi-alehouse/joinery/lib/internal/panel-chrome.mjs";
 await assert.rejects(import(deepImport), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
 
 const theme: PanelTheme = { fg: (_role, text) => text, bold: (text) => text };
+assert.equal(controls.panelChrome.title(theme, "Build", "local"), "Build · local");
+assert.equal(controls.panelChrome.columnHeader(theme, "Status"), "Status");
 assert.equal(controls.shortcutHint(theme, "accept", "c"), "accept");
 assert.equal(controls.shortcutHint(theme, "close", "Esc"), "Esc close");
 assert.equal(
@@ -383,6 +385,7 @@ try {
   let page: string | undefined = "models";
   const bottom = openDockedPanel(tui, theme, {
     title: "Dock bottom",
+    scope: "fixture",
     width: 31,
     renderBody: () => [page ?? "First docked body"],
     back: () =>
@@ -440,7 +443,7 @@ try {
   );
   assert.equal(upper.col, lower.col);
   assert.equal(lower.col + lower.width, terminal.columns, "the column is right-aligned");
-  assert.match(stacked[lower.row] ?? "", /Dock bottom/u);
+  assert.match(stacked[lower.row] ?? "", /Dock bottom · fixture/u);
   assert.match(stacked[upper.row] ?? "", /Dock top/u);
   assert.equal(bottomHandle.isFocused(), true, "the first paint is passive");
   top.focus();
@@ -538,6 +541,7 @@ function checkTypes(host: TUI, event: TuiMouseEvent) {
   controls.panelChrome.rule({ fg: (role, text) => palette[role] + text }, 38, "top");
   const legacy = {
     colors: palette,
+    bold: false,
     fg: (role: keyof typeof palette, text: string) => palette[role] + text,
   };
   controls.panelChrome.rule(legacy, 38, "bottom");

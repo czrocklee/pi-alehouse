@@ -17,8 +17,9 @@ Every panel follows it, and new and changed panels must too. Joinery's
 2. **One meaning, one form.** In the same place, a mark, color or word means the
    same thing in every panel. If two panels show one fact, they print it the
    same way.
-3. **Quiet until it matters.** Most text is plain or muted. Accent shows where
-   you are and what you can press. Warning and error colors report trouble.
+3. **Quiet until it matters.** Most text is plain or muted. Accent marks panel
+   names, selections and actions. The corners show which panel takes keys.
+   Warning and error colors report trouble.
 4. **Honest.** Never show an unknown as zero, a floor as a total or a request
    as a result.
 5. **Whole or absent.** Under pressure, drop a whole column, hint or figure.
@@ -27,7 +28,11 @@ Every panel follows it, and new and changed panels must too. Joinery's
 The character comes from a few shared details: the rounded frame, a title and
 keys set into its edge, the `●` on a track, and the `▎` stripe beside guidance.
 Give a panel at most one feature of its own, such as the Delegation slider or
-the Context bar. No emoji, except the opt-in [beer mugs](interface.md#beer-mug-easter-egg).
+the Context bar.
+
+Alehouse's own UI uses no emoji except the opt-in [beer mugs](interface.md#beer-mug-easter-egg).
+Extensions may report emoji as [Run badges](contract-steward.md#run-badges)
+within the icon limits.
 
 ## Anatomy
 
@@ -44,7 +49,7 @@ the Context bar. No emoji, except the opt-in [beer mugs](interface.md#beer-mug-e
 | Part            | Rule                                                                                                                                    |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | **Frame**       | Joinery's rounded frame. Double lines mean resizing and nothing else.                                                                   |
-| **Title**       | A noun, accent and bold while [focused](#focus). Add the scope after `·` if it could be mistaken: `Stats · main session`.               |
+| **Title**       | A noun in bold `accent`, with an optional `dim` scope in regular weight: `Stats · main session`. Shorten or drop the scope first.       |
 | **Top right**   | `✕` closes. Centered panels put `□` / `▣` before it.                                                                                    |
 | **Body**        | One cell of padding on each side. No blank first or last row, except to hold a stable height.                                           |
 | **Divider**     | Joined to the frame (`├─┤`). It separates kinds of content, such as rows from their total. Within one kind, use a blank row or nothing. |
@@ -73,18 +78,20 @@ widths, Stats drops the frame to show `Esc` when focused, or `…` if even
 
 Several docks can be on screen, but keys go to one. Make it obvious which:
 
-| Panel            | Corners        | Scroll thumb   | Title        | Key hints                |
-| ---------------- | -------------- | -------------- | ------------ | ------------------------ |
-| Has the keyboard | `borderAccent` | `borderAccent` | Accent, bold | Shown                    |
-| Does not         | `border`       | `borderMuted`  | Plain, bold  | Hidden, except `! notes` |
+| Panel            | Corners             | Scroll thumb   | Key hints                |
+| ---------------- | ------------------- | -------------- | ------------------------ |
+| Has the keyboard | Bold `borderAccent` | `borderAccent` | Shown                    |
+| Does not         | `border`            | `borderMuted`  | Hidden, except `! notes` |
 
-Each corner includes up to one horizontal stroke (`╭─` `─╮` `╰─` `─╯`). The
-rest of the frame and all dividers stay `borderMuted` even with focus. If the
-theme lacks `border`, unfocused corners also use `borderMuted`.
+Only the four corner glyphs (`╭` `╮` `╰` `╯`) change emphasis. All strokes and
+all dividers stay `borderMuted`. If the theme lacks `border`, unfocused corners
+also use `borderMuted`. The panel name stays in bold `accent` either way.
 
-Content keeps its colors either way, so a pinned panel stays readable.
-Cost never takes the keyboard. Agent Detail and the save review are centered:
-they always have the keyboard while they show.
+Figures and warnings keep their colors. Without the keyboard, Delegation shows
+its current mode, preset and model marks in plain text and dims the stripe
+beside idle guidance. Drag previews and feedback keep their colors, and Off
+keeps its warning color. Cost never takes the keyboard. Agent Detail and the
+save review are centered: they have the keyboard while they show.
 
 ## Selection
 
@@ -258,15 +265,15 @@ Use the host theme's names (`theme.fg`). Only explicit [usage color overrides](d
 may select indexed terminal colors (Base16) or sRGB (`theme.style`).
 Never look up private theme variables.
 
-| Color      | Use                                                                                                             |
-| ---------- | --------------------------------------------------------------------------------------------------------------- |
-| plain text | Names, figures and prose the panel exists to show                                                               |
-| `muted`    | Panel column headers, unselected tabs, hint labels, guidance, empty states and providers that distinguish names |
-| `dim`      | Separators and caveats; in the Subagents table, column labels and the Agent total in parentheses                |
-| `accent`   | Focused title, selection, current value, keys, changes and live work                                            |
-| `success`  | Something finished or was accepted                                                                              |
-| `warning`  | Needs a look: a question, high occupancy, a refused choice                                                      |
-| `error`    | Something failed or is blocked                                                                                  |
+| Color      | Use                                                                                                   |
+| ---------- | ----------------------------------------------------------------------------------------------------- |
+| plain text | Names, figures and prose the panel exists to show                                                     |
+| `muted`    | Unselected tabs, hint labels, guidance, empty states and providers that distinguish names             |
+| `dim`      | Title scopes, column labels, separators, caveats and the Subagents table's Agent total in parentheses |
+| `accent`   | Panel names, selection, focused controls, keys, changes and live work                                 |
+| `success`  | Something finished or was accepted                                                                    |
+| `warning`  | Needs a look: a question, high occupancy, a refused choice                                            |
+| `error`    | Something failed or is blocked                                                                        |
 
 For frame and scroll thumb colors, see [Focus](#focus).
 
@@ -282,9 +289,11 @@ terminal index, use theme roles for the categories. When a category is selected,
 use bold `accent` for its segment and dim its peers. The terminal resolves
 its own palette.
 
-In panels, use `muted` and bold for column headers, plain bold for section headings.
-Only the list taking keys in a panel with [several](#selection) gets an accent
-heading. Titles, keys, the selection and totals also use bold.
+In panels, use bold `dim` for column headers and plain bold for section headings.
+For example, in Stats, `Main` is a column label next to `Time` but a section
+heading above a group of models. The Subagents widget keeps its column labels
+in regular weight. Only the list taking keys in a panel with [several](#selection)
+gets an accent heading. Keys, the selection and totals also use bold.
 
 ## Words
 

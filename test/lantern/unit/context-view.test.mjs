@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { formatPercent, formatTokens } from "../../../packages/joinery/format.ts";
 import { selectedTab } from "../../support/panel-rules.mjs";
+import { assertAnsiStyle } from "../../support/panel-style.mjs";
 
 const root = join(import.meta.dirname, "../../..");
 const ESC = String.fromCharCode(27);
@@ -206,15 +207,18 @@ test("compact fixed-height frame, title/tabs in top edge; preferred width never 
   assert.equal(m.view.preferredWidth(37), 37);
 });
 
-test("Context column labels stay bold and muted with or without keyboard focus", () => {
-  const paintTheme = realTheme("dark");
-  paintTheme.bold = (value) => `${ESC}[1m${value}${ESC}[22m`;
+test("Context column labels stay bold and dim with or without keyboard focus", () => {
+  const paintTheme = {
+    ...theme,
+    fg: (role, text) => (role === "dim" ? `${ESC}[37m${text}${ESC}[39m` : text),
+    bold: (text) => `${ESC}[1m${text}${ESC}[22m`,
+  };
   const m = mount({ paintTheme });
   for (const focused of [false, true]) {
     m.focused = focused;
     const header = m.view.render(96)[2];
-    const label = plain(header).match(/Source.*Share/u)[0];
-    assert.ok(header.includes(paintTheme.fg("muted", paintTheme.bold(label))), header);
+    for (const label of ["Source", "Kind", "≈Tokens", "Share"])
+      assertAnsiStyle(header, label, [1, 37]);
   }
 });
 

@@ -5,6 +5,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
 import { runningDetailView } from "../../support/detail-fixture.mjs";
+import { styledText } from "../../support/panel-style.mjs";
 import { assertHintsAct, assertPanelRules, edgeLabel } from "../../support/panel-rules.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -177,15 +178,13 @@ test("inlaid title and hint fills stay muted between the focused corners", (t) =
   assert.match(stripTerminalSequences(top), /──+ □ ✕ ─╮$/u);
   assert.match(stripTerminalSequences(bottom), /──+ ↓ \d+ more ─ /u);
   for (const row of [top, bottom]) {
-    const painted = (role) =>
-      row
-        .split(`\x1b[${colors[role]}m`)
-        .slice(1)
-        .map((part) => part.split("\x1b")[0])
-        .join("");
-    const text = stripTerminalSequences(row);
-    assert.equal(painted("borderAccent"), text.slice(0, 2) + text.slice(-2));
-    assert.equal(painted("borderMuted"), text.slice(2, -2).replaceAll(/[^─]/gu, ""));
+    const cells = styledText(row);
+    assert.deepEqual(cells[0][1], [1, colors.borderAccent]);
+    assert.deepEqual(cells.at(-1)[1], [1, colors.borderAccent]);
+    for (const [glyph, style] of cells.slice(1, -1)) {
+      if (glyph === "─") assert.deepEqual(style, [colors.borderMuted]);
+      else assert.ok(!style.includes(colors.borderAccent));
+    }
   }
 });
 
