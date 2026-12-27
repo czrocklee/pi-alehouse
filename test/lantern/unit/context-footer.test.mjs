@@ -82,7 +82,10 @@ if (process.argv[2] !== "--worker") {
     let hostIdle = true;
     let hostIdleReads = 0;
     const emit = async (event, payload = {}) => {
-      if (event === "session_before_compact") hostIdle = false;
+      if (event === "session_before_compact") {
+        hostIdle = false;
+        payload = { signal: new AbortController().signal, ...payload };
+      }
       if (["session_compact", "session_compact_failed", "session_start"].includes(event))
         hostIdle = true;
       for (const handler of [...(handlers.get(event) ?? [])]) await handler(payload, ctx);
@@ -343,6 +346,9 @@ if (process.argv[2] !== "--worker") {
     };
     const live = () => overlays.filter((o) => o.alive);
     const paintPanel = (item) => item.component.render(item.options.width).map(plain).join("\n");
+    const assertNoProgress = (text) => {
+      assert.doesNotMatch(text, /[⠛⠶⣤⣀⢀⠠⠐⠘⠙]|≈\d+%|\d+s\b/);
+    };
     const clickContext = () => {
       const line = paintFooter();
       const index = line.indexOf("357k/500k");
@@ -363,6 +369,20 @@ if (process.argv[2] !== "--worker") {
       fromExtension: false,
       compactionEntry: { type: "compaction", summary: "REPORTED_SUMMARY", usage: { output } },
     });
+    const complete = async ({ compactionEntry, fromExtension }, reported = compactionEntry) => {
+      // Simulate the save, then restore the same pre-compaction journal for the next scenario.
+      entries.push({
+        ...compactionEntry,
+        id: "saved",
+        parentId: entries.at(-1).id,
+        fromHook: fromExtension,
+      });
+      try {
+        await emit("session_compact", { fromExtension, compactionEntry: reported });
+      } finally {
+        entries.pop();
+      }
+    };
     const replaceFooterFactory = async (reloadModule = false) => {
       const oldHandlers = handlers,
         oldEvents = events,
@@ -397,7 +417,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(hostIdleReads, beforeOldPoll, "a retired factory timer cannot poll host idle");
       assert.equal(timers.size, 0, "fresh factory inherits no active observation or timer");
       assert.equal(live().length, 0, "fresh factory inherits no pinned UI");
-      assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]|≈\d+%/);
+      assertNoProgress(paintFooter());
     };
     // Separate registrations and a headless context exercise Stats' real event
     // binding without adding its UI refresh interval to the footer timer counts.
@@ -641,7 +661,7 @@ if (process.argv[2] !== "--worker") {
         preparation: { tokensBefore: 357421 },
         reason: "manual",
       });
-      assert.equal(scheduledTimer().milliseconds, 250, "first wakeup targets the 250ms boundary");
+      assert.equal(scheduledTimer().milliseconds, 125, "first wakeup targets the 125ms boundary");
       assert(scheduledTimer().unrefed, "animation does not hold the process open");
       const frozenReads = projectionReads;
       // A later projection change before the first paint cannot rewrite the frozen composition.
@@ -656,23 +676,23 @@ if (process.argv[2] !== "--worker") {
       clock += 10000;
       currentUsage = { tokens: 10000, contextWindow: 500000, percent: 2 };
       const compacting = paintFooter();
-      assert.match(compacting, /357k\/500k/);
-      assert.match(compacting, /⣿ 10s/);
+      assert.ok(compacting.includes("357k/500k   ::   10s"), compacting);
       fireTimer(); // A delayed initial wakeup realigns at the 10s boundary.
-      clock += 249.5;
+      clock += 124.5;
       const beforeEarlyTick = renders;
       const beforeIdlePoll = hostIdleReads;
       fireTimer();
       assert.equal(renders, beforeEarlyTick, "an early wakeup does not request a repaint");
       assert.equal(hostIdleReads, beforeIdlePoll + 1, "a wakeup polls host idle exactly once");
       assert.equal(scheduledTimer().milliseconds, 1, "retry a fractional remainder after 1ms");
-      assert.ok(paintFooter().includes("⣿ 10s"));
+      assert.equal(paintFooter(), compacting, "an early wakeup retains the same painted row");
 
       for (const [advance, delay, text] of [
-        [0.5, 250, "⣶ 10s"],
-        [267, 233, "⣤ 10s"],
-        [233, 250, "⣀ 10s"],
-        [250, 250, "⣿ 11s"],
+        [0.5, 125, "357k/500k   ..   10s"],
+        [125, 125, "357k/500k   ..   10s"],
+        [267, 108, "357k/500k -    - 10s"],
+        [233, 125, "357k/500k ------ 10s"],
+        [250, 125, "357k/500k [====] 11s"],
       ]) {
         clock += advance;
         const beforeTick = renders;
@@ -687,8 +707,7 @@ if (process.argv[2] !== "--worker") {
         assert.ok(paintFooter().includes(text), `footer paints ${text}`);
       }
       const frozenPanel = paintPanel(contextPanel);
-      assert.match(frozenPanel, /⣿ 11s/);
-      assert.match(frozenPanel, /357k\s*\/\s*500k/);
+      assert.match(frozenPanel, /█+░+ 357k\/500k · ⠐ 11s/);
       assert.doesNotMatch(frozenPanel.split("\n")[0], /Summary/);
       assert.equal(
         projectionReads,
@@ -705,7 +724,7 @@ if (process.argv[2] !== "--worker") {
       assert.equal(timers.size, 0, "a completed timer cannot rearm");
       assert.equal(renders, afterCompletion, "a completed timer cannot repaint");
       assert.match(paintFooter(), /\?\/500k/);
-      assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]/);
+      assertNoProgress(paintFooter() + paintPanel(contextPanel));
       assert.doesNotMatch(paintPanel(contextPanel), /0\.0%/);
 
       // A stalled or invalid clock must not spin near a fractional boundary.
@@ -715,13 +734,13 @@ if (process.argv[2] !== "--worker") {
       fireTimer();
       assert.equal(scheduledTimer().milliseconds, 1);
       fireTimer();
-      assert.equal(scheduledTimer().milliseconds, 250, "a stalled clock backs off");
+      assert.equal(scheduledTimer().milliseconds, 125, "a stalled clock backs off");
       clock = NaN;
       fireTimer();
-      assert.equal(scheduledTimer().milliseconds, 250, "an unavailable clock backs off");
+      assert.equal(scheduledTimer().milliseconds, 125, "an unavailable clock backs off");
       clock = cadenceStart + 249;
       fireTimer();
-      assert.equal(scheduledTimer().milliseconds, 250, "a regressed clock backs off");
+      assert.equal(scheduledTimer().milliseconds, 125, "a regressed clock backs off");
       clock = cadenceStart + 400;
       fireTimer();
       const replacedTimer = scheduledTimer();
@@ -729,7 +748,7 @@ if (process.argv[2] !== "--worker") {
       await emit("session_before_compact", previousSummary);
       const replacementTimer = scheduledTimer();
       assert.notEqual(replacementTimer, replacedTimer);
-      assert.equal(replacementTimer.milliseconds, 250, "a new start resets the animation epoch");
+      assert.equal(replacementTimer.milliseconds, 125, "a new start resets the animation epoch");
       const beforeStaleWakeup = renders;
       const beforeStalePoll = hostIdleReads;
       replacedTimer.callback();
@@ -757,9 +776,9 @@ if (process.argv[2] !== "--worker") {
         currentUsage = { tokens: 10000, contextWindow: 500000, percent: 2 };
         await emit("session_compact_failed", { aborted });
         assert.equal(timers.size, 0, "active failure/cancel retires the animation timer");
-        assert.match(paintFooter(), /10k\/500k/);
-        assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]/);
-        assert.match(paintPanel(contextPanel), /10k\s*\/\s*500k/);
+        assert.match(paintFooter(), /10k\/500k ░░░░░░ 2%/);
+        assert.match(paintPanel(contextPanel), /10k\/500k 2%/);
+        assertNoProgress(paintFooter() + paintPanel(contextPanel));
       }
       // Pinned Pi can report before:first, failed:first, before:second, then
       // become idle without any terminal hook. Recover the line and pinned panel.
@@ -780,9 +799,9 @@ if (process.argv[2] !== "--worker") {
       clock += 250;
       fireTimer();
       assert.equal(timers.size, 0, "idle retires the orphan animation");
-      assert.match(paintFooter(), /10k\/500k/);
-      assert.match(paintPanel(contextPanel), /10k\s*\/\s*500k/);
-      assert.doesNotMatch(paintFooter() + paintPanel(contextPanel), /[⣿⣶⣤⣀]/);
+      assert.match(paintFooter(), /10k\/500k ░░░░░░ 2%/);
+      assert.match(paintPanel(contextPanel), /10k\/500k 2%/);
+      assertNoProgress(paintFooter() + paintPanel(contextPanel));
       // A terminal hook that can no longer be paired with reliable timing can't train.
       await emit("session_compact", reportedSummary());
       assert.equal(throughputHistory().compaction.length, samplesBeforeRecovery);
@@ -793,7 +812,7 @@ if (process.argv[2] !== "--worker") {
       hostIdle = true;
       await emit("input", { text: "new turn", source: "interactive" });
       assert.equal(timers.size, 0, "input preflight sees idle before the new run becomes busy");
-      assert.doesNotMatch(paintFooter() + paintPanel(contextPanel), /[⣿⣶⣤⣀]/);
+      assertNoProgress(paintFooter() + paintPanel(contextPanel));
 
       // A new run can begin without input preflight or an idle animation tick.
       // Only its confirmed-idle settlement should retire the orphaned observation.
@@ -811,10 +830,9 @@ if (process.argv[2] !== "--worker") {
       await emit("message_start", { message: mainResponse() }); // active request, not a settled route
       currentUsage = { tokens: 10000, contextWindow: 500000, percent: 2 };
       clock += 100; // no timer callback
-      assert.match(paintFooter(), /357k\/500k/);
+      assert.ok(paintFooter().includes("357k/500k -    - 0s"));
       const pendingPanel = paintPanel(contextPanel);
-      assert.match(pendingPanel, /357k\s*\/\s*500k/);
-      assert.match(pendingPanel, /[⣿⣶⣤⣀] 0s/);
+      assert.match(pendingPanel, /357k\/500k · ⠛ 0s/);
       assert.equal(timers.size, 1, "unknown settlement and busy start do not thaw the snapshot");
       hostIdle = true;
       await emit("agent_settled", { aborted: true });
@@ -828,7 +846,7 @@ if (process.argv[2] !== "--worker") {
         /replay: selected/,
         "the unfinished request is no longer observed",
       );
-      assert.doesNotMatch(settledFooter + settledPanel, /[⣿⣶⣤⣀]/);
+      assertNoProgress(settledFooter + settledPanel);
       contextPanel.component.handleInput("\x1b"); // leave the note, keep the context panel pinned
       await emit("session_compact", reportedSummary()); // late, no reliable start remains
       await emit("session_before_compact", previousSummary);
@@ -847,7 +865,7 @@ if (process.argv[2] !== "--worker") {
           reason: "manual",
         });
         clock += 10000;
-        await emit("session_compact", { ...reportedSummary(), fromExtension: true });
+        await complete({ ...reportedSummary(), fromExtension: true });
       }
       await emit("session_before_compact", {
         preparation: { tokensBefore: 357421 },
@@ -868,7 +886,7 @@ if (process.argv[2] !== "--worker") {
         const result = reportedSummary(output);
         if (output === undefined) delete result.compactionEntry.usage;
         result.compactionEntry.summary = "UNREPORTED_SUMMARY".repeat(1000);
-        await emit("session_compact", result);
+        await complete(result);
       }
       await emit("session_before_compact", previousSummary);
       clock += 138000;
@@ -880,18 +898,22 @@ if (process.argv[2] !== "--worker") {
       const tray = visibleWidth(" ↑2.1k (95.2%) ↓80 $0.000 · manual · ●");
       assert.match(
         paintFooter(tray + 4),
-        /^⣿ 0s ↑/,
+        /^⠛ 0s ↑/,
         "without an estimate, keep the clock when it fits",
       );
       clock += 240000;
-      await emit("session_compact", reportedSummary());
+      // Pi can report an older entry with identical summary text and different usage.
+      await complete(reportedSummary(), reportedSummary(1).compactionEntry);
       assert.equal(timers.size, 0);
 
       await emit("session_before_compact", previousSummary);
       const regressionStart = clock;
-      clock += 249.5;
-      assert.match(paintFooter(), /⣿ ≈0% 0s/, "the trained estimate is visible before regression");
-      clock = regressionStart + 249;
+      clock += 124.5;
+      assert.ok(
+        paintFooter().includes("357k/500k -    - ≈0% 0s"),
+        "the trained estimate is visible before regression",
+      );
+      clock = regressionStart + 124;
       const beforeRegression = renders;
       fireTimer();
       assert.equal(
@@ -899,20 +921,19 @@ if (process.argv[2] !== "--worker") {
         beforeRegression + 1,
         "a regressed clock repaints without a frame change",
       );
-      assert.match(
-        paintFooter(),
-        /⣿ 0s/,
+      assert.ok(
+        paintFooter().includes("357k/500k -    - 0s"),
         "the same frame immediately drops the unreliable estimate",
       );
-      assert.equal(scheduledTimer().milliseconds, 250, "an invalid clock waits a full frame");
+      assert.equal(scheduledTimer().milliseconds, 125, "an invalid clock waits a full frame");
       fireTimer();
       assert.equal(renders, beforeRegression + 2, "a stalled wakeup requests only one repaint");
-      assert.equal(scheduledTimer().milliseconds, 250, "continued regression keeps the backoff");
+      assert.equal(scheduledTimer().milliseconds, 125, "continued regression keeps the backoff");
       clock = regressionStart + 400;
       fireTimer();
       assert.match(
         paintFooter(),
-        /⣶ 0s/,
+        /357k\/500k ====== 0s/,
         "clock recovery advances the frame but cannot revive the estimate",
       );
       assert.equal(scheduledTimer().milliseconds, 100, "recovery realigns the next wakeup");
@@ -927,14 +948,14 @@ if (process.argv[2] !== "--worker") {
       );
       assert.match(
         paintFooter(tray + 1),
-        /^⣿ ↑/,
+        /^⠛ ↑/,
         "retain the frame if neither estimate nor clock fits",
       );
       clock += 138000;
-      assert.match(paintFooter(), /≈50% 2m18s/, "10350 estimated output / observed TPS = 276s");
+      assert.match(paintFooter(), /357k\/500k .{6} ≈50% 2m18s/u, "estimated duration is 276s");
       assert.match(
         paintPanel(contextPanel),
-        /≈50% 2m18s/,
+        /█+░+ 357k\/500k · \p{Script=Braille} ≈50% 2m18s/u,
         "panel shares the actual-throughput ETA",
       );
       const wideColumns = tui.terminal.columns;
@@ -944,71 +965,66 @@ if (process.argv[2] !== "--worker") {
         assert(start >= 0, row);
         clickFooterCell(visibleWidth(row.slice(0, start) + progress) - 1);
       };
-      for (const [elapsed, text, fitted, bare] of [
-        [262_200, "⣿ ≈95% 4m22s"],
-        [275_999, "⣀ ≈99% 4m35s", "⣀ ≈99% 4m35s", "≈99%"],
-        [276_000, "⣿ ≈100% 4m36s", "⣿ ≈100%", "≈100%"],
-        [278_760, "⣀ ≈101% 4m38s", "⣀ ≈101%", "≈101%"],
-        [345_000, "⣿ ≈125% 5m45s", "⣿ ≈125%", "≈125%"],
+      for (const [elapsed, bare, duration] of [
+        [262_200, "≈95%", "4m22s"],
+        [275_999, "≈99%", "4m35s"],
+        [276_000, "≈100%", "4m36s"],
+        [278_760, "≈101%", "4m38s"],
+        [345_000, "≈125%", "5m45s"],
       ]) {
         clock = estimateStartedAt + elapsed;
-        if (bare)
-          assert.equal(
-            paintFooter(tray + 5)
-              .split("↑", 1)[0]
-              .trimEnd(),
-            bare,
-          );
+        const timing = `${bare} ${duration}`;
+        assert.equal(
+          paintFooter(tray + 5)
+            .split("↑", 1)[0]
+            .trimEnd(),
+          bare,
+        );
         if (elapsed === 276_000)
-          assert.match(paintFooter(tray + 7), /^⣿ ≈100% ↑/, "keep the frame once the pair fits");
-        if (fitted) {
-          tui.terminal.columns = tray + 12; // 99% fits, 100% must compact.
-          const narrow = paintFooter(tui.terminal.columns);
-          assert(narrow.split("↑", 1)[0].trimEnd().endsWith(fitted), narrow);
-          assert.match(narrow, / · manual · ●$/);
-          if (elapsed === 276_000) {
-            const costPanel = live().find((item) => item !== contextPanel);
-            assert(costPanel);
-            clickProgressEnd(narrow, fitted);
-            assert.deepEqual(
-              live(),
-              [costPanel],
-              "the compact percent's last cell toggles context",
-            );
+          assert.match(paintFooter(tray + 7), /^\p{Script=Braille} ≈100% ↑/u);
+        tui.terminal.columns = tray + 12; // 99% fits, 100% must compact.
+        const narrow = paintFooter(tui.terminal.columns);
+        const fitted = elapsed < 276_000 ? timing : bare;
+        assert.match(narrow, new RegExp(`\\p{Script=Braille} ${fitted} +↑`, "u"));
+        assert.match(narrow, / · manual · ●$/);
+        if (elapsed === 276_000) {
+          const costPanel = live().find((item) => item !== contextPanel);
+          assert(costPanel);
+          clickProgressEnd(narrow, fitted);
+          assert.deepEqual(live(), [costPanel], "the compact percent's last cell toggles context");
 
-            tui.terminal.columns = tray + 6;
-            const bareRow = paintFooter(tui.terminal.columns);
-            assert.match(bareRow, /^≈100% {2}↑/);
-            clickProgressEnd(bareRow, bare);
-            contextPanel = live().find((item) => item !== costPanel);
-            assert(contextPanel, "the bare estimate's last cell opens context");
-            const firstPadding = visibleWidth(bare);
-            clickFooterCell(firstPadding);
-            assert.deepEqual(live(), [contextPanel], "the bare estimate's hit ends before padding");
-            clickFooterCell(firstPadding); // Restore the separate Cost panel.
-            const restoredCost = live().find((item) => item !== contextPanel);
-            assert(restoredCost);
-            clickFooterCell(0);
-            assert.deepEqual(
-              live(),
-              [restoredCost],
-              "the bare estimate's first cell closes context",
-            );
+          tui.terminal.columns = tray + 6;
+          const bareRow = paintFooter(tui.terminal.columns);
+          assert.match(bareRow, /^≈100% {2}↑/);
+          clickProgressEnd(bareRow, bare);
+          contextPanel = live().find((item) => item !== costPanel);
+          assert(contextPanel, "the bare estimate's last cell opens context");
+          const firstPadding = visibleWidth(bare);
+          clickFooterCell(firstPadding);
+          assert.deepEqual(live(), [contextPanel], "the bare estimate's hit ends before padding");
+          clickFooterCell(firstPadding); // Restore the separate Cost panel.
+          const restoredCost = live().find((item) => item !== contextPanel);
+          assert(restoredCost);
+          clickFooterCell(0);
+          assert.deepEqual(live(), [restoredCost], "the bare estimate's first cell closes context");
 
-            tui.terminal.columns = wideColumns;
-            clickProgressEnd(paintFooter(), text);
-            contextPanel = live().find((item) => item !== restoredCost);
-            assert(contextPanel, "the widened duration's last cell follows repainted hit geometry");
-          }
           tui.terminal.columns = wideColumns;
+          clickProgressEnd(paintFooter(), timing);
+          contextPanel = live().find((item) => item !== restoredCost);
+          assert(contextPanel, "the widened duration's last cell follows repainted hit geometry");
         }
-        assert.ok(paintFooter().includes(text), `footer paints ${text}`);
-        assert.ok(paintPanel(contextPanel).includes(text), `panel paints ${text}`);
+        tui.terminal.columns = wideColumns;
+        assert.match(paintFooter(), new RegExp(`357k/500k .{6} ${timing} +↑`, "u"));
+        assert.match(
+          paintPanel(contextPanel),
+          new RegExp(`357k/500k · \\p{Script=Braille} ${timing}`, "u"),
+        );
       }
       await emit("session_compact_failed", { aborted: true });
       assert.equal(timers.size, 0);
-      assert.doesNotMatch(paintFooter(), /[⣿⣶⣤⣀]|≈\d+%/);
-      assert.doesNotMatch(paintPanel(contextPanel), /[⣿⣶⣤⣀] ≈\d+%/);
+      assert.match(paintFooter(), /357k\/500k ████░░ 71%/);
+      assert.match(paintPanel(contextPanel), /357k\/500k 71%/);
+      assertNoProgress(paintFooter() + paintPanel(contextPanel));
 
       // Missing usage, failures, and extension results cannot pollute a valid sample.
       for (const outcome of ["unreported", "failed", "extension"]) {
@@ -1021,7 +1037,7 @@ if (process.argv[2] !== "--worker") {
             delete result.compactionEntry.usage;
             result.compactionEntry.summary = "UNREPORTED_SUMMARY".repeat(1000);
           } else result.fromExtension = true;
-          await emit("session_compact", result);
+          await complete(result);
         }
         assert.equal(timers.size, 0);
       }
@@ -1065,7 +1081,7 @@ if (process.argv[2] !== "--worker") {
       clock += 276000;
       assert.doesNotMatch(paintFooter(), /≈\d+%/, "another model cannot borrow completed TPS");
       clock += 204000;
-      await emit("session_compact", reportedSummary()); // 9000 / 480s = 18.75 TPS.
+      await complete(reportedSummary()); // 9000 / 480s = 18.75 TPS.
       await emit("session_before_compact", previousSummary);
       clock += 276000;
       assert.match(
@@ -1139,7 +1155,7 @@ if (process.argv[2] !== "--worker") {
       await emit("session_before_compact", { preparation: { tokensBefore: 357421 } });
       clock += 103500;
       assert.doesNotMatch(paintFooter(), /≈\d+%/, "main TPS cannot invent a first summary's size");
-      assert.match(paintFooter(), /⣤ 1m43s/);
+      assert.match(paintFooter(), /357k\/500k ------ 1m43s/);
       await emit("session_compact_failed", { aborted: true });
 
       // Requested identity, not provider-reported aliases or completion-time context.
@@ -1250,8 +1266,11 @@ if (process.argv[2] !== "--worker") {
       assert.equal(timers.size, 1, "main observations create no extra compaction/Stats timers");
       assert.match(paintFooter(), /≈53% 1m51s/, "active207s estimate is frozen despite main100TPS");
       clock += 248500; // total native compaction time:360000ms, output9000=>25TPS
-      assert.match(paintFooter(), /⣿ ≈173% 6m00s/, "the frozen estimate continues past 100%");
-      await emit("session_compact", reportedSummary());
+      assert.ok(
+        paintFooter().includes("357k/500k   ::   ≈173% 6m00s"),
+        "the frozen estimate continues past 100%",
+      );
+      await complete(reportedSummary());
       assert.equal(timers.size, 0);
       // The native completion is kept apart from ordinary turns and takes over:
       // 9000 tokens / 360s = 25 TPS gives a 414s estimate, not the 100 TPS turns.

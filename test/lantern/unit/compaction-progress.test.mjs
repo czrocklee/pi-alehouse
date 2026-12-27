@@ -4,7 +4,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { COMPACTION_FRAME_MS, compactionFrame, nextCompactionFrameDelay } = await jiti.import(
+const { COMPACTION_FRAME_MS, nextCompactionFrameDelay } = await jiti.import(
   "../../../packages/lantern/compaction-animation.ts",
 );
 const {
@@ -40,34 +40,41 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   }
 
   assert.equal(progress.snapshot(), undefined);
-  assert.equal(COMPACTION_FRAME_MS, 250);
+  assert.equal(COMPACTION_FRAME_MS, 125);
   for (const [elapsedMs, delay] of [
-    [0, 250],
-    [249.5, 1],
-    [250, 250],
-    [517, 233],
-    [750, 250],
-    [-1, 250],
-    [NaN, 250],
+    [0, 125],
+    [124.5, 1],
+    [250, 125],
+    [517, 108],
+    [750, 125],
+    [-1, 125],
+    [NaN, 125],
   ]) {
     assert.equal(nextCompactionFrameDelay(elapsedMs), delay);
   }
   progress.start({});
-  for (const [elapsedMs, frame] of [
-    [0, "⣿"],
-    [249, "⣿"],
-    [250, "⣶"],
-    [499, "⣶"],
-    [500, "⣤"],
-    [749, "⣤"],
-    [750, "⣀"],
-    [999, "⣀"],
-    [1000, "⣿"],
-    [1250, "⣶"],
+  for (const [elapsedMs, frame, bar] of [
+    [0, "⠛", "-    -"],
+    [124.5, "⠛", "-    -"],
+    [125, "⠛", "--  --"],
+    [250, "⠛", "------"],
+    [375, "⠶", "======"],
+    [500, "⣤", "[====]"],
+    [625, "⣀", ">====<"],
+    [750, "⣀", " >==< "],
+    [875, "⢀", " >||< "],
+    [999, "⢀", " >||< "],
+    [1000, "⢀", "  ||  "],
+    [1125, "⠠", "  ||  "],
+    [1250, "⠐", "  ::  "],
+    [1375, "⠘", "  ..  "],
+    [1500, "⠙", "  ..  "],
+    [1625, "⠛", "- .. -"],
+    [1750, "⠛", "-    -"],
   ]) {
     clock = elapsedMs;
-    assert.equal(compactionFrame(elapsedMs), frame, `downward squeeze at ${elapsedMs}ms`);
     assert.deepEqual(progress.snapshot(), {
+      barText: `${bar} ${Math.floor(elapsedMs / 1000)}s`,
       text: `${frame} ${Math.floor(elapsedMs / 1000)}s`,
       frame,
       duration: `${Math.floor(elapsedMs / 1000)}s`,
@@ -76,7 +83,7 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   }
   progress.finish(false);
   assert.equal(inspect().percent, undefined, "a previous summary alone cannot invent model TPS");
-  assert.equal(progress.snapshot().text, "⣿ 2m18s");
+  assert.equal(progress.snapshot().text, "⠙ 2m18s");
   progress.finish(false);
   train(1, SUMMARY_MS, { modelKey: options.modelKey });
   assert.equal(
@@ -86,7 +93,8 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   );
   progress.finish(false);
   assert.equal(inspect().percent, 50, "reported output and actual elapsed time calibrate TPS");
-  assert.equal(progress.snapshot().text, "⣿ ≈50% 2m18s");
+  assert.equal(progress.snapshot().text, "⠙ ≈50% 2m18s");
+  assert.equal(progress.snapshot().barText, "  ..   ≈50% 2m18s");
   const estimateStartedAt = clock - NEXT_MS / 2;
   for (const percent of [95, 99, 100, 101, 125]) {
     clock = estimateStartedAt + (NEXT_MS * percent) / 100;
@@ -94,7 +102,8 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
     assert.equal(snapshot.percent, percent);
     assert.match(snapshot.text, new RegExp(` ≈${percent}% `));
   }
-  assert.equal(progress.snapshot().text, "⣿ ≈125% 5m45s");
+  assert.equal(progress.snapshot().text, "⣤ ≈125% 5m45s");
+  assert.equal(progress.snapshot().barText, "------ ≈125% 5m45s");
   progress.finish(false);
   assert.equal(progress.snapshot(), undefined, "finishing clears the overrun display");
   assert.equal(
@@ -290,8 +299,9 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   assert.equal(overflow.snapshot().percent, 0, "the estimate itself is finite");
   clock += 1;
   assert.deepEqual(overflow.snapshot(), {
-    text: "⣿ 0s",
-    frame: "⣿",
+    barText: "-    - 0s",
+    text: "⠛ 0s",
+    frame: "⠛",
     duration: "0s",
     percent: undefined,
   });

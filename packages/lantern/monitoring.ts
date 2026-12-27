@@ -18,7 +18,7 @@ function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: Us
   let panels: ReturnType<typeof createMonitorPanels> | undefined;
   let refresh: (() => void) | undefined;
   let contextFooter: { render: () => void; visible: () => boolean } | undefined;
-  const reader = createSessionReader(pi, (target) => {
+  const reader = createSessionReader(pi, ctx, (target) => {
     if (target === "animation") {
       if (panels?.showsCompaction()) return refresh;
       if (contextFooter?.visible()) return contextFooter.render;

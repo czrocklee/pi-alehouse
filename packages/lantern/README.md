@@ -50,6 +50,47 @@ Lantern also reads `ui.borderLabels` when an interactive session starts and appl
 
 By default, context occupancy reaches warning at 70% and critical at 90%; cache share reaches warning below 95% and critical below 90%. In each group, `colors` lets you choose a Pi theme name, Base16 slot or alias, or quoted hex color for each level (`normal`, `warning`, `critical`). Cost amounts stay neutral. Set [usage colors](https://github.com/czrocklee/pi-alehouse/blob/main/docs/design/settings/README.md#usage-colors) in user `ui.contextUsage` and `ui.cacheHitRate` for the next interactive session, with or without a footer. An invalid or workspace group falls back to its own defaults.
 
+## Announce compaction progress
+
+If your `session_before_compact` handler generates a summary, it may report its
+requested model to Lantern. Pi awaits handlers in order, so Lantern's own hook
+might not run until your request finishes. The following protocol is optional:
+never wait for an observer, and don't change compaction if reporting fails.
+
+For an interactive session, after preflight and immediately before the first
+summary dispatch, emit on Pi's in-process event bus:
+
+```js
+const channel = "pi-alehouse:lantern:compaction-progress:v1";
+const attemptId = crypto.randomUUID();
+const attempt = { sessionId: ctx.sessionManager.getSessionId(), signal: event.signal, attemptId };
+pi.events.emit(channel, {
+  ...attempt,
+  kind: "start",
+  target: { provider: model.provider, id: model.id, api: model.api, thinkingLevel },
+});
+```
+
+Use Pi's **original hook signal**, not a derived signal. Generate a fresh opaque
+ID even if a previous request used the same model. Use plain data objects and
+nonblank strings of at most 1024 UTF-16 code units for the ID and target fields;
+`thinkingLevel` is the effective level for this request. Do not send prompts,
+results, file lists, credentials, headers or raw errors. The signal stays in memory.
+
+- Keep one ID and clock across retries and both parts of a split turn. Another
+  producer's new ID on the same signal takes over; duplicates do not restart it.
+- If you hand a dispatched request back to Pi for native compaction, emit
+  `pi.events.emit(channel, { ...attempt, kind: "fallback" })` once. Don't send
+  a fallback for cancellation or a model rejected before dispatch.
+- On success, preserve your existing checkpoint details and set
+  `details["pi-alehouse:lantern:compaction-attempt:v1"] = attemptId` on the
+  compaction result you return to Pi. Omit this marker after a retry so that
+  backoff time doesn't distort future estimates. Never copy a prior marker.
+
+Pi's terminal hooks end the display. Lantern only learns from a matching saved
+checkpoint with positive reported `usage.output`. The marker grants no access
+and does not change how Pi accounts for usage.
+
 ## Attach a source
 
 Emit `pi-alehouse:lantern:stats-source-attach:v1` (the shared `STATS_SOURCE_ATTACH` constant) on Pi's event bus. Set `sessionId` to the Pi session **receiving** the metrics and `sourceId` to an opaque ID for the stream in that session, not a Steward role. Pass a plain, mutable `{ sessionId, sourceId }` data object so the observer can put a `sink` on it synchronously. Proxy or accessor payloads are not accepted. If no matching observer accepts it, continue without reporting metrics. This handshake grants no execution rights and does not accept earlier event names or field names.

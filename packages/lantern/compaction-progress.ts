@@ -12,6 +12,7 @@ export interface CompactionProgressStart {
 }
 
 export interface CompactionProgressSnapshot {
+  barText: string;
   text: string;
   frame: string;
   duration: string;
@@ -98,7 +99,7 @@ function outputRate(samples: readonly CompactionSample[], modelKey: string): num
 }
 
 /**
- * Prefer native compactions: ordinary turns can spend more time waiting per
+ * Prefer matching compactions: ordinary turns can spend more time waiting per
  * output token, so their end-to-end rates are only a cold-start fallback.
  * Separate bounds keep frequent turns from evicting compaction samples.
  * Neither source measures decoding speed. No sessions or text are retained.
@@ -116,7 +117,7 @@ export class CompactionHistory {
     return positive(estimate) ? estimate : undefined;
   }
 
-  /** A successful native compaction: the request shape being estimated. */
+  /** A successful compaction attributed to the requested model. */
   recordCompaction(modelKey: string, outputTokens: number, elapsedMs: number): void {
     appendSample(this.data.compaction, { modelKey, outputTokens, elapsedMs });
   }
@@ -181,6 +182,13 @@ export class CompactionProgress {
     };
   }
 
+  /** Keep the running clock but neither show nor train a model-specific estimate. */
+  discardAttribution(): void {
+    if (!this.active) return;
+    this.active.modelKey = undefined;
+    this.active.estimateMs = undefined;
+  }
+
   /** `outputTokens` is the finished summary's size; without it nothing is learned. */
   finish(success: boolean, outputTokens?: number): void {
     const active = this.active;
@@ -217,10 +225,12 @@ export class CompactionProgress {
       if (Number.isFinite(estimatedPercent)) percent = Math.max(0, estimatedPercent);
       else active.estimateMs = undefined;
     }
-    const frame = compactionFrame(elapsedMs);
+    const frame = compactionFrame(elapsedMs, "compact");
     const duration = formatClock(elapsedMs);
+    const timing = percent === undefined ? duration : `≈${percent}% ${duration}`;
     return {
-      text: `${frame} ${percent === undefined ? "" : `≈${percent}% `}${duration}`,
+      barText: `${compactionFrame(elapsedMs, "bar")} ${timing}`,
+      text: `${frame} ${timing}`,
       frame,
       duration,
       percent,
@@ -242,8 +252,7 @@ export class CompactionProgress {
       current !== undefined && active.startedAt !== undefined ? current - active.startedAt : NaN;
     if (!Number.isFinite(elapsed) || elapsed < active.elapsedMs) {
       // Later samples can advance the display, but never revive an estimate or train TPS.
-      active.estimateMs = undefined;
-      active.modelKey = undefined;
+      this.discardAttribution();
       return false;
     }
     active.elapsedMs = elapsed;

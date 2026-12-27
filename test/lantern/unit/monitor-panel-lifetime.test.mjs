@@ -101,13 +101,22 @@ for (const order of ["before", "after"]) {
     const setWidget = t.mock.fn(widgetSetter(widgets, tui, theme));
     ctx.ui.setWidget = setWidget;
     const handlers = {};
+    const unsubscribeProgress = t.mock.fn();
     const pi = {
+      events: { on: () => unsubscribeProgress },
       on(name, handler) {
         handlers[name] = handler;
       },
     };
     const current = registerMonitoring(pi, { registerCommand() {} });
-    handlers.session_start({}, { ...ctx, mode: "tui", sessionManager: { getEntries: () => [] } });
+    handlers.session_start(
+      {},
+      {
+        ...ctx,
+        mode: "tui",
+        sessionManager: { getSessionId: () => "session", getEntries: () => [] },
+      },
+    );
     t.after(handlers.session_shutdown);
     const [key, rebuild] = setWidget.mock.calls[0].arguments;
     const original = widgets.get(key);
@@ -130,6 +139,7 @@ for (const order of ["before", "after"]) {
     assert.equal(labelListeners(), pinned);
 
     handlers.session_shutdown();
+    assert.equal(unsubscribeProgress.mock.callCount(), 1);
     assert.equal(widgets.size, 0);
     assert.ok(overlays.every((entry) => entry.hidden));
     assert.equal(labelListeners(), before);

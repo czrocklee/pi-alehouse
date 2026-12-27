@@ -3,7 +3,7 @@ import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil
 import { APPROVAL_INDICATOR, HEALTH_INDICATOR } from "../../src/shared/overlay-protocol.mjs";
 import { DEFAULT_USAGE_THRESHOLDS, type UsageThresholds } from "../../src/settings/ui.ts";
 import { contextFigure, paintFigure } from "../../src/shared/usage-figures.mjs";
-import { layoutFooterTray, type FooterTrayItem } from "./footer-tray.ts";
+import { independentLabel, layoutFooterTray, type FooterTrayItem } from "./footer-tray.ts";
 import type { CompactionProgressSnapshot } from "./compaction-progress.ts";
 import type { FooterPart, FooterRecipe } from "./settings.ts";
 import type { SessionFrame } from "./session-monitor.ts";
@@ -62,30 +62,32 @@ function contextControl(
   thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
   const fraction = contextAmount({ usage });
-  // After compaction Pi may know the window but not the current occupancy.
-  // An empty bar would claim a known zero, even beside a progress animation.
   const occupancy = contextOccupancy(usage);
-  const readings = [fraction];
-  if (occupancy !== null) {
-    const filled = Math.max(0, Math.min(6, Math.round((occupancy / 100) * 6)));
-    readings.unshift(`${fraction} ${"█".repeat(filled)}${"░".repeat(6 - filled)}`);
-  }
   const fits = (text: string) => visibleWidth(text) <= width;
   const { text, color: tone } = contextFigure(occupancy, thresholds.contextUsage, formatPercent);
   if (progress) {
     const accent = (text: string) => theme.fg("accent", text);
-    const full = accent(progress.text);
+    const amount = paintFigure(theme, tone, fraction);
+    const compact = accent(progress.text);
     const { frame, duration, percent } = progress;
     const estimate = percent === undefined ? undefined : `≈${percent}%`;
     const candidates = [
-      ...readings.map((reading) => `${paintFigure(theme, tone, reading)} ${full}`),
-      full,
+      `${amount} ${accent(progress.barText)}`,
+      `${amount} ${compact}`,
+      compact,
       ...(estimate === undefined
         ? []
         : [accent(`${frame} ${estimate}`), accent(estimate), accent(`${frame} ${duration}`)]),
       accent(frame),
     ];
     return candidates.find(fits) ?? "";
+  }
+  // After compaction Pi may know the window but not the current occupancy.
+  // An empty bar would claim a known zero.
+  const readings = [fraction];
+  if (occupancy !== null) {
+    const filled = Math.max(0, Math.min(6, Math.round((occupancy / 100) * 6)));
+    readings.unshift(`${fraction} ${"█".repeat(filled)}${"░".repeat(6 - filled)}`);
   }
   return (
     [
@@ -220,7 +222,8 @@ function fitGroup(group: Group, room: number, input: FooterPaintInput): Paint {
 
 /** Reserve later runs first, but emit text and hits in recipe order. All hits
  * are attached to the fitted run, so moving it needs only a cell translation. */
-function fitSide(groups: Group[], room: number, input: FooterPaintInput): Paint {
+function fitSide(groups: Group[], width: number, input: FooterPaintInput) {
+  let room = width;
   const runs: Paint[] = [];
   for (let i = groups.length - 1; i >= 0 && room > 0; i--) {
     const group = groups[i]!;
@@ -235,6 +238,10 @@ function fitSide(groups: Group[], room: number, input: FooterPaintInput): Paint 
       room -= cells + SEP.length;
     }
   }
+  return { runs, width: runs.length ? width - room - SEP.length : 0 };
+}
+
+function paintSide(runs: Paint[]): Paint {
   let x = 0;
   const hits: FooterHit[] = [];
   const text = runs
@@ -263,13 +270,28 @@ export function paintFooter(
     if (key !== undefined) named.add(key);
   }
   const rightGroups = groupsFor(recipe.right, input, statuses, named);
-  const right = fitSide(rightGroups, width, input);
+  const rightFit = fitSide(rightGroups, width, input);
+  const leftRoom = width - rightFit.width - (rightGroups.length ? 1 : 0);
+  const leftFit = fitSide(groupsFor(recipe.left, input, statuses, named), leftRoom, input);
+
+  // Fit the label in the remaining gap so it never displaces either side.
+  const arrow = " → ";
+  const room = Math.min(36, leftRoom - leftFit.width - arrow.length);
+  if (input.progress && input.summaryModel && room > 0) {
+    const run = [...leftFit.runs, ...rightFit.runs].find((item) => item.hits[0]?.context);
+    const label = plainLabel(input.summaryModel).trim();
+    if (run && (room >= 12 || visibleWidth(label) <= room)) {
+      const name = truncateToWidth(label, room, "…");
+      const cells = visibleWidth(name);
+      if (cells > 0 && cells <= room && independentLabel(name)) {
+        run.text += input.theme.fg("muted", arrow) + input.theme.fg("accent", name);
+        run.hits[0]!.width = visibleWidth(run.text);
+      }
+    }
+  }
+  const left = paintSide(leftFit.runs);
+  const right = paintSide(rightFit.runs);
   const start = width - visibleWidth(right.text);
-  const left = fitSide(
-    groupsFor(recipe.left, input, statuses, named),
-    start - (rightGroups.length ? 1 : 0),
-    input,
-  );
   return {
     row: left.text + " ".repeat(Math.max(0, start - visibleWidth(left.text))) + right.text,
     hits: [...left.hits, ...right.hits.map((hit) => ({ ...hit, x: start + hit.x }))],

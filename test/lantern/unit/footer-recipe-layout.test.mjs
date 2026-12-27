@@ -188,24 +188,33 @@ test("limits at the ends of the scale do not round partial occupancy to zero or 
 
 test("compaction keeps the occupancy tint separate from the progress estimate", () => {
   const thresholds = usageSettings({ contextUsage: { warningAt: 65, colors: { normal: "text" } } });
-  const progress = { text: "⣿ ≈99% 5s", frame: "⣿", duration: "5s", percent: 99 };
+  const progress = {
+    barText: ">====< ≈99% 5s",
+    text: "⠛ ≈99% 5s",
+    frame: "⠛",
+    duration: "5s",
+    percent: 99,
+  };
   const fg = (tone, text) => `<${tone}>${text}</${tone}>`;
-  for (const [tokens, bar, tone] of [
-    [30, "██░░░░", "text"],
-    [65, "████░░", "warning"],
-    [90, "█████░", "error"],
+  for (const [tokens, tone] of [
+    [30, "text"],
+    [65, "warning"],
+    [90, "error"],
   ]) {
     const context = { tokens, contextWindow: 100, percent: tokens };
     const { row } = paint(["context"], [], { thresholds, context, progress, theme: { fg } });
-    assert.equal(row.trim(), `${fg(tone, `${tokens}/100 ${bar}`)} ${fg("accent", progress.text)}`);
+    assert.equal(row.trim(), `${fg(tone, `${tokens}/100`)} ${fg("accent", progress.barText)}`);
   }
 });
 
 test("unknown context occupancy is not an empty bar, even during compaction", () => {
   const context = { tokens: null, contextWindow: 200_000, percent: null };
-  for (const progress of [undefined, { text: "⣿ 1s", frame: "⣿", duration: "1s" }]) {
+  for (const progress of [
+    undefined,
+    { barText: "  ||   1s", text: "⢀ 1s", frame: "⢀", duration: "1s" },
+  ]) {
     const { row, hits } = paint(["context"], [], { context, progress });
-    const label = `?/200k ${progress?.text ?? "?"}`;
+    const label = `?/200k ${progress?.barText ?? "?"}`;
     assert.equal(plain(row).trim(), label);
     assert.deepEqual(hits, [{ x: 0, width: visibleWidth(label), context: true }]);
   }
