@@ -247,7 +247,7 @@ test("Pi footer activates one local action; Stats and other status claims preven
   assert.equal(h.overlays, 0);
   h.click(h.find("free status"));
   assert.deepEqual(h.hits.slice(3), ["ordinary"]);
-  assert(h.paint().some((line) => line.includes("─ Cost ")));
+  assert(h.paint().some((line) => line.includes("─ Usage · estimated cost ")));
   h.click(h.find("↑"));
   assert.equal(h.overlays, 0, "Cost figures toggle the same panel");
   h.click(h.find("~/synthetic/footer"));

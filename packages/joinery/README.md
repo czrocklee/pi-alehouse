@@ -479,10 +479,11 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
   name clips. With no space, `title` returns an empty string; omit `columns`
   to show both in full. `panelChrome.columnHeader(theme, text)` paints table
   labels in bold `dim`.
-- `titleRows`, `labelRows` and `rule` use `borderAccent` only for the four corner
-  glyphs. They also bold them when the theme supports it. Every stroke and divider
-  stays `borderMuted`. Pass `focused: false` for quiet corners without changing
-  the title. Joinery tries Pi's `style(text, { fg: "border" })` for those corners.
+- `titleRows`, `labelRows` and `rule` use `borderAccent` for each corner and
+  one adjacent horizontal cell where the rule continues. They also bold these
+  cells when the theme supports it. Other strokes and dividers stay `borderMuted`.
+  Pass `focused: false` for quiet corners without changing the title.
+  Joinery tries Pi's `style(text, { fg: "border" })` for those corners.
   If unavailable or if it changes the glyphs, they use `borderMuted`. Your `fg`
   need not support `border`.
 

@@ -83,9 +83,10 @@ Several docks can be on screen, but keys go to one. Make it obvious which:
 | Has the keyboard | Bold `borderAccent` | `borderAccent` | Shown                    |
 | Does not         | `border`            | `borderMuted`  | Hidden, except `! notes` |
 
-Only the four corner glyphs (`╭` `╮` `╰` `╯`) change emphasis. All strokes and
-all dividers stay `borderMuted`. If the theme lacks `border`, unfocused corners
-also use `borderMuted`. The panel name stays in bold `accent` either way.
+Extend each corner's style one cell along the horizontal rule (`╭─` `─╮` `╰─` `─╯`),
+never into a label or its padding. All other strokes and dividers stay
+`borderMuted`. If the theme lacks `border`, unfocused corners also use
+`borderMuted`. The panel name stays in bold `accent` either way.
 
 Figures and warnings keep their colors. Without the keyboard, Delegation shows
 its current mode, preset and model marks in plain text and dims the stripe
@@ -270,7 +271,7 @@ Never look up private theme variables.
 | plain text | Names, figures and prose the panel exists to show                                                     |
 | `muted`    | Unselected tabs, hint labels, guidance, empty states and providers that distinguish names             |
 | `dim`      | Title scopes, column labels, separators, caveats and the Subagents table's Agent total in parentheses |
-| `accent`   | Panel names, selection, focused controls, keys, changes and live work                                 |
+| `accent`   | Panel names, model labels in Cost, selection, focused controls, keys, changes and live work           |
 | `success`  | Something finished or was accepted                                                                    |
 | `warning`  | Needs a look: a question, high occupancy, a refused choice                                            |
 | `error`    | Something failed or is blocked                                                                        |
@@ -333,7 +334,7 @@ full panel. Notifications follow [Words](#words) too.
 Cost and Context, as docks:
 
 ```text
-╭─ Cost ──────────────────────────── ✕ ─╮
+╭─ Usage · estimated cost ────────── ✕ ─╮
 │ Model          ↑    CHR     ↓    Cost │
 │ opus        422k  97.0%  8.0k  $1.234 │
 │ gpt          12k  25.0%  1.2k  $0.200 │

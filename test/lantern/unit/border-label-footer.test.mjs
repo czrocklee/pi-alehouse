@@ -111,8 +111,8 @@ test("Cost panel title and chrome budget share the top band size", (t) => {
   assert.equal(costChromeRows(), 8, "budget includes the two inserted rows");
   const offFrame = costFrame(table, theme, 80);
   assert.equal(offFrame.length, onFrame.length + 2, "frame grows by exactly the band");
-  assert.equal(plain(offFrame[0]).includes("Cost"), false);
-  assert.equal(plain(offFrame[1]).includes("Cost"), true);
+  assert.equal(plain(offFrame[0]).includes("Usage"), false);
+  assert.match(plain(offFrame[1]), /Usage · estimated cost/);
   assert.equal(plain(offFrame[1]).includes("✕"), true);
   assert.match(plain(offFrame[2]), /^├─+┤$/);
   for (const line of offFrame) assert.equal(visibleWidth(line), 80);
@@ -160,16 +160,29 @@ test("Cost paints bounded single-line model labels without changing accounting k
 test("default Cost titles keep a narrow-width readability floor", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
   withBorderLabels(true);
-  for (let width = 8; width < 14; width++) {
+  for (let width = 8; width < 13; width++) {
     const [title] = costTitle(theme, width).map(plain);
     assert.equal(visibleWidth(title), width);
-    assert.doesNotMatch(title, /…/, "whole or absent");
-    if (!title.includes("Cost")) assert.match(title, width >= 9 ? /^╭─+ ✕ ─╮$/ : /^╭─+╮$/);
+    assert.match(title, width >= 9 ? /^╭─+ ✕ ─╮$/ : /^╭─+╮$/);
   }
-  assert.match(plain(costTitle(theme, 14)[0]), /^╭─ Cost ─* ✕ ─╮$/);
+  assert.equal(plain(costTitle(theme, 13)[0]), "╭─ Usage ✕ ─╮");
   withBorderLabels(false);
   assert.match(plain(costTitle(theme, 20)[0]), /^╭─+╮$/);
-  assert.match(plain(costTitle(theme, 20)[1]), /Cost/);
+  assert.match(plain(costTitle(theme, 20)[1]), /Usage/);
+});
+
+test("Cost drops the whole title scope before crowding the close control", (t) => {
+  t.after(() => applyPanelAppearance({ borderLabels: true }));
+  for (const inlaid of [true, false]) {
+    withBorderLabels(inlaid);
+    const full = inlaid ? 30 : 29;
+    for (const width of [14, full - 1, full, full + 1]) {
+      const title = plain(costTitle(theme, width)[inlaid ? 0 : 1]);
+      assert.equal(visibleWidth(title), width);
+      assert.equal(title.indexOf("✕"), width - 4);
+      assert.match(title, width < full ? / Usage [─ ]*✕/u : / Usage · estimated cost [─ ]*✕/u);
+    }
+  }
 });
 
 test("narrow widths keep exact line widths in both modes", (t) => {
@@ -249,8 +262,8 @@ test("footer Cost panel re-budgets and repaints on a live switch flip", (t) => {
   assert.equal(h.renders, onRenders + 1, "open footer panel repaints on the switch");
   const off = h.paint();
   assert.equal(off.length, on.length + 2, "painted stack height tracks the new band");
-  assert.equal(plain(off[0]).includes("Cost"), false);
-  assert.equal(plain(off[1]).includes("Cost"), true);
+  assert.equal(plain(off[0]).includes("Usage"), false);
+  assert.match(plain(off[1]), /Usage · estimated cost/);
 
   h.panels.dispose();
   const afterDispose = h.renders;
@@ -322,10 +335,11 @@ const linked = (text, path = "") =>
 test("Cost panel clips styled overflow on a miss and reuses those exact bytes on a hit", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
   withBorderLabels(true);
-  const usageRows = [{ ...usageRow, key: "fixture/e\u0301" }];
+  const modelName = "e\u0301";
+  const usageRows = [{ ...usageRow, key: `fixture/${modelName}` }];
   const linkedTheme = {
     ...theme,
-    fg: (tone, text) => (tone === "text" ? linked(theme.fg(tone, text)) : theme.fg(tone, text)),
+    fg: (tone, text) => (text === modelName ? linked(theme.fg(tone, text)) : theme.fg(tone, text)),
   };
   const h = footerFixture(usageRows, linkedTheme);
   t.after(() => h.panels.dispose());
@@ -390,7 +404,8 @@ test("Cost painter only reuses the first 32 rows of a stable frame", (t) => {
 test("Cost painter bounds both raw and fitted strings at 2048 UTF-16 units", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
   withBorderLabels(true);
-  const table = costTable(costBill([{ ...usageRow, key: "fixture/a" }]), 1);
+  const modelName = "a";
+  const table = costTable(costBill([{ ...usageRow, key: `fixture/${modelName}` }]), 1);
   const modelRow = 2;
   for (const [bounded, other, width] of [
     ["input", "fitted", 2],
@@ -401,8 +416,8 @@ test("Cost painter bounds both raw and fitted strings at 2048 UTF-16 units", (t)
     // cell: the SDK appends a reset, so the fitted string actually grows.
     const paddedTheme = (path) => ({
       bold: (text) => text,
-      fg(tone, text) {
-        if (tone !== "text") return text;
+      fg(_tone, text) {
+        if (text !== modelName) return text;
         return bounded === "input" ? text + linked("", path) : linked(text, path);
       },
     });

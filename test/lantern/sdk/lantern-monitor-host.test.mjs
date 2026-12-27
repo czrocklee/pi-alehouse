@@ -311,7 +311,7 @@ async function assertMonitoring(runner, f) {
   await command(runner, "cost");
   await command(runner, "context");
   const screen = f.text().join("\n");
-  assert.match(screen, /[─│] {1,2}Cost /);
+  assert.match(screen, /[─│] {1,2}Usage · estimated cost /);
   assert.match(screen, /\bContext\b/);
   await tick();
   assert.equal(f.host.renderer.overlayStack.length, 2);
@@ -414,7 +414,7 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.ok(!row.includes(footerLocation));
       assert.doesNotMatch(row, /Built-in fixture footer/);
       f.click("↑330");
-      assert.match(f.text().join("\n"), /─ Cost /);
+      assert.match(f.text().join("\n"), /─ Usage · estimated cost /);
       f.click("250/1.0k");
       const live = f.text();
       assert.match(live.join("\n"), /─ Context /);
@@ -474,7 +474,7 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.match(f.text().join("\n"), /\bContext\b/);
       await command(runner, "cost");
       assert.equal(f.host.renderer.overlayStack.length, 2, "Cost remains available by command");
-      assert.match(f.text().join("\n"), /─ Cost /);
+      assert.match(f.text().join("\n"), /─ Usage · estimated cost /);
       assert.deepEqual(f.notices, []);
       assert.deepEqual(errors, []);
     });
@@ -904,7 +904,7 @@ if (process.argv[2] === "--rpc-fixture") {
         await cost();
         await cost();
         assert.equal(f.host.renderer.overlayStack.length, 1);
-        assert.match(f.text().join("\n"), /─ Cost /);
+        assert.match(f.text().join("\n"), /─ Usage · estimated cost /);
       }
       const [overlay] = f.host.renderer.overlayStack;
       for (const arg of ["--help", "clsoe", "close extra"]) {
@@ -912,7 +912,7 @@ if (process.argv[2] === "--rpc-fixture") {
         assert.equal(f.notices.length, 1);
         const { message } = f.notices.pop();
         assert.match(message, /^Usage: \/alehouse-cost \[close\]/);
-        assert.doesNotMatch(message, /^Cost\n|Total:/);
+        assert.doesNotMatch(message, /^Usage · estimated cost\n|Total:/);
         assert.equal(f.host.renderer.overlayStack.length, Number(pinned));
         assert.equal(f.host.renderer.overlayStack[0], overlay);
         assert.equal(f.host.ui.getFocusedComponent(), f.editor);
@@ -999,7 +999,7 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.equal(renderer.getFocusedComponent(), f.editor);
     await command(runner, "cost");
     assert.equal(renderer.overlayStack.length, 1);
-    assert.match(f.text().join("\n"), /─ Cost /);
+    assert.match(f.text().join("\n"), /─ Usage · estimated cost /);
     await command(runner, "cost", "close");
     assert.equal(renderer.hasOverlayEntries, false);
     assert.deepEqual(errors, []);
@@ -1036,7 +1036,7 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.match(f.footerLine(), /\$\?/);
     assert.equal(f.host.switchTuiMode("regular"), true);
     await command(runner, "cost");
-    assertSummary(f.notices.at(-1), /^Cost\n/, /tools: ↑0 .* \$\?/);
+    assertSummary(f.notices.at(-1), /^Usage · estimated cost\n/, /tools: ↑0 .* \$\?/);
     assert.doesNotMatch(f.notices.at(-1).message, /\$0\.000|tiny-overclaim|Nothing recorded/);
 
     // An older split may have only row-level partial flags; these describe the
@@ -1078,7 +1078,7 @@ if (process.argv[2] === "--rpc-fixture") {
 
     await command(runner, "cost");
     const notice = f.notices.at(-1);
-    assertSummary(notice, /^Cost\n/, /Total: ↑20\+\? ↓0 ≥\$0\.218/);
+    assertSummary(notice, /^Usage · estimated cost\n/, /Total: ↑20\+\? ↓0 ≥\$0\.218/);
     assert.match(notice.message, /fixture\/known-part: ↑10 .*≥\$0\.093/);
     assert.match(notice.message, /fixture\/unpriced sample: ↑0 .*\$\?/);
     assert.match(notice.message, /fixture\/free: ↑5.* \$0\.000/);
@@ -1201,7 +1201,7 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.equal(f.host.ui.getFocusedComponent(), f.editor, "Cost is a passive pin");
     await command(runner, "context");
     const lines = f.text().join("\n");
-    assert.match(lines, /─ Cost /);
+    assert.match(lines, /─ Usage · estimated cost /);
     assert.match(lines, /│ original\s+330\s+24\.2%\s+20\s+\$0\.125 │/);
     assert.match(lines, /Context/);
     assert.match(lines, /250\s*\/\s*1\.0k/);
@@ -1260,7 +1260,7 @@ if (process.argv[2] === "--rpc-fixture") {
     await command(runner, "cost");
     await command(runner, "context");
     const lines = f.text().join("\n");
-    assert.match(lines, /─ Cost /);
+    assert.match(lines, /─ Usage · estimated cost /);
     assert.match(lines, /Context/);
     assert.equal(f.host.renderer.overlayStack.length, 2);
     assert.equal(f.notices.length, 1, "Context and Cost still open as panels");
@@ -1927,7 +1927,7 @@ if (process.argv[2] === "--rpc-fixture") {
     await command(runner, "cost");
     const rows = (screen) => [
       screen.findIndex((line) => line.includes("Context")),
-      screen.findIndex((line) => line.includes("─ Cost ")),
+      screen.findIndex((line) => line.includes("─ Usage · estimated cost ")),
     ];
     const [contextRow, costRow] = rows(f.text());
     assert.ok(costRow >= 0 && contextRow > costRow, "Context starts in the lower slot");
@@ -1957,7 +1957,12 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.equal(renderer.getFocusedComponent(), dialogFocus, "the dialog keeps the keyboard");
     assert.deepEqual(renderer.renderedOverlayLayouts, [], "commands cannot cover the dialog");
     assertSummary(f.notices[0], /^Context/, /250\/1\.0k/, /dialog/i);
-    assertSummary(f.notices[1], /^Cost\n/, /synthetic\/original.+\$0\.125/, /dialog/i);
+    assertSummary(
+      f.notices[1],
+      /^Usage · estimated cost\n/,
+      /synthetic\/original.+\$0\.125/,
+      /dialog/i,
+    );
     assert.equal(
       f.host.switchTuiMode("regular"),
       false,
@@ -2023,7 +2028,7 @@ if (process.argv[2] === "--rpc-fixture") {
       .map(({ message, notifyType }) => ({ message, level: notifyType }));
     assertSummary(summaries[0], /^Context/, /250\/1\.0k/, /fullscreen/i);
     assertSummary(summaries[1], /^Context/, /125\/1\.0k/, /fullscreen/i);
-    assertSummary(summaries[2], /^Cost\n/, /synthetic\/original.+\$0\.125/);
+    assertSummary(summaries[2], /^Usage · estimated cost\n/, /synthetic\/original.+\$0\.125/);
     assertSummary(
       summaries[3],
       /^Stats · main session\n/,

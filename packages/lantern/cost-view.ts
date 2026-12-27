@@ -82,8 +82,11 @@ type CostTable = {
   thresholds: UsageThresholds;
 };
 
-const COST_TITLE = "Cost";
+const COST_TITLE = "Usage";
+const COST_SCOPE = "estimated cost";
+const COST_HEADING = `${COST_TITLE} · ${COST_SCOPE}`;
 const COST_NAMES = "Model";
+const COST_LABEL_COLOR = { model: "accent", bucket: "muted", total: "text" } as const;
 const COST_TOTAL = "Total";
 const COST_EMPTY = "No usage yet.";
 const COST_MIN_KEY = Math.max(6, visibleWidth(COST_NAMES));
@@ -171,9 +174,12 @@ export function costTable(
   let qualifiedWidth = 0;
   const body: CostRow[] = rows.slice(0, Math.max(1, maxRows)).map((usage, i) => {
     const key = names[i]!;
-    const kind = usageKind(usage) === "bucket" ? "bucket" : "model";
-    if (kind === "model" && qualified.has(i))
+    const source = usageKind(usage);
+    if (source !== "bucket" && qualified.has(i))
       qualifiedWidth = Math.max(qualifiedWidth, visibleWidth(key));
+    const unknownCompaction =
+      source === "compaction" && usage.key === `${COMPACTION_MODEL_PREFIX}unknown`;
+    const kind = source === "bucket" || unknownCompaction ? "bucket" : "model";
     return { key, usage, kind };
   });
   const hidden = rows.length - body.length;
@@ -190,7 +196,7 @@ export function costSummary(
   reason?: string,
   thresholds = DEFAULT_USAGE_THRESHOLDS,
 ): string {
-  const lines = [COST_TITLE];
+  const lines = [COST_HEADING];
   const hasTotal = rows.length > 1;
   const figures = (totals: UsageSum): string => {
     const { input, cache, output, cost } = usageFigures(totals, thresholds);
@@ -237,7 +243,8 @@ export function costWidth(table: CostTable): number {
   );
   const empty = table.body.length ? 0 : visibleWidth(COST_EMPTY);
   const numeric = COST_COLUMNS.reduce((sum, column) => sum + measureColumn(table, column), 0);
-  return Math.max(key + numeric, visibleWidth(COST_TITLE) + 2, empty) + 4;
+  // Reserve the full inlaid heading, including `╭─ ` and ` ✕ ─╮`.
+  return Math.max(key + numeric + 4, empty + 4, visibleWidth(COST_HEADING) + 8);
 }
 
 /** Header rows for the current chrome mode; the owner repaints these alone.
@@ -245,15 +252,13 @@ export function costWidth(table: CostTable): number {
 export function costTitle(theme: Theme, width: number, closeHovered = false): string[] {
   const { borderLabels } = panelAppearance();
   const options = { closable: true, closeHovered, borderLabels, focused: false };
-  // Keep the border title readable. Inset titles use the shared band renderer
-  // rather than this narrow-edge fallback.
-  if (
-    borderLabels &&
-    panelChrome.labelWidth(width, "top", true, borderLabels) < visibleWidth(COST_TITLE) + 1
-  ) {
+  const room = panelChrome.labelWidth(width, "top", true, borderLabels);
+  if (borderLabels && room < visibleWidth(COST_TITLE))
     return [panelChrome.rule(theme, width, "top", options)];
-  }
-  return panelChrome.titleRows(theme, width, COST_TITLE, options);
+  const title = panelChrome.title(theme, COST_TITLE, COST_SCOPE, room);
+  // A lone spare cell should separate the title from ✕, not touch it with a stroke.
+  const pad = borderLabels && visibleWidth(title) + 1 === room ? " " : "";
+  return panelChrome.labelRows(theme, width, title + pad, "top", options);
 }
 
 function fitColumns(table: CostTable, inner: number) {
@@ -311,7 +316,7 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
           : fitName(tag + entry.key, keyWidth);
       lines.push(
         row([
-          emphasize(theme.fg(entry.kind === "bucket" ? "muted" : "text", key)),
+          emphasize(theme.fg(COST_LABEL_COLOR[entry.kind], key)),
           ...columns.map(({ values, size }) => {
             const cell = values[index]!;
             return emphasize(paintFigure(theme, cell.color, padStart(cell, size)));

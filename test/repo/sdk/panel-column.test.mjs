@@ -129,8 +129,9 @@ function column(t, borderLabels) {
       assert(row >= 0 && row + height <= bottom, `${name} overlaps a lower panel or the editor`);
       assert.equal(col + width, terminal.columns);
       const lines = screen.slice(row, row + height).map((line) => sliceByColumn(line, col, width));
+      const title = name === "Cost" ? "Usage" : name;
       assert(
-        lines.slice(0, 2).some((line) => line.match(/^(?:╭─|│) (\w+) /u)?.[1] === name),
+        lines.slice(0, 2).some((line) => line.match(/^(?:╭─|│) (\w+) /u)?.[1] === title),
         `${name} title missing`,
       );
       assert.match(lines[0], /^╭.*╮$/u);

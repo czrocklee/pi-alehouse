@@ -72,7 +72,8 @@ function paintCorner(theme, focused, text) {
   return theme.fg(focused ? "borderAccent" : "borderMuted", corner);
 }
 
-/** Only the corner glyphs carry focus, not the adjoining strokes.
+/** Each corner takes one adjacent horizontal cell. On a three-column edge
+ * the two corners share that cell.
  * @param {FrameTheme} theme
  * @param {boolean} focused
  * @param {string} left
@@ -80,6 +81,14 @@ function paintCorner(theme, focused, text) {
  * @param {string} right
  */
 export function panelStroke(theme, focused, left, line, right) {
+  if (left && line) {
+    left += line[0];
+    line = line.slice(1);
+  }
+  if (right && line) {
+    right = line.slice(-1) + right;
+    line = line.slice(0, -1);
+  }
   return (
     (left ? paintCorner(theme, focused, left) : "") +
     (line ? theme.fg("borderMuted", line) : "") +

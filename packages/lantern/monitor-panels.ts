@@ -259,10 +259,10 @@ export function createMonitorPanels(options: {
       if (tui.mode === "fullscreen") {
         showCost(); // Idempotent and non-capturing, including when already pinned.
         if (dialogHasKeyboard(tui))
-          note = "The Cost panel is pinned and shows once the open dialog is answered.";
+          note = "The panel is pinned and shows once the open dialog is answered.";
         else if (costVisible?.() === false)
           note =
-            "The Cost panel is pinned but needs more free rows. Close another panel or enlarge the terminal.";
+            "The panel is pinned but needs more free rows. Close another panel or enlarge the terminal.";
         else return;
       }
       ctx.ui.notify(costSummary(usage(), note, thresholds), "info");

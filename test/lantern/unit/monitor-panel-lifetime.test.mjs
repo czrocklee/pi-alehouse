@@ -273,7 +273,10 @@ for (const [labels, minFreeRows] of [
     assert.deepEqual(h.notices, [], "a footer click remains silent");
     panels.inspectCost();
     assert.equal(h.overlays.length, 1, "the command does not duplicate a pin");
-    assert.match(h.notices[0], /^Cost\n.*fixture\/model.*pinned but needs more free rows/s);
+    assert.match(
+      h.notices[0],
+      /^Usage · estimated cost\n.*fixture\/model.*pinned but needs more free rows/s,
+    );
 
     h.tui.terminal.rows++;
     assert.equal(entry.options.visible(), true, "the same pin reveals with more room");
