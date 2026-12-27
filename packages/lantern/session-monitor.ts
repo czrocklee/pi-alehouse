@@ -557,9 +557,8 @@ export function createSessionReader(
       on("session_before_tree", ({ preparation }) => {
         // Pi captures the old leaf before awaiting handlers. If it moved,
         // the new writes may already include a concurrent model switch.
-        const stamp = compactionStamp(sessionSource(host));
-        const unchanged =
-          !pendingHook && !cycle && stamp?.leaf && stamp.leaf === preparation.oldLeafId;
+        const stamp = pendingHook || cycle ? undefined : compactionStamp(sessionSource(host));
+        const unchanged = stamp?.leaf && stamp.leaf === preparation.oldLeafId;
         evidence.idle = { count: unchanged ? stamp.count : evidence.idle.count };
       });
       off.push(

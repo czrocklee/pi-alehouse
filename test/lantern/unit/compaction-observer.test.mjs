@@ -105,12 +105,13 @@ function fixture(t) {
     fail(reason = "manual") {
       hooks.get("session_compact_failed")({ reason, aborted: true }, host);
     },
-    switchAndReturnWhileIdle() {
+    switchAndReturnWhileIdle(beforeTree) {
       idle = true;
       const change = { type: "model_change", id: "switch", provider: "other", modelId: "chat" };
       branch.push(change);
       host.model = target;
       hooks.get("model_select")({}, host);
+      beforeTree?.();
       hooks.get("session_before_tree")({ preparation: { oldLeafId: change.id } }, host);
       // Returning to the bookmark keeps the selection in the journal, off the active branch.
       branch.pop();
@@ -314,8 +315,12 @@ for (const pending of [true, false]) {
       f.hook();
       f.controller.abort();
     } else f.receive(f.start);
+    const journal = t.mock.fn(() => f.branch.slice());
+    delete f.host.sessionManager.getEntryCount;
+    f.host.sessionManager.getEntries = journal;
     // Pi can report idle to an earlier failure handler while another request awaits dispatch.
     f.switchAndReturnWhileIdle();
+    assert.equal(journal.mock.callCount(), 0);
     f.fail();
     f.hook(prepared, new AbortController().signal);
     f.advance(1000);
@@ -323,6 +328,21 @@ for (const pending of [true, false]) {
     assert.deepEqual(f.samples(), []);
   });
 }
+
+test("a delayed hook at an older bookmark reached during compaction yields no timing sample", (t) => {
+  const f = fixture(t);
+  const original = f.host.model;
+  f.switchAndReturnWhileIdle(f.hook);
+  const prepared = f.branch.slice();
+  f.fail("threshold");
+  f.settle();
+  f.branch.push({ type: "model_change", id: "back", provider: "session", modelId: "chat" });
+  f.select(original, "high");
+  f.hook(prepared, new AbortController().signal);
+  f.advance(1000);
+  f.complete(false);
+  assert.deepEqual(f.samples(), []);
+});
 
 test("missing observation leaf cannot validate a native model", (t) => {
   const f = fixture(t);

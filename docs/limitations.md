@@ -225,11 +225,18 @@ This includes bookmarks created after a failed manual compaction: another
 failure handler can start work before Pi finishes clearing the old request.
 Lantern may skip a valid sample rather than credit the wrong model.
 
-If another extension cancels a concurrent compaction before Lantern sees its
-start, Pi's failure notification can look like the end of the wrong request.
+Pi 1.10.0 reports compaction success and failure without a request ID or
+hook signal. If Lantern misses the start of an overlapping request, it can
+match the notification to the wrong request and record a duration for the
+wrong model. Pi can fail before `session_before_compact` (`Already compacted`
+or `Nothing to compact`), or an earlier extension can cancel the request.
+During `/reload`, an earlier `session_start` handler can start a compaction
+before Lantern is listening.
+
 An extension can also replace a model's provider registration before Lantern
-sees the request without recording a model change. Both can skew estimates
-without changing how Lantern attributes Cost.
+sees the request without recording a model change. These gaps can skew
+estimates. An incorrect estimate does not affect model selection, the saved
+summary or Cost attribution.
 
 Lantern measures the time it observes, not just the model request. Native
 compaction timings can include retry delays that Pi does not identify and
