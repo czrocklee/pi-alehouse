@@ -397,7 +397,11 @@ async function observeInPi(
         click("/1.0k");
         assert.match(paint(), /\bContext\b/u, "the painted context control opens Context");
         click("↑");
-        assert.match(paint(), /[─│] {1,2}Cost /u, "the painted cost control opens the Cost panel");
+        assert.match(
+          paint(),
+          /[─│] {1,2}Usage · estimated cost /u,
+          "the painted cost control opens the Cost panel",
+        );
         click("/1.0k");
         click("↑");
         assert.equal(tui.hasOverlay(), false, "both painted controls toggle closed");
@@ -415,11 +419,11 @@ async function observeInPi(
       assert.match(contextScreen, /\bContext\b/iu);
       if (fromSettings) assertPanelLabel(contextScreen, /\bContext\b/u);
       await command("alehouse-cost");
-      assert.match(paint(), /[─│] {1,2}Cost /u);
+      assert.match(paint(), /[─│] {1,2}Usage · estimated cost /u);
       assert.match(paint(), /Model +↑ +CHR +↓ +Cost/u);
       assert.match(paint(), /\bfixture-model\b[^\n]*\$0\.125\b/u);
       await command("alehouse-cost", "close");
-      assert.doesNotMatch(paint(), /[─│] {1,2}Cost /u);
+      assert.doesNotMatch(paint(), /[─│] {1,2}Usage · estimated cost /u);
       assert.match(paint(), /\bContext\b/iu, "closing Cost leaves Context open");
       await command("alehouse-cost");
       await runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -465,7 +469,7 @@ async function observeInPi(
     assert.equal(notices.length, 2);
     assert(notices.every(({ level }) => level === "info"));
     assert.match(notices[0].message, /^Context\n/u);
-    assert.match(notices[1].message, /^Cost\n/u);
+    assert.match(notices[1].message, /^Usage · estimated cost\n/u);
     assert.match(notices[1].message, /fixture-provider\/fixture-model:[^\n]*\$0\.125/u);
     notices.length = 0;
 

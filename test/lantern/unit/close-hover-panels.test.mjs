@@ -553,7 +553,8 @@ function nativeFixture(t, kind, { below = false, scheduler = false } = {}) {
   };
   const header = () => {
     const screen = paint();
-    const y = screen.findIndex((line) => plain(line).includes(`─ ${kind} `));
+    const title = kind === "Cost" ? "Usage" : kind;
+    const y = screen.findIndex((line) => plain(line).includes(`─ ${title} `));
     assert(y >= 0, `missing ${kind} header`);
     const text = plain(screen[y]);
     const index = text.lastIndexOf("✕");

@@ -27,8 +27,8 @@ test("panel chrome has rounded accent corners with muted spans and sides", () =>
   assert.match(top, new RegExp(`^${PANEL_FRAME.tl}${PANEL_FRAME.h}`));
   assert.match(top, new RegExp(`${PANEL_FRAME.tr}$`));
   assert.ok(top.includes(" Worker routing "));
-  assert.equal(colors.get("borderAccent"), "╭╮");
-  assert.equal(colors.get("borderMuted"), "─".repeat(6));
+  assert.equal(colors.get("borderAccent"), "╭──╮");
+  assert.equal(colors.get("borderMuted"), "─".repeat(4));
   assert.equal(colors.get("accent").trim(), "Worker routing");
   assert.equal(visibleWidth(top), 24);
 
@@ -54,8 +54,8 @@ test("panel chrome has rounded accent corners with muted spans and sides", () =>
   colors.clear();
   const bottom = panelChrome.rule(theme, 24, "bottom");
   assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h}+${PANEL_FRAME.br}$`));
-  assert.equal(colors.get("borderAccent"), "╰╯");
-  assert.equal(colors.get("borderMuted"), "─".repeat(22));
+  assert.equal(colors.get("borderAccent"), "╰──╯");
+  assert.equal(colors.get("borderMuted"), "─".repeat(20));
   assert.equal(panelChrome.side(theme), PANEL_FRAME.v);
 });
 
@@ -71,8 +71,9 @@ test("an inlaid edge keeps the same outer colors and never leaves the box open",
     assert.match(bottom, new RegExp(`^${PANEL_FRAME.bl}${PANEL_FRAME.h} `));
     assert.doesNotMatch(top, / {3}/);
     assert.doesNotMatch(bottom, / {3}/);
-    assert.equal(colors.get("borderAccent"), "╭╮╰╯");
-    assert.equal(colors.get("borderMuted"), (top + bottom).replaceAll(/[^─]/gu, ""));
+    assert.equal(colors.get("borderAccent"), "╭──╮╰──╯");
+    const spans = top.slice(2, -2) + bottom.slice(2, -2);
+    assert.equal(colors.get("borderMuted"), spans.replaceAll(/[^─]/gu, ""));
     assert.equal(colors.size, 2);
   }
 });

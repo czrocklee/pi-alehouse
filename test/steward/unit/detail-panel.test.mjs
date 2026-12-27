@@ -179,9 +179,9 @@ test("inlaid title and hint fills stay muted between the focused corners", (t) =
   assert.match(stripTerminalSequences(bottom), /──+ ↓ \d+ more ─ /u);
   for (const row of [top, bottom]) {
     const cells = styledText(row);
-    assert.deepEqual(cells[0][1], [1, colors.borderAccent]);
-    assert.deepEqual(cells.at(-1)[1], [1, colors.borderAccent]);
-    for (const [glyph, style] of cells.slice(1, -1)) {
+    for (const [, style] of [...cells.slice(0, 2), ...cells.slice(-2)])
+      assert.deepEqual(style, [1, colors.borderAccent]);
+    for (const [glyph, style] of cells.slice(2, -2)) {
       if (glyph === "─") assert.deepEqual(style, [colors.borderMuted]);
       else assert.ok(!style.includes(colors.borderAccent));
     }

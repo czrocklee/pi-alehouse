@@ -355,12 +355,11 @@ test("Stats corners and scroll thumb reflect keyboard focus", (t) => {
     const rows = panel.paint();
     const corner = focused ? [1, inks.borderAccent] : [inks.border];
     for (const [row, left, right] of [
-      [rows[0], "╭", "╮"],
-      [rows.at(-1), "╰", "╯"],
+      [rows[0], "╭─", "─╮"],
+      [rows.at(-1), "╰─", "─╯"],
     ]) {
       assertAnsiStyle(row, left, corner);
-      assertAnsiStyle(row, "─", [inks.borderMuted]);
-      assertAnsiStyle(row, "─", [inks.borderMuted], panel.width - 2);
+      assertAnsiStyle(row, "─", [inks.borderMuted], 2);
       assertAnsiStyle(row, right, corner);
     }
     assertAnsiStyle(rows[1], "│", [inks.borderMuted]);

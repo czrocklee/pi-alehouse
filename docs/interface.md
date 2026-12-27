@@ -475,10 +475,12 @@ to keep it disabled; start a new interactive session to apply changes. Footer
 clicks require the corresponding part in the configured Lantern footer.
 
 In fullscreen, run `/alehouse-cost` or click the footer's cost figures to pin the
-per-model **Cost** table without taking keyboard focus. Repeating `/alehouse-cost` keeps
-it pinned. Click the figures again, click `✕` or run `/alehouse-cost close` to close it.
-In regular mode `/alehouse-cost` prints a text summary, adding the cache-read token count
-when positive.
+Cost panel without taking keyboard focus. Its title is **Usage · estimated cost**
+(**Usage** when space is tight). Pi may record a provider price or a catalogue
+estimate, not necessarily what you paid. Repeating `/alehouse-cost` keeps the
+panel pinned. Click the figures again, click `✕` or run `/alehouse-cost close`
+to close it. In regular mode `/alehouse-cost` prints a text summary with the
+same full title, adding the cache-read token count when positive.
 
 During compaction the footer replaces the six-cell occupancy bar with a
 folding animation. `96k/128k >====< ≈42% 9s` means the session held 96k tokens

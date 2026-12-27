@@ -670,7 +670,7 @@ test("a lone model stands in for the total when a rounding remainder is too smal
   assert.equal(bill.rows.length, 1);
   assert.equal(formatUsageCost(bill.total), "≥$1.005");
   assert.equal(formatUsageCost(costTable(bill, 1).body[0].usage), "≥$1.005");
-  assert.equal(costSummary(bill), "Cost\nfixture/only: ↑1 (0.0%) ↓0 ≥$1.005");
+  assert.equal(costSummary(bill), "Usage · estimated cost\nfixture/only: ↑1 (0.0%) ↓0 ≥$1.005");
 });
 
 test("partial prompt components keep cache hits unknown across model, total and footer", () => {

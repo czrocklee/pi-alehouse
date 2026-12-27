@@ -25,7 +25,7 @@ const { applyPanelAppearance, panelAppearance } = await jiti.import(
   join(root, "packages/joinery/controls.ts"),
 );
 
-const inks = { accent: 36, dim: 37, border: 94, borderMuted: 90, borderAccent: 34 };
+const inks = { accent: 36, dim: 37, muted: 35, border: 94, borderMuted: 90, borderAccent: 34 };
 const theme = {
   style: (text, { fg }) => theme.fg(fg, text),
   fg: (color, text) => (inks[color] ? `\x1b[${inks[color]}m${text}\x1b[39m` : text),
@@ -42,7 +42,7 @@ const usage = (key, overrides = {}) => ({
 });
 const bill = costBill([
   usage("anthropic/opus"),
-  usage("openai/gpt-mini", {
+  usage("openai/gpt mini", {
     input: 1_000,
     cacheRead: 1_000,
     cacheWrite: 2_000,
@@ -52,37 +52,77 @@ const bill = costBill([
   usage("google/界é-very-long-model-name-2026", { cost: 0 }),
 ]);
 const paint = (table, width) => createCostFramePainter().paint(table, theme, width);
+const costCells = (line) => line.slice(1, -1).trim().split(/ {2,}/u);
+const accentText = (line) =>
+  styledText(line)
+    .filter(([, style]) => style.includes(inks.accent))
+    .map(([glyph]) => glyph)
+    .join("")
+    .trim();
 
 for (const borderLabels of [true, false])
   test(`Cost keeps the shared frame and stays quiet (border labels=${borderLabels})`, (t) => {
     const previous = panelAppearance();
     applyPanelAppearance({ borderLabels });
     t.after(() => applyPanelAppearance(previous));
-    for (const [name, table] of [
-      ["models", costTable(bill, 10)],
-      ["cut", costTable(bill, 1)],
-      ["single", costTable(costBill(bill.rows.slice(0, 1)), 10)],
-      ["empty", costTable(costBill([]), 10)],
+    for (const [name, table, modelCount] of [
+      ["models", costTable(bill, 10), 3],
+      ["cut", costTable(bill, 1), 1],
+      ["single", costTable(costBill(bill.rows.slice(0, 1)), 10), 1],
+      ["empty", costTable(costBill([]), 10), 0],
     ])
       for (const width of new Set([costWidth(table), 100, 60, 40, 30])) {
         const lines = paint(table, width);
         const where = `${name} at ${width}`;
         assertPanelRules(lines, { width, borderLabels, focused: false, where });
-        assert.match(edgeLabel(lines, "top", borderLabels), /^─? +Cost .*✕/u, where);
-        assertAnsiStyle(lines[borderLabels ? 0 : 1], "Cost", [1, inks.accent]);
-        assertAnsiStyle(lines[0], "╭", [inks.border]);
-        assertAnsiStyle(lines[0], "─", [inks.borderMuted]);
-        assertAnsiStyle(lines.at(-1), "╯", [inks.border]);
+        assert.match(
+          edgeLabel(lines, "top", borderLabels),
+          /^─? +Usage · estimated cost .*✕/u,
+          where,
+        );
+        const title = lines[borderLabels ? 0 : 1];
+        assertAnsiStyle(title, "Usage", [1, inks.accent]);
+        assertAnsiStyle(title, " · estimated cost", [inks.dim]);
+        assertAnsiStyle(lines[0], "╭─", [inks.border]);
+        for (const [glyph, style] of styledText(lines[0]).slice(2, -2))
+          if (glyph === "─") assert.deepEqual(style, [inks.borderMuted], where);
+        assertAnsiStyle(lines[0], "─╮", [inks.border]);
+        assertAnsiStyle(lines.at(-1), "╰─", [inks.border]);
+        assertAnsiStyle(lines.at(-1), "─╯", [inks.border]);
         const cells = lines.flatMap(styledText);
-        const painted = (ink) =>
-          cells
-            .filter(([, style]) => style.includes(ink))
-            .map(([glyph]) => glyph)
-            .join("");
-        assert.equal(painted(inks.borderAccent), "", where);
-        assert.equal(painted(inks.accent).trim(), "Cost", where);
+        assert.ok(!cells.some(([, style]) => style.includes(inks.borderAccent)), where);
+        const firstModel = borderLabels ? 2 : 4;
+        const labels = lines
+          .slice(firstModel, firstModel + modelCount)
+          .map((line) => costCells(stripTerminalSequences(line))[0]);
+        assert.deepEqual(lines.map(accentText).filter(Boolean), ["Usage", ...labels], where);
       }
   });
+
+test("Cost accents model labels but keeps usage buckets and the total neutral", () => {
+  const rows = [
+    usage("openai/gpt-mini"),
+    usage("compaction/local/opus"),
+    usage("compaction/unknown"),
+    usage("compaction/unknown", { kind: "model" }),
+    usage("tools"),
+    usage("main · compact/summaries"),
+  ];
+  const table = costTable(costBill(rows), rows.length);
+  const lines = paint(table, costWidth(table));
+  for (const [label, style] of [
+    ["gpt-mini", [inks.accent]],
+    ["Agent compact · opus", [inks.accent]],
+    ["Agent compact · unknown", [inks.muted]],
+    ["unknown", [inks.accent]],
+    ["tools", [inks.muted]],
+    ["main · compact/summaries", [inks.muted]],
+    ["Total", [1]],
+  ]) {
+    const row = lines.find((line) => stripTerminalSequences(line).startsWith(`│ ${label} `));
+    assertAnsiStyle(row, label, style);
+  }
+});
 
 test("the text report keeps the cache reads behind the share", () => {
   const charges = costBill([
@@ -94,7 +134,7 @@ test("the text report keeps the cache reads behind the share", () => {
   assert.equal(
     costSummary(charges),
     [
-      "Cost",
+      "Usage · estimated cost",
       "a/opus: ↑142k (71.1%) ↓9.2k $2.104 · cache read 101k",
       "b/part: ↑142k+? ↓9.2k $2.104 · cache read 101k+?",
       "c/none: ↑41k (0.0%) ↓9.2k $2.104",
@@ -237,7 +277,7 @@ test("Cost follows provider collisions through model paths, even below the fold"
       const cells = paint(table, width)
         .map((line) => stripTerminalSequences(line))
         .filter((line) => line.startsWith("│") && line.includes("$"))
-        .map((line) => line.slice(1, -1).trim().split(/ +/u));
+        .map(costCells);
       assert.deepEqual(
         cells.map((row) => [row[0], row.at(-1)]),
         [...expected.slice(0, limit), ["Total", "$21.000"]],
@@ -259,7 +299,7 @@ test("Cost shows a figure whole or not at all, inside its frame, at any width", 
       "↓": ["9.2k", "2.0k", "9.2k", "20k"],
       Cost: ["$2.104", "<$0.001", "$0.000", "$2.104"],
     };
-    const cells = (line) => line.slice(1, -1).trim().split(/ +/u).slice(1);
+    const figureCells = (line) => costCells(line).slice(1);
     for (let width = 5; width <= 60; width++) {
       const lines = paint(table, width).map((line) => stripTerminalSequences(line));
       const [heading, ...body] = lines
@@ -267,11 +307,11 @@ test("Cost shows a figure whole or not at all, inside its frame, at any width", 
         .filter((line) => /^│/u.test(line));
       for (const line of [heading, ...body]) assert(line.endsWith("│"), `${width}: ${line}`);
       assert.equal(body.length, bill.rows.length + 1);
-      const columns = cells(heading);
+      const columns = figureCells(heading);
       assert.equal(columns.includes("Cost"), width >= 14, `${width}: ${heading}`);
       for (const [index, line] of body.entries())
         assert.deepEqual(
-          cells(line),
+          figureCells(line),
           columns.map((name) => figures[name][index]),
           `${width}: ${line}`,
         );

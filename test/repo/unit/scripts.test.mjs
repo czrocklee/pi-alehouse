@@ -97,7 +97,7 @@ test("Cost comparison rejects a different title even when both checkouts pass th
     symlinkSync(join(root, path), join(baseline, path), "dir");
   const view = join(lantern, "cost-view.ts");
   const source = readFileSync(view, "utf8");
-  const changed = source.replace('COST_TITLE = "Cost"', 'COST_TITLE = "Bill"');
+  const changed = source.replace('COST_TITLE = "Usage"', 'COST_TITLE = "Other"');
   assert.notEqual(changed, source, "fixture must change the Cost title");
   writeFileSync(view, changed);
 

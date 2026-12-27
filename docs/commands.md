@@ -35,7 +35,7 @@ Inspect the estimated contents of the main session's context. In fullscreen, Con
 
 ### /alehouse-cost
 
-Inspect the cost and tokens Pi recorded for this session, grouped by model. In fullscreen, the command pins Cost without taking keyboard focus. Running it again keeps Cost pinned.
+Inspect the cost and tokens Pi recorded for this session, grouped by model. In fullscreen, the command pins **Usage · estimated cost** without taking keyboard focus. Running it again keeps the panel pinned.
 
 ## Control and inspect delegation
 

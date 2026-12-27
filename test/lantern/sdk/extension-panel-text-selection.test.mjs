@@ -308,7 +308,7 @@ const PANELS = {
     excludedBodyToken: "Estimates only",
   },
   Stats: { title: "Stats", bodyToken: "Busy", excludedBodyToken: "Overview", mount: statsPanel },
-  Cost: { title: "Cost ─", bodyToken: "claude-x", mount: costPanel },
+  Cost: { title: "Usage · estimated cost", bodyToken: "claude-x", mount: costPanel },
 };
 
 /** A navigation repaint must leave no selection and write nothing to the clipboard. */

@@ -127,7 +127,11 @@ async function viewHost(t, manager) {
   };
 }
 
-const titles = { stats: /Stats · main session/u, context: /Context/u, cost: /^(?:╭─|│) Cost /u };
+const titles = {
+  stats: /Stats · main session/u,
+  context: /Context/u,
+  cost: /^(?:╭─|│) Usage · estimated cost /u,
+};
 function paint(view, name, labels) {
   const lines = view.render(width).map(stripTerminalSequences);
   const hit = panelChrome.closeHit(width, labels);
