@@ -82,10 +82,22 @@ results, file lists, credentials, headers or raw errors. The signal stays in mem
 - If you hand a dispatched request back to Pi for native compaction, emit
   `pi.events.emit(channel, { ...attempt, kind: "fallback" })` once. Don't send
   a fallback for cancellation or a model rejected before dispatch.
-- On success, preserve your existing checkpoint details and set
-  `details["pi-alehouse:lantern:compaction-attempt:v1"] = attemptId` on the
-  compaction result you return to Pi. Omit this marker after a retry so that
-  backoff time doesn't distort future estimates. Never copy a prior marker.
+- On success, never carry over a prior attempt marker. Omit the marker after
+  a retry so backoff time doesn't distort future estimates.
+
+For an eligible result, put the marker on a new plain `details` object. If
+`details` is already a plain data object (ordinary or null prototype),
+shallow-copy its fields. For example, if your extension returns file lists:
+
+```js
+const marker = "pi-alehouse:lantern:compaction-attempt:v1";
+result.details = { ...result.details, [marker]: attemptId };
+```
+
+This also works when `details` is absent. If you cannot safely copy `details`
+(for example, it is an array, a scalar, `null` or an object with getters),
+preserve it unchanged and omit the marker. Progress still works, but Lantern
+won't learn from that result.
 
 Pi's terminal hooks end the display. Lantern only learns from a matching saved
 checkpoint with positive reported `usage.output`. The marker grants no access

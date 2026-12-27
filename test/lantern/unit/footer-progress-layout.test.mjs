@@ -95,7 +95,7 @@ test("the fold replaces occupancy, downshifts at one cell short and keeps its cl
   const later = paint(width);
   assert.equal(later.row, "96k/128k   ||   ≈20% 1s → brief OK");
   assert.deepEqual(later.hits, first.hits, "fold padding cannot move either click target");
-  observer.finish(false);
+  observer.finish();
   assert.deepEqual(paint(width), idle);
 });
 

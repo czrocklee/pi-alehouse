@@ -461,22 +461,29 @@ In regular mode `/alehouse-cost` prints a text summary, adding the cache-read to
 when positive.
 
 During compaction the footer replaces the six-cell occupancy bar with a
-folding animation. `96k/128k >====< ≈42% 8s` means the session held 96k tokens
-before compaction and 8 seconds have elapsed. `≈42%` compares elapsed time
-with the estimated duration, **not** tokens processed or space used. It can
-exceed 100%. An estimate needs a previous summary and observed throughput
+folding animation. `96k/128k >====< ≈42% 9s` means the session held 96k tokens
+before compaction and 9 seconds have elapsed on the current clock. Lantern
+starts timing when it first observes compaction. Each newly announced summary
+attempt starts its own clock. `≈42%` compares elapsed time with the estimated
+duration, **not** tokens processed or space used. It can exceed 100%.
+An estimate needs a previous summary and observed throughput
 for the requested provider, model, API and thinking level. Virtual routes
 show elapsed time without an estimate.
 
-A narrow footer uses a single animated cell, as in `96k/128k ⠶ 8s`. The
-Context panel uses the same small indicator beside its category bar. Both
-hide the occupancy percentage while showing progress, advance every 125 ms
-and pause redraws while fully covered in fullscreen.
+A narrow footer can use a single animated cell, as in `96k/128k ⠶ 8s`, or
+show just the estimate or animation. The Context panel keeps its category
+bar and adds the small indicator only when the token count and progress fit.
+Both hide the occupancy percentage while showing progress. The animations
+advance every 125 ms. Lantern pauses animation redraws when it can confirm
+that a fullscreen overlay covers the progress display.
 
 If a [summary extension](../packages/lantern/README.md#announce-compaction-progress)
-announces a different model, the footer adds its name when both sides still
-fit, for example `96k/128k >====< ≈42% 8s → brief`. A matching model ID on
-another provider appears as `provider/id`. Click the name to open Context.
+announces a different model, the footer uses spare room for its name, as in
+`96k/128k >====< ≈42% 9s → brief`. The name never hides or shortens existing
+controls, but their click targets can move within the same side of the footer.
+A matching model ID on another provider appears as `provider/id`. Click the
+name to open Context.
+
 If the extension hands back to Pi, the name disappears and the clock restarts
 for the model selected when compaction began. Switching models mid-request
 changes the label comparison, not Pi's choice for that fallback. Context keeps

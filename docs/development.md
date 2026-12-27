@@ -265,9 +265,11 @@ point tests at real auth, live providers or personal session journals.
     `pi-alehouse:joinery:panel-text-selection-anchor:v1`
     (`internal/panel-text-selection.mjs`).
   - Lantern: `pi-alehouse:lantern:bottom-footer:v1`
-    (`packages/lantern/footer-bottom.ts`) and
+    (`packages/lantern/footer-bottom.ts`),
     `pi-alehouse:lantern:compaction-history:v1`
-    (`packages/lantern/compaction-progress.ts`).
+    (`packages/lantern/compaction-progress.ts`) and
+    `pi-alehouse:lantern:compaction-evidence:v1`
+    (`packages/lantern/compaction-evidence.ts`).
   - Steward: `pi-alehouse:steward:session-handoff:v1`
     (`packages/steward/runtime/session-handoff.ts`). Its
     `newSession(ctx, options)` is public: another extension's command calls it

@@ -2,6 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
   ResolvedCommand,
+  SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { contextSummary } from "./context-view.ts";
 import { createMonitorPanels, SEE_PANEL } from "./monitor-panels.ts";
@@ -13,20 +14,30 @@ const HOST_WIDGET = "lantern-monitor-host";
 
 /** A session owns its journal reader. The zero-row widget supplies Pi's TUI for
  * the two pinned panels; neither the commands nor the reader own a footer. */
-function monitorSession(pi: ExtensionAPI, ctx: ExtensionContext, thresholds?: UsageThresholds) {
+function monitorSession(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  reason: SessionStartEvent["reason"],
+  thresholds?: UsageThresholds,
+) {
   let active = true;
   let panels: ReturnType<typeof createMonitorPanels> | undefined;
   let refresh: (() => void) | undefined;
   let contextFooter: { render: () => void; visible: () => boolean } | undefined;
-  const reader = createSessionReader(pi, ctx, (target) => {
-    if (target === "animation") {
-      if (panels?.showsCompaction()) return refresh;
-      if (contextFooter?.visible()) return contextFooter.render;
-      return undefined;
-    }
-    if (target === "context" && !panels?.hasMountedContext()) return contextFooter?.render;
-    return refresh ?? contextFooter?.render;
-  });
+  const reader = createSessionReader(
+    pi,
+    ctx,
+    (target) => {
+      if (target === "animation") {
+        if (panels?.showsCompaction()) return refresh;
+        if (contextFooter?.visible()) return contextFooter.render;
+        return undefined;
+      }
+      if (target === "context" && !panels?.hasMountedContext()) return contextFooter?.render;
+      return refresh ?? contextFooter?.render;
+    },
+    reason,
+  );
   const compactionPainted = () => reader.compactionPainted(ctx);
   const detach = () => {
     const previous = panels;
@@ -144,10 +155,10 @@ export function registerMonitoring(
   try {
     off.push(pi.on("session_shutdown", shutdown));
     off.push(
-      pi.on("session_start", (_event, ctx) => {
+      pi.on("session_start", (event, ctx) => {
         if (!live) return;
         retire();
-        const next = monitorSession(pi, ctx, settings?.()?.thresholds);
+        const next = monitorSession(pi, ctx, event.reason, settings?.()?.thresholds);
         current = next;
         try {
           next.mount();
