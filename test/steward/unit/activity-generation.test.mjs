@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-observer.js";
+import { compositeTuiLine, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  ChildActivity,
+  ChildActivityRegistry,
+} from "../../../dist/packages/steward/runtime/activity-observer.js";
 import { generationLine, renderActivity } from "../../../dist/packages/steward/ui/format.js";
 import { renderWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
-import { renderDetailFields } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
+import {
+  renderDetailFields,
+  renderDetailSummary,
+} from "../../../dist/packages/steward/ui/agent-detail-fields.js";
+import { renderDetailFrame } from "../../../dist/packages/steward/ui/agent-detail-layout.js";
 import { spec } from "../../support/controller-fixture.mjs";
 
 const theme = { fg: (_color, value) => value, bold: (value) => value };
@@ -12,11 +20,10 @@ const styled = {
   fg: (color, value) => `\x1b[${color === "muted" ? 37 : 90}m${value}\x1b[0m`,
   bold: (value) => value,
 };
-function observer() {
-  const child = new ChildActivity("/w"),
-    handlers = new Map();
-  child.extension({ on: (event, handler) => handlers.set(event, handler) });
-  const emit = (type, event = {}) => handlers.get(type)({ type, ...event });
+function observer(events, child = new ChildActivity("/w")) {
+  const handlers = new Map();
+  child.extension({ events, on: (event, handler) => handlers.set(event, handler) });
+  const emit = (type, event = {}, ctx) => handlers.get(type)({ type, ...event }, ctx);
   const message = { role: "assistant", content: [] };
   const update = (type, content = "", contentIndex = 0, extra = {}) => {
     const thinking = type.startsWith("thinking_");
@@ -41,6 +48,191 @@ function observer() {
   return { child, emit, update, message, snapshot: () => child.snapshot() };
 }
 const describe = (snapshot) => renderActivity(snapshot.active_tools, snapshot, theme, 120);
+
+function badgeChild(sessionId = "child", registry) {
+  const bus = new EventEmitter();
+  const channel = "pi-alehouse:steward:run-badge:v1";
+  const events = {
+    on(name, handler) {
+      bus.on(name, handler);
+      return () => bus.off(name, handler);
+    },
+  };
+  const h = observer(events, registry?.track(sessionId, "/w"));
+  const sessionManager = { getSessionId: () => sessionId };
+  const startSession = () => h.emit("session_start", {}, { sessionManager });
+  startSession();
+  const attach = (request) => bus.emit(channel, request);
+  return {
+    ...h,
+    startSession,
+    attach,
+    listeners: () => bus.listenerCount(channel),
+    request(key, id = sessionId) {
+      const request = { sessionId: id, key };
+      attach(request);
+      return request.setIcon;
+    },
+  };
+}
+
+test("concurrent children keep separate badges across response boundaries until shutdown", () => {
+  const left = badgeChild("left");
+  const right = badgeChild("right");
+  assert.equal(left.request("mode"), undefined, "no executing Run");
+  left.child.begin(1);
+  right.child.begin(1);
+  assert.equal(left.request("mode", "right"), undefined);
+  const setLeft = left.request("mode");
+  const setRight = right.request("mode");
+  setLeft("L");
+  setRight("R");
+  for (const type of ["message_end", "agent_end", "agent_settled", "agent_start", "turn_start"]) {
+    left.emit(type, { message: left.message });
+    assert.deepEqual(left.snapshot().badges, ["L"], type);
+  }
+  setLeft("L2");
+  left.emit("session_shutdown");
+  const revision = left.child.presentationRevision;
+  setLeft(null);
+  assert.equal(left.request("mode"), undefined);
+  assert.equal(left.listeners(), 0);
+  assert.equal(left.child.presentationRevision, revision);
+  assert.deepEqual(left.snapshot().badges, ["L2"]);
+  assert.deepEqual(right.snapshot().badges, ["R"]);
+  setRight("R2");
+  assert.deepEqual(right.snapshot().badges, ["R2"]);
+});
+
+function assertFreshBadgeRun(h, stale) {
+  h.child.begin(2);
+  assert.equal(h.listeners(), 1);
+  assert.equal(h.snapshot().badges, undefined);
+  h.request("mode")("B");
+  assert.deepEqual(h.snapshot().badges, ["B"]);
+  const revision = h.child.presentationRevision;
+  stale("C");
+  assert.deepEqual(h.snapshot().badges, ["B"]);
+  assert.equal(h.child.presentationRevision, revision);
+}
+
+test("begin without a preceding end freezes the previous Run's badge setter", () => {
+  const h = badgeChild();
+  h.child.begin(1);
+  const stale = h.request("mode");
+  stale("A");
+  assert.deepEqual(h.snapshot().badges, ["A"]);
+  assertFreshBadgeRun(h, stale);
+});
+
+test("a repeated session_start freezes badges until the next Run", () => {
+  const h = badgeChild();
+  h.child.begin(1);
+  const stale = h.request("mode");
+  stale("A");
+  h.startSession();
+  assert.equal(h.listeners(), 0);
+  assert.equal(h.request("mode"), undefined);
+  const revision = h.child.presentationRevision;
+  stale(null);
+  assert.deepEqual(h.snapshot().badges, ["A"]);
+  assert.equal(h.child.presentationRevision, revision);
+  assertFreshBadgeRun(h, stale);
+});
+
+test("registry retention and clear retire badge listeners and held setters without child shutdown", () => {
+  const registry = new ChildActivityRegistry();
+  const removed = badgeChild("removed", registry);
+  const kept = badgeChild("kept", registry);
+  removed.child.begin(1);
+  kept.child.begin(1);
+  const first = removed.request("mode");
+  const second = kept.request("mode");
+  first("A");
+  second("B");
+
+  registry.retain(new Set(["kept"]));
+  first(null);
+  assert.equal(removed.listeners(), 0);
+  assert.deepEqual(removed.snapshot().badges, ["A"]);
+  assert.equal(kept.listeners(), 1);
+  second("C");
+  assert.deepEqual(kept.snapshot().badges, ["C"]);
+
+  registry.clear();
+  second(null);
+  assert.equal(kept.listeners(), 0);
+  assert.deepEqual(kept.snapshot().badges, ["C"]);
+});
+
+test("badge attachment refuses malformed requests without reading accessors or triggering traps", (t) => {
+  const h = badgeChild();
+  h.child.begin(1);
+  const valid = { sessionId: "child", key: "mode" };
+  const trap = t.mock.fn(() => {
+    throw new Error("unexpected request access");
+  });
+  const proxy = new Proxy(valid, {
+    getPrototypeOf: trap,
+    getOwnPropertyDescriptor: trap,
+    get: trap,
+  });
+  const revoked = Proxy.revocable(valid, {});
+  revoked.revoke();
+  for (const request of [null, undefined, "mode", proxy, revoked.proxy]) h.attach(request);
+  assert.equal(Object.hasOwn(valid, "setIcon"), false);
+  for (const request of [
+    Object.freeze({ ...valid }),
+    Object.create(valid),
+    Object.assign(Object.create({}), valid),
+    Object.defineProperty({ ...valid }, "sessionId", { get: trap }),
+    Object.defineProperty({ ...valid }, "key", { get: trap }),
+    Object.defineProperty({ ...valid }, "setIcon", { get: trap, set: trap }),
+    { ...valid, setIcon: undefined },
+  ]) {
+    const before = Object.getOwnPropertyDescriptors(request);
+    h.attach(request);
+    assert.deepEqual(Object.getOwnPropertyDescriptors(request), before);
+  }
+  assert.equal(trap.mock.callCount(), 0);
+  for (const key of [null, 1, "", "-bad", "a b", "x\n", "a/b", "a".repeat(65)])
+    assert.equal(h.request(key), undefined);
+  const plain = { __proto__: null, ...valid };
+  h.attach(plain);
+  plain.setIcon("★");
+  assert.deepEqual(h.snapshot().badges, ["★"]);
+});
+
+test("only changed, valid badge values advance presentation and occupy one of four places", () => {
+  const h = badgeChild();
+  h.child.begin(1);
+  const key = "A0._:-".padEnd(64, "b");
+  const first = h.request(key);
+  const fifth = h.request("5");
+  const revision = h.child.presentationRevision;
+  first("⚡⚡");
+  const initial = h.snapshot();
+  const controls = ["\n!", "A\x9b", "\x1b[31m!", "a b", "a\u2028", "a\u202e", "x\ud800", "👩‍💻"];
+  const marks = ["\u0301a", "e" + "\u0301".repeat(32)];
+  const invalid = [false, {}, undefined, "", "12345", "⚡⚡⚡", "\u2800", "x\u2800"];
+  for (const icon of ["⚡⚡", ...invalid, ...controls, ...marks]) first(icon);
+  fifth(null);
+  assert.equal(h.child.presentationRevision, revision + 1);
+  assert.deepEqual(h.snapshot().badges, ["⚡⚡"]);
+  for (const name of ["2", "3", "4"]) h.request(name)(name);
+  fifth("5");
+  assert.equal(h.child.presentationRevision, revision + 4);
+  const combined = "e" + "\u0301".repeat(31);
+  h.request(key)(combined);
+  assert.deepEqual(h.snapshot().badges, [combined, "2", "3", "4"]);
+  first(null);
+  assert.deepEqual(h.snapshot().badges, ["2", "3", "4"]);
+  fifth("5");
+  assert.deepEqual(h.snapshot().badges, ["2", "3", "4", "5"]);
+  fifth("⠋");
+  assert.deepEqual(h.snapshot().badges, ["2", "3", "4", "⠋"], "visible Braille still fits");
+  assert.deepEqual(initial.badges, ["⚡⚡"], "older snapshots are detached");
+});
 
 test("thinking and ordinary prose stay separate, and the latest channel supplies the activity label", () => {
   const h = observer();
@@ -488,6 +680,28 @@ const detailLive = {
   preview: "old\nFinal prose",
   channel: "text",
 };
+
+test("a badge cannot absorb a separator and displace the styled Agent Detail border", () => {
+  const h = badgeChild();
+  h.child.begin(1);
+  const setIcon = h.request("mode");
+  // A modifier attached to a base is valid. The other updates would join a gap.
+  for (const icon of ["👍🏽", "X\u0d4e", "\u{11a84}", "🏽"]) {
+    setIcon(icon);
+    const body = renderDetailSummary({ view: detailView(), live: h.snapshot() }, styled, 56);
+    const [, row] = renderDetailFrame(styled, {
+      width: 60,
+      title: "",
+      body,
+      footer: { text: "" },
+      insetFooter: false,
+      hovered: false,
+    });
+    const screen = compositeTuiLine(".".repeat(64), row, 2, 60, 64);
+    assert.equal(visibleWidth(screen), 64, icon);
+    assert.match(stripTerminalSequences(screen), /👍🏽 · .*│\.\.$/u, icon);
+  }
+});
 
 test("details separate active tools, public thinking and ordinary draft without changing source values", () => {
   const input = { view: detailView(), live: detailLive },

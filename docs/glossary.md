@@ -70,6 +70,7 @@ rejects the words under **Not**.
 | **dock**             | The bottom-right column that docked panels share above the footer (`joinDock`).                                                                                      |                   |
 | **Subagents widget** | Steward's roster of Agents above the editor, titled **Subagents**.                                                                                                   | Agent widget      |
 | **Agent Detail**     | Steward's panel with one tab per Agent, showing its tasks and transcript.                                                                                            |                   |
+| **Run badge**        | A child extension's display-only report for one key in one Run. Its **icon** is the text shown beside the model in Agent Detail.                                     |                   |
 | **supervision view** | The Subagents widget and Agent Detail together.                                                                                                                      |                   |
 | **Delegation panel** | Steward's fullscreen panel (`Alt+S`) for session choices. `G` or `W` opens a separate save review.                                                                   | preset picker     |
 | **save review**      | Steward's separate fullscreen confirmation for writing supported routing values to a user or trusted workspace settings file.                                        |                   |

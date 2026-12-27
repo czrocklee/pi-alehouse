@@ -149,8 +149,16 @@ export class StewardSupervision {
             () => activity.begin(task),
             () => stats.beginRun(),
           ),
-        endRun: (kind) => stats.endRun(kind),
-        release: () => stats.dispose(),
+        endRun: (kind) =>
+          observeDisplay(
+            () => activity.end(),
+            () => stats.endRun(kind),
+          ),
+        release: () =>
+          observeDisplay(
+            () => activity.retire(),
+            () => stats.dispose(),
+          ),
       };
     };
   }

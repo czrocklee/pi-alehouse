@@ -411,6 +411,45 @@ test("the model shortens first; whole figures then yield least urgent first", ()
   assert.equal(pricedRow(0), "");
 });
 
+test("Run badges use only spare cells after the full model and effort", () => {
+  const v = { spec: config({ model: "測試模型", thinking: "低" }) };
+  const detail = input(v, { badges: ["⚡⚡"] });
+  const model = "測試模型/低";
+  for (let width = 0; width <= 120; width++) {
+    const baseline = row(v, width);
+    const [line] = renderDetailSummary(detail, ansi, width);
+    const fits = visibleWidth(baseline + " ⚡⚡") <= width;
+    const expected = fits ? baseline.replace(model, `${model} ⚡⚡`) : baseline;
+    assert.equal(stripTerminalSequences(line), expected, `width ${width}`);
+    assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+  }
+});
+
+test("Run badges can use cells freed by omitting whole figures", () => {
+  const v = { spec: config({ model: "gpt", thinking: "off" }) };
+  const [line] = renderDetailSummary(input(v, { badges: ["⚡⚡"] }), theme, 47);
+  assert.equal(line, "⠋ gpt/off ⚡⚡ · ↻3/256 ctx ≈59k/500k · turn 1s");
+});
+
+test("a missing or zero-cell model cannot leave badges beside the effort alone", () => {
+  for (const model of ["", "  ", "\x1b[0m", "\u3164", "\u0301", "\ufe0f"]) {
+    const v = { spec: config({ model }) };
+    assert.equal(renderDetailSummary(input(v, { badges: ["★"] }), theme, 120)[0], row(v));
+  }
+});
+
+test("Run badges keep the fitting prefix without splitting or skipping icons", () => {
+  const detail = input({}, { badges: ["⚡", "⚡⚡", "★", "界"] });
+  const baseline = row();
+  for (const suffix of [" ⚡", " ⚡ ⚡⚡", " ⚡ ⚡⚡ ★", " ⚡ ⚡⚡ ★ 界"]) {
+    const width = visibleWidth(baseline + suffix);
+    const [line] = renderDetailSummary(detail, theme, width);
+    assert.equal(line, baseline.replace("/medium", `/medium${suffix}`));
+  }
+  const [short] = renderDetailSummary(detail, theme, visibleWidth(baseline + " ⚡ ⚡⚡") - 1);
+  assert.equal(short, baseline.replace("/medium", "/medium ⚡"));
+});
+
 test("elevated turn pressure outlasts the shortened model", () => {
   const elevated = row({ turns: 205, max_turns: 256 }, 39);
   assert.match(elevated, /↻205\/256/);

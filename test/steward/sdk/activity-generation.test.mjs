@@ -5,21 +5,18 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  ModelRuntime,
-  SessionManager,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
-import {
-  createAssistantMessageEventStream,
-  InMemoryCredentialStore,
-  InMemoryModelsStore,
-} from "@earendil-works/pi-ai";
-import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-observer.js";
-import { longRunFixture } from "../../support/long-run-fixture.mjs";
-import { renderActivity } from "../../../dist/packages/steward/ui/format.js";
+import { isolateHome } from "../unit/isolated-home.mjs";
+
+await isolateHome("alehouse-activity-");
+process.env.PI_OFFLINE = "1";
+const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
+  await import("@earendil-works/pi-coding-agent");
+const { createAssistantMessageEventStream, InMemoryCredentialStore, InMemoryModelsStore } =
+  await import("@earendil-works/pi-ai");
+const { ChildActivity } =
+  await import("../../../dist/packages/steward/runtime/activity-observer.js");
+const { longRunFixture } = await import("../../support/long-run-fixture.mjs");
+const { renderActivity } = await import("../../../dist/packages/steward/ui/format.js");
 
 const theme = { fg: (_color, text) => text, bold: (text) => text };
 
@@ -47,7 +44,7 @@ test("parallel SDK calls that share a provider ID each count as a tool use", asy
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 test(
-  "real SDK forwards public thinking/text independently and retires previews at response completion",
+  "SDK preserves child payloads and Run badges across dispatches while retiring response previews",
   { timeout: 10000 },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), "alehouse-activity-generation-"));
@@ -62,12 +59,18 @@ test(
     const network = t.mock.method(globalThis, "fetch", () => {
       assert.fail("scripted preview test attempted network IO");
     });
-    const activity = new ChildActivity(root),
-      observed = [];
+    const activity = new ChildActivity(root);
+    const observed = [],
+      errors = [],
+      attachments = [],
+      replacements = [],
+      sent = [];
+    let mode = "fast";
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),
       modelsPath: null,
       modelsStore: new InMemoryModelsStore(),
+      allowModelNetwork: false,
       refreshOnCreate: false,
     });
     runtime.registerProvider("activity-fixture", {
@@ -85,7 +88,7 @@ test(
           maxTokens: 1024,
         },
       ],
-      streamSimple(model) {
+      streamSimple(model, _context, options) {
         const stream = createAssistantMessageEventStream();
         const message = {
           role: "assistant",
@@ -105,6 +108,8 @@ test(
           },
         };
         const script = async () => {
+          const payload = await options.onPayload({ input: "fixture" }, model);
+          sent.push({ payload, badges: activity.snapshot().badges });
           stream.push({ type: "start", partial: message });
           const thinking = { type: "thinking", thinking: "" };
           message.content.push(thinking);
@@ -145,6 +150,7 @@ test(
       },
     });
     const settings = SettingsManager.inMemory({
+      cacheWarming: "off",
       compaction: { enabled: false },
       retry: { enabled: false },
     });
@@ -159,6 +165,25 @@ test(
       agentsFilesOverride: () => ({ agentsFiles: [] }),
       systemPromptOverride: () => "Only answer the synthetic fixture.",
       extensionFactories: [
+        (pi) => {
+          pi.on("before_provider_request", ({ payload }, ctx) => {
+            const channel = "pi-alehouse:steward:run-badge:v1";
+            const badge = { sessionId: ctx.sessionManager.getSessionId(), key: "fast" };
+            pi.events.emit(channel, Object.freeze({ ...badge }));
+            pi.events.emit(channel, {
+              ...badge,
+              get key() {
+                throw new Error("invalid badge must not cause an extension error");
+              },
+            });
+            pi.events.emit(channel, badge);
+            attachments.push({ setter: typeof badge.setIcon, before: activity.snapshot().badges });
+            badge.setIcon?.(mode === "fast" ? "⚡⚡" : null);
+            const replacement = { ...payload, mode };
+            replacements.push(replacement);
+            return replacement;
+          });
+        },
         activity.extension,
         (pi) => {
           pi.on("message_update", (event) => {
@@ -184,9 +209,10 @@ test(
       tools: [],
     });
     childSession = session;
-    await session.bindExtensions({});
-    activity.begin();
+    await session.bindExtensions({ onError: (error) => errors.push(error) });
+    activity.begin(1);
     await session.prompt("Synthetic task");
+    assert.deepEqual(errors, []);
     assert(
       observed.some(
         (event) =>
@@ -201,7 +227,12 @@ test(
         (event) => event.snapshot.channel === "text" && event.line === "replying: Final answer",
       ),
     );
-    assert.deepEqual(activity.snapshot(), { active_tools: [], tool_uses: 0, preview: "" });
+    assert.deepEqual(activity.snapshot(), {
+      active_tools: [],
+      tool_uses: 0,
+      preview: "",
+      badges: ["⚡⚡"],
+    });
     assert.equal(activity.inFlight(), undefined);
     const assistant = session.messages.filter((message) => message.role === "assistant").at(-1);
     assert.equal(
@@ -210,6 +241,20 @@ test(
       "native transcript is not simplified",
     );
     assert.equal(assistant.content[1].text, "running npm test\nFinal answer");
+
+    mode = "normal";
+    await session.prompt("Continue the same task");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(attachments, [
+      { setter: "function", before: undefined },
+      { setter: "function", before: ["⚡⚡"] },
+    ]);
+    assert.deepEqual(sent, [
+      { payload: { input: "fixture", mode: "fast" }, badges: ["⚡⚡"] },
+      { payload: { input: "fixture", mode: "normal" }, badges: undefined },
+    ]);
+    assert.equal(sent[0].payload, replacements[0]);
+    assert.equal(sent[1].payload, replacements[1]);
     assert.equal(network.mock.callCount(), 0);
   },
 );

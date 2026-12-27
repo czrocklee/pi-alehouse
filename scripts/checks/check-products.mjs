@@ -338,7 +338,9 @@ function checkProducts(args) {
     for (const file of ["product-smoke.mjs", "product-offline-guard.mjs"])
       copyFileSync(join(import.meta.dirname, file), join(consumer, file));
     const fixture = delegation ? "steward-plugin-consumer.mjs" : "steward-host-consumer.mjs";
-    for (const file of [fixture, "controlled-provider.mjs"])
+    const support = [fixture, "controlled-provider.mjs"];
+    if (delegation) support.push("pi-jsonl.mjs");
+    for (const file of support)
       copyFileSync(join(repo, "test/support", file), join(consumer, file));
     const label = delegation ? "Steward plugin delegation" : "Installed Pi product smoke";
     const stdout = run(

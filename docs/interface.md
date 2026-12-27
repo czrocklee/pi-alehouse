@@ -182,6 +182,19 @@ current tool observations, usage and bounded **Retained result** previews
 retention truncated** means Hearth may not hold the full result). Inspection
 never consumes updates or completion notices.
 
+In the bottom row, an icon after the model and effort, such as
+`gpt-6.3-astra/high ⚡⚡`, is a [Run badge](contract-steward.md#run-badges)
+reported by a child extension. Its meaning comes from that extension, not
+from Steward. It does not confirm a provider's service tier. The last icons
+stay with that task when it finishes, not with the next task on the Agent.
+
+Steward fits the row without badges first. If a narrow panel drops a figure,
+its space goes back to the model first. Badges can use what's left, so you
+may see a badge even when a figure is hidden. If the model name is shortened,
+missing or takes up no visible cells, Steward hides all badges. The row shows
+whole icons in order up to the first that won't fit: a single `⚡⚡` badge
+never shrinks to `⚡`. The Subagents widget doesn't show badges.
+
 In Agent Detail and Lantern's Cost view, `0` means a reported zero and `?`
 means unknown. `N+?` is a rounded token count plus an unknown part. For
 example, 1,960 known tokens with missing usage read `2.0k+?`, not `≥2.0k`.

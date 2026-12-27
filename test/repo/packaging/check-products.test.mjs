@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   existsSync,
   linkSync,
@@ -13,7 +14,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
+import { onPiLine } from "../../support/pi-jsonl.mjs";
 import { snapshotPreviews } from "../../../scripts/checks/check-products.mjs";
 import {
   allowsStewardExternal,
@@ -42,6 +45,20 @@ function fixture(t) {
   writeFileSync(checksums, rows.join("\n") + "\n");
   return { root, input, snapshot, checksums, rows };
 }
+
+test("Pi JSONL splits only on LF, even across chunks inside a Unicode separator", async () => {
+  const first = { text: "a\u2028b\u2029c" };
+  const second = { type: "agent_settled" };
+  const bytes = Buffer.from(`${JSON.stringify(first)}\r\n${JSON.stringify(second)}\n`);
+  const split = bytes.indexOf("\u2028") + 1;
+  const stdout = Readable.from([bytes.subarray(0, split), bytes.subarray(split)], {
+    objectMode: false,
+  });
+  const records = [];
+  onPiLine(stdout, (line) => records.push(JSON.parse(line)));
+  await once(stdout, "end");
+  assert.deepEqual(records, [first, second]);
+});
 
 test("snapshots exactly the bytes verified by the current preview inventory", (t) => {
   const { input, snapshot, checksums, rows } = fixture(t);
@@ -130,7 +147,7 @@ test("Steward inventory requires both entries and their exact closures", () => {
   ];
   const review = members(["packages/steward/ui/delegation-save-review"]);
   const supervision = (member) =>
-    /^lib\/packages\/steward\/(supervision\.|ui\/|presentation\/|runtime\/(activity-observer|activity-types|line-preview|source-stats|user-stop)\.)/.test(
+    /^lib\/packages\/steward\/(supervision\.|ui\/|presentation\/|runtime\/(activity-observer|activity-types|line-preview|run-badges|source-stats|user-stop)\.)/.test(
       member,
     ) ||
     /^lib\/src\/shared\/(overlay-protocol|stats-protocol|ui-prompt-observer|usage-figures)\./.test(

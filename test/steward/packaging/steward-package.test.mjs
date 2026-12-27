@@ -17,7 +17,6 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -33,6 +32,7 @@ import {
   packageScratch,
   run,
 } from "../../support/package-fixture.mjs";
+import { onPiLine } from "../../support/pi-jsonl.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 const hostPackages = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai", "typebox"];
@@ -59,7 +59,6 @@ async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-se
   );
   const closed = once(child, "close");
   const deadline = setTimeout(() => child.kill("SIGKILL"), 25_000);
-  const input = createInterface({ input: child.stdout });
   let stderr = "";
   let ioError;
   const records = [];
@@ -82,7 +81,7 @@ async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-se
   child.stdin.on("error", (error) => {
     ioError ??= error;
   });
-  input.on("line", (line) => {
+  onPiLine(child.stdout, (line) => {
     try {
       const record = JSON.parse(line);
       records.push(record);
@@ -134,7 +133,6 @@ async function bundledPiDelegation(launcher, cwd, env, args, session = ["--no-se
     return notices[0].message;
   } finally {
     clearTimeout(deadline);
-    input.close();
   }
 }
 
@@ -607,7 +605,7 @@ async function checkInstalledTypes(t, consumer, host, env) {
     assert.equal(result.status, expectedExit, result.stdout + result.stderr);
     return result;
   }
-  await t.test("the strict consumer compiles against the installed host and handoff", () => {
+  await t.test("the strict consumer compiles the host, handoffs and Run badge producer", () => {
     verify(0);
   });
 
@@ -628,6 +626,13 @@ async function checkInstalledTypes(t, consumer, host, env) {
     join(steward, "README.md"),
     (guide) => `${guide}\n${guide}`,
     /Expected one TypeScript handoff example/,
+  );
+  await reject(
+    "the Run badge producer must use Pi's session manager signature",
+    join(steward, "README.md"),
+    (guide) =>
+      guide.replace("ctx.sessionManager.getSessionId()", "ctx.sessionManager.getSessionId(1)"),
+    /run-badge\.mts[^\n]*TS2554[^\n]*Expected 0 arguments, but got 1/,
   );
   await reject(
     "an adjacent declaration cannot mask a missing /host types target",

@@ -67,16 +67,18 @@ Pi's `registerTool`, shutdown and rejection of a host supplying both bindings.
 It also compiles the optional session handoff examples from the packed guide
 and the [contract](contract-steward.md#session-handoff), verifying that the
 packaged handoff accepts each example's arguments and returns the documented
-result. It uses TypeScript's `Node16` ESM resolution,
-not `NodeNext`: Pi's declarations import JSON without the attributes
-`NodeNext` requires.
+result. It compiles the packed guide's [Run badge producer](../packages/steward/README.md#report-a-run-badge)
+against Pi's installed types. This checks the extension API, not delivery on
+the event bus. The compiler uses TypeScript's `Node16` ESM resolution, not
+`NodeNext`: Pi's declarations import JSON without the attributes `NodeNext`
+requires.
 
 `npm run check` runs the same type checker in the Steward packaging fixture.
 It also verifies failures on disposable copies: a missing `/host` types
 target, a reference to a declaration in the consumer root, a broken declaration,
 acceptance of both bindings, tools Pi cannot register, duplicate guide
-examples and a changed handoff result.
-These tests never modify the verified previews.
+examples, an invalid Pi call in the Run badge example and a changed handoff
+result. These tests never modify the verified previews.
 
 `npm run check:plugin-delegation -- "$previews"` installs only Steward, Hearth,
 Joinery and `yaml@2.9.1` beside Pi. A local test extension supplies scripted
@@ -87,8 +89,15 @@ from a fixture file by the child's native `read`), then release it. The test
 extension must run in both parent and child, Steward only in the parent. The
 provider must see the real tool result in the child and the same Run result
 in the parent. A missing tool is a failing acceptance check, not an
-expected-failure pass. This lane says nothing about other extension tools or
-permission plugins in children.
+expected-failure pass.
+
+The configured Run repeats in Pi RPC, where the parent has a UI context.
+Only then does the child receive a [Run badge](contract-steward.md#run-badges)
+setter, and only for its own session ID. Even with that ID, the parent gets
+no setter on its own bus during the child's first model request. JSON mode
+has no observer and must still complete the same work. This checks the
+installed event exchange, not terminal rendering, a provider's service tier,
+other extension tools or permission plugins in children.
 
 ## Owner transitions and supervision
 

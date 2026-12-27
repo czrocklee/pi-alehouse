@@ -123,7 +123,7 @@ export interface AgentDetail {
   thresholds?: UsageThresholds;
   agent_id: string;
   view: DetailRunView;
-  live: GenerationPreview & { active_tools: ActiveTool[]; tool_uses: number };
+  live: ChildActivitySnapshot;
   cwd: string;
   entries(): unknown[] | undefined;
   historyState?(): ActivityHistoryState | undefined;
@@ -386,8 +386,13 @@ export class SubagentsWidget {
       status === "failed" ? SubagentsWidget.LINGER.error : SubagentsWidget.LINGER.normal;
     return (this.age.get(agent_id)?.turns ?? 0) < limit;
   }
+  // Keep Detail-only badges out of widget rows. On a tick even omitted fields
+  // must overwrite the sampled row, or a cleared preview would reappear.
+  private widgetActivity(run: ActivityRun) {
+    const { active_tools, tool_uses, preview, thinking, channel, preparing_tool } = this.live(run);
+    return { active_tools, tool_uses, preview, thinking, channel, preparing_tool };
+  }
   private project(view: DetailRunView): WidgetRun {
-    const live = this.live(view);
     return {
       agent_id: view.agent_id,
       task: view.task,
@@ -422,7 +427,7 @@ export class SubagentsWidget {
       reason: view.outcome?.reason,
       pending_updates: view.pending_updates,
       has_run_warnings: view.cleanup_errors.length > 0,
-      ...live,
+      ...this.widgetActivity(view),
     };
   }
   private views(): DetailRunView[] {
@@ -864,18 +869,11 @@ export class SubagentsWidget {
       const delta = Math.max(0, performance.now() - this.sampledAt);
       this.snapshot = {
         ...this.sampled,
-        runs: this.sampled.runs.map((run) => {
-          const live = this.live(run);
-          return {
-            ...run,
-            ...live,
-            // Omitted live fields mean cleared, not inherited from the sampled row.
-            thinking: live.thinking,
-            channel: live.channel,
-            preparing_tool: live.preparing_tool,
-            ...projectedClocks(run, delta),
-          };
-        }),
+        runs: this.sampled.runs.map((run) => ({
+          ...run,
+          ...this.widgetActivity(run),
+          ...projectedClocks(run, delta),
+        })),
       };
       this.frame++;
       const mount = this.mount,
