@@ -51,7 +51,7 @@ test("rules use themed one-cell glyphs and divider horizontals stay thin", () =>
   const styled = { fg: (role, text) => Array.from(text, (glyph) => `${role}:${glyph}`).join("") };
   const accent = (text) => styled.fg("borderAccent", text);
   const muted = (text) => styled.fg("borderMuted", text);
-  assert.equal(panelRule(styled, 5, "top", edges), accent("╒═") + muted("═") + accent("═╗"));
+  assert.equal(panelRule(styled, 5, "top", edges), accent("╒") + muted("═══") + accent("╗"));
   assert.equal(panelRule(styled, 1, "top", edges), muted("═"));
   assert.equal(panelRule(styled, 0, "top", edges), "");
   assert.equal(panelRule(styled, 5, "divider", edges), muted("├───╢"));

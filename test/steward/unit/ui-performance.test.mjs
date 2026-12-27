@@ -291,7 +291,7 @@ for (const kind of ["thinking", "text", "preparing"])
     const lines = h.paint();
     assert.equal(child.snapshot().tool_uses, 1);
     assert.doesNotMatch(lines[1], /▸\d/, "tool counts remain outside the compact row");
-    assert.match(lines[0], /\bCtx\b/);
+    assert.equal(lines[0], "▸ Subagents · ▹1");
     assert.match(lines[1], / 17% /);
     assert.match(lines[1], /3 pending/);
     assert.match(lines[2], /replying: NEW_DELTA/);

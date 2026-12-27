@@ -28,23 +28,28 @@ function checkInstalled(
   return handoff.newSession(...args);
 }
 `;
+function addExample(path, name, label, key, extra = "") {
+  const examples = new Marked()
+    .lexer(readFileSync(path, "utf8"))
+    .filter((token) => token.type === "code" && token.lang === "ts" && token.text.includes(key));
+  assert.equal(examples.length, 1, `Expected one TypeScript ${label} example in ${path}`);
+  const file = join(scratch, `${name}.mts`);
+  writeFileSync(file, examples[0].text + extra, { flag: "wx" });
+  files.push(file);
+}
 for (const [name, path] of [
   ["guide", guide],
   ["contract", join(import.meta.dirname, "../../docs/contract-steward.md")],
 ]) {
-  const examples = new Marked()
-    .lexer(readFileSync(path, "utf8"))
-    .filter(
-      (token) =>
-        token.type === "code" &&
-        token.lang === "ts" &&
-        token.text.includes("pi-alehouse:steward:session-handoff:v1"),
-    );
-  assert.equal(examples.length, 1, `Expected one TypeScript handoff example in ${path}`);
-  const file = join(scratch, `handoff-${name}.mts`);
-  writeFileSync(file, examples[0].text + checkHandoff, { flag: "wx" });
-  files.push(file);
+  addExample(
+    path,
+    `handoff-${name}`,
+    "handoff",
+    "pi-alehouse:steward:session-handoff:v1",
+    checkHandoff,
+  );
 }
+addExample(guide, "run-badge", "Run badge", "pi-alehouse:steward:run-badge:v1");
 
 // Node16 ESM resolution honors package exports without NodeNext's import
 // attribute requirement on Pi's JSON declarations. Check the full type graph.
@@ -93,4 +98,4 @@ for (const [product, subpath] of [
 const diagnostics = ts.getPreEmitDiagnostics(program);
 if (diagnostics.length)
   throw new Error(ts.formatDiagnostics(diagnostics, ts.createCompilerHost(options)));
-console.log("Installed Hearth and Steward host types and both session handoff examples passed");
+console.log("Installed Hearth and Steward host types, both handoffs and Run badge example passed");

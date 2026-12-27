@@ -260,10 +260,12 @@ export function renderWidget(params: {
   const indent = visibleWidth(BRANCH) + 1;
   const rowWidth = Math.max(0, width - indent);
   const roster = [...prepared.values()];
-  const columns = widgetColumns(roster, rowWidth, summaryWidth - indent);
+  // Only fullscreen needs the figures to line up with labels after expansion.
+  const labelOffset = disclosure || expanded ? summaryWidth - indent : 0;
+  const columns = widgetColumns(roster, rowWidth, labelOffset);
   const layout = columns ?? inlineLayout(roster, rowWidth);
   const rows: Row[] = [
-    { line: columns ? heading + theme.fg("muted", theme.bold(columns.labels)) : heading },
+    { line: expanded && columns ? heading + theme.fg("dim", columns.labels()) : heading },
   ];
   const branch = (text: string, agent?: string) => {
     rows.push({ line: clip(`${theme.fg("dim", BRANCH)} ${text}`), agent, kind: "branch" });

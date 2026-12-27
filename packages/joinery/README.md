@@ -97,8 +97,9 @@ Pi can intercept keys before they reach a panel. For keys it delivers:
   No keys reach `handleInput`. The title shows the resize keys; you can also
   click the zoom, keep and undo hints.
 
-A dock without the keyboard has quiet edges, a title without accent and no keys.
-An [attention label](#keys-on-the-bottom-edge) can still appear for a click.
+The panel name stays in bold `accent` even without the keyboard. A dock without
+the keyboard has quiet corners and no key hints. An
+[attention label](#keys-on-the-bottom-edge) can still appear for a click.
 
 Without `handleInput`, unreserved keys do not pass through to the editor or a dialog.
 Click `✕` to close either panel. A plain left click on the empty backdrop also
@@ -137,11 +138,13 @@ A span's `color` is one of `accent`, `muted`, `dim`, `success`, `warning` or
 sequences and Unicode bidirectional controls but preserves joiners used in
 emoji and written scripts. It clips long lines without losing their styles.
 Your callback owns pagination, scrolling and body styles. For Alehouse tables,
-set `color: "muted", bold: true` on column headers. Use plain bold section
+set `color: "dim", bold: true` on column headers. Use plain bold section
 headings and keep amounts and other core figures neutral.
 
 `width` sets the preferred width in columns.
-A blank title displays `Panel` in framed and compact layouts.
+A blank title displays `Panel` in framed and compact layouts. Pass an optional
+`scope` separately: `title: "Builds", scope: "this branch"` shows `Builds · this branch`
+with the suffix in `dim`. Joinery drops the whole suffix before clipping the name.
 
 ### Keys on the bottom edge
 
@@ -241,9 +244,11 @@ The panel factories above are for text bodies, plain or styled by span, with
 optional clickable cells. Plugins that need their own layout or rendering can compose
 Joinery's lower-level controls with their own Pi components.
 Import those controls from `@pi-alehouse/joinery/controls`. Use `panelChrome`
-(`layout`, `closeHit`, `textRect`, `labelColumn`, `labelWidth`, `titleRows`, `labelRows`,
-`rule`, `side`) for frames bound to Pi's terminal metrics. Unlike the factories,
-these controls accept already styled text; supply trusted labels.
+(`layout`, `closeHit`, `textRect`, `labelColumn`, `labelWidth`, `title`, `columnHeader`,
+`titleRows`, `labelRows`, `rule`, `side`) for frames bound to Pi's terminal metrics.
+Pass single-line plain text without bidirectional controls to `title` (both
+name and scope) and `columnHeader`. Use `labelRows` for trusted, already
+styled labels.
 
 To bound native text selection, call `createPanelTextSelection({ host: tui, component: view })`
 with the component you mount. On each paint pass `panelChrome.textRect(width, height, { inset: 2 })`
@@ -466,12 +471,20 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
   place of the right side for each row that says where a scrolling text is. It
   gives nothing while all of the text is in view. The thumb uses `borderAccent`
   with focus and `borderMuted` without it.
-- `titleRows`, `labelRows` and `rule` use `borderAccent` only for the corners and
-  up to one horizontal stroke each (`╭─` `─╮` `╰─` `─╯`). The rest of the frame
-  and all dividers stay `borderMuted`. `titleRows` paints the title in bold `accent`.
-  Pass `focused: false` for a plain bold title and quieter corners. Joinery tries
-  Pi's `style(text, { fg: "border" })` for those corners. If unavailable or if it
-  changes the glyphs, they use `borderMuted`. Your `fg` need not support `border`.
+- `panelChrome.titleRows` paints the name in bold `accent`. For a custom edge
+  with tabs or status, pass `panelChrome.title(theme, name, scope?, columns?)`
+  to `labelRows` as part of the label. `title` strips terminal sequences from
+  the name and scope. Set `columns` to the space left in `labelWidth` after
+  reserving the tabs, status and separators. The `dim` scope drops before the
+  name clips. With no space, `title` returns an empty string; omit `columns`
+  to show both in full. `panelChrome.columnHeader(theme, text)` paints table
+  labels in bold `dim`.
+- `titleRows`, `labelRows` and `rule` use `borderAccent` only for the four corner
+  glyphs. They also bold them when the theme supports it. Every stroke and divider
+  stays `borderMuted`. Pass `focused: false` for quiet corners without changing
+  the title. Joinery tries Pi's `style(text, { fg: "border" })` for those corners.
+  If unavailable or if it changes the glyphs, they use `borderMuted`. Your `fg`
+  need not support `border`.
 
 ### Figures
 

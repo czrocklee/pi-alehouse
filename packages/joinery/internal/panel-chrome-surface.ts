@@ -1,4 +1,4 @@
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   borderLabelsEnabled,
   panelChromeCloseHit,
@@ -14,16 +14,20 @@ import {
   type InlayFlush,
 } from "./panel-chrome.mjs";
 import {
+  clipTitle,
   frameGlyphs,
   PANEL_CLOSE_COLUMNS,
   panelCloseHit,
   panelCloseTail,
+  panelName,
   panelRule,
   panelSide,
   panelStroke,
+  titleRun,
   type FrameEdges,
   type FrameTheme,
 } from "./panel-frame.mjs";
+import type { PartTheme } from "./panel-parts.ts";
 
 export type { ChromeLayout, FrameEdges };
 
@@ -118,6 +122,39 @@ function rule(
   return panelRule(theme, columns, kind, options?.edges, focused);
 }
 
+function scopedTitle(theme: PartTheme, name: string, scope: string, columns: number): string {
+  if (!visibleWidth(scope.trim())) return "";
+  const suffix = ` · ${scope}`;
+  if (visibleWidth(name) + visibleWidth(suffix) > columns) return "";
+  return (
+    panelName(theme, titleRun(name, defaultMetrics)) +
+    theme.fg("dim", titleRun(suffix, defaultMetrics))
+  );
+}
+
+/** A factory's plain title has its own padding budget. Only a complete
+ * two-tone title uses the custom label band. */
+export function factoryTitle(
+  theme: ChromeTheme & PartTheme,
+  width: number,
+  title: string,
+  scope: string,
+  options: PanelTitleOptions,
+  limit?: number,
+) {
+  const { borderLabels, closable } = labelFrame(options);
+  const room = panelLabelWidth(width, "top", closable, borderLabels);
+  const scoped = scope && scopedTitle(theme, title, scope, limit ?? room);
+  if (scoped) {
+    const columns = visibleWidth(scoped);
+    // A simple title keeps the last spare cell blank rather than touching a stroke.
+    const pad = borderLabels && closable && columns + 1 === room ? " " : "";
+    return { rows: panelChrome.labelRows(theme, width, scoped + pad, "top", options), columns };
+  }
+  const head = limit === undefined ? title : clipTitle(title, limit, defaultMetrics);
+  return { rows: panelChrome.titleRows(theme, width, head, options), columns: visibleWidth(head) };
+}
+
 /** High-level panel frame and chrome helpers bound to Pi's terminal metrics. */
 export const panelChrome = Object.freeze({
   /** Pass `{ framed: true }` to measure the frame's label bands; the default is unframed. */
@@ -130,6 +167,18 @@ export const panelChrome = Object.freeze({
   labelColumn: panelLabelColumn,
   /** The columns an edge's label may use. */
   labelWidth: panelLabelWidth,
+  /** Paint a plain name and optional scope, dropping the scope before clipping the name. */
+  title(theme: PartTheme, name: string, scope = "", columns = Infinity): string {
+    const plain = stripTerminalSequences(name);
+    if (!(columns >= 1) || !visibleWidth(plain.trim())) return "";
+    const scoped = scopedTitle(theme, plain, stripTerminalSequences(scope), columns);
+    if (scoped) return scoped;
+    const text = clipTitle(plain, columns, defaultMetrics);
+    return panelName(theme, titleRun(text, defaultMetrics));
+  },
+  columnHeader(theme: PartTheme, text: string): string {
+    return theme.fg("dim", theme.bold(text));
+  },
   titleRows(
     theme: ChromeTheme,
     width: number,

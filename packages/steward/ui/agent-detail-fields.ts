@@ -5,8 +5,7 @@ import { joinGroups, shortcutHint } from "../../joinery/controls.ts";
 import { formatClock, formatTokens } from "../../joinery/format.ts";
 import { validDifficulty } from "../difficulty.ts";
 import type { HearthRunView } from "../../hearth/index.ts";
-import type { DetailRunView } from "./subagents-widget.ts";
-import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
+import type { AgentDetail, DetailRunView } from "./subagents-widget.ts";
 import { singleLineToolArgumentDisplay } from "../presentation/tool-argument-text.ts";
 import {
   DEFAULT_USAGE_THRESHOLDS,
@@ -50,10 +49,7 @@ const key = (label: string): string =>
   label.length >= LABEL ? `${label.slice(0, LABEL - 1)} ` : label.padEnd(LABEL);
 
 /** Live child state the panel shows beside the Run projection. */
-export interface DetailLive extends GenerationPreview {
-  active_tools: readonly ActiveTool[];
-  tool_uses: number;
-}
+export type DetailLive = AgentDetail["live"];
 export interface DetailInput {
   thresholds?: UsageThresholds;
   view: DetailRunView;
@@ -317,8 +313,9 @@ interface DockSegment {
  * running (not finishing, not exited). The task lives in the title, so it is
  * not repeated here. Figures drop from the least urgent end when the row is
  * narrow; a figure some response left out stays a floor (`≥`) or unknown
- * (`?`), never zero, and no numeric fact is clipped mid-figure. Activity stays
- * in the transcript and Info, not beside the metrics. */
+ * (`?`), never zero, and no numeric fact is clipped mid-figure. Run badges
+ * use only spare cells after the full model label fits. Activity stays in
+ * the transcript and Info, not beside the metrics. */
 export function renderDetailSummary(
   input: DetailInput,
   theme: Theme,
@@ -451,13 +448,22 @@ export function renderDetailSummary(
     kept = [forms.find((form) => form.width <= room) ?? forms.at(-1)!];
     if (clockSegment && total([...kept, clockSegment]) <= room) kept.push(clockSegment);
   }
-  // Dropping whole figures can free more than the initial model shortening
-  // needed. Give those cells back to a surviving model, without restoring any
-  // dropped field or borrowing from the live clock.
+  // Restore the model first with cells freed by dropping figures. Fit badges
+  // last, so they never decide which figures survive or shorten the model.
   const keptModel = kept.find((segment) => segment.key === "model");
   if (keptModel && fits()) {
-    const modelRoom = Math.min(visibleWidth(model), keptModel.width + room - total(kept));
-    replace(segment("model", clipPlainText(model, modelRoom)));
+    const modelRoom = keptModel.width + room - total(kept);
+    let plain = clipPlainText(model, modelRoom);
+    const badges = input.live?.badges;
+    // runModel can be the effort alone. Badges require the full model label.
+    if (plain === model && badges && visibleWidth(singleLineText(s.model)) > 0) {
+      for (const icon of badges) {
+        const next = `${plain} ${icon}`;
+        if (visibleWidth(next) > modelRoom) break;
+        plain = next;
+      }
+    }
+    replace(segment("model", plain));
   }
   // No segment reserves trailing cells: the clock is last, so its ticks only
   // change its own painted width and never leave a hole.

@@ -24,6 +24,7 @@ const elapsedWidth = (runs, width = 157) => {
   const columns = widgetColumns(
     runs.map((row) => prepareWidgetRow(row)),
     width,
+    visibleWidth("▾ Subagents") - 3,
   );
   assert(columns, "columns must fit the painted width");
   return columns.metrics.find((column) => column.key === "elapsed")?.width ?? 0;
@@ -40,7 +41,7 @@ test("a lone 6m48s paints a 5-cell elapsed column with the ordinary two-space ga
   assert.equal(formatClock(row.elapsed_ms), "6m48s");
   assert.equal(elapsedWidth([row]), 5, "the column hugs the longest visible value");
   const line = header(frame([row]), "otter");
-  assert.match(line, /\$1\.45 {2}\$4\.75 {2}6m48s/);
+  assert.match(line, /\$1\.45 \(\$4\.75\) {2}6m48s/);
 });
 
 test("Run cost stands out from the dim Agent total and elapsed time", () => {
@@ -50,7 +51,7 @@ test("Run cost stands out from the dim Agent total and elapsed time", () => {
   const { lines, hits } = frame([row], { theme: { ...theme, fg } });
   const line = lines[hits.indexOf("otter")];
   assert.ok(line.includes(fg("text", "$1.45")), line);
-  assert.ok(line.includes(fg("dim", "$4.75")), line);
+  assert.ok(line.includes(fg("dim", "($4.75)")), line);
   assert.ok(line.includes(fg("dim", "6m48s")), line);
 });
 
@@ -61,13 +62,13 @@ test("identical 5-cell elapsed rows share the column without phantom padding", (
     run("复核🦉", { elapsed_ms: 408_000, ...priced(0) }),
   ];
   assert.equal(elapsedWidth(rows), 5);
-  const result = frame(rows);
+  const result = frame(rows, { expanded: true });
+  const totalEnd = position(result.lines[0], "(Total)", true);
   for (const row of rows) {
     const line = header(result, row.agent_id);
-    const totalEnd = position(result.lines[0], "Total", true);
     assert.equal(position(line, "6m48s") - totalEnd, 2, line);
     if (row.cost !== row.agent_cost.amount)
-      assert.equal(position(line, `$${row.agent_cost.amount.toFixed(2)}`, true), totalEnd, line);
+      assert.equal(position(line, ` ($${row.agent_cost.amount.toFixed(2)})`, true), totalEnd, line);
   }
 });
 
@@ -84,11 +85,11 @@ test("mixed durations set one shared width from the longest visible value", () =
   assert.equal(new Set(ends).size, 1, "numeric right ends share one column");
   assert.match(header(result, "agent-5"), / 1h40m /, "hours keep to two units");
   const longest = header(result, "agent-4");
-  assert.equal(position(longest, "10m00s") - position(longest, "$1.25", true), 2);
+  assert.equal(position(longest, "10m00s") - position(longest, "($1.25)", true), 2);
   // Short values may pad; they stay right-aligned instead of forcing a fixed
   // two-space gap per row.
   const shortest = header(result, "agent-0");
-  assert.equal(position(shortest, " 0ms") - position(shortest, "$1.25", true), 4);
+  assert.equal(position(shortest, " 0ms") - position(shortest, "($1.25)", true), 4);
 });
 
 test("a ticking clock reserves six cells; settled rows fit the figure and Time heading", () => {
@@ -113,6 +114,22 @@ test("a ticking clock reserves six cells; settled rows fit the figure and Time h
     }
 });
 
+test("a nonfullscreen turn clock uses spare cells to keep the following figures steady", () => {
+  const anchors = new Set();
+  for (const turn_elapsed_ms of [9_000, 15_000, 60_000, 600_000]) {
+    const row = run("otter", {
+      status: "running",
+      turn_elapsed_ms,
+      elapsed_ms: 1_200_000,
+      ...priced(0.4),
+    });
+    const line = header(frame([row], { disclosure: false, maxLines: 2 }), "otter");
+    assert.ok(line.includes(` ${formatClock(turn_elapsed_ms)} `), line);
+    anchors.add(position(line, "$0.40"));
+  }
+  assert.equal(anchors.size, 1);
+});
+
 test("live minutes, prices and percentages can gain a digit without shifting the task", () => {
   const headings = new Set();
   for (const [elapsed_ms, turns, tokens, price] of [
@@ -128,9 +145,9 @@ test("live minutes, prices and percentages can gain a digit without shifting the
       ...priced(price, price + 1),
       runtime: { activity: "idle", context: { tokens, context_window: 100 } },
     });
-    const result = frame([row]);
+    const result = frame([row], { expanded: true });
     const title = result.lines[0];
-    assert.match(title, /Turns +Ctx +Run +Total +Time +Task$/);
+    assert.match(title, /Turns +Ctx +Run +\(Total\) +Time +Task$/);
     const line = header(result, "live");
     assert.equal(position(title, "Task"), position(line, "Review task"));
     assert.ok(line.includes(formatClock(elapsed_ms)));
@@ -157,18 +174,18 @@ for (const width of [160, 94]) {
         pending_updates: 1,
         ...priced(cost, cost + 0.004),
       });
-      const result = frame([row], { width });
+      const result = frame([row], { width, expanded: true });
       const title = result.lines[0];
       const line = header(result, "otter");
-      assert.equal(title.includes("Total"), showTotal, `${cost}: ${title}`);
+      assert.match(title, showTotal ? /Run +\(Total\) +Time/ : /Run +Time/);
       assert.equal(position(line, price, true), position(title, "Run", true), line);
       if (showTotal && total)
-        assert.equal(position(line, ` ${total}`, true), position(title, "Total", true), line);
+        assert.equal(position(line, ` (${total})`, true), position(title, "(Total)", true), line);
       const prices = line.match(
         /m\/high +3\/256 +(.+?) +12s +Review pending changes \(1 pending\)$/,
       );
       assert(prices, line);
-      assert.deepEqual(prices[1].split(/ {2,}/), showTotal && total ? [price, total] : [price]);
+      assert.deepEqual(prices[1].split(/ +/), showTotal && total ? [price, `(${total})`] : [price]);
       assert.equal(position(line, row.description), position(title, "Task"));
       headings.add(title);
     }
@@ -178,11 +195,11 @@ for (const width of [160, 94]) {
 
 test("a reused Agent's first quote, even a floor, keeps the model, Total and task anchors", () => {
   for (const [width, previous, showTotal] of [
-    [99, 0.5, true],
-    [90, 0.5, false],
-    [98, 0.5, false],
     [100, 0.5, true],
-    [99, 100.5, false],
+    [90, 0.5, false],
+    [99, 0.5, false],
+    [101, 0.5, true],
+    [100, 100.5, false],
     [160, 100.5, true],
   ]) {
     const headings = new Set();
@@ -203,16 +220,16 @@ test("a reused Agent's first quote, even a floor, keeps the model, Total and tas
         pending_updates: 1,
         ...fields,
       });
-      const result = frame([row], { width });
+      const result = frame([row], { width, expanded: true });
       const title = result.lines[0];
       const line = header(result, "otter");
       assert.match(line, /m\/high +3\/256/);
       assert.ok(line.endsWith("Review pending changes (1 pending)"), line);
       assert.ok(visibleWidth(line) <= width, line);
       assert.equal(position(line, ` ${price}`, true), position(title, "Run", true));
-      assert.equal(title.includes("Total"), showTotal, title);
+      assert.match(title, showTotal ? /Run +\(Total\) +Time/ : /Run +Time/);
       if (showTotal)
-        assert.equal(position(line, ` ${total}`, true), position(title, "Total", true));
+        assert.equal(position(line, ` (${total})`, true), position(title, "(Total)", true));
       else assert.ok(!line.includes(total), line);
       assert.equal(position(line, row.description), position(title, "Task"));
       headings.add(title);
@@ -221,8 +238,8 @@ test("a reused Agent's first quote, even a floor, keeps the model, Total and tas
   }
 });
 
-test("only a price that needs the seventh cell can displace Total at 99 columns", () => {
-  for (const width of [99, 100]) {
+test("only a price that needs the seventh cell can displace Total at 100 columns", () => {
+  for (const width of [100, 101]) {
     const headings = [9.99, 10].map((cost) => {
       const row = run("otter", {
         status: "running",
@@ -231,16 +248,22 @@ test("only a price that needs the seventh cell can displace Total at 99 columns"
         pending_updates: 1,
         ...partial(cost, cost + 0.5),
       });
-      const result = frame([row], { width });
+      const result = frame([row], { width, expanded: true });
+      const compact = frame([row], { width });
+      assert.match(compact.lines[0], /Subagents/);
+      assert.doesNotMatch(compact.lines[0], /Turns|Run|Total|Time|Task/);
+      assert.deepEqual(compact.lines.slice(1), result.lines.slice(1));
       const line = header(result, "otter");
-      const showTotal = width === 100 || cost < 10;
-      assert.equal(result.lines[0].includes("Total"), showTotal);
-      assert.ok(line.includes(` ≥$${cost.toFixed(2)} `), line);
-      assert.equal(line.includes(` ≥$${(cost + 0.5).toFixed(2)} `), showTotal);
+      const showTotal = width === 101 || cost < 10;
+      assert.match(result.lines[0], showTotal ? /Run +\(Total\) +Time/ : /Run +Time/);
+      const price = `≥$${cost.toFixed(2)}`;
+      const total = showTotal ? ` (≥$${(cost + 0.5).toFixed(2)})` : "";
+      assert.ok(line.includes(` ${price}${total} `), line);
+      if (!showTotal) assert.match(line, /≥\$10\.00 +12s/);
       assert.ok(line.endsWith("Review pending changes (1 pending)"), line);
       return result.lines[0];
     });
-    if (width === 100) assert.equal(headings[1], headings[0]);
+    if (width === 101) assert.equal(headings[1], headings[0]);
   }
 });
 
@@ -249,15 +272,15 @@ test("no Total is reserved for a first Run or a settled Agent with equal display
     run("otter", { status: "running", ...priced(0.016) }),
     run("otter", { status: "completed", ...priced(0.016, 0.02) }),
   ]) {
-    const result = frame([row]);
-    assert.doesNotMatch(result.lines[0], /Total/);
+    const result = frame([row], { expanded: true });
+    assert.match(result.lines[0], /Run +Time +Task$/);
     assert.match(header(result, "otter"), /\$0\.02 +12s +Review task$/);
   }
 });
 
 for (const [metric, before, after] of [
   ["Run", [partial(9.99, 10.99), "≥$9.99"], [partial(10, 11), "≥$10.00"]],
-  ["Total", [partial(8.99, 9.99), "≥$9.99"], [partial(9, 10), "≥$10.00"]],
+  ["(Total)", [partial(8.99, 9.99), "(≥$9.99)"], [partial(9, 10), "(≥$10.00)"]],
   [
     "Turns",
     [{ turns: 99, max_turns: 1024 }, "99/1024"],
@@ -267,7 +290,7 @@ for (const [metric, before, after] of [
   test(`live ${metric} columns stay fixed from ${before[1]} to ${after[1]}`, () => {
     const titles = [before, after].map(([fields, expected]) => {
       const row = run("otter", { status: "running", ...fields });
-      const result = frame([row]);
+      const result = frame([row], { expanded: true });
       const title = result.lines[0];
       const line = header(result, "otter");
       assert.equal(position(line, expected, true), position(title, metric, true));

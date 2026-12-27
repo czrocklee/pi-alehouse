@@ -1,6 +1,6 @@
 // Copied into the installed product consumer; no checkout or Steward host API is loaded.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -13,8 +13,10 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import * as ai from "@earendil-works/pi-ai";
 import { controlledProvider } from "./controlled-provider.mjs";
+import { onPiLine } from "./pi-jsonl.mjs";
 
 const providerName = "plugin-steward-fixture";
 const agent = "finch";
@@ -23,7 +25,8 @@ const label = "Read ordinary fixture";
 const instructions = "Use only the admitted ordinary read tool.";
 const childPrompt = "Read the supplied fixture file and report its exact text.";
 const readId = "plain-child-read";
-const marker = "Steward plugin fixture finished.";
+// Both separators must survive inside one JSONL record in JSON and RPC modes.
+const marker = "Steward\u2028plugin fixture\u2029finished.";
 const parentCalls = [
   [
     "agent_spawn",
@@ -56,20 +59,34 @@ function modelToolResult(messages, id, name) {
   return result;
 }
 
+function readSessions(path) {
+  return readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
 // The user extension registers only a test provider. It supplies no child
 // opener, tools, or permission hooks.
 export function registerPluginFixtureProvider(pi, { mode, readPath, evidencePath, sessionsPath }) {
+  const requestBadge = (sessionId) => {
+    const request = { sessionId, key: "example" };
+    pi.events.emit("pi-alehouse:steward:run-badge:v1", request);
+    return request.setIcon;
+  };
   // Each session this extension runs a model turn in, and whether Steward
   // loaded there too (its commands are registered by then).
-  let recorded = false;
+  let session;
   pi.on("before_agent_start", (_event, ctx) => {
-    if (recorded) return;
-    recorded = true;
+    if (session) return;
     const steward = pi.getCommands().some(({ name }) => name === "alehouse-delegation");
-    appendFileSync(
-      sessionsPath,
-      `${JSON.stringify({ id: ctx.sessionManager.getSessionId(), steward })}\n`,
-    );
+    const id = ctx.sessionManager.getSessionId();
+    const wrongSessionBadge = typeof requestBadge(randomUUID());
+    const setIcon = requestBadge(id);
+    setIcon?.("⚡⚡");
+    setIcon?.(null);
+    session = { id, steward, hasUI: ctx.hasUI, badge: typeof setIcon, wrongSessionBadge };
+    appendFileSync(sessionsPath, `${JSON.stringify(session)}\n`);
   });
   const provider = controlledProvider(ai);
   const [template] = provider.config.models;
@@ -79,6 +96,7 @@ export function registerPluginFixtureProvider(pi, { mode, readPath, evidencePath
   });
   let parentStep = 0;
   let childStep = 0;
+  let childBadgeOnParent;
   let observedReadText;
   function childReadText() {
     if (observedReadText === undefined) {
@@ -105,6 +123,10 @@ export function registerPluginFixtureProvider(pi, { mode, readPath, evidencePath
         "Child received literal role instructions",
       );
       if (childStep++ === 0) {
+        // The parent's provider handles this request while the child Run is executing.
+        const [parent, child] = readSessions(sessionsPath);
+        assert.equal(session.id, parent.id, "Worker transport must use the parent provider");
+        childBadgeOnParent = typeof requestBadge(child.id);
         assert(
           context.messages.some(
             ({ role, content }) => role === "user" && JSON.stringify(content).includes(childPrompt),
@@ -146,6 +168,9 @@ export function registerPluginFixtureProvider(pi, { mode, readPath, evidencePath
         case "agent_wait":
         case "agent_read":
           assert.equal(result.reason, name === "agent_wait" ? "done" : "snapshot", name);
+          // Assert in the parent: a failed worker assertion reaches it only as task_issue.
+          if (name === "agent_wait")
+            assert.equal(childBadgeOnParent, "undefined", "No child badge on the parent bus");
           assert.deepEqual(result.tasks, [
             { agent, task: 1, status: "completed", label, result: finalText(childReadText()) },
           ]);
@@ -165,15 +190,17 @@ export function registerPluginFixtureProvider(pi, { mode, readPath, evidencePath
   });
 }
 
-function runPi({ cliPath, guard, workspace, env, mode }) {
-  const result = spawnSync(
+async function runPi({ cliPath, guard, workspace, env, cliMode }) {
+  const rpc = cliMode === "rpc";
+  const message = "Run the scripted Steward plugin fixture.";
+  const running = promisify(execFile)(
     process.execPath,
     [
       "--import",
       guard,
       cliPath,
       "--mode",
-      "json",
+      cliMode,
       "--model",
       `${providerName}/parent`,
       "--thinking",
@@ -186,39 +213,55 @@ function runPi({ cliPath, guard, workspace, env, mode }) {
       "--no-context-files",
       "--no-prompt-templates",
       "--no-themes",
-      "Run the scripted Steward plugin fixture.",
+      ...(rpc ? [] : [message]),
     ],
     {
       cwd: workspace,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
-      encoding: "utf8",
       timeout: 45_000,
+      killSignal: "SIGKILL",
       maxBuffer: 2 * 1024 * 1024,
     },
   );
-  const diagnostics = `${mode}: Pi CLI exit ${result.error?.message ?? result.signal ?? result.status}\n${result.stderr ?? ""}\n${result.stdout?.slice(-4000) ?? ""}`;
-  assert(!result.error && result.status === 0, diagnostics);
-  assert.equal(result.stderr.trim(), "", diagnostics);
-  const events = result.stdout
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+  const { stdin, stdout } = running.child;
+  const events = [];
+  let ioError;
+  stdin.on("error", (error) => (ioError ??= error));
+  onPiLine(stdout, (line) => {
+    try {
+      const event = JSON.parse(line);
+      events.push(event);
+      // EOF shuts RPC down. Prompt acceptance alone does not mean the Run finished.
+      if (rpc && (event.type === "agent_settled" || event.success === false)) stdin.end();
+    } catch (error) {
+      ioError ??= error;
+      stdin.end();
+    }
+  });
+  if (rpc) stdin.write(JSON.stringify({ type: "prompt", message }) + "\n");
+  else stdin.end();
+  const { stderr } = await running;
+  assert.ifError(ioError);
+  assert.equal(stderr.trim(), "", stderr);
+  assert.deepEqual(
+    events.filter((event) => event.type === "extension_error" || event.success === false),
+    [],
+  );
+  if (rpc) assert(events.some(({ type }) => type === "agent_settled"));
   const messages = events
     .filter(({ type, message }) => type === "message_end" && message.role === "assistant")
     .map(({ message }) => message);
-  assert(messages.length, `${mode}: no parent assistant message`);
+  assert(messages.length, "no parent assistant message");
   const errors = messages.filter(({ stopReason }) => ["aborted", "error"].includes(stopReason));
   assert.deepEqual(
     errors.map(({ errorMessage }) => errorMessage),
     [],
-    mode,
   );
-  assert.deepEqual(messages.at(-1).content, [{ type: "text", text: marker }], mode);
+  assert.deepEqual(messages.at(-1).content, [{ type: "text", text: marker }]);
   return events.filter(({ type }) => type === "tool_execution_end");
 }
 
-function checkPluginDelegation() {
+async function checkPluginDelegation() {
   assert.equal(process.env.PI_OFFLINE, "1");
   const agentDir = process.env.PI_CODING_AGENT_DIR;
   const cwd = process.cwd();
@@ -236,6 +279,7 @@ function checkPluginDelegation() {
   const guard = join(consumer, "product-offline-guard.mjs");
   const steward = join(modules, "@pi-alehouse/steward");
   const scratch = mkdtempSync(join(dirname(agentDir), "plugin-delegation-"));
+  let scenario = "setup";
   try {
     const workspace = join(scratch, "workspace");
     const home = join(scratch, "home");
@@ -274,11 +318,6 @@ function checkPluginDelegation() {
       }),
       { flag: "wx" },
     );
-    const nonce = `plain-read-${randomUUID()}`;
-    const readPath = join(workspace, "fixture.txt");
-    const evidencePath = join(scratch, "worker-tool-result.json");
-    const sessionsPath = join(scratch, "extension-sessions.jsonl");
-    writeFileSync(readPath, nonce, { flag: "wx" });
     const yamlPath = join(isolatedAgent, "alehouse.yaml");
     const extension = join(extensions, "fixture-provider.ts");
     const configured = `version: 1
@@ -298,24 +337,29 @@ delegation:
         slots:
 ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${providerName}/worker, effort: off }`).join("\n")}
 `;
-    for (const [mode, yaml] of [
-      ["no_roles", null],
-      ["off", configured.replace("enabled: true", "enabled: false")],
-      ["configured", configured],
+    for (const [mode, yaml, cliMode] of [
+      ["no_roles", null, "json"],
+      ["off", configured.replace("enabled: true", "enabled: false"), "json"],
+      ["configured", configured, "json"],
+      ["configured", configured, "rpc"],
     ]) {
+      scenario = `${mode}/${cliMode}`;
+      const nonce = `plain-read-${randomUUID()}`;
+      const readPath = join(workspace, `${mode}-${cliMode}.txt`);
+      const sessionsPath = join(scratch, `${mode}-${cliMode}-sessions.jsonl`);
+      const evidencePath = join(scratch, `${mode}-${cliMode}-tool-result.json`);
+      writeFileSync(readPath, nonce, { flag: "wx" });
       if (yaml !== null) writeFileSync(yamlPath, yaml);
       writeFileSync(
         extension,
         `import { registerPluginFixtureProvider } from ${JSON.stringify(import.meta.filename)};\nexport default (pi) => registerPluginFixtureProvider(pi, ${JSON.stringify({ mode, readPath, evidencePath, sessionsPath })});\n`,
       );
-      rmSync(sessionsPath, { force: true });
-      const tools = runPi({ cliPath, guard, workspace, env, mode });
-      const sessions = readFileSync(sessionsPath, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
+      const tools = await runPi({ cliPath, guard, workspace, env, cliMode });
+      const sessions = readSessions(sessionsPath);
       if (yaml === null) assert(!existsSync(yamlPath), "No-role startup must not seed settings");
       else assert.equal(readFileSync(yamlPath, "utf8"), yaml, `${mode} must not change settings`);
+      assert.equal(sessions[0].hasUI, cliMode === "rpc");
+      assert.equal(sessions[0].badge, "undefined", "No Run badge in the parent");
       if (mode !== "configured") {
         assert.deepEqual(tools, [], mode);
         assert(!existsSync(evidencePath), `${mode} must not run a child`);
@@ -344,6 +388,13 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${providerName}/wo
         "The child loads the parent's extensions without Steward",
       );
       assert.notEqual(sessions[0].id, sessions[1].id);
+      assert.equal(sessions[1].wrongSessionBadge, "undefined", "No badge for another session");
+      assert.equal(sessions[1].hasUI, false);
+      assert.equal(
+        sessions[1].badge,
+        cliMode === "rpc" ? "function" : "undefined",
+        "Only a supervised child receives a Run badge setter",
+      );
       assert.equal(wait.reason, "done", JSON.stringify(wait));
       assert.deepEqual(wait.tasks, [
         { agent, task: 1, status: "completed", label, result: finalText(nonce) },
@@ -361,12 +412,16 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${providerName}/wo
       assert.equal(readFileSync(readPath, "utf8"), nonce);
     }
     console.log(
-      "Installed Steward plugin: no roles, Off, a child with the parent's extensions but not Steward, native child read, exact Run result and confirmed release",
+      "Installed Steward plugin: no roles, Off, a child with the parent's extensions but not Steward, session-bound Run badge, native child read, exact Run result and confirmed release",
     );
+  } catch (cause) {
+    const tail = typeof cause?.stdout === "string" ? cause.stdout.slice(-4000) : "";
+    const details = tail ? `\nPi stdout tail:\n${tail}` : "";
+    throw new Error(`Steward plugin fixture failed: ${scenario}${details}`, { cause });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
-  checkPluginDelegation();
+  await checkPluginDelegation();

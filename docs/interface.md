@@ -21,30 +21,33 @@ Type `/alehouse-` in Pi to see which commands are available:
 
 ## Subagents widget
 
-Steward's **Subagents** roster shows active work and recent outcomes. In
-fullscreen, click the **Subagents** heading and status counts on the left to
-expand or collapse the roster. The column headings on the right of the same
-line aren't controls. Use **Prev** / **Next** if the roster spans pages.
+Steward's **Subagents** roster shows active work and recent outcomes. The
+compact view omits column labels. In fullscreen, click **Subagents** or the
+status counts to expand the roster. Where the table fits, the labels appear
+on the same line. They aren't controls. Use **Prev** / **Next** to change
+pages and click **Subagents** again to collapse the roster.
 
 The overview puts Agents with newly accepted tasks first. When space is
 tight, the compact view reserves a row for one unanswered question (`?`) and,
 if space permits, one row with live activity. The remaining rows show the most
 recently accepted tasks. The widget uses at most a third of the terminal
-height, up to 16 lines. If the activity line does not fit, its clock moves
-to the Agent's main row (**This turn** in the table). Very narrow rows can
-hide the clock.
+height, up to 16 lines.
 
 Each row starts with a status mark and the Agent's name in accent color,
 bold for live work. Next come `role/dN` and the model and admitted effort.
-On a wide screen, **Turns** shows turns used/allowed, **Ctx** shows observed
-context usage, and **Time** shows elapsed Run time. **Task** comes last,
-with any attention notes.
+Read the figures on a wide screen from left to right:
 
-**Run** is this Run's cost in USD. **Total** includes all of that Agent's Runs
-in this session. A blank **Total** cell beside a cost means the displayed
-amounts match. If the Agent incurred costs on earlier Runs, the roster
-reserves space for **Total** while the current Run is live, even when the
-cell is blank. Afterward, the column can disappear if no amounts differ.
+- `3/256` (**Turns**) means turns used/allowed. If the activity line doesn't
+  fit, the current turn's clock (**This turn**) follows here.
+- `8%` (**Ctx**) is observed context usage.
+- `$0.01 ($0.11)` (**Run (Total)**) shows this Run's cost in USD, then the
+  Agent's total across all its Runs in this session. When the amounts read
+  the same, the cost appears once. If earlier Runs incurred costs, the roster
+  keeps room for the total while the current Run is live.
+- `6m25s` (**Time**) is elapsed Run time. **Task** comes last, with any
+  attention notes.
+
+Cost marks:
 
 - `$?` means unknown. It can appear alone when **Total** is hidden. If neither
   amount is reported, `—` fills the **Run** cell when other rows have prices.
@@ -53,14 +56,14 @@ cell is blank. Afterward, the column can disappear if no amounts differ.
 - `<$0.01` is a known positive cost that rounds to zero. `>$0.00` is a positive
   subtotal below one cent with more cost unknown.
 
-A missing **Total** column does **not** mean the amounts match. Narrow views
-may hide it to keep the model visible. To check the Agent's total, open
+A missing total does **not** mean the amounts match. Narrow views may hide
+it to keep the model visible. To check the Agent's total, open
 [Agent Detail](#agent-detail-and-transcript), press `I` for **Info** and
 look for `cost`.
 
 When the table no longer fits, costs appear inline as `$0.40 ($1.25 total)`.
-The total may still be omitted for space. Inline clocks can be unlabeled;
-when both appear, turn time comes before elapsed Run time.
+The total or a clock may be omitted for space. When both clocks appear,
+turn time comes before elapsed Run time.
 
 The role name comes from the [user role map](routing.md#agent-roles). Opening
 Agent Detail can show pending updates and questions without consuming or answering
@@ -89,6 +92,10 @@ Joinery panels support two border-label styles: **Inlaid** (`true`, the
 default), which places titles, tabs, close controls and action hints on the
 panel frame, and **Inset** (`false`), which keeps the border continuous and
 places them inside the frame.
+
+In either layout, a highlighted name identifies the panel, not the keyboard
+focus. Look for emphasized corners and key hints to see which panel takes keys.
+Cost never takes the keyboard.
 
 In Pi, Lantern reads `ui.borderLabels` from user and trusted workspace
 `alehouse.yaml` at interactive session start, and Steward reads it when it
@@ -181,6 +188,19 @@ current tool observations, usage and bounded **Retained result** previews
 (**Preview clipped** means the panel shows less than Hearth retained; **Owner
 retention truncated** means Hearth may not hold the full result). Inspection
 never consumes updates or completion notices.
+
+In the bottom row, an icon after the model and effort, such as
+`gpt-6.3-astra/high ⚡⚡`, is a [Run badge](contract-steward.md#run-badges)
+reported by a child extension. Its meaning comes from that extension, not
+from Steward. It does not confirm a provider's service tier. The last icons
+stay with that task when it finishes, not with the next task on the Agent.
+
+Steward fits the row without badges first. If a narrow panel drops a figure,
+its space goes back to the model first. Badges can use what's left, so you
+may see a badge even when a figure is hidden. If the model name is shortened,
+missing or takes up no visible cells, Steward hides all badges. The row shows
+whole icons in order up to the first that won't fit: a single `⚡⚡` badge
+never shrinks to `⚡`. The Subagents widget doesn't show badges.
 
 In Agent Detail and Lantern's Cost view, `0` means a reported zero and `?`
 means unknown. `N+?` is a rounded token count plus an unknown part. For

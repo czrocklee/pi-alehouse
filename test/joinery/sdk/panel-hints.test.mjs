@@ -5,6 +5,7 @@ import { TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
 import { assertPanelRules } from "../../support/panel-rules.mjs";
+import { assertAnsiStyle } from "../../support/panel-style.mjs";
 import { plainTheme, startPanelScreen, testTerminal } from "./terminal.mjs";
 
 const ESC = "\x1b";
@@ -91,6 +92,24 @@ for (const borderLabels of [true, false])
       f.click(cell("Esc close"));
       assert.deepEqual(done.slice(3), ["close"]);
     });
+
+test("a title-only dock keeps its bold accent when the editor takes the keyboard", (t) => {
+  const f = fixture(t);
+  open(t, f, {
+    width: 8,
+    title: "Ω",
+    theme: {
+      fg: (role, text) => (role === "accent" ? `\x1b[36m${text}\x1b[39m` : text),
+      bold: (text) => `\x1b[1m${text}\x1b[22m`,
+    },
+  });
+  for (const focused of [true, false]) {
+    if (!focused) f.tui.setFocus(f.root);
+    const [, y] = f.at("Ω");
+    assert.doesNotMatch(f.paint().join("\n"), /╭|alpha|Esc close/u);
+    assertAnsiStyle(f.tui.getScreenLines()[y], "Ω", [1, 36]);
+  }
+});
 
 test("a dock without the keyboard shows only what needs attention, on a quiet edge", (t) => {
   const f = fixture(t);

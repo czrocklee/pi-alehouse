@@ -96,8 +96,8 @@ test("overflow reserves a live identity despite arbitrarily many questions and p
   for (const maxLines of [4, 6]) {
     const result = frame(rows, { maxLines, shouldShowFinished: () => false });
     assert(result.hits.includes("live"), result.lines.join("\n"));
-    assert.match(result.lines[result.hits.indexOf("live")], /live-identity.*1m00s/);
-    assert.match(result.lines[0], /Turns +This turn +Time/);
+    assert.match(result.lines[result.hits.indexOf("live")], /live-identity.*3\/256 +1m00s +12s/);
+    assert.equal(result.lines[0], "▸ Subagents · ?8 ▹1 ✓3");
     assert.doesNotMatch(result.lines.slice(1).join("\n"), /\bturn /);
     const shownQuestions = result.hits.filter((id) => id?.startsWith("question-")).length;
     assert.match(result.lines.at(-1), new RegExp(`${8 - shownQuestions} needs input, 3 attention`));
@@ -360,7 +360,7 @@ test("overflow-only metadata cannot add compact columns, while expanded pages sh
       if (line.includes("⎿")) continue;
       seen.add(id);
       starts.add(visibleWidth(line.slice(0, line.indexOf("Review task"))));
-      const cost = line.match(/(\$\?|—)(?: +(≥\$0\.29))? +12s +Review task$/);
+      const cost = line.match(/(\$\?|—)(?: +\((≥\$0\.29)\))? +12s +Review task$/);
       assert(cost, line);
       costEnds.add(visibleWidth(line.slice(0, cost.index + cost[1].length)));
       assert.deepEqual(cost.slice(1), id === "hidden" ? ["$?", "≥$0.29"] : ["—", undefined], line);

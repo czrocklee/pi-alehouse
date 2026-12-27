@@ -14,6 +14,7 @@ import {
   shortcutHint,
 } from "../../../packages/joinery/controls.ts";
 import { standaloneStatsHost } from "../../support/stats-view.mjs";
+import { assertAnsiStyle } from "../../support/panel-style.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { ContextView } = await jiti.import("../../../packages/lantern/context-view.ts");
@@ -49,37 +50,6 @@ const ansiTheme = {
   bg: (_tone, text) => `\x1b[44m${text}\x1b[49m`,
   underline: (text) => `\x1b[4m${text}\x1b[24m`,
 };
-
-/** Check the effective attributes of every character, not just the presence
- * of an opening SGR that could have been canceled by a nested fragment. */
-function assertAnsiStyle(row, fragment, expected) {
-  const start = plain(row).indexOf(fragment);
-  assert.ok(start >= 0, `missing ${JSON.stringify(fragment)} in ${plain(row)}`);
-  const state = new Set();
-  const resets = { 22: [1, 2], 24: [4], 39: [36, 37, 90], 49: [44] };
-  const sgrOrChar = new RegExp(`${String.fromCharCode(27)}\\[([\\d;]*)m|.`, "g");
-  let index = 0;
-  for (const [token, params] of row.matchAll(sgrOrChar)) {
-    if (params !== undefined) {
-      for (const code of params.split(";").map(Number)) {
-        if (code === 0) state.clear();
-        else if (resets[code]) for (const removed of resets[code]) state.delete(removed);
-        else {
-          if ([36, 37, 90].includes(code)) for (const fg of resets[39]) state.delete(fg);
-          state.add(code);
-        }
-      }
-    } else if (index++ >= start) {
-      assert.deepEqual(
-        [...state].sort((a, b) => a - b),
-        expected,
-        `${token} in ${fragment}`,
-      );
-      if (index === start + fragment.length) return;
-    }
-  }
-  assert.fail(`did not read all of ${fragment}`);
-}
 
 const colored = (theme, tone, text) =>
   theme.calls.some(([kind, value, body]) => kind === "fg" && value === tone && body === text);

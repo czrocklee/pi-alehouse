@@ -59,6 +59,44 @@
   change re-registers `agent_spawn` with its new guideline, with the
   same parameters, so the group keeps its ownership.
 
+## Run badges
+
+The Steward plugin owns the [Agent Detail display](interface.md#agent-detail-and-transcript).
+An extension running in a plain child can report an icon for the executing
+Run. The extension defines the icon's meaning. Steward neither reads provider
+requests for badges nor changes routing, settings, usage or permissions. Badges
+are not model messages or saved history.
+
+Emit `pi-alehouse:steward:run-badge:v1` on **the child's** `pi.events` with a
+fresh, extensible plain object. Give it own data properties `sessionId` (the
+child's `ctx.sessionManager.getSessionId()`) and `key` (matching
+`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$`). Omit `setIcon`. Steward adds
+`setIcon(icon: string | null): void` synchronously. See the
+[producer example](../packages/steward/README.md#report-a-run-badge).
+
+- No setter is normal. Steward ignores a different session ID, a proxy,
+  an accessor in place of either field, an existing `setIcon` or any other
+  invalid request. There is no observer on the parent bus, between Runs,
+  in the explicit host entry or when the parent has no UI context. The child
+  itself does not need a UI.
+- The setter addresses one key in one Run. Up to four keys can hold icons,
+  in order of first successful write. Replacing a value keeps its place.
+  `null` removes it and frees the place. An invalid value or a fifth key's
+  write changes nothing; it is not queued.
+- An icon occupies 1–4 cells by Pi's `visibleWidth` and at most 32 UTF-16
+  code units. It cannot start with a combining mark or contain Unicode
+  controls, format characters, unpaired surrogates, separators or the blank
+  Braille character (`U+2800`). This rules out ANSI, bidi controls, spaces and
+  emoji sequences with a zero-width joiner. Each space around the icon must
+  remain a separate grapheme: `👍🏽` is valid, but a skin tone modifier on
+  its own or a trailing `U+0D4E` would join a space. Right-to-left letters
+  are allowed, but terminals that reorder bidirectional text may also move
+  nearby figures.
+- A response ending or retrying does not end the Run. At execution exit,
+  Steward keeps the final icons while that Run is shown and ignores later
+  writes. Shutdown and release also retire the setter. Reusing an Agent does
+  not carry icons to the next task, even while it is queued.
+
 ## Session preset
 
 If every offered role has a role preset, the plugin skips preset history.

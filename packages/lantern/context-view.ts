@@ -365,7 +365,7 @@ export class ContextView {
     const blank = listCursor(theme, false);
     const table = contextTable(basis, this.rows, width - 4 - visibleWidth(blank), this.metrics);
     this.metrics = table.metrics;
-    const lines = [this.frame.row(blank + this.fg("muted", theme.bold(table.header)), width)];
+    const lines = [this.frame.row(blank + panelChrome.columnHeader(theme, table.header), width)];
     if (!this.rows.length)
       lines.push(this.frame.row(blank + this.fg("muted", "No sources yet."), width));
     const end = Math.min(this.rows.length, this.offset + this.viewport);
@@ -421,7 +421,7 @@ export class ContextView {
   private topRows(width: number, height: number, y: number, borderLabels: boolean): string[] {
     const { theme } = this.options;
     this.frame.close.paint(width, true, height);
-    const name = theme.bold(TITLE);
+    const name = panelChrome.title(theme, TITLE);
     const tabs = fitTabs(
       theme,
       panelChrome.labelWidth(width, "top", true, borderLabels) - TABS_X,
@@ -435,7 +435,7 @@ export class ContextView {
       this.focused,
     );
     this.targets.add(panelChrome.labelColumn(borderLabels) + TABS_X, y, tabs.areas);
-    const label = joinGroups(theme, [this.focused ? this.fg("accent", name) : name, tabs.text]);
+    const label = joinGroups(theme, [name, tabs.text]);
     return panelChrome.labelRows(theme, width, label, "top", {
       closable: true,
       closeHovered: this.frame.close.hovered,
@@ -538,9 +538,10 @@ export class ContextView {
   ): string {
     const { theme } = this.options;
     const figures = snapshot ? [this.usage(snapshot), contextAmount(snapshot)] : [];
+    const name = panelChrome.title(theme, TITLE);
     const texts = snapshot
-      ? [...figures.map((figure) => joinGroups(theme, [TITLE, figure])), ...figures, TITLE]
-      : ["Context is unavailable.", TITLE];
+      ? [...figures.map((figure) => joinGroups(theme, [name, figure])), ...figures, name]
+      : ["Context is unavailable.", name];
     for (const text of [...texts, ""]) {
       const used = visibleWidth(text);
       if (used > width) continue;

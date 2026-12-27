@@ -472,6 +472,72 @@ test("Info reads the first retained page of the exact Run, and only from this Ow
     assert.equal(supervision.readRetainedResult(stale), undefined, JSON.stringify(stale));
 });
 
+function supervisedChild(t) {
+  const { attach } = roster(t);
+  const view = (task, status) => ({ ...viewOf("a1", status, `r${task}`), task });
+  const { supervision, set } = attach(view(1, "running"));
+  const observer = supervision.observer(PARENT)({
+    agentId: "a1",
+    name: "finch",
+    role: "scout",
+    cwd: "/work",
+    tools: [],
+  });
+  const child = host();
+  observer.extension(child.pi);
+  child.fire("session_start", {}, context("child"));
+  observer.beginRun(1);
+  const channel = "pi-alehouse:steward:run-badge:v1";
+  return {
+    observer,
+    show: (task, status) => set(view(task, status)),
+    badges: () => supervision.widget.presentationAgents()[0].live.badges,
+    request() {
+      const badge = { sessionId: "child", key: "mode" };
+      child.pi.events.emit(channel, badge);
+      return badge.setIcon;
+    },
+    listeners: () => child.listeners.get(channel)?.length ?? 0,
+  };
+}
+
+for (const [kind, status] of [
+  ["success", "completed"],
+  ["error", "failed"],
+  ["aborted", "stopped"],
+]) {
+  test(`a ${status} Run keeps its final badge but accepts no more reports`, (t) => {
+    const h = supervisedChild(t);
+    const held = h.request();
+    held("A");
+    h.observer.endRun(kind);
+    h.show(1, status);
+    held("B");
+    assert.equal(h.request(), undefined);
+    assert.equal(h.listeners(), 0);
+    assert.deepEqual(h.badges(), ["A"]);
+  });
+}
+
+test("reuse needs a new badge setter and release retires it even without endRun", (t) => {
+  const h = supervisedChild(t);
+  const first = h.request();
+  first("A");
+  h.observer.endRun("success");
+  h.show(2, "running");
+  h.observer.beginRun(2);
+  assert.equal(h.badges(), undefined);
+  const second = h.request();
+  second("B");
+  first(null);
+  assert.deepEqual(h.badges(), ["B"]);
+  h.observer.release();
+  second("C");
+  assert.equal(h.request(), undefined);
+  assert.equal(h.listeners(), 0);
+  assert.deepEqual(h.badges(), ["B"]);
+});
+
 test("child activity and Stats still observe work when a preview hook fails to install", (t) => {
   const { attach, frames } = roster(t);
   const { pi, supervision, fire } = attach({ ...viewOf("a1", "running"), task: 1 });

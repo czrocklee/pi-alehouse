@@ -33,9 +33,10 @@ test("a lone reached limit adds no attention column or hole before any roster la
   for (const width of [120, 160, 240]) {
     const baseline = frame(
       rows.map((row) => ({ ...row, limit_reached: false })),
-      { width },
+      { width, expanded: true },
     );
-    const result = frame(rows, { width });
+    const result = frame(rows, { width, expanded: true });
+    assert.equal(position(result.lines[0], "Turns"), position(baseline.lines[0], "Turns"));
     const starts = new Set();
     for (const row of rows) {
       const line = header(result, row.agent_id);
@@ -43,7 +44,6 @@ test("a lone reached limit adds no attention column or hole before any roster la
       starts.add(position(line, row.description));
       for (const token of ["worker/d3", "m/high"])
         assert.equal(position(line, token), position(old, token));
-      assert.equal(position(result.lines[0], "Turns"), position(baseline.lines[0], "Turns"));
       for (const token of [
         `${row.turns}/256`,
         row.cost === 12.3 ? "$12.30" : row.cost ? "$0.27" : "$0.00",

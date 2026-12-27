@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { OwnerController } from "../../../dist/packages/hearth/core/owner-controller.js";
 import { hearthView } from "../../support/memory-lease.mjs";
 import { SubagentsWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
@@ -12,7 +13,7 @@ import {
   renderDetailTitle,
 } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { FakePort, task, until } from "../../support/controller-fixture.mjs";
-import { theme } from "../../support/widget-fixture.mjs";
+import { render, theme } from "../../support/widget-fixture.mjs";
 
 async function setup(t, observations) {
   const ports = new Map();
@@ -77,25 +78,75 @@ async function setup(t, observations) {
   };
 }
 
-test("queued and never-executed reuse shows no previous Run activity but keeps Agent history", async (t) => {
+async function observedRun(t) {
   const registry = new ChildActivityRegistry();
   const h = await setup(t, registry.observations);
   const original = await h.owner.submit("original", task("Read", { name: "alice" }));
   const port = await h.started(original);
   const activity = registry.track(original.agent_id, "/work");
   const handlers = new Map();
-  activity.extension({ on: (name, handler) => handlers.set(name, handler) });
+  const events = createEventBus();
+  activity.extension({ events, on: (name, handler) => handlers.set(name, handler) });
   const entries = [{ type: "message", message: { role: "user" } }];
-  handlers.get("session_start")({}, { sessionManager: { getEntries: () => entries } });
+  const sessionManager = {
+    getSessionId: () => port.session_id,
+    getEntries: () => entries,
+    getLeafId: () => null,
+    getEntryCount: () => entries.length,
+  };
+  handlers.get("session_start")({}, { sessionManager });
   activity.begin(original.task);
+  const badge = { sessionId: port.session_id, key: "mode" };
+  events.emit("pi-alehouse:steward:run-badge:v1", badge);
+  return { h, original, port, activity, handlers, entries, setIcon: badge.setIcon };
+}
+
+test("a badge alone refreshes cached Agent Detail metrics without changing the widget", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { h, original, handlers, setIcon } = await observedRun(t);
+  const summary = () => renderDetailSummary(h.detail(original.agent_id), theme, 120)[0];
+  const widgetFrame = () => {
+    h.widget.wake();
+    return render([{ ...h.widget.snapshot.runs[0], elapsed_ms: 0, turn_elapsed_ms: 0 }]);
+  };
+  const initial = widgetFrame();
+  assert.match(initial[1], /alice/);
+  assert.doesNotMatch(summary(), /★/);
+  const before = h.widget.presentationVersion();
+  assert.notEqual(before, undefined);
+  const reads = h.counts();
+  setIcon("★");
+  assert.notEqual(h.widget.presentationVersion(), before);
+  assert.match(summary(), /controlled\S* ★ ·/);
+  assert.deepEqual(h.counts(), reads, "the cached Owner roster is still current");
+  assert.deepEqual(widgetFrame(), initial);
+  const row = () => h.widget.snapshot.runs[0];
+  assert.equal(row().badges, undefined, "the sampled widget row omits Detail-only badges");
+  handlers.get("tool_execution_start")({ toolCallId: "id", toolName: "read", args: {} });
+  t.mock.timers.tick(80);
+  assert.equal(row().active_tools[0].name, "read");
+  assert.equal(row().badges, undefined, "animation does not reintroduce badges");
+  setIcon(null);
+  handlers.get("tool_execution_end")({ toolCallId: "id" });
+  t.mock.timers.tick(80);
+  assert.equal(row().active_tools.length, 0);
+  assert.equal(row().badges, undefined);
+  assert.doesNotMatch(summary(), /★/);
+});
+
+test("queued and never-executed reuse shows no previous Run activity but keeps Agent history", async (t) => {
+  const { h, original, port, activity, handlers, entries, setIcon } = await observedRun(t);
+  setIcon("★");
   handlers.get("tool_execution_start")({ toolCallId: "id", toolName: "read", args: {} });
   handlers.get("tool_execution_end")({ toolCallId: "id" });
   // Leave an in-flight message in the observer, as if its end event was missed.
   const message = { role: "assistant" };
   handlers.get("message_start")({ message });
+  activity.end();
   port.finish();
   await h.settle(original);
   const current = () => h.detail(original.agent_id);
+  assert.deepEqual(current().live.badges, ["★"]);
   assert.equal(current().live.tool_uses, 1);
   assert.equal(current().inFlight(), message);
 
@@ -103,6 +154,7 @@ test("queued and never-executed reuse shows no previous Run activity but keeps A
   await h.started(busy);
   const queued = await h.owner.submit("next", { resume: original.agent_id, prompt: "Next" });
   assert.equal(current().view.status, "queued");
+  assert.equal(current().live.badges, undefined);
   assert.equal(current().live.tool_uses, 0);
   assert.equal(current().inFlight(), undefined);
   h.widget.wake();
@@ -113,6 +165,7 @@ test("queued and never-executed reuse shows no previous Run activity but keeps A
   h.owner.stop(queued.run_id);
   await h.settle(queued);
   assert.equal(current().view.status, "stopped");
+  assert.equal(current().live.badges, undefined);
   assert.equal(current().live.tool_uses, 0);
   assert.equal(current().inFlight(), undefined);
   assert.deepEqual(current().entries(), entries);

@@ -14,14 +14,13 @@ import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-o
 
 const frameDefaults = { owner, theme, spinnerFrame: 0, shouldShowFinished: () => true };
 
-function assertHeading(frame, title) {
+const basicLabels = /^ {2,}Turns +Time {2}Task$/;
+
+function assertHeading(frame, title, labels = /^$/) {
   const heading = stripTerminalSequences(frame.lines[0]);
   assert.equal(heading.slice(0, title.length), title);
   assert.equal(frame.headingWidth, visibleWidth(title), "only the title is clickable");
-  assert.match(
-    heading.slice(title.length),
-    /^(?: {2,}(?:Turns|This turn|Ctx|Run|Total|Time|Task))*$/,
-  );
+  assert.match(heading.slice(title.length), labels);
 }
 
 test("an empty, unblocked owner renders nothing at all", () => {
@@ -55,7 +54,7 @@ test("the body follows input order and the tree closes exactly once", () => {
 
 test("a trailing activity line hands its corner to the header above it", () => {
   const lines = render([run("r", { status: "running", name: "solo" })]);
-  assert.match(lines[0], / {2}Turns +Time {2}Task$/);
+  assert.equal(lines[0], "▸ Subagents · ▹1");
   assert.match(lines[1], /^└─ ⠋ solo {2}worker\/d3 {2}m\/high {2,}3\/256 {2,}12s {2}Task$/);
   assert.equal(lines[2], "   " + "  ⎿  thinking…");
   assert.equal(lines.filter((line) => line.includes("│")).length, 0);
@@ -81,7 +80,7 @@ test("owner trouble is directly after the heading and survives an overflowing bo
     owner: { blocked: true, error: "PARENT_HISTORY_UNAVAILABLE", resident: 9, resident_limit: 9 },
   });
   assert(lines.length <= 12, String(lines.length));
-  assert.match(lines[0], /^▸ Subagents \(full\) · ▹9 +Turns +Time {2}Task$/);
+  assert.equal(lines[0], "▸ Subagents (full) · ▹9");
   assert.match(lines[1], /^├─ ✗ owner blocked: PARENT_HISTORY_UNAVAILABLE$/);
   assert.equal(lines.filter((line) => /^[├└]─ ⠋ /.test(line)).length, 9);
   assert.doesNotMatch(
@@ -404,9 +403,7 @@ test("default disclosure arrows and opt-in mugs advertise only usable heading in
     for (const expanded of [false, true]) {
       const glyph = beerMugs ? (expanded ? "🍻" : "🍺") : expanded ? "▾" : "▸";
       const frame = renderWidget({ ...params, beerMugs, expanded });
-      assertHeading(frame, `${glyph} Subagents · ✓1`);
-      if (expanded) assert.match(frame.lines[0], / {2}Turns +Time {2}Task$/);
-      else assert.equal(frame.lines[0], `${glyph} Subagents · ✓1`);
+      assertHeading(frame, `${glyph} Subagents · ✓1`, expanded ? basicLabels : undefined);
       assert.doesNotMatch(frame.lines[0], beerMugs ? /^[▸▾●○]|Subagents \d/ : /🍺|🍻|Subagents \d/);
       assert.deepEqual(frame.hits, expanded ? [undefined, "idle"] : [undefined]);
       for (const overrides of [
@@ -607,7 +604,8 @@ test("all spinner frames keep static active heading glyphs and disclosure fixed 
       shouldShowFinished: () => true,
     };
     const first = renderWidget({ ...params, spinnerFrame: 0 });
-    assertHeading(first, `${disclosure} Subagents · ▹1 ✓1`);
+    const labels = expanded ? basicLabels : undefined;
+    assertHeading(first, `${disclosure} Subagents · ▹1 ✓1`, labels);
     assert.equal(first.lines[0].indexOf(disclosure), 0);
     assert.equal(first.lines[0].split(" · ").length, 2, "one separator before the summary");
     for (const [spinnerFrame, glyph] of SPINNER.entries()) {
@@ -624,6 +622,7 @@ test("all spinner frames keep static active heading glyphs and disclosure fixed 
     assertHeading(
       renderWidget({ ...params, runs: settled, spinnerFrame: 1 }),
       `${disclosure} Subagents · ✓2`,
+      labels,
     );
   }
 });
@@ -753,7 +752,7 @@ test("the current-turn clock prefixes activity, while total duration remains in 
   const live = render([
     run("a", { status: "running", name: "solo", turn_elapsed_ms: 15600, elapsed_ms: 12400 }),
   ]);
-  assert.match(live[0], / {2}Turns +Time {2}Task$/);
+  assert.equal(live[0], "▸ Subagents · ▹1");
   assert.match(live[1], / {2}3\/256 /);
   assert.match(live[1], /12s {2}Task$/);
   assert.doesNotMatch(live[1], /15s/);
@@ -763,7 +762,7 @@ test("the current-turn clock prefixes activity, while total duration remains in 
   const done = render([
     run("a", { status: "completed", name: "solo", turn_elapsed_ms: 15600, elapsed_ms: 12400 }),
   ]);
-  assert.match(done[0], / {2}Turns +Time {2}Task$/);
+  assert.equal(done[0], "▸ Subagents · ✓1");
   assert.match(done[1], / {2}3\/256 /);
   assert.match(done[1], /12s {2}Task$/);
   assert.doesNotMatch(done.join("\n"), /15s|turn /);
@@ -774,16 +773,19 @@ test("the current-turn clock prefixes activity, while total duration remains in 
   assert.match(queued, /1 queued$/);
 });
 
-test("the grid labels the current turn only when activity yields to identities", () => {
+test("when activity yields to identities, the turn clock precedes elapsed time in both views", () => {
   const runs = [
     run("a", { status: "running", name: "solo", turn_elapsed_ms: 15600 }),
     run("b", { status: "completed", name: "done" }),
   ];
-  const [heading, live, settled] = render(runs, { maxLines: 3 });
-  assert.match(heading, / {2}Turns {2}This turn {2,}Time {2}Task$/);
+  const [summary, live, settled] = render(runs, { maxLines: 3 });
+  assert.equal(summary, "▸ Subagents · ▹1 ✓1");
   assert.match(live, / {2}3\/256 +15s +12s {2}Task$/);
   assert.match(settled, / {2}3\/256 +12s {2}Task$/);
-  assert.equal(heading.indexOf("This turn") + "This turn".length, live.indexOf("15s") + 3);
+  const [heading, first] = render(runs, { maxLines: 3, expanded: true });
+  assert.match(heading, / {2}Turns {2}This turn {2,}Time {2}Task$/);
+  assert.equal(heading.indexOf("This turn") + "This turn".length, first.indexOf("15s") + 3);
+  assert.equal(first.indexOf("15s"), live.indexOf("15s"));
   assert.equal(settled.indexOf("12s"), live.indexOf("12s"));
 });
 
@@ -1327,7 +1329,7 @@ test("context distinguishes unknown, zero and over-window snapshots and fits nar
       model: "gpt-5.6-sol",
       runtime: { activity: "generating", context: { tokens, context_window: 272000 } },
     });
-    const [heading, line] = render([a]);
+    const [heading, line] = render([a], { expanded: true });
     assert.match(heading, / {2}Ctx +Time {2}Task$/);
     assert.ok(line.includes(`  ${percent}  `), line);
     for (const width of [12, 40, 80]) {
@@ -1375,8 +1377,8 @@ test("a long task yields to warnings and compact metrics at 120 and 160 columns"
       assert.ok(lines[1].includes(text), `${width}: missing ${text}: ${lines[1]}`);
     }
     assert.equal(lines[1].includes("gpt-5.6-sol/high"), width === 160, lines[1]);
-    assert.match(lines[0], / {2}Run +Total +Time {2}Task$/);
-    assert.match(lines[1], /\$0\.50 {2,}\$1\.25/);
+    assert.equal(lines[0], "▸ Subagents · ▹1");
+    assert.match(lines[1], /\$0\.50 +\(\$1\.25\)/);
     assert.ok(lines[1].indexOf("run warning") < lines[1].indexOf("3 pending"));
     assert.doesNotMatch(lines[1], /▸77/);
     assert.match(stripTerminalSequences(lines[1]), /Review.*… \(run warning · 3 pending\)$/);
@@ -1447,7 +1449,7 @@ test("inline prices label the Agent total and preserve partial marks", () => {
 });
 
 test("a wholly unknown cost needs no column", () => {
-  const [heading, unpriced] = render([run("b", { status: "running" })]);
+  const [heading, unpriced] = render([run("b", { status: "running" })], { expanded: true });
   assert.doesNotMatch(heading, /Run|Total/);
   assert.doesNotMatch(unpriced, /\$|—/);
 });
@@ -1507,10 +1509,16 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
   for (const width of [160, 200]) {
     let plain;
     for (const th of [theme, styled]) {
-      const frame = renderWidget({ ...frameDefaults, runs: rows, theme: th, width, maxLines: 13 });
+      const frame = renderWidget({
+        ...frameDefaults,
+        runs: rows,
+        theme: th,
+        width,
+        maxLines: 13,
+        expanded: true,
+      });
       const [heading, ...body] = frame.lines.map(stripTerminalSequences);
-      assertHeading(frame, "▸ Subagents · ✓3");
-      assert.match(heading, / {2}Turns +Ctx +Run +Total +Time {2}Task$/);
+      assertHeading(frame, "▾ Subagents · ✓3", /^ {2,}Turns +Ctx +Run +\(Total\) +Time {2}Task$/);
       if (plain)
         assert.deepEqual([heading, ...body], plain, "trusted ANSI cannot affect column allocation");
       else plain = [heading, ...body];
@@ -1539,7 +1547,7 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
         Turns: ["3/256", "120/1024", "0/8"],
         Ctx: ["27%", "100%", "0%"],
         Run: ["$0.27", "$12.30", "$0.00"],
-        Total: ["$1.25", "$18.10", undefined],
+        "(Total)": ["($1.25)", "($18.10)", undefined],
         Time: ["12s", "1h02m", "1.0s"],
       };
       for (const [label, values] of Object.entries(metrics)) {
@@ -1554,7 +1562,8 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
           "natural trailing task width leaves unused terminal columns at the far right",
         );
         assert.doesNotMatch(line, /▸\d/);
-        assert.doesNotMatch(line, /[()[\]→↻]| · |ctx /, line);
+        const total = metrics["(Total)"][i];
+        assert.doesNotMatch(total ? line.replace(total, "") : line, /[()[\]→↻]| · |ctx /, line);
         const fields = [...columns.slice(0, 2), ...Object.values(metrics), columns[2]]
           .map((tokens) => tokens[i])
           .filter(Boolean);
@@ -1563,7 +1572,11 @@ test("wide roster columns align by terminal cells across variable, CJK and ANSI 
             line.indexOf(fields[column]) + fields[column].length,
             line.indexOf(fields[column + 1]),
           );
-          assert.match(gap, /^ {2,}$/, `two-space column separator: ${JSON.stringify(gap)}`);
+          assert.match(
+            gap,
+            fields[column + 1] === total ? /^ +$/ : /^ {2,}$/,
+            `column separator: ${JSON.stringify(gap)}`,
+          );
         }
       }
     }
@@ -1646,7 +1659,7 @@ test("pagination and missing observations preserve roster-wide column anchors wi
       shouldShowFinished: () => false,
     });
     pages = frame.pagination.pages;
-    assert.match(frame.lines[0], / {2}Turns +Ctx +Run +Total +Time {2}Task$/);
+    assert.match(frame.lines[0], / {2}Turns +Ctx +Run +\(Total\) +Time {2}Task$/);
     headings.add(frame.lines[0]);
     for (const [index, id] of frame.hits.entries()) {
       if (!id) continue;
@@ -1694,7 +1707,8 @@ test("responsive columns shed model and context before useful trailing task spac
   });
   for (const [width, shown] of [
     [160, ["model", "context", "total"]],
-    [120, ["model", "context", "total"]],
+    [121, ["model", "context", "total"]],
+    [120, ["model", "context"]],
     [115, ["model", "context"]],
     [100, ["context", "total"]],
     [90, ["context"]],
@@ -1705,7 +1719,7 @@ test("responsive columns shed model and context before useful trailing task spac
     [40],
     [20],
   ]) {
-    const frame = renderWidget({ ...frameDefaults, runs: [row], width });
+    const frame = renderWidget({ ...frameDefaults, runs: [row], width, expanded: true });
     const line = stripTerminalSequences(frame.lines[1]);
     assert.equal(frame.hits[1], "responsive");
     assert(frame.lines.every((line) => visibleWidth(line) <= width));
@@ -1813,7 +1827,7 @@ test("a roster row rounds its context and names one cost", () => {
       runtime: { activity: "generating", context: { tokens: 267, context_window: 1000 } },
     }),
   ])[1];
-  assert.match(line, / {2}3\/256 {2,}27% {2,}\$0\.27 {2,}\$\? {2}/);
+  assert.match(line, / {2}3\/256 {2,}27% {2,}\$0\.27 +\(\$\?\) {2}/);
 });
 
 test("headings omit cost while each row keeps its own Run and Agent prices", () => {
@@ -1844,8 +1858,10 @@ test("headings omit cost while each row keeps its own Run and Agent prices", () 
       expanded,
     });
     assert.doesNotMatch(frame.lines[0], /latest|Σ|\$|lifetime/);
-    assert.match(frame.lines[0], /▹1 ✓4/);
-    assert.match(frame.lines[0], / {2}Run +Total +Time {2}Task$/);
+    if (expanded) assert.match(frame.lines[0], /▹1 ✓4 +Turns +Run +\(Total\) +Time {2}Task$/);
+    else assert.equal(frame.lines[0], "▸ Subagents · ▹1 ✓4");
+    const runEnd = frame.lines[1].indexOf("$0.12") + "$0.12".length;
+    if (expanded) assert.equal(runEnd, frame.lines[0].indexOf("Run") + 3);
     for (const [id, price, total] of [
       ["a", "$0.12", "$0.68"],
       ["b", "$0.15", "$3.15"],
@@ -1855,9 +1871,9 @@ test("headings omit cost while each row keeps its own Run and Agent prices", () 
       ["unknown", "—"],
     ]) {
       const line = frame.lines[frame.hits.indexOf(id)];
-      assert.equal(line.indexOf(price) + price.length, frame.lines[0].indexOf("Run") + 3, id);
+      assert.equal(line.indexOf(price) + price.length, runEnd, id);
       const prices = line.slice(line.indexOf(price), line.indexOf("12s")).trimEnd();
-      assert.deepEqual(prices.split(/ {2,}/), total ? [price, total] : [price], id);
+      assert.deepEqual(prices.split(/ +/), total ? [price, `(${total})`] : [price], id);
       if (id === "unknown") assert.doesNotMatch(line, /\$/);
     }
   }
@@ -2108,5 +2124,5 @@ test("widget distinguishes compaction/retry from stale prose and shows incomplet
     }).lines;
   assert.match(lines({ ...current, runtime: { activity: "compacting" } })[2], /compacting context/);
   assert.match(lines({ ...current, runtime: { activity: "retrying" } })[2], /retrying provider/);
-  assert.match(lines(current)[1], / {2}≥\$0\.25 {2,}≥\$1\.25 {2}/);
+  assert.match(lines(current)[1], / {2}≥\$0\.25 +\(≥\$1\.25\) {2}/);
 });

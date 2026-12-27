@@ -137,6 +137,42 @@ Validate the exact tarballs with `npm run check:plugin-delegation -- "$previews"
 the parent must see the child's real `read` result for the same Run and confirm
 release, not just report saved status.
 
+## Report a Run badge
+
+An extension loaded in the **child** can put an icon after the model and
+effort in Agent Detail (`Alt+A`). For example, mark a task once it starts a
+`read` call. Install the extension where Pi loads it for every session in that
+directory, not with `-e` (parent only). The child has no UI of its own, so
+don't gate the report on `ctx.hasUI`.
+
+```ts
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export default function markRead(pi: ExtensionAPI) {
+  pi.on("tool_execution_start", ({ toolName }, ctx) => {
+    if (toolName !== "read") return;
+    try {
+      const badge: {
+        sessionId: string;
+        key: string;
+        setIcon?: (icon: string | null) => void;
+      } = { sessionId: ctx.sessionManager.getSessionId(), key: "example.read" };
+      pi.events.emit("pi-alehouse:steward:run-badge:v1", badge);
+      badge.setIcon?.("📖");
+    } catch {
+      // An optional display must not fail the tool hook.
+    }
+  });
+}
+```
+
+Use a fresh object and a key unique to your extension. A missing setter is
+normal. Write again to replace the icon, or pass `null` to clear it. For
+asynchronous work, get the setter **before** starting and use that same setter
+in the callback. It expires at execution exit; asking again from an old
+callback could label a new Run. Never wait for a badge or change a request
+because of one. See the [Run badge limits](https://github.com/czrocklee/pi-alehouse/blob/main/docs/contract-steward.md#run-badges).
+
 ## Explicit host integration
 
 Importing `@pi-alehouse/steward/host` starts nothing. **Calling

@@ -123,8 +123,8 @@ test("native roster clicks toggle only the heading and counts, not the gap or co
       {
         ...view("bronze", 1),
         runtime: { activity: "idle", context: { tokens: 250, context_window: 1000 } },
-        usage: { total: { cost: 0.25 }, partial: [] },
-        agent_cost: { amount: 1, partial: false },
+        usage: { total: { cost: 0.01 }, partial: [] },
+        agent_cost: { amount: 0.11, partial: false },
       },
     ],
   });
@@ -136,22 +136,35 @@ test("native roster clicks toggle only the heading and counts, not the gap or co
   const column = (line, text) => visibleWidth(line.slice(0, line.indexOf(text)));
   assert.match(amber, /amber/);
   assert.match(activity, /thinking/);
-  assert.match(bronze, /bronze.*Roster fixture/);
+  assert.match(bronze, /bronze.*\$0\.01 +\(\$0\.11\).*Roster fixture/);
   click(column(activity, "thinking"), 2);
   click(column(bronze, "Roster fixture"), 3);
   assert.deepEqual(h.opened, ["amber", "bronze"]);
 
-  assert.match(heading, /^▸ Subagents .*✓1 {2,}Turns +Ctx +Run +Total +Time +Task/);
-  const gap = column(heading, "✓1") + visibleWidth("✓1");
-  for (const x of [gap, column(heading, "Turns"), column(heading, "Task")]) {
-    click(x, 0);
-    assert.equal(h.paint()[0], heading, `column ${x} must not toggle the roster`);
-  }
-  click(gap - 1, 0);
-  assert.match(h.paint()[0], /^▾ Subagents/);
-  click(0, 0);
+  assert.equal(heading.trimEnd(), "▸ Subagents · ▹1 ✓1");
+  const gap = visibleWidth(heading.trimEnd());
+  click(gap, 0);
   assert.equal(h.paint()[0], heading);
-  assert.deepEqual(h.opened, ["amber", "bronze"], "heading clicks never open Detail");
+  click(gap - 1, 0);
+  const [expanded, ...body] = h.paint();
+  assert.match(
+    expanded.trimEnd(),
+    /^▾ Subagents · ▹1 ✓1 {2,}Turns +Ctx +Run +\(Total\) +Time +Task$/,
+  );
+  assert.deepEqual(body.slice(0, 3), [amber, activity, bronze]);
+  for (const x of [
+    gap,
+    column(expanded, "Turns"),
+    column(expanded, "(Total)"),
+    column(expanded, "Task"),
+  ]) {
+    click(x, 0);
+    assert.equal(h.paint()[0], expanded, `column ${x} must not toggle the roster`);
+  }
+  click(column(bronze, "($0.11)"), 3);
+  click(gap - 1, 0);
+  assert.equal(h.paint()[0], heading);
+  assert.deepEqual(h.opened, ["amber", "bronze", "bronze"], "heading clicks never open Detail");
 });
 
 test("native roster clicks stay bound to the pressed Agent, not the repainted row", (t) => {

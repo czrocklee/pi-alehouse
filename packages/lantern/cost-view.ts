@@ -296,7 +296,7 @@ function costLines(table: CostTable, theme: Theme, width: number): string[] {
     const header =
       fitName(COST_NAMES, keyWidth) +
       columns.map(({ label, size }) => padStart(label, size)).join("");
-    lines.push(row([theme.fg("muted", theme.bold(header))]));
+    lines.push(row([panelChrome.columnHeader(theme, header)]));
     const keys = table.body.map(({ key }) => fitName(key, keyWidth));
     const tags = collisionTags(keys);
     for (const [index, entry] of table.body.entries()) {

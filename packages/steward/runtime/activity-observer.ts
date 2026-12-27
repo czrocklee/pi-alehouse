@@ -1,9 +1,11 @@
-import type { ExtensionFactory, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import type { EventBus, ExtensionFactory, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { InputOrigin } from "../../hearth/core/index.ts";
 import { identifyingToolArgs } from "../presentation/tool-identity.ts";
+import { observeDisplay } from "../presentation/observe-display.ts";
 import { singleLineText } from "../presentation/plain-text.ts";
 import type { ActiveTool, GenerationPreview } from "./activity-types.ts";
 import { boundedPreview, LinePreview } from "./line-preview.ts";
+import { RunBadges } from "./run-badges.ts";
 
 export interface SessionEntries {
   getEntries(): unknown[];
@@ -20,8 +22,9 @@ export interface ActivityHistoryState {
   readonly count: number;
 }
 export interface ChildActivitySnapshot extends GenerationPreview {
-  active_tools: ActiveTool[];
+  active_tools: readonly ActiveTool[];
   tool_uses: number;
+  badges?: readonly string[];
 }
 /** A live per-session renderer resolver; the bound session is never handed on. */
 export type ToolRendererLookup = (name: string) => ToolRenderers | undefined;
@@ -65,6 +68,8 @@ export class ChildActivity implements ChildActivityObservation {
     return this.currentTask;
   }
   private sessions?: SessionEntries;
+  private badgeBus?: EventBus;
+  private badges?: RunBadges;
   private revision = 0;
   private historySessionKey = Symbol();
   private history?: ActivityHistoryState;
@@ -93,8 +98,11 @@ export class ChildActivity implements ChildActivityObservation {
       if (this.sessions !== manager) this.historySessionKey = Symbol();
       this.sessions = manager;
       this.history = undefined;
-      // Even a reload of the same history can replace the renderer registry.
-      this.retireToolRenderers();
+      // Even a reload of the same history can replace the bus and renderer registry.
+      this.retire();
+      observeDisplay(() => {
+        this.badgeBus = pi.events;
+      });
       this.revision++;
     });
     const clearGeneration = () => this.clearGeneration();
@@ -111,7 +119,7 @@ export class ChildActivity implements ChildActivityObservation {
       settle();
       // Pi can signal shutdown before Hearth confirms disposal and calls unbind.
       // Retire callbacks now, but keep history for a lingering failed Run.
-      this.retireToolRenderers();
+      this.retire();
     });
     pi.on("tool_execution_start", (event) => {
       this.revision++;
@@ -183,16 +191,33 @@ export class ChildActivity implements ChildActivityObservation {
   };
   /** Execution boundary; admitted tasks that never execute have no activity. */
   begin(task: number): void {
+    this.end();
+    this.badges = undefined;
     this.currentTask = task;
     this.running.clear();
     this.clearGeneration();
     this.uses = 0;
+    observeDisplay(() => {
+      const id = this.sessions?.getSessionId?.();
+      if (id && this.badgeBus)
+        this.badges = new RunBadges(this.badgeBus, id, () => this.revision++);
+    });
+  }
+  end(): void {
+    this.badges?.freeze();
+  }
+  retire(): void {
+    this.end();
+    this.badgeBus = undefined;
+    this.retireToolRenderers();
   }
   snapshot(): ChildActivitySnapshot {
     const thinking = this.thought.value();
+    const badges = this.badges?.snapshot();
     return {
       active_tools: [...this.running.values()].flat(),
       tool_uses: this.uses,
+      ...(badges && { badges }),
       preview: this.prose.value(),
       ...(thinking ? { thinking } : {}),
       ...(this.channel ? { channel: this.channel } : {}),
@@ -289,14 +314,13 @@ export class ChildActivityRegistry {
   retain(agent_ids: ReadonlySet<string>): void {
     for (const [id, activity] of this.activities) {
       if (agent_ids.has(id)) continue;
-      // Retire the live resolver before dropping the observation, so a still
-      // held UI reference stops calling into an untracked session.
-      activity.retireToolRenderers();
+      // A held UI reference or badge setter must stop reaching the child.
+      activity.retire();
       this.activities.delete(id);
     }
   }
   clear(): void {
-    for (const activity of this.activities.values()) activity.retireToolRenderers();
+    for (const activity of this.activities.values()) activity.retire();
     this.activities.clear();
   }
 }

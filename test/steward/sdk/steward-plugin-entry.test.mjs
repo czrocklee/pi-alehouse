@@ -357,8 +357,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     });
     assert.equal(result.tasks[0].status, "completed");
     t.mock.timers.tick(0);
-    const row = widget.render(120).join("\n");
-    assert.match(row, /\bCtx\b/);
+    const [heading, row] = widget.render(120);
+    assert.equal(heading, "○ Subagents · ✓1");
     assert.ok(row.includes("\x1b[38;5;6m50%\x1b[39m"), row);
     await f.parent.extensionRunner.getShortcuts({}).get("alt+a").handler();
     assert.deepEqual(f.notices, []);

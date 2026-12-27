@@ -113,9 +113,10 @@ all four products separately, following each product's entries and imports
 rather than the root file list. Hearth's packaging test compiles a strict
 consumer of `/core` without the Pi SDK. Joinery's compiles a consumer of its
 panel APIs with Pi TUI. The [Steward packaging test](../test/steward/packaging/steward-package.test.mjs)
-checks the installed host APIs and both handoff examples, then injects faults
-into a temporary copy of the install. The [standalone product gate](#standalone-product-gate)
-repeats the positive check against the exact verified archives. Lantern ships
+checks the installed host APIs, both handoff examples and the Run badge
+producer example, then injects faults into a temporary copy of the install.
+The [standalone product gate](#standalone-product-gate) repeats the positive
+check against the exact verified archives. Lantern ships
 a Pi plugin, not a TypeScript library; its installed checks exercise the
 plugin at runtime.
 
@@ -178,12 +179,16 @@ Verify the packed archives and exercise them offline in an isolated consumer:
   both plugin load orders in Pi RPC, host command collisions and an explicit
   Steward host Run with a real SDK child, a scripted model and synthetic guards.
   It also compiles a [strict host consumer](../test/support/steward-host-consumer.mts)
-  and the guide and contract examples of Steward's session handoff.
+  and the guide and contract examples of Steward's session handoff. It compiles
+  the packaged guide's [Run badge example](../packages/steward/README.md#report-a-run-badge)
+  against the installed Pi types.
 - `npm run check:plugin-delegation -- "$previews"` installs Steward, Hearth,
   Joinery and `yaml@2.9.1` beside Pi, verifies that no roles and saved Off expose no
   parent tools to the model, and verifies a configured Run where a child loads the
   parent's extensions but not Steward, executes native `read` and returns its
-  result to the parent before Agent release.
+  result to the parent before Agent release. The configured case runs in both
+  JSON and RPC modes to check [Run badge](contract-steward.md#run-badges)
+  availability with and without a parent UI context.
 
 See [validation scope](validation-evidence.md#npm-products) for what
 each gate establishes.
@@ -228,6 +233,10 @@ point tests at real auth, live providers or personal session journals.
   [default preset override](contract-steward.md#session-preset) for one Pi
   session: `{ sessionId, preset }`, with `null` for a reset. It is a custom
   entry, not a model message.
+- **[Run badges](contract-steward.md#run-badges):** on the child's Pi event bus,
+  `pi-alehouse:steward:run-badge:v1` lets an extension request a display-only
+  setter for one key in the current Run (`packages/steward/runtime/run-badges.ts`).
+  The setter expires at execution exit.
 - **Compaction progress:** [summary extensions](../packages/lantern/README.md#announce-compaction-progress)
   can emit `pi-alehouse:lantern:compaction-progress:v1` on Pi's bus and put
   `pi-alehouse:lantern:compaction-attempt:v1` in checkpoint `details` for

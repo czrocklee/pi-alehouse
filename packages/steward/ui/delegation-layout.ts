@@ -337,7 +337,8 @@ function modeRows(view: DelegationView, add: Add, width: number): number {
     : blockedPreview
       ? WARNING
       : undefined;
-  const barStyle: Style = tone ?? (shown === OFF ? DIM : ACCENT);
+  const highlight = shown !== OFF && (view.keyboard || preview !== undefined);
+  const barStyle = tone ?? (highlight ? ACCENT : DIM);
   const textStyle: Style = tone ?? MUTED;
   const line = (words: string) =>
     stripe
@@ -359,6 +360,11 @@ function modeRows(view: DelegationView, add: Add, width: number): number {
     else add(line(words), rank, index + 1 < text.length ? { cut: cut(words) } : {});
   }
   return noteRows.length;
+}
+
+function currentModeStyle(view: DelegationView): Style {
+  if (view.current === OFF) return { color: "warning", bold: true };
+  return view.keyboard ? KEY : BOLD;
 }
 
 /** Off and every mode across one edge-to-edge track: the current stop filled
@@ -389,8 +395,7 @@ function modeSlider(view: DelegationView, width: number, blocked: boolean): Row 
     }
     const start = row.width;
     if (stop === current) {
-      const style: Style = stop === OFF ? { color: "warning", bold: true } : KEY;
-      row.add(cells[index]!, style);
+      row.add(cells[index]!, currentModeStyle(view));
     } else if (stop === preview) {
       const style: Style = stop === OFF && blocked ? WARNING : ACCENT;
       row.add(cells[index]!, style);
@@ -405,12 +410,10 @@ function modeSlider(view: DelegationView, width: number, blocked: boolean): Row 
 
 /** Compact stepper when the panel is too narrow for the full slider track. */
 function stepper(view: DelegationView, width: number): Row {
-  const current = view.current;
-  const labelStyle: Style = current === OFF ? { color: "warning", bold: true } : KEY;
   const control = new Row()
     .add("‹", DIM, { kind: "mode-step", delta: -1 })
     .add(" ")
-    .add(modeLabel(current), labelStyle)
+    .add(modeLabel(view.current), currentModeStyle(view))
     .add(" ")
     .add("›", DIM, { kind: "mode-step", delta: 1 });
   const prefix = new Row().add("Mode ", MUTED);
@@ -515,9 +518,6 @@ const heading = (view: DelegationView, takesKeys: boolean): Style =>
 const cursor = (view: DelegationView, here: boolean): Row =>
   new Row().add(here ? "▸" : " ", view.keyboard ? ACCENT : DIM).add(" ");
 
-const presetStyle = (view: DelegationView, name: string, here: boolean): Style | undefined =>
-  here && view.keyboard ? KEY : view.routing.preset === name ? ACCENT : undefined;
-
 /** A preset's name and marks. `named` is false when no part of the name fits. */
 function presetCell(
   view: DelegationView,
@@ -530,11 +530,12 @@ function presetCell(
   const rightSpace = badge ? 2 : 0; // " ●"
   const nameRoom = Math.max(1, width - 2 - (edited ? 1 : 0) - rightSpace);
   const { text, clipped } = clip(name, nameRoom);
-  const nameStyle = presetStyle(view, name, here);
+  const badgeStyle = view.keyboard && badge ? ACCENT : undefined;
+  const nameStyle = here && view.keyboard ? KEY : badgeStyle;
   const left = cursor(view, here).add(text, nameStyle);
   if (clipped) left.ellipsis(nameStyle);
   if (edited) left.add("*", ACCENT);
-  const row = badge ? spread(left, new Row().add(badge, ACCENT), width, 1) : left;
+  const row = badge ? spread(left, new Row().add(badge, badgeStyle), width, 1) : left;
   return { row, named: text !== "" };
 }
 
@@ -672,7 +673,8 @@ function modelRows(
     const { ref } = models[index]!;
     const here = index === selected;
     const isCurrent = ref === currentModel;
-    const right = isCurrent ? new Row().add("●", ACCENT) : new Row();
+    const right = new Row();
+    if (isCurrent) right.add("●", view.keyboard ? ACCENT : undefined);
     const refRoom = Math.max(1, width - 2 - (isCurrent ? right.width + 2 : 0));
     const left = cursor(view, here);
     const visible = addModelRef(left, ref, refRoom, here && view.keyboard ? KEY : undefined);
