@@ -188,18 +188,23 @@ Group figures by the question they answer:
 
 ### Subagents roster
 
-Keep the clickable **Subagents** heading and status counts on the left.
-On the same line, align `Turns`, `This turn`, `Ctx`, `Run`, `Total`, `Time`
-and `Task` over visible columns. These labels are not controls. Show model/effort
-without a heading. Keep the status mark beside each Agent's name. Use
-`accent` for names and add bold for live work. When clipping a nickname,
-keep it recognizable where possible. Task text comes last.
+Keep the **Subagents** heading and status counts on the left. Only the
+expanded table adds column labels to that line: `Turns`, `This turn`, `Ctx`,
+`Run (Total)`, `Time` and `Task` above the figures and task text that fit.
+Use `dim` without bold. These labels aren't controls. In fullscreen, keep the
+same alignment when the roster collapses. In regular mode the roster can't
+expand, so size columns to their figures without reserving space for the
+heading or labels. Leave model/effort unlabeled.
 
-Right-align Run and Agent total costs in separate USD columns. Leave `Total`
-blank when the formatted costs match, including marks for
-[unknowns and floors](interface.md#subagents-widget). Reserve the column
-for a live Run if the Agent incurred costs on earlier Runs. Otherwise, omit
-it when no row shows a difference.
+Keep the status mark beside each Agent's name. Use `accent` for names and add
+bold for live work. When clipping a nickname, keep it recognizable where
+possible. Task text comes last.
+
+Group the USD amounts as `$0.40 ($1.25)`. Use `dim` for the parenthesized
+Agent total and right-align each amount independently. Omit the parentheses
+and total when both costs read alike, including marks for
+[unknowns and floors](interface.md#subagents-widget). Reserve space for the
+total during a live Run if the Agent incurred costs on earlier Runs.
 
 As space shrinks, drop columns with their headings. `Total` can give way to
 the model even when the costs differ. Inline, keep `↻`, `ctx` and `$` with
@@ -237,7 +242,7 @@ shared by all products.
 | Percent       | `40%` via [`formatPercent`](../packages/joinery/README.md#figures). For [usage](interface.md#usage-colors), see below.              |
 | Duration      | `850ms`, `9.4s`, `42s`, `1m04s`, `2h05m`. Time that is still counting uses whole seconds, `9s`, until it ends                       |
 | Age           | `now`, `4s ago`, `3m ago`                                                                                                           |
-| Turns         | `↻4/80` inline, `4/80` under `Turns`                                                                                                |
+| Turns         | `↻4/80` inline, `4/80` in the roster table                                                                                          |
 | Model         | `opus/high`, the model and its effort. Add the provider only where models are chosen or names collide                               |
 | Range         | `1–12 of 60` for position; `+3 more` for rows that cannot be reached here                                                           |
 
@@ -256,8 +261,8 @@ Never look up private theme variables.
 | Color      | Use                                                                                                             |
 | ---------- | --------------------------------------------------------------------------------------------------------------- |
 | plain text | Names, figures and prose the panel exists to show                                                               |
-| `muted`    | Column headers, unselected tabs, hint labels, guidance, empty states, and a provider that tells two names apart |
-| `dim`      | What can be overlooked: separators and caveats                                                                  |
+| `muted`    | Panel column headers, unselected tabs, hint labels, guidance, empty states and providers that distinguish names |
+| `dim`      | Separators and caveats; in the Subagents table, column labels and the Agent total in parentheses                |
 | `accent`   | Focused title, selection, current value, keys, changes and live work                                            |
 | `success`  | Something finished or was accepted                                                                              |
 | `warning`  | Needs a look: a question, high occupancy, a refused choice                                                      |
@@ -277,7 +282,7 @@ terminal index, use theme roles for the categories. When a category is selected,
 use bold `accent` for its segment and dim its peers. The terminal resolves
 its own palette.
 
-Use `muted` and bold for column headers, plain bold for section headings.
+In panels, use `muted` and bold for column headers, plain bold for section headings.
 Only the list taking keys in a panel with [several](#selection) gets an accent
 heading. Titles, keys, the selection and totals also use bold.
 

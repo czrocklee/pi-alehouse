@@ -31,11 +31,17 @@ test("a row names the Run's cost and the Agent's total only where they differ", 
     const pair = widgetCosts(cost, partial, total);
     assert.equal(pair.text, text);
     assert.equal(pair.short, short);
-    const [heading, line] = render([
-      run("cost", { status: "completed", cost, cost_partial: partial, agent_cost: total }),
-    ]);
-    assert.equal(heading.includes("Total"), text.includes("total"), line);
-    assert.deepEqual(line.match(/[<>≥]?\$(?:[\d.]+|\?)/g), text.match(/[<>≥]?\$(?:[\d.]+|\?)/g));
+    const row = run("cost", {
+      status: "completed",
+      cost,
+      cost_partial: partial,
+      agent_cost: total,
+    });
+    const [heading, line] = render([row], { expanded: true });
+    const labels = text.includes("total") ? "Run (Total) " : text ? "Run " : "";
+    assert.ok(heading.replace(/ +/g, " ").endsWith(`Turns ${labels}Time Task`), heading);
+    const prices = text ? `${text.replace(" total)", ")")} ` : "";
+    assert.ok(line.replace(/ +/g, " ").endsWith(`3/256 ${prices}12s Task`), line);
   }
 });
 
@@ -46,17 +52,19 @@ test("the Total heading and its column disappear together when no displayed amou
       cost,
       agent_cost: { amount, partial: false },
     });
-  const [heading, same, unknown] = render([
-    priced(0.401, 0.404),
-    run("absent", { status: "completed" }),
-  ]);
+  const [heading, same, unknown] = render(
+    [priced(0.401, 0.404), run("absent", { status: "completed" })],
+    { expanded: true },
+  );
   assert.match(heading, /Run +Time +Task$/);
   assert.match(same, /\$0\.40 +12s/);
   assert.match(unknown, /— +12s/);
-  const [mixed, first, second] = render([priced(0.401, 0.404), priced(0.4, 0.41)]);
-  assert.match(mixed, /Run +Total +Time +Task$/);
+  const [mixed, first, second] = render([priced(0.401, 0.404), priced(0.4, 0.41)], {
+    expanded: true,
+  });
+  assert.match(mixed, /Run +\(Total\) +Time +Task$/);
   assert.match(first, /\$0\.40 +12s/);
-  assert.match(second, /\$0\.40 +\$0\.41 +12s/);
+  assert.match(second, /\$0\.40 \(\$0\.41\) +12s/);
   assert.equal(first.indexOf("$0.40"), second.indexOf("$0.40"));
   assert.equal(first.indexOf("12s"), second.indexOf("12s"));
 });
@@ -82,20 +90,21 @@ test("the heading never aggregates task prices; each row keeps its own cents", (
       width: 200,
       owner: { ...owner, resident: rows.length, resident_limit: 16 },
     })[0];
+    assert.match(heading, /Subagents/);
     assert.doesNotMatch(heading, /latest|Σ|\$/, "heading never aggregates task prices");
     const partialLine = render([rows[0]], { width: 160 })[1];
     assert(partialLine.trim().split(/ +/).includes(floor), partialLine);
-    assert.match(partialLine, / +\$\? +12s/);
+    assert.match(partialLine, / +\(\$\?\) +12s/);
   }
   const measured = run("measured", { status: "completed", cost: 0.29 });
   const unknown = run("unknown", { status: "queued" });
   const mixed = render([measured, unknown], { width: 160 });
   assert.doesNotMatch(mixed[0], /latest|Σ|\$/);
-  assert.match(mixed.slice(1).join("\n"), /\$0\.29 +\$\?/);
+  assert.match(mixed.slice(1).join("\n"), /\$0\.29 +\(\$\?\)/);
   assert.doesNotMatch(render([unknown], { width: 160 })[0], /latest|Σ|\$/);
   const zero = render([run("zero", { status: "completed", cost: 0 })]);
   assert.doesNotMatch(zero[0], /latest|Σ|\$/);
-  assert.match(zero[1], /\$0\.00 +\$\?/);
+  assert.match(zero[1], /\$0\.00 +\(\$\?\)/);
 });
 
 test("invalid cost telemetry stays unknown without hiding valid neighboring prices", () => {
@@ -103,9 +112,9 @@ test("invalid cost telemetry stays unknown without hiding valid neighboring pric
     const invalid = run("invalid", { status: "completed", name: "Invalid", cost });
     assert.equal(prepareWidgetRow(invalid).cells.cost.text, "");
     const total = { ...invalid, agent_cost: { amount: 1.25, partial: false } };
-    assert.match(render([total])[1], /\$\? +\$1\.25/);
+    assert.match(render([total])[1], /\$\? +\(\$1\.25\)/);
     const invalidTotal = { ...total, cost: 0.4, agent_cost: { amount: cost, partial: false } };
-    assert.match(render([invalidTotal])[1], /\$0\.40 +\$\?/);
+    assert.match(render([invalidTotal])[1], /\$0\.40 +\(\$\?\)/);
     for (const width of [70, 200]) {
       const unknown = render([invalid], { width }).join("\n");
       assert.doesNotMatch(unknown, /latest|Σ|\$|NaN|Infinity/);
@@ -123,8 +132,8 @@ test("invalid cost telemetry stays unknown without hiding valid neighboring pric
         assert.match(body, /\$0\.29 \(\$\? total\)/);
         assert.match(body, /\$0\.58 \(\$\? total\)/);
       } else {
-        assert.match(body, /\$0\.29 +\$\?/);
-        assert.match(body, /\$0\.58 +\$\?/);
+        assert.match(body, /\$0\.29 +\(\$\?\)/);
+        assert.match(body, /\$0\.58 +\(\$\?\)/);
       }
       assert.doesNotMatch(mixed.join("\n"), /NaN|Infinity|-\$|\$-|\$0\.00/);
     }
@@ -165,7 +174,7 @@ test("tool counts stay absent while aligned prices distinguish zero from missing
     assert.match(body[0], /—/, "only genuinely absent cost/context observations use placeholders");
     assert.doesNotMatch(body[0], /\$0\.00| 0%/);
     assert.match(body[1], / \$0\.00 /);
-    assert.match(body[2], /\$0\.29 +\$1\.35/);
+    assert.match(body[2], /\$0\.29 +\(\$1\.35\)/);
     const end = (line, token) => visibleWidth(line.slice(0, line.indexOf(token) + token.length));
     assert.equal(end(body[1], "$0.00"), end(body[2], "$0.29"));
     assert(body.every((line) => visibleWidth(line) <= 160));
@@ -195,7 +204,7 @@ test("prepared metric values are reused for layout and drawing, not sampled twic
   const columns = widgetColumns([row], 180);
   assert(columns);
   const output = renderHeader(row, "✓", false, theme, 180, columns);
-  assert.match(output, /≥\$0\.29 +≥\$1\.25/);
+  assert.match(output, /≥\$0\.29 +\(≥\$1\.25\)/);
   assert.equal(reads, 2, "geometry and painting reuse the prepared pair");
 });
 

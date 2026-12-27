@@ -42,12 +42,13 @@ function headerState(run: WidgetRun): HeaderState | undefined {
 const plainTheme: Theme = { fg: (_color, text) => text, bold: (text) => text };
 const ICON_ROOM = 2; // One status cell and the space before the name.
 const LIVE_RUN_COST_MIN = 6;
+const LIVE_CLOCK_WIDTH = 6;
 const METRICS = [
   { key: "turns", label: "Turns" },
   { key: "turnClock", label: "This turn" },
   { key: "context", label: "Ctx" },
   { key: "cost", label: "Run" },
-  { key: "total", label: "Total" },
+  { key: "total", label: "(Total)" },
   { key: "elapsed", label: "Time" },
 ] as const;
 type Metric = (typeof METRICS)[number]["key"];
@@ -58,10 +59,14 @@ interface Cell {
   color: FigureColor;
   /** Space for a live figure to grow without moving the next column. */
   reserve?: number;
-  /** Self-contained wording when the roster has no column headings. */
+  /** Self-contained wording for the narrow, inline layout. */
   inline?: string;
   short?: string;
   elevated?: boolean;
+}
+interface MetricColumn {
+  key: Metric;
+  width: number;
 }
 export interface WidgetColumns {
   name: number;
@@ -69,10 +74,10 @@ export interface WidgetColumns {
   tag: number;
   model: number;
   afterIdentity: string;
-  labels: string;
+  labels(): string;
   task: number;
   taskStyle: TaskStyle;
-  metrics: { key: Metric; width: number }[];
+  metrics: MetricColumn[];
 }
 type WidgetLayout = WidgetColumns | ReturnType<typeof inlineLayout>;
 /** Detached, paint-local pure values. Width allocation and drawing reuse the
@@ -163,11 +168,13 @@ export function prepareWidgetRow(
         reserve: live && cost.run ? LIVE_RUN_COST_MIN : 0,
       },
       total: {
-        text: cost.total,
+        text: cost.total ? `(${cost.total})` : "",
         color: "dim",
-        reserve: liveTotal ? Math.max(7, visibleWidth(liveTotal) + (cost.totalFloor ? 0 : 1)) : 0,
+        reserve: liveTotal
+          ? 2 + Math.max(7, visibleWidth(liveTotal) + (cost.totalFloor ? 0 : 1))
+          : 0,
       },
-      elapsed: { text: runElapsed(run), color: "dim", reserve: live ? 6 : 0 },
+      elapsed: { text: runElapsed(run), color: "dim", reserve: live ? LIVE_CLOCK_WIDTH : 0 },
     },
   };
 }
@@ -204,8 +211,7 @@ function preferredTaskWidth(row: WidgetRow): number {
   // Reserve up to 24 cells for the title alone, before attention notes.
   const title = Math.min(24, visibleWidth(row.description));
   const suffix = visibleWidth(taskSuffix(row, plainTheme, 0, 60));
-  if (!title && !suffix) return 0;
-  return Math.max("Task".length, title + suffix + (title && suffix ? 1 : 0));
+  return title + suffix + (title && suffix ? 1 : 0);
 }
 
 /** One row's actual task budget, shared by measurement and painting. The
@@ -297,8 +303,10 @@ function clipName(
 }
 
 const pad = (text: string, width: number): string => truncateToWidth(text, width, "…", true);
-const leadingSpace = (text: string, width: number): string =>
-  " ".repeat(2 + Math.max(0, width - visibleWidth(text)));
+// The parenthesized total belongs to the Run price, but keeps its own right edge.
+const span = ({ key, width }: MetricColumn): number => width + (key === "total" ? 1 : 2);
+const leadingSpace = (text: string, column: MetricColumn): string =>
+  " ".repeat(span(column) - visibleWidth(text));
 
 /** The caller supplies painted compact headers or the complete expanded roster.
  * One geometry spans those rows; task facts and a fallback turn clock never
@@ -306,33 +314,34 @@ const leadingSpace = (text: string, width: number): string =>
 export function widgetColumns(
   rows: readonly WidgetRow[],
   width: number,
-  headingWidth = 0,
+  labelOffset = 0,
 ): WidgetColumns | undefined {
   if (!Number.isFinite(width) || width < 80 || rows.length === 0) return undefined;
   let name = Math.min(24, Math.max(...rows.map((row) => visibleWidth(row.name))));
   const tag = Math.max(...rows.map((row) => visibleWidth(row.tag)));
   let model = Math.max(...rows.map((row) => visibleWidth(row.model)));
+  const columnWidth = (value: number, label: string) =>
+    labelOffset && value ? Math.max(value, label.length) : value;
   let metrics = METRICS.flatMap(({ key, label }) => {
     let value = 0;
     for (const { cells } of rows) {
       const { text, reserve = 0 } = cells[key];
       value = Math.max(value, visibleWidth(text), reserve);
     }
-    return value ? [{ key, label, width: Math.max(value, label.length) }] : [];
+    return value ? [{ key, label, width: columnWidth(value, label) }] : [];
   });
-  const wanted = Math.max(...rows.map(preferredTaskWidth));
+  const wanted = columnWidth(Math.max(...rows.map(preferredTaskWidth)), "Task");
   // The disclosure and status summary own the left of the heading. Never
   // drop a status to fit a column label above a short identity.
   const identity = () => ICON_ROOM + name + (tag ? tag + 2 : 0) + (model ? model + 2 : 0);
   const contentRoom = () =>
     width -
-    Math.max(headingWidth, identity()) -
-    metrics.reduce((sum, column) => sum + column.width + 2, 0) -
+    Math.max(labelOffset, identity()) -
+    metrics.reduce((sum, column) => sum + span(column), 0) -
     (wanted ? 2 : 0);
   const total = metrics.find(({ key }) => key === "total");
   // Don't drop a model that fits under the summary or only costs us Total.
-  if (identity() > headingWidth && contentRoom() + (total ? total.width + 2 : 0) < wanted)
-    model = 0;
+  if (identity() > labelOffset && contentRoom() + (total ? span(total) : 0) < wanted) model = 0;
   let shortNames: ReadonlyMap<string, string> | undefined;
   for (const key of ["total", "context", "elapsed", "cost", "turns"] as const) {
     const deficit = wanted - contentRoom();
@@ -343,7 +352,7 @@ export function widgetColumns(
       key !== "total" &&
       key !== "context" &&
       name - deficit >= 12 &&
-      identity() - deficit >= headingWidth
+      identity() - deficit >= labelOffset
     ) {
       const narrower = name - deficit;
       const labels = new Map(rows.map(({ name }) => [name, clipName(name, narrower, rows)]));
@@ -355,6 +364,12 @@ export function widgetColumns(
     }
     metrics = metrics.filter((column) => column.key !== key);
   }
+  // The turn clock normally grows inside its label. Without labels, use only spare cells.
+  if (!labelOffset) {
+    const turn = metrics.find(({ key }) => key === "turnClock");
+    if (turn && turn.width < LIVE_CLOCK_WIDTH)
+      turn.width += Math.min(LIVE_CLOCK_WIDTH - turn.width, Math.max(0, contentRoom() - wanted));
+  }
   // Reserve the extra cell for ≥$10.00 only if it costs no column or preferred task space.
   const runCost = metrics.find(({ key }) => key === "cost");
   if (
@@ -364,7 +379,7 @@ export function widgetColumns(
   )
     runCost.width++;
   const room = contentRoom();
-  if (wanted && room < "Task".length) return undefined;
+  if (wanted && room < Math.min(wanted, "Task".length)) return undefined;
   const fitsFacts = (style: TaskStyle) =>
     rows.every(
       (row) => visibleWidth(taskSuffix(row, plainTheme, style, 0, SHORT_LIMIT_SUFFIX)) <= room,
@@ -372,18 +387,21 @@ export function widgetColumns(
   const taskStyle = room >= wanted ? 0 : TASK_STYLES.find(fitsFacts);
   if (taskStyle === undefined) return undefined;
   const task = wanted ? room : 0;
-  const gap = identity() - headingWidth;
-  const labels =
-    " ".repeat(Math.max(0, gap)) +
-    metrics.map(({ label, width }) => leadingSpace(label, width) + label).join("") +
-    (task ? "  Task" : "");
+  const gap = identity() - labelOffset;
   return {
     name,
     shortNames,
     tag,
     model,
     afterIdentity: " ".repeat(Math.max(0, -gap)),
-    labels,
+    labels() {
+      if (!labelOffset) return "";
+      return (
+        " ".repeat(Math.max(0, gap)) +
+        metrics.map((column) => leadingSpace(column.label, column) + column.label).join("") +
+        (task ? "  Task" : "")
+      );
+    },
     task,
     taskStyle,
     metrics,
@@ -480,10 +498,11 @@ export function renderHeader(
       head +
       columns.afterIdentity +
       columns.metrics
-        .map(({ key, width }) => {
+        .map((column) => {
+          const { key } = column;
           const { text, color } = row.cells[key];
           const value = text || (key === "total" || key === "turnClock" ? "" : "—");
-          return leadingSpace(value, width) + (value && paintFigure(theme, color, value));
+          return leadingSpace(value, column) + (value && paintFigure(theme, color, value));
         })
         .join("") +
       (columns.task ? "  " + taskText(row, theme, tint, columns.task, columns.taskStyle) : "")

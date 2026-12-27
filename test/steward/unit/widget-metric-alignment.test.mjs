@@ -75,58 +75,96 @@ function assertBoldColor(line, color, text) {
   assert.deepEqual(painted.trim().split(/ +/), text.trim().split(/ +/), line);
 }
 
-test("one heading labels the painted figures, not the identities or model", () => {
-  for (const expanded of [false, true]) {
-    const result = frame(roster(), { expanded, theme: styled, beerMugs: true });
-    const title = stripTerminalSequences(result.lines[0]);
-    assert.ok(title.startsWith(expanded ? "🍻" : "🍺"));
-    assert.match(title, /Subagents · ▹1 ✓3 +Turns +Ctx +Run +Total +Time +Task$/u);
-    const labels = title.slice(title.indexOf("✓3") + 2);
-    assertBoldColor(result.lines[0], "muted", labels);
-    assert.equal(result.headingWidth, visibleWidth("🍺 Subagents · ▹1 ✓3"));
-    assert.equal(result.lines.length, 6, "one heading, four Agents, one activity");
-    for (const [id, turns, context, price, total, time] of [
-      ["复核", "23/65", "17%", "$0.27", "$1.25", "12s"],
-      ["calm", "9/60", "5%", "$12.30", "≥$15.00", "1h02m"],
-      ["mystery", "3/256", "—", "—", "", "12s"],
-      ["unknown", "3/256", "?", "$?", "$3.00", "12s"],
-    ]) {
-      const line = header(result, id);
-      assert.match(line, /worker\/d3 +m\/high/);
-      assert.doesNotMatch(line, /↻|ctx|total/);
-      let start = 0;
-      for (const [label, value] of Object.entries({
-        Turns: turns,
-        Ctx: context,
-        Run: price,
-        Total: total,
-        Time: time,
-      })) {
-        if (!value) continue;
-        const index = line.indexOf(value, start);
-        assert(index >= start, `${label}: ${line}`);
-        start = index + value.length;
-        assert.equal(
-          visibleWidth(line.slice(0, start)),
-          at(title, label, true),
-          `${label}: ${line}`,
-        );
-      }
-      assert.equal(at(line, "Review task"), at(title, "Task"));
-      assert.match(line, /(?:12s|1h02m) {2}Review task$/);
-      if (id === "mystery") assert.match(line, /— +— +12s/, "absent observations are not zeroes");
+test("expanding the same roster adds dim column labels without moving any figures", () => {
+  const compact = frame(roster(), { theme: styled, beerMugs: true });
+  const expanded = frame(roster(), { expanded: true, theme: styled, beerMugs: true });
+  assert.equal(stripTerminalSequences(compact.lines[0]), "🍺 Subagents · ▹1 ✓3");
+  const title = stripTerminalSequences(expanded.lines[0]);
+  assert.match(title, /^🍻 Subagents · ▹1 ✓3 +Turns +Ctx +Run +\(Total\) +Time +Task$/u);
+  const labels = title.slice(title.indexOf("Turns")).replaceAll(" ", "");
+  const dim = expanded.lines[0]
+    .split("\x1b[0m")
+    .filter((span) => !span.includes("\x1b[1m"))
+    .flatMap(spans)
+    .filter(([color]) => color === CODE.dim)
+    .map(([, text]) => text)
+    .join("")
+    .replaceAll(" ", "");
+  assert.ok(dim.endsWith(labels), expanded.lines[0]);
+  assert.deepEqual(compact.lines.slice(1), expanded.lines.slice(1));
+  assert.deepEqual(compact.hits, expanded.hits);
+  assert.equal(compact.headingWidth, visibleWidth("🍺 Subagents · ▹1 ✓3"));
+  assert.equal(expanded.headingWidth, compact.headingWidth);
+  assert.equal(expanded.lines.length, 6, "one heading, four Agents, one activity");
+  for (const [id, turns, context, price, total, time] of [
+    ["复核", "23/65", "17%", "$0.27", "$1.25", "12s"],
+    ["calm", "9/60", "5%", "$12.30", "≥$15.00", "1h02m"],
+    ["mystery", "3/256", "—", "—", "", "12s"],
+    ["unknown", "3/256", "?", "$?", "$3.00", "12s"],
+  ]) {
+    const line = header(expanded, id);
+    assert.match(line, /worker\/d3 +m\/high/);
+    assert.doesNotMatch(line, /↻|ctx|total/);
+    let start = 0;
+    for (const [label, value] of Object.entries({
+      Turns: turns,
+      Ctx: context,
+      Run: price,
+      "(Total)": total && `(${total})`,
+      Time: time,
+    })) {
+      if (!value) continue;
+      const index = line.indexOf(value, start);
+      assert(index >= start, `${label}: ${line}`);
+      start = index + value.length;
+      assert.equal(visibleWidth(line.slice(0, start)), at(title, label, true), `${label}: ${line}`);
     }
+    assert.equal(at(line, "Review task"), at(title, "Task"));
+    assert.match(line, /(?:12s|1h02m) {2}Review task$/);
+    if (id === "mystery") assert.match(line, /— +— +12s/, "absent observations are not zeroes");
   }
 });
 
-test("the status summary keeps its space even when a short identity would start Turns too early", () => {
-  const rows = ["needs_input", "running", "queued", "completed", "failed", "stopped"].map(
-    (status, index) =>
-      run(String(index), { name: `a${index}`, role: "r", model: "m", effort: "off", status }),
+const mixedRoster = () =>
+  ["needs_input", "running", "queued", "completed", "failed", "stopped"].map((status, index) =>
+    run(String(index), { name: `a${index}`, role: "r", model: "m", effort: "off", status }),
   );
-  const result = frame(rows, { width: 100, owner: { ...owner, resident: 6, resident_limit: 6 } });
+
+test("a nonfullscreen table uses the space under the summary without reserving column labels", () => {
+  const rows = mixedRoster().map((row) => ({
+    ...row,
+    description: "Review the pending changes",
+    cost: 0.4,
+    agent_cost: { amount: 0.4, partial: false },
+    elapsed_ms: 384_000,
+    turn_elapsed_ms: row.status === "running" ? 15_000 : undefined,
+  }));
+  const options = {
+    disclosure: false,
+    width: 90,
+    maxLines: 7,
+    owner: { ...owner, resident: 6, resident_limit: 6 },
+  };
+  const result = frame(rows, options);
+  assert.equal(result.lines[0], "● Subagents (full) · ?1 ▹1 ◦1 ✓1 ✗1 ■1");
+  const live = header(result, "1");
+  assert.match(live, /m\/off +3\/256 +15s +\$0\.40 +6m24s +Review/);
+  assert.ok(at(live, "3/256") < visibleWidth(result.lines[0]));
+  const done = header(result, "3");
+  for (const value of ["3/256", "$0.40", "6m24s", "Review"])
+    assert.equal(at(live, value), at(done, value), value);
+  assert.ok(result.lines.every((line) => visibleWidth(line) <= options.width));
+});
+
+test("the status summary keeps its space even when a short identity would start Turns too early", () => {
+  const rows = mixedRoster();
+  const result = frame(rows, {
+    width: 100,
+    expanded: true,
+    owner: { ...owner, resident: 6, resident_limit: 6 },
+  });
   const title = result.lines[0];
-  const summary = "▸ Subagents (full) · ?1 ▹1 ◦1 ✓1 ✗1 ■1";
+  const summary = "▾ Subagents (full) · ?1 ▹1 ◦1 ✓1 ✗1 ■1";
   assert.equal(title.slice(0, result.headingWidth), summary);
   assert.match(title.slice(result.headingWidth), /^ {2,}Turns +Time +Task$/);
   for (const id of ["0", "1", "3", "4", "5"]) {
@@ -198,7 +236,7 @@ test("when Time has to go, the remaining space goes back to the nickname", () =>
       run("a", { ...common, name: "settings-reviewer", status: "completed" }),
       run("b", { ...common, name: "ember", status: "failed", error: "test timed out" }),
     ],
-    { width: 100 },
+    { width: 100, expanded: true },
   );
   assert.match(result.lines[0], /Turns +Run +Task$/);
   assert.match(header(result, "a"), /settings-reviewer +worker\/d3 +3\/256 +\$0.40/);
@@ -227,7 +265,7 @@ test("clipped names keep distinguishing endings and the whole label stays accent
     }),
   ];
   for (const width of [40, 100]) {
-    const result = frame(rows, { width, theme: styled });
+    const result = frame(rows, { width, theme: styled, expanded: true });
     if (width === 100) assert.match(stripTerminalSequences(result.lines[0]), /Run +Time +Task$/);
     for (const name of names) {
       const label = header(result, name).split(" ")[2];
@@ -292,7 +330,7 @@ for (const [width, name, literal] of [
         pending_updates: width === 32 ? 12 : 1,
       }),
     );
-    const result = frame(rows, { width });
+    const result = frame(rows, { width, expanded: true });
     assert.equal(header(result, literal).split(" ")[2], literal);
     const label = header(result, name).split(" ")[2];
     assert.notEqual(label, literal);
@@ -374,7 +412,7 @@ test("only live names get bold accent, including on narrow rows", () => {
     const result = frame(roster(), { theme: styled, width });
     const live = result.lines[result.hits.indexOf("复核")];
     const done = result.lines[result.hits.indexOf("calm")];
-    assert.equal(result.lines[0].includes("Turns"), width === 160);
+    assert.equal(stripTerminalSequences(result.lines[0]), "▸ Subagents · ▹1 ✓3");
     assert.equal(live.includes("↻23/65"), width === 72);
     assertBoldColor(live, "accent", "复核");
     assert.ok(!done.includes("\x1b[1m"), done);
