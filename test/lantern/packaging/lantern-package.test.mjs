@@ -651,6 +651,7 @@ if (process.argv[2] === fixtureMode) {
         ),
         ...[
           "compaction-animation",
+          "compaction-evidence",
           "compaction-host-idle",
           "compaction-progress",
           "compaction-protocol",

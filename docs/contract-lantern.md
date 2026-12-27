@@ -38,11 +38,25 @@ on Pi's in-process bus. That extension owns the requests, retries and fallback.
 Lantern freezes Context once per compaction and may change the displayed model
 and clock. It never selects a model, writes a checkpoint or changes Cost attribution.
 
-A start is not proof of success. Only one new checkpoint on the original
-branch with positive reported output can supply a timing sample. An extension
+A start is not proof of success. Lantern requires exactly one checkpoint
+below the observed leaf on the active branch, checks that it was written
+during this observation and requires positive reported output. An extension
 result must also match the active announcement's attempt ID. Missing, replaced
-or unmarked extension results cannot train either model. Confirmed idle can
-clear a stranded display but cannot establish success.
+or unmarked extension results cannot train either model. Idle can clear a
+stranded display but cannot establish success.
+
+For native summaries, Lantern checks for model changes between Pi's preparation
+and Lantern's first observation. For a reasoning model, it also checks for
+thinking level changes from the start of the native clock (or its restart at
+fallback) until Pi saves the checkpoint. Restoring the level after the save
+does not invalidate the sample. A model without reasoning always uses `off`.
+Lantern skips the sample if it cannot verify either interval or if another
+branch also recorded a native checkpoint while the clock was running.
+
+Pi's native results carry no hook signal. After observing
+[overlapping compaction hooks](limitations.md#ui-scope) or a hook that spans
+`/reload`, Lantern stops sampling native summaries for that Pi session.
+Reloading the same session does not clear this restriction.
 
 ## Entries and host effects
 

@@ -84,7 +84,11 @@ if (process.argv[2] !== "--worker") {
     const emit = async (event, payload = {}) => {
       if (event === "session_before_compact") {
         hostIdle = false;
-        payload = { signal: new AbortController().signal, ...payload };
+        payload = {
+          signal: new AbortController().signal,
+          branchEntries: entries.slice(),
+          ...payload,
+        };
       }
       if (["session_compact", "session_compact_failed", "session_start"].includes(event))
         hostIdle = true;
@@ -362,7 +366,10 @@ if (process.argv[2] !== "--worker") {
     };
     const previousSummary = {
       preparation: { tokensBefore: 357421, previousSummary: "PREVIOUS_SUMMARY" },
-      branchEntries: [{ type: "compaction", summary: "PREVIOUS_SUMMARY", usage: { output: 9000 } }],
+      branchEntries: [
+        { type: "compaction", summary: "PREVIOUS_SUMMARY", usage: { output: 9000 } },
+        entries.at(-1),
+      ],
       reason: "threshold",
     };
     const reportedSummary = (output = 9000) => ({
@@ -728,7 +735,8 @@ if (process.argv[2] !== "--worker") {
       assert.doesNotMatch(paintPanel(contextPanel), /0\.0%/);
 
       // A stalled or invalid clock must not spin near a fractional boundary.
-      await emit("session_before_compact", previousSummary);
+      const signal = new AbortController().signal;
+      await emit("session_before_compact", { ...previousSummary, signal });
       const cadenceStart = clock;
       clock += 249.5;
       fireTimer();
@@ -745,7 +753,14 @@ if (process.argv[2] !== "--worker") {
       fireTimer();
       const replacedTimer = scheduledTimer();
       assert.equal(replacedTimer.milliseconds, 100, "clock recovery restores the elapsed phase");
-      await emit("session_before_compact", previousSummary);
+      // Replace the clock on the same compaction, without overlapping two native requests.
+      broadcast("pi-alehouse:lantern:compaction-progress:v1", {
+        kind: "start",
+        sessionId: ctx.sessionManager.getSessionId(),
+        signal,
+        attemptId: "replacement",
+        target: { ...ctx.model, thinkingLevel: ctx.thinkingLevel },
+      });
       const replacementTimer = scheduledTimer();
       assert.notEqual(replacementTimer, replacedTimer);
       assert.equal(replacementTimer.milliseconds, 125, "a new start resets the animation epoch");
@@ -813,6 +828,7 @@ if (process.argv[2] !== "--worker") {
       await emit("input", { text: "new turn", source: "interactive" });
       assert.equal(timers.size, 0, "input preflight sees idle before the new run becomes busy");
       assertNoProgress(paintFooter() + paintPanel(contextPanel));
+      await emit("session_compact_failed", { aborted: true }); // Late end before the next case.
 
       // A new run can begin without input preflight or an idle animation tick.
       // Only its confirmed-idle settlement should retire the orphaned observation.

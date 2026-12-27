@@ -1,6 +1,5 @@
 import { types } from "node:util";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { summaryOutputTokens } from "./compaction-progress.ts";
 
 export const COMPACTION_PROGRESS = "pi-alehouse:lantern:compaction-progress:v1";
 const ATTEMPT = "pi-alehouse:lantern:compaction-attempt:v1";
@@ -43,12 +42,12 @@ export function readProgress(raw: unknown, sessionId: string) {
 
 /** Pi 1.10.0 reports the first matching summary text across all branches, not
  * necessarily the entry just saved. Other hooks can also append non-summary entries. */
-export function savedOutputTokens(
+export function savedCheckpoint(
   branch: readonly SessionEntry[] | undefined,
   beforeLeaf: string | null | undefined,
   fromExtension: boolean,
   attemptId: string | undefined,
-): number | undefined {
+): Extract<SessionEntry, { type: "compaction" }> | undefined {
   if (!branch || !beforeLeaf || fromExtension !== (attemptId !== undefined)) return;
   let saved: Extract<SessionEntry, { type: "compaction" }> | undefined;
   for (let i = branch.length - 1; i >= 0; i--) {
@@ -56,7 +55,7 @@ export function savedOutputTokens(
     if (entry.id === beforeLeaf) {
       if (!saved || saved.fromHook !== fromExtension) return;
       if (fromExtension && field(saved.details, ATTEMPT) !== attemptId) return;
-      return summaryOutputTokens(saved);
+      return saved;
     }
     if (entry.type === "compaction") {
       if (saved) return; // More than one new checkpoint: the timing is ambiguous.

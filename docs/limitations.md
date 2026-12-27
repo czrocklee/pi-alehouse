@@ -200,14 +200,41 @@ clicks on the old panel do nothing. Joinery drops keys meant for the still
 unseen dialog only if the host records a painted frame with a panel covering it.
 See [dialog priority](interface.md#approval-dialog-yield).
 
-After rapid consecutive manual `/compact` calls, Pi 1.10.0 can omit an end
-notification; Lantern's compaction display clears on the next observed
-confirmed idle. The percentage compares elapsed time with an estimate of the
-total duration, not tokens processed. If a change of model or thinking level
-leaves the native request's identity uncertain, Lantern shows elapsed time
-only and skips that timing sample.
+If manual `/compact` calls overlap, Pi 1.10.0 can omit an end notification or
+report idle while another request is still running. Idle or cancellation can
+clear the display before Pi delivers the end notification. A second hook
+before that notification still counts as overlap, even if either signal was
+aborted. Once Lantern observes overlapping hooks or a compaction hook that
+spans `/reload`, it stops learning from native summaries for that session.
+Reloading keeps Pi's session manager and can deliver old results to the new
+observer. A new session starts fresh. Existing estimates and
+[matching extension results](../packages/lantern/README.md#announce-compaction-progress)
+remain usable.
 
-Native compaction timings can include retry delays that Pi does not identify
-in its extension hooks. If a `session_before_compact` handler runs after
-Lantern's hook and leaves the summary to Pi without [announcing progress](../packages/lantern/README.md#announce-compaction-progress),
-its runtime can also lengthen the sample and future estimates.
+The percentage compares elapsed time with an estimate of the total duration,
+not tokens processed. Lantern skips a timing sample if it cannot identify the
+native model or thinking level. A delayed thinking level notification can
+leave an unreliable estimate visible until completion, but Lantern checks the
+journal before using the sample. It checks the active branch for the saved
+checkpoint. A concurrent tree navigation can hide a selection change on a
+sibling branch, so Lantern may also check the journal for selection changes.
+Returning to a bookmark with `/tree` does not itself change models. But if
+another request could have started there and still be waiting in an earlier
+hook, Lantern cannot rule out a model change since that request started.
+This includes bookmarks created after a failed manual compaction: another
+failure handler can start work before Pi finishes clearing the old request.
+Lantern may skip a valid sample rather than credit the wrong model.
+
+If another extension cancels a concurrent compaction before Lantern sees its
+start, Pi's failure notification can look like the end of the wrong request.
+An extension can also replace a model's provider registration before Lantern
+sees the request without recording a model change. Both can skew estimates
+without changing how Lantern attributes Cost.
+
+Lantern measures the time it observes, not just the model request. Native
+compaction timings can include retry delays that Pi does not identify and
+time spent in later `session_before_compact` handlers that leave the summary
+to Pi without [announcing progress](../packages/lantern/README.md#announce-compaction-progress).
+Pi saves the checkpoint before calling `session_compact` handlers. Lantern
+stops its clock when its own handler runs, so time spent in earlier handlers
+can also lengthen the sample and future estimates.

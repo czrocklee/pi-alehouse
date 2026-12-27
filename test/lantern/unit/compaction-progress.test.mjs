@@ -26,11 +26,11 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   const SUMMARY_MS = 240_000;
   const NEXT_MS = 276_000;
   const options = { modelKey: "provider/model", previousOutputTokens: SUMMARY };
-  function train(count = 1, duration = SUMMARY_MS, input = options, success = true, out = SUMMARY) {
+  function train(count = 1, duration = SUMMARY_MS, input = options, out = SUMMARY) {
     for (let i = 0; i < count; i++) {
       progress.start(input);
       clock += duration;
-      progress.finish(success, out);
+      progress.finish(out);
     }
   }
   function inspect(input = options, elapsed = NEXT_MS / 2) {
@@ -81,17 +81,17 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
       percent: undefined,
     });
   }
-  progress.finish(false);
+  progress.finish();
   assert.equal(inspect().percent, undefined, "a previous summary alone cannot invent model TPS");
   assert.equal(progress.snapshot().text, "⠙ 2m18s");
-  progress.finish(false);
+  progress.finish();
   train(1, SUMMARY_MS, { modelKey: options.modelKey });
   assert.equal(
     inspect({ modelKey: options.modelKey }).percent,
     undefined,
     "a first compaction has no target summary size even with known TPS",
   );
-  progress.finish(false);
+  progress.finish();
   assert.equal(inspect().percent, 50, "reported output and actual elapsed time calibrate TPS");
   assert.equal(progress.snapshot().text, "⠙ ≈50% 2m18s");
   assert.equal(progress.snapshot().barText, "  ..   ≈50% 2m18s");
@@ -104,7 +104,7 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   }
   assert.equal(progress.snapshot().text, "⣤ ≈125% 5m45s");
   assert.equal(progress.snapshot().barText, "------ ≈125% 5m45s");
-  progress.finish(false);
+  progress.finish();
   assert.equal(progress.snapshot(), undefined, "finishing clears the overrun display");
   assert.equal(
     inspect({ previousOutputTokens: SUMMARY }).percent,
@@ -114,76 +114,74 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   assert.equal(inspect({ ...options, modelKey: "" }).percent, undefined);
   for (const previousOutputTokens of [NaN, Infinity, -1, 0]) {
     assert.equal(inspect({ ...options, previousOutputTokens }).percent, undefined);
-    progress.finish(false);
+    progress.finish();
   }
   assert.equal(
     inspect({ ...options, previousOutputTokens: SUMMARY * 2 }, NEXT_MS).percent,
     50,
     "twice the expected output takes twice as long at observed TPS",
   );
-  progress.finish(false);
+  progress.finish();
 
   progress = freshProgress();
   train(1, SUMMARY_MS * 2);
   assert.equal(inspect().percent, 25, "twice as slow halves progress at the same elapsed time");
-  progress.finish(false);
+  progress.finish();
   assert.equal(
     inspect({ ...options, modelKey: "other" }).percent,
     undefined,
     "samples are per model",
   );
-  progress.finish(false);
+  progress.finish();
   train();
   assert.equal(inspect().percent, 33, "rate weights actual tokens by their corresponding time");
-  progress.finish(false);
+  progress.finish();
   train();
   assert.equal(
     inspect().percent,
     37,
     "all retained observations contribute their measured duration",
   );
-  progress.finish(false);
+  progress.finish();
   progress = freshProgress();
-  train(1, SUMMARY_MS * 2, options, true, SUMMARY * 2);
+  train(1, SUMMARY_MS * 2, options, SUMMARY * 2);
   assert.equal(inspect().percent, 50, "twice the output in twice the time has the same TPS");
-  progress.finish(false);
+  progress.finish();
   progress = freshProgress();
   train(1, SUMMARY_MS * 10);
   assert.equal(inspect().percent, 5, "measured slow throughput is not clamped to a fixed prior");
-  progress.finish(false);
+  progress.finish();
 
   progress = freshProgress();
-  train(1, SUMMARY_MS * 2, options, false);
-  assert.equal(inspect().percent, undefined, "failures/cancellations do not train");
-  progress.finish(false);
-  for (const out of [NaN, Infinity, 0, -1]) train(1, SUMMARY_MS * 2, options, true, out);
   progress.start(options);
   clock += SUMMARY_MS * 2;
-  progress.finish(true);
-  assert.equal(inspect().percent, undefined, "missing/invalid reported output cannot train TPS");
-  progress.finish(false);
+  progress.finish();
+  assert.equal(inspect().percent, undefined, "no confirmed output means no training");
+  progress.finish();
+  for (const out of [NaN, Infinity, 0, -1]) train(1, SUMMARY_MS * 2, options, out);
+  assert.equal(inspect().percent, undefined, "invalid reported output cannot train TPS");
+  progress.finish();
   train(1, 0);
   train(1, SUMMARY_MS, { previousOutputTokens: SUMMARY });
   train(1, SUMMARY_MS, { ...options, modelKey: "" });
   assert.equal(inspect().percent, undefined, "zero duration or missing model cannot train TPS");
-  progress.finish(false);
+  progress.finish();
   train(1, SUMMARY_MS * 2);
-  progress.finish(true, SUMMARY);
-  progress.finish(true, SUMMARY);
-  assert.equal(inspect().percent, 25, "finish is idempotent");
-  progress.finish(false);
+  progress.finish(SUMMARY * 2);
+  assert.equal(inspect().percent, 25, "finish ignores later output for a completed observation");
+  progress.finish();
   progress = freshProgress();
   for (let i = 0; i < 3; i++) {
     progress.start(options);
     clock += SUMMARY_MS * 2;
     progress.start({ ...options, modelKey: "replacement" });
-    progress.finish(false);
+    progress.finish();
   }
   assert.equal(inspect().percent, undefined, "repeated starts do not record success");
   progress = freshProgress();
   train(1, SUMMARY_MS * 2);
   progress.start(options);
-  progress.finish(false);
+  progress.finish();
   assert.equal(inspect().percent, 25, "dropping an unfinished observation keeps history");
 
   progress = freshProgress();
@@ -203,27 +201,27 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   );
   clock = NaN;
   assert.equal(progress.frameTiming().elapsedMs, 3000);
-  progress.finish(true, SUMMARY);
+  progress.finish(SUMMARY);
   clock = 0;
   assert.equal(inspect().percent, 50, "an unreliable clock cannot pollute observed TPS");
   progress = freshProgress();
   progress.start(options);
   clock = Infinity;
   assert.equal(progress.frameTiming().elapsedMs, 0);
-  progress.finish(true, SUMMARY);
+  progress.finish(SUMMARY);
   clock = NaN;
   progress.start(options);
   clock = 10_000;
   assert.equal(progress.frameTiming().elapsedMs, 0, "invalid start clock cannot train");
   assert.equal(progress.snapshot().percent, undefined);
-  progress.finish(true, SUMMARY);
+  progress.finish(SUMMARY);
   assert.equal(inspect().percent, undefined);
   const throwing = new CompactionProgress(() => {
     throw new Error("clock unavailable");
   });
   throwing.start(options);
   assert.equal(throwing.frameTiming().elapsedMs, 0);
-  throwing.finish(true, SUMMARY);
+  throwing.finish(SUMMARY);
   assert.equal(throwing.snapshot(), undefined);
 
   // Behavioral eviction checks: no private state inspection or diagnostic API.
@@ -232,7 +230,7 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   train(8, SUMMARY_MS * 2);
   train(4);
   assert.equal(inspect().percent, 33, "only four of the oldest eight samples remain");
-  progress.finish(false);
+  progress.finish();
   train(4);
   assert.equal(inspect().percent, 50, "the latest eight samples determine the rate");
   progress = freshProgress();
@@ -245,20 +243,20 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   assert.match(progress.snapshot().text, / 1m05s$/);
   clock += 3_600_000;
   assert.match(progress.snapshot().text, / 1h01m$/);
-  progress.finish(true, SUMMARY);
+  progress.finish(SUMMARY);
   assert.equal(progress.snapshot(), undefined);
   // Default clock is callable without requiring a session or starting a timer.
   const defaults = new CompactionProgress();
   defaults.start(options);
   assert.ok(Number.isFinite(defaults.frameTiming().elapsedMs));
-  defaults.finish(false);
+  defaults.finish();
 
   // Distinct observers/facades may share data, never their active observations.
   const samples = { compaction: [], response: [] };
   const oldObserver = new CompactionProgress(() => clock, new CompactionHistory(samples));
   oldObserver.start(options);
   clock += SUMMARY_MS;
-  oldObserver.finish(true, SUMMARY);
+  oldObserver.finish(SUMMARY);
   oldObserver.start(options);
   const replacement = new CompactionProgress(() => clock, new CompactionHistory(samples));
   assert.equal(replacement.snapshot(), undefined);
@@ -266,9 +264,9 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   clock += NEXT_MS / 2;
   assert.equal(oldObserver.snapshot().percent, 50);
   assert.equal(replacement.snapshot().percent, 50);
-  oldObserver.finish(false);
+  oldObserver.finish();
   assert.equal(replacement.snapshot().percent, 50, "old teardown cannot retire replacement state");
-  replacement.finish(false);
+  replacement.finish();
   const isolated = new CompactionProgress(() => clock);
   isolated.start(options);
   clock += NEXT_MS / 2;
@@ -305,7 +303,7 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
     duration: "0s",
     percent: undefined,
   });
-  overflow.finish(false);
+  overflow.finish();
 
   // Main Stats timings are a cold-start fallback; native compactions take over.
   let modelHistory = new CompactionHistory();
@@ -319,12 +317,12 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
     50,
     "main observations work before any compaction sample",
   );
-  fromMain.finish(false);
+  fromMain.finish();
   modelHistory.recordResponse("other", SUMMARY, SUMMARY_MS);
   fromMain.start({ ...options, modelKey: "unseen" });
   clock += 1000;
   assert.equal(fromMain.snapshot().percent, undefined, "another identity cannot supply TPS");
-  fromMain.finish(false);
+  fromMain.finish();
   for (const [tokens, ms] of [
     [0, 1000],
     [-1, 1000],
@@ -349,7 +347,7 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
   clock += 103500;
   assert.equal(fromMain.snapshot().percent, 50, "an active estimate stays frozen as TPS changes");
   clock += 256500;
-  fromMain.finish(true, SUMMARY); // 9000 / 360s = 25 TPS, beside eight 100 TPS replies.
+  fromMain.finish(SUMMARY); // 9000 / 360s = 25 TPS, beside eight 100 TPS replies.
   fromMain.start(options);
   clock += 207000; // 10350 / 25 TPS = 414s.
   assert.equal(
@@ -357,7 +355,7 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
     50,
     "a native compaction sample replaces the main fallback, without ratio correction",
   );
-  fromMain.finish(false);
+  fromMain.finish();
   for (let i = 0; i < 64; i++) modelHistory.recordResponse(options.modelKey, 100, 1000);
   for (let i = 0; i < 64; i++) modelHistory.recordResponse(`other-${i}`, 100, 1000);
   fromMain.start(options);
@@ -367,12 +365,12 @@ test("compaction progress is a bounded, fake-clock pure UI projection", async ()
     50,
     "frequent main replies cannot evict or dilute compaction samples",
   );
-  fromMain.finish(false);
+  fromMain.finish();
   modelHistory.recordCompaction(options.modelKey, SUMMARY * 3, SUMMARY_MS);
   fromMain.start(options);
   clock += 103500; // (9000 + 27000) / (360s + 240s) = 60 TPS -> 172.5s.
   assert.equal(fromMain.snapshot().percent, 60, "compaction samples pool by weighted time");
-  fromMain.finish(false);
+  fromMain.finish();
   const otherOnly = new CompactionHistory();
   otherOnly.recordCompaction("compacted", SUMMARY, SUMMARY_MS);
   otherOnly.recordResponse("replied", 100, 1000);

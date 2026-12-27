@@ -5,18 +5,28 @@ import type {
   ExtensionEvent,
   ExtensionHandler,
   SessionBeforeCompactEvent,
+  SessionCompactEvent,
   SessionEntry,
+  SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_FRAME_MS } from "./compaction-animation.ts";
+import {
+  type CompactionStamp,
+  compactionEvidence,
+  compactionStamp,
+  rememberSettlement,
+  writesSince,
+} from "./compaction-evidence.ts";
 import { hostReportsIdle } from "./compaction-host-idle.ts";
 import {
   CompactionProgress,
   compactionModelKey,
   previousSummaryTokens,
   sharedCompactionHistory,
+  summaryOutputTokens,
   type CompactionProgressSnapshot,
 } from "./compaction-progress.ts";
-import { COMPACTION_PROGRESS, readProgress, savedOutputTokens } from "./compaction-protocol.ts";
+import { COMPACTION_PROGRESS, readProgress, savedCheckpoint } from "./compaction-protocol.ts";
 import {
   collectContextSnapshot,
   type ContextModelIdentity,
@@ -71,11 +81,11 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function activeBranch(ctx: ExtensionContext): readonly SessionEntry[] | undefined {
+function readBranch(ctx: ExtensionContext, leaf?: string): readonly SessionEntry[] | undefined {
   const getBranch = ctx.sessionManager?.getBranch;
   if (typeof getBranch !== "function") return undefined;
   try {
-    const branch = getBranch.call(ctx.sessionManager);
+    const branch = getBranch.call(ctx.sessionManager, leaf);
     return Array.isArray(branch) ? branch : undefined;
   } catch {
     return undefined;
@@ -84,12 +94,49 @@ function activeBranch(ctx: ExtensionContext): readonly SessionEntry[] | undefine
 
 interface CompactionCycle {
   signal: AbortSignal;
-  beforeLeaf: string | null | undefined;
+  usage: ContextUsage;
+  snapshot: ContextSnapshot;
+  observed: CompactionStamp | undefined;
+  observedDepth?: number;
+  nativeClock?: CompactionStamp;
   previousOutputTokens: number | undefined;
   hookSeen: boolean;
   seen: Set<string>;
   nativeModel: ExtensionContext["model"];
   attempt?: { id: string; target: ContextModelIdentity & { thinkingLevel: string } };
+}
+
+/** Include the original leaf so both checkpoint and clock ancestry can be checked. */
+function compactionPath(
+  host: ExtensionContext,
+  cycle: CompactionCycle,
+  stamp: CompactionStamp | undefined,
+) {
+  const manager = host.sessionManager;
+  const before = cycle.observed?.leaf;
+  if (!before || !stamp?.leaf || cycle.observed?.id !== stamp.id) return;
+  if (!cycle.observedDepth || typeof manager.getEntry !== "function")
+    return { branch: readBranch(host), count: stamp.count };
+  const path: SessionEntry[] = [];
+  const seen = new Set<string>();
+  let id: string | null = stamp.leaf;
+  try {
+    while (id && !seen.has(id)) {
+      const entry = manager.getEntry(id);
+      if (entry?.id !== id) return;
+      path.push(entry);
+      if (id === before)
+        return {
+          branch: path.reverse(),
+          depth: cycle.observedDepth + path.length - 1,
+          count: stamp.count,
+        };
+      seen.add(id);
+      id = entry.parentId;
+    }
+  } catch {
+    // Without a complete path the saved output cannot confirm this clock.
+  }
 }
 
 function summaryLabel(target: ContextModelIdentity, selected: ExtensionContext["model"]) {
@@ -112,7 +159,7 @@ function branchOmits(branch: readonly SessionEntry[], id: string): boolean {
 function physicalRoute(ctx: ExtensionContext): PhysicalRoute | undefined {
   const selected = ctx.model;
   if (!selected || selected.api !== VIRTUAL_MODEL_API) return undefined;
-  const branch = activeBranch(ctx);
+  const branch = readBranch(ctx);
   if (!branch) return undefined;
 
   let boundary = -1;
@@ -160,6 +207,7 @@ export function createSessionReader(
   pi: ExtensionAPI,
   host: ExtensionContext,
   getRender: (target: "session" | "context" | "animation") => (() => void) | undefined,
+  startReason?: SessionStartEvent["reason"],
 ): SessionReader {
   let disposed = false;
   const off: (() => void)[] = [];
@@ -174,16 +222,21 @@ export function createSessionReader(
   ): void => {
     const unsubscribe = subscribe(name, (event, ctx) => {
       if (!disposed) observe(event, ctx);
+      // Pi snapshots handlers before dispatch. A start held across reload
+      // can still send its result to the new reader. Never touch the old UI.
+      else if (name === "session_before_compact" && evidence) evidence.overlapped = true;
     });
     if (typeof unsubscribe === "function") off.push(unsubscribe);
   };
 
   const compaction = new CompactionProgress(undefined, sharedCompactionHistory());
   let compactionTimer: ReturnType<typeof setTimeout> | undefined;
-  let compactionUsage: ContextUsage | undefined;
   let cycle: CompactionCycle | undefined;
+  let pendingHook: AbortSignal | undefined;
+  const evidence = host.hasUI
+    ? compactionEvidence(host.sessionManager, host.sessionManager.getSessionId())
+    : undefined;
   const retired = new WeakSet<AbortSignal>();
-  let frozenContext: ContextSnapshot | undefined;
   let effectivePrompt: string | undefined;
   // Foreground assistant events observe a request; they never predict a route.
   let observedReplayModel: ContextModelIdentity | undefined;
@@ -264,6 +317,8 @@ export function createSessionReader(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    if (pendingHook && evidence) evidence.overlapped = true;
+    pendingHook = undefined;
     finishCompaction();
     effectivePrompt = undefined;
     observedReplayModel = undefined;
@@ -285,9 +340,11 @@ export function createSessionReader(
     }
     clearContext();
   };
-  const readContext = (ctx: ExtensionContext, source: ContextSource): ContextSnapshot => {
-    if (frozenContext) return frozenContext;
-    const total = compactionUsage ?? currentUsage(ctx, source);
+  const readContext = (
+    ctx: ExtensionContext,
+    source: ContextSource,
+    total = currentUsage(ctx, source),
+  ): ContextSnapshot => {
     const key =
       source.key && JSON.stringify([source.key, total.tokens, total.contextWindow, total.percent]);
     return snapshotMemo.read(
@@ -321,7 +378,13 @@ export function createSessionReader(
     replaySource = completed ? "last-observed-request" : "active-request";
   };
 
+  const rememberIdlePosition = () => {
+    if (pendingHook || cycle || !evidence || !hostReportsIdle(host)) return;
+    const stamp = compactionStamp(sessionSource(host));
+    if (stamp) evidence.idle = { count: stamp.count, leaf: stamp.leaf };
+  };
   const resetContextSource = () => {
+    rememberIdlePosition();
     effectivePrompt = undefined;
     observedReplayModel = undefined;
     invalidateContext();
@@ -341,10 +404,8 @@ export function createSessionReader(
   }
   function finishCompaction(outputTokens?: number) {
     retireCycle();
-    compaction.finish(outputTokens !== undefined, outputTokens);
+    compaction.finish(outputTokens);
     stopCompactionTimer();
-    compactionUsage = undefined;
-    frozenContext = undefined;
     observedReplayModel = undefined;
     if (!disposed) invalidateContext();
   }
@@ -354,16 +415,17 @@ export function createSessionReader(
     retireCycle();
     clearContext();
     const source = captureSource(host);
-    compactionUsage = currentUsage(host, source);
-    frozenContext = undefined;
-    frozenContext = readContext(host, source);
-    const branch = hook?.branchEntries ?? activeBranch(host) ?? [];
+    const usage = currentUsage(host, source);
+    const snapshot = readContext(host, source, usage);
+    const branch = hook?.branchEntries ?? readBranch(host) ?? [];
     const previous = hook
       ? hook.preparation.previousSummary
       : branch.findLast((entry) => entry.type === "compaction")?.summary;
     cycle = {
       signal,
-      beforeLeaf: source.stamp?.leaf,
+      usage,
+      snapshot,
+      observed: compactionStamp(source),
       previousOutputTokens: previousSummaryTokens(previous, branch),
       hookSeen: false,
       seen: new Set(),
@@ -371,6 +433,44 @@ export function createSessionReader(
     };
     signal.addEventListener("abort", aborted, { once: true });
     return cycle;
+  }
+  function settleHook(stamp: CompactionStamp | undefined) {
+    pendingHook = undefined;
+    if (evidence) rememberSettlement(evidence, stamp?.count);
+  }
+  // Pi journals level changes before notifying extensions. A handler can
+  // restore the level after the save but before we receive session_compact.
+  function checkClock(
+    current: CompactionCycle,
+    stamp: CompactionStamp | undefined,
+    result?: SessionCompactEvent,
+  ) {
+    const fromExtension = result ? result.fromExtension : false;
+    const path = compactionPath(host, current, stamp);
+    const saved = savedCheckpoint(
+      path?.branch,
+      current.observed?.leaf,
+      fromExtension,
+      current.attempt?.id,
+    );
+    if (result && !saved) return;
+    const writes = writesSince(
+      host.sessionManager,
+      path,
+      fromExtension ? current.observed : current.nativeClock,
+    );
+    if (!writes) return;
+    const checkLevel = !fromExtension && current.nativeModel?.reasoning !== false;
+    let confirmed = false;
+    for (const entry of writes) {
+      if (entry.type === "compaction") {
+        // A second native save on another branch has no attempt ID to disambiguate it.
+        if (entry.id === saved?.id) confirmed = true;
+        else if (!fromExtension && !entry.fromHook) return;
+      } else if (!confirmed && checkLevel && entry.type === "thinking_level_change") return;
+    }
+    // A clock can still be eligible for display before a save confirms a sample.
+    return { saved: confirmed ? saved : undefined };
   }
   function startClock(current: CompactionCycle) {
     // Pi 1.10.0 captures the native model before the hooks and reads the thinking level afterward.
@@ -394,6 +494,7 @@ export function createSessionReader(
     if (message.kind === "fallback") {
       if (cycle?.attempt?.id !== attemptId) return;
       cycle.attempt = undefined;
+      cycle.nativeClock = compactionStamp(sessionSource(host));
       startClock(cycle);
       return;
     }
@@ -405,7 +506,7 @@ export function createSessionReader(
     startClock(current);
   }
   function reconcileIdleCompaction(ctx: ExtensionContext): boolean {
-    if (!compactionUsage || !hostReportsIdle(ctx)) return false;
+    if (!cycle || !hostReportsIdle(ctx)) return false;
     // Overlapping manual compacts in Pi 1.10.0 can lose a terminal hook.
     // Idle thaws the display; it cannot supply a successful timing sample.
     finishCompaction();
@@ -443,14 +544,24 @@ export function createSessionReader(
       if (replaySource === "active-request") observedReplayModel = undefined;
       invalidateContext();
     });
+    // Lantern may first load on /reload, after Pi has already selected an older leaf.
+    if (startReason === "reload") rememberIdlePosition();
     on("session_tree", resetContextSource);
     on("model_select", resetContextSource);
     on("thinking_level_select", () => {
-      // The hooks don't tell us whether native dispatch preceded this change.
-      if (cycle && !cycle.attempt) compaction.discardAttribution();
+      if (!cycle || cycle.attempt || cycle.nativeModel?.reasoning === false) return;
+      if (!checkClock(cycle, compactionStamp(sessionSource(host)))) compaction.discardAttribution();
     });
-    if (host.hasUI) {
-      const sessionId = host.sessionManager.getSessionId();
+    if (evidence) {
+      const { sessionId } = evidence;
+      on("session_before_tree", ({ preparation }) => {
+        // Pi captures the old leaf before awaiting handlers. If it moved,
+        // the new writes may already include a concurrent model switch.
+        const stamp = compactionStamp(sessionSource(host));
+        const unchanged =
+          !pendingHook && !cycle && stamp?.leaf && stamp.leaf === preparation.oldLeafId;
+        evidence.idle = { count: unchanged ? stamp.count : evidence.idle.count };
+      });
       off.push(
         pi.events.on(COMPACTION_PROGRESS, (raw) => {
           try {
@@ -461,41 +572,59 @@ export function createSessionReader(
         }),
       );
     }
-    on("session_before_compact", (event, ctx) => {
-      if (!ctx.hasUI || event.signal.aborted || retired.has(event.signal)) return;
+    on("session_before_compact", (event) => {
+      if (!evidence) return;
+      // Aborting either signal can retire a display before Pi delivers its
+      // failure hook. Only a terminal event closes the pending hook.
+      if (pendingHook && pendingHook !== event.signal) evidence.overlapped = true;
+      pendingHook = event.signal;
+      const preparedLeaf = event.branchEntries?.at(-1)?.id;
+      if (event.signal.aborted || retired.has(event.signal)) return;
       const announced = cycle?.signal === event.signal ? cycle : undefined;
       const current = announced ?? freeze(event.signal, event);
       current.hookSeen = true;
-      // If another hook wrote entries before our first observation, verify that
-      // the observed model still matches the one Pi prepared the request for.
-      const preparedLeaf = event.branchEntries?.at(-1)?.id;
-      if (preparedLeaf && preparedLeaf !== current.beforeLeaf) {
-        const prior = event.branchEntries.findLast((entry) => entry.type === "model_change");
-        const model = current.nativeModel;
-        if (!prior || prior.modelId !== model?.id || prior.provider !== model.provider) {
-          current.nativeModel = undefined;
-          if (!current.attempt) compaction.discardAttribution();
-        }
+      const observed = current.observed;
+      const branch = !observed?.leaf
+        ? undefined
+        : observed.leaf === preparedLeaf
+          ? event.branchEntries
+          : readBranch(host, observed.leaf);
+      current.observedDepth = branch?.length;
+      const writes = writesSince(
+        host.sessionManager,
+        { branch, count: observed?.count },
+        { leaf: preparedLeaf, preparation: evidence },
+      );
+      if (!writes || writes.some((entry) => entry.type === "model_change")) {
+        current.nativeModel = undefined;
+        if (!current.attempt) compaction.discardAttribution();
       }
-      if (!announced) startClock(current);
+      if (!announced) {
+        current.nativeClock = observed;
+        startClock(current);
+      }
     });
     on("input", (_event, ctx) => {
       // Before the next run becomes busy, check even if no frame has ticked yet.
       reconcileIdleCompaction(ctx);
     });
-    on("session_compact", (event, ctx) => {
-      const output =
-        cycle?.hookSeen && !cycle.signal.aborted
-          ? savedOutputTokens(
-              activeBranch(ctx),
-              cycle.beforeLeaf,
-              event.fromExtension,
-              cycle.attempt?.id,
-            )
-          : undefined;
-      finishCompaction(output);
+    on("session_compact", (event) => {
+      if (!evidence) return;
+      const settled = compactionStamp(sessionSource(host));
+      settleHook(settled);
+      // Native results have no signal. After overlap, even idle can precede a late result.
+      if (!cycle?.hookSeen || cycle.signal.aborted || (!event.fromExtension && evidence.overlapped))
+        return finishCompaction();
+      const clock = checkClock(cycle, settled, event);
+      finishCompaction(summaryOutputTokens(clock?.saved));
     });
-    on("session_compact_failed", () => finishCompaction());
+    on("session_compact_failed", ({ reason }) => {
+      // Pi clears manual state before awaiting failure handlers and again
+      // afterward. A later handler can start a request at a not-yet-written leaf.
+      if (evidence)
+        settleHook(reason === "manual" ? undefined : compactionStamp(sessionSource(host)));
+      finishCompaction();
+    });
   } catch (error) {
     dispose();
     throw error;
@@ -503,17 +632,17 @@ export function createSessionReader(
 
   return {
     dispose,
-    contextSnapshot: (ctx) => readContext(ctx, captureSource(ctx)),
+    contextSnapshot: (ctx) => cycle?.snapshot ?? readContext(ctx, captureSource(ctx)),
     reconcileIdleCompaction,
     usage: (ctx) => readUsage(sessionSource(ctx)),
     compactionPainted: startCompactionTimer,
     frame(ctx, fields) {
       // Only configured parts read the session. Share the same stamp when multiple
       // parts need it; a statuses-only row never opens the accounting ledger.
-      const source = fields.context || fields.model ? captureSource(ctx) : undefined;
+      const frozen = fields.context ? cycle?.usage : undefined;
+      const source = fields.model || (fields.context && !frozen) ? captureSource(ctx) : undefined;
       const totals = fields.cost ? readUsage(source ?? sessionSource(ctx)).total : undefined;
-      const context =
-        fields.context && source ? (compactionUsage ?? currentUsage(ctx, source)) : undefined;
+      const context = frozen ?? (fields.context && source ? currentUsage(ctx, source) : undefined);
       const route =
         fields.model && source ? routeMemo.read(source, () => physicalRoute(ctx)) : undefined;
       return {

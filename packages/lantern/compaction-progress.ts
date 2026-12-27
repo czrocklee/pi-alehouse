@@ -189,14 +189,14 @@ export class CompactionProgress {
     this.active.estimateMs = undefined;
   }
 
-  /** `outputTokens` is the finished summary's size; without it nothing is learned. */
-  finish(success: boolean, outputTokens?: number): void {
+  /** Only pass reported output from a confirmed, attributable checkpoint. */
+  finish(confirmedOutputTokens?: number): void {
     const active = this.active;
     if (!active) return;
     this.measure(active);
     this.active = undefined;
-    if (success && active.modelKey && positive(outputTokens) && active.elapsedMs > 0)
-      this.history.recordCompaction(active.modelKey, outputTokens, active.elapsedMs);
+    if (active.modelKey && positive(confirmedOutputTokens) && active.elapsedMs > 0)
+      this.history.recordCompaction(active.modelKey, confirmedOutputTokens, active.elapsedMs);
   }
 
   /** Use the paint's elapsed clock without computing or formatting a snapshot. */
