@@ -264,7 +264,7 @@ test("a cleared historical question cannot take the pending question's reserved 
     renderWidget({
       ...frameDefaults,
       runs: [
-        run("cleared", { status: "needs_input", question: true, has_question: false }),
+        run("cleared", { status: "needs_input", question: true, answerable: false }),
         run("live", { status: "running" }),
         third,
       ],
@@ -2104,7 +2104,7 @@ test("widget distinguishes compaction/retry from stale prose and shows incomplet
     tool_uses: 0,
     active_tools: [],
     preview: "old draft",
-    has_question: false,
+    answerable: false,
     question: false,
     limit_reached: false,
     pending_updates: 0,

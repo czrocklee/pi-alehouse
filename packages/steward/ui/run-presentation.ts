@@ -1,8 +1,15 @@
-import { terminal, type RunView } from "../../hearth/core/index.ts";
+import { terminal, type RunIdentity, type RunView } from "../../hearth/core/index.ts";
 import { formatClock, formatModel } from "../../joinery/format.ts";
 import { validDifficulty } from "../difficulty.ts";
 import { formatDrain, formatElapsed, GLYPHS, SPINNER } from "./format.ts";
 import { singleLineText } from "./text.ts";
+
+export const sameRun = (target: RunIdentity, view: RunIdentity | undefined): boolean =>
+  !!view &&
+  view.agent_id === target.agent_id &&
+  view.owner_id === target.owner_id &&
+  view.generation === target.generation &&
+  view.run_id === target.run_id;
 
 export const active = (run: Pick<RunView, "status">): boolean => !terminal(run.status);
 
@@ -22,16 +29,16 @@ export interface QuestionFacts {
   /** Recorded in the outcome, even after release. */
   question: boolean;
   /** Answerable now. Only project the token's presence, not the token. */
-  has_question: boolean;
+  answerable: boolean;
 }
 
 export function questionFacts(view: Pick<RunView, "outcome" | "question_id">): QuestionFacts {
-  return { question: !!view.outcome?.question, has_question: !!view.question_id };
+  return { question: !!view.outcome?.question, answerable: !!view.question_id };
 }
 
-function needsInputWording({ question, has_question }: QuestionFacts) {
+function needsInputWording({ question, answerable }: QuestionFacts) {
   if (!question) return { label: "needs input", compact: "input?" };
-  if (has_question === false) return { label: "asked", compact: "asked" };
+  if (answerable === false) return { label: "asked", compact: "asked" };
   return { label: "needs answer", compact: "answer?" };
 }
 

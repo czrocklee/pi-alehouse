@@ -7,7 +7,7 @@ import { spec } from "../../support/controller-fixture.mjs";
 import { plainTheme as theme, runningDetailView } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url);
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { floatingPaneWidth } = await jiti.import(
   "../../../packages/steward/ui/panel-coordinator.ts",
 );
@@ -50,7 +50,7 @@ function setup(t, { frame = true, views = [view()], count = 500, rows = 40, expa
       modes.push(expanded);
     },
   };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
     frame,
@@ -60,7 +60,7 @@ function setup(t, { frame = true, views = [view()], count = 500, rows = 40, expa
         input: { view: v, live: { active_tools: [], tool_uses: 12, preview: "" } },
       })),
     transcript: () => source,
-    initial: views[0].agent_id,
+    initialAgentId: views[0].agent_id,
     done() {},
     onSteer(run, text) {
       sent.push([run, text]);

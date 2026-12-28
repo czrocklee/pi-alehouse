@@ -6,7 +6,7 @@ import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
 import { detailEntry, detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 
 function fixture(
   t,
@@ -35,11 +35,11 @@ function fixture(
     });
     return detailEntry(view);
   });
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
     frame,
-    initial: "amber",
+    initialAgentId: "amber",
     snapshot: () => entries,
     transcript: () => ({
       frame: () => ({

@@ -15,7 +15,7 @@ const jiti = createJiti(import.meta.url, { fsCache: false });
 const { renderDetailSummary } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 
 const config = {
   provider: "fixture",
@@ -73,11 +73,11 @@ function paneFixture(
     }),
     setToolsExpanded: (expanded) => modes.push(expanded),
   };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
     frame,
-    initial: current.agent_id,
+    initialAgentId: current.agent_id,
     done() {},
     snapshot: () => [{ agent_id: current.agent_id, input: { view: current, live: generation } }],
     transcript: () => source,

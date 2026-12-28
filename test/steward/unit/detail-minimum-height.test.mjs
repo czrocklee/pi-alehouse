@@ -8,7 +8,7 @@ const home = await isolateHome("alehouse-detail-height-");
 
 const { stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const states = [
   ["queued", "queued"],
   ["running", "running"],
@@ -39,11 +39,11 @@ function fixture(t, { frame, rows, status = "completed", finalizing = false, com
   const stops = [];
   const sent = [];
   const state = { count: 80, entries: [detailEntry(view)] };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
     frame,
-    initial: view.agent_id,
+    initialAgentId: view.agent_id,
     snapshot: () => state.entries,
     transcript: () => ({
       frame: () => ({

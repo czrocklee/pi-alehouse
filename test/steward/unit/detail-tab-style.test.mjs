@@ -46,6 +46,7 @@ test("the selected tab never asks the theme for a background, even one it has", 
   strip({ theme: rec.theme });
   const frame = renderDetailFooter({
     width: 60,
+    x: 0,
     entries: [entry("aspen"), entry("birch")],
     selected: "aspen",
     below: 0,
@@ -71,6 +72,7 @@ test("the selected tab never asks the theme for a background, even one it has", 
   assert.match(strip({ theme: throwing }).text, /~aspen~/);
   renderDetailFooter({
     width: 60,
+    x: 3,
     entries: [entry("aspen"), entry("birch")],
     selected: "aspen",
     below: 0,

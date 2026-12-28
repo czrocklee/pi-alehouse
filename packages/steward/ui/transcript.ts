@@ -1,7 +1,7 @@
 /**
  * A child's conversation through Pi's own message components, so it reads like
- * the main one. The SDK/TUI half of the detail pane: `agent-detail.ts` stays pure and
- * reaches this only through `TranscriptRows`.
+ * the main one. The Agents panel accesses these SDK components only through
+ * `TranscriptRows`.
  *
  * Tool presentation comes from the child's public renderer registry, including
  * native renderers carried by its built-in definitions. The UI receives only
@@ -87,7 +87,7 @@ export interface TranscriptOptions {
   tui: TUI;
   cwd: string;
   markdownTheme: MarkdownTheme;
-  /** Live theme from the detail factory. Structural hosts without these
+  /** Live theme from the Agents panel mount. Structural hosts without these
    * callbacks still get parent cards, but without the missing colors. */
   theme?: Partial<Pick<Theme, "fg" | "bg">>;
   source: TranscriptSource;

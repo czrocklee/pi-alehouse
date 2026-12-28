@@ -3,7 +3,7 @@ import { listCursor, panelChrome, shortcutHint } from "../../joinery/controls.ts
 import type { Theme } from "./format.ts";
 
 export type DetailActionsItem = {
-  kind: "info" | "transcript" | "tools";
+  kind: "info" | "transcript" | "tools" | "runs";
   y: number;
   from: number;
   to: number;
@@ -16,49 +16,55 @@ export type DetailActionsMenu = {
   from: number;
 };
 
+export function detailMenuActions(
+  info: boolean,
+  showRunsEntry?: boolean,
+): DetailActionsItem["kind"][] {
+  const actions: DetailActionsItem["kind"][] = [info ? "transcript" : "info", "tools"];
+  if (showRunsEntry) actions.push("runs");
+  return actions;
+}
+
 /** Both the menu and its footer hint depend on the reading viewport. At 16
  * columns even a framed Transcript fits with its cursor and padding. */
-export const detailMenuFits = (width: number, height: number): boolean =>
-  Number.isFinite(width) && Number.isFinite(height) && width >= 16 && height >= 2;
+export const detailMenuFits = (width: number, height: number, showRunsEntry?: boolean): boolean =>
+  Number.isFinite(width) &&
+  Number.isFinite(height) &&
+  width >= 16 &&
+  height >= detailMenuActions(false, showRunsEntry).length;
 
-/** The two actions share a cursor column. Only the cursor and label are hits;
+/** The actions share a cursor column. Only the cursor and label are hits;
  * the optional frame and the padding out to the right edge are not. */
 export function renderDetailActionsMenu(input: {
   width: number;
   height: number;
   info: boolean;
   toolsExpanded: boolean;
+  showRunsEntry?: boolean;
   hiddenNotes?: number;
   selected?: number;
   theme: Pick<Theme, "fg" | "bold">;
 }): DetailActionsMenu | undefined {
-  if (!detailMenuFits(input.width, input.height)) return;
+  if (!detailMenuFits(input.width, input.height, input.showRunsEntry)) return;
   const { theme, info, toolsExpanded, hiddenNotes = 0 } = input;
   const width = Math.floor(input.width);
-  const boxed = input.height >= 4;
-  const selected = input.selected === 1 ? 1 : 0;
   const count = Number.isFinite(hiddenNotes) ? Math.floor(hiddenNotes) : 0;
-  const page = info ? "Transcript" : "Info";
-  const choices = [
-    {
-      kind: info ? "transcript" : "info",
-      key: "I",
-      label: !info && count > 0 ? `Info +${count}` : page,
-      short: page,
-    },
-    {
-      kind: "tools",
-      key: "T",
-      label: toolsExpanded ? "Collapse tools" : "Expand tools",
-      short: "Tools",
-    },
-  ] as const;
+  const actions = detailMenuActions(info, input.showRunsEntry);
+  const labels = {
+    info: { key: "I", label: count > 0 ? `Info +${count}` : "Info", short: "Info" },
+    transcript: { key: "I", label: "Transcript", short: "Transcript" },
+    tools: { key: "T", label: toolsExpanded ? "Collapse tools" : "Expand tools", short: "Tools" },
+    runs: { key: "R", label: "Runs", short: "Runs" },
+  };
+  const boxed = input.height >= actions.length + 2;
+  const selected = actions[input.selected ?? 0] ?? actions[0];
 
   // Size the frame before shortening labels. Never clip a count into a different one.
   const inset = boxed ? 2 : 0;
   const room = width - inset * 2;
-  const options = choices.map(({ kind, key, label, short }, index) => {
-    const active = index === selected;
+  const options = actions.map((kind) => {
+    const { key, label, short } = labels[kind];
+    const active = kind === selected;
     const cursor = listCursor(theme, active);
     const paint = (text: string) =>
       cursor + (active ? theme.fg("accent", theme.bold(text)) : shortcutHint(theme, text, key));

@@ -11,6 +11,7 @@ import type {
 } from "../runtime/activity-observer.ts";
 import type { ActiveTool, GenerationPreview } from "../runtime/activity-types.ts";
 import type { Theme, UsageThresholds } from "./format.ts";
+import type { PresentedRun } from "./run-fields.ts";
 import {
   active,
   questionFacts,
@@ -113,16 +114,14 @@ export interface WidgetUi {
 }
 /** UI-only annotations on the latest Run snapshot. An earlier question does
  * not change the latest Run's status, identity, or action target. */
-export interface DetailRunView extends HearthRunView {
+export interface AgentDetailRun extends PresentedRun {
   reopenedQuestion?: { task: number; text: string };
-  dependencyLabels?: readonly string[];
 }
-/** One Agent as the detail pane needs it: the Run projection, its live render
- * state, and a thunk for the child transcript the caller knows how to project. */
-export interface AgentDetail {
+/** One Agent's latest Run, live activity and lazy transcript for the Agents panel. */
+export interface AgentDetailSource {
   thresholds?: UsageThresholds;
   agent_id: string;
-  view: DetailRunView;
+  view: AgentDetailRun;
   live: ChildActivitySnapshot;
   cwd: string;
   entries(): unknown[] | undefined;
@@ -158,6 +157,7 @@ interface WidgetMount {
   instance?: WidgetInstance;
 }
 interface WidgetSnapshot {
+  ids: ReadonlySet<string>;
   runs: WidgetRun[];
   owner: WidgetOwner;
   refresh: "animate" | "cleanup" | "idle";
@@ -188,7 +188,7 @@ export class SubagentsWidget {
   private revision?: number;
   private rosterEpoch = 0;
   private detailIds: string[] = [];
-  private detailCache?: { revision: number; epoch: number; at: number; views: DetailRunView[] };
+  private detailCache?: { revision: number; epoch: number; at: number; views: AgentDetailRun[] };
   private version = 0;
   private versionKey: unknown[] = [];
   private readonly liveCache = new Map<
@@ -200,7 +200,7 @@ export class SubagentsWidget {
   private thresholds?: UsageThresholds;
   private open?: (agent_id: string) => void;
   private inputRevision?: () => number | null;
-  private rosterUpdate?: (inspectableCount: number) => void;
+  private rosterUpdate?: (ids: ReadonlySet<string>) => void;
   /** Latest Run's linger per Agent. Expired ages remain as small tombstones so
    * reading a retained released result cannot start its linger over again. */
   private readonly age = new Map<string, { run_id: string; turns: number }>();
@@ -242,21 +242,21 @@ export class SubagentsWidget {
     this.open = handler;
     this.inputRevision = inputRevision;
   }
-  /** Update projections notify pane coordination, never paint/inspection reads. */
-  onRosterUpdate(handler: ((inspectableCount: number) => void) | undefined): void {
+  /** Update projections notify the panel coordinator, never paint/inspection reads. */
+  onRosterUpdate(handler: ((ids: ReadonlySet<string>) => void) | undefined): void {
     this.rosterUpdate = handler;
   }
   /** Inspectable Agents in creation order, independent of widget recency. */
-  agents(): AgentDetail[] {
-    return this.details(this.views());
+  agents(): AgentDetailSource[] {
+    return this.details(this.roster().views);
   }
-  /** Pane animation reads detached presentation data, never admission evidence. */
-  presentationAgents(): AgentDetail[] {
+  /** Panel animation reads detached presentation data, never admission evidence. */
+  presentationAgents(): AgentDetailSource[] {
     const revision = this.controller.presentationRevision;
     if (revision === undefined) return this.agents();
     let cached = this.detailCache;
     if (!cached || cached.revision !== revision || cached.epoch !== this.rosterEpoch) {
-      const views = this.views();
+      const { views } = this.roster();
       cached = this.detailCache ?? {
         revision,
         epoch: this.rosterEpoch,
@@ -279,7 +279,7 @@ export class SubagentsWidget {
       ),
     );
   }
-  /** Cheap pane wake key. Undefined asks structural sources to project fresh. */
+  /** Cheap panel wake key. Undefined asks structural sources to project fresh. */
   presentationVersion(): number | undefined {
     const revision = this.controller.presentationRevision;
     if (revision === undefined) return undefined;
@@ -299,7 +299,7 @@ export class SubagentsWidget {
     }
     return this.version;
   }
-  private details(views: DetailRunView[]): AgentDetail[] {
+  private details(views: AgentDetailRun[]): AgentDetailSource[] {
     this.detailIds = views.map((view) => view.agent_id);
     return views.map((view) => {
       return {
@@ -378,9 +378,9 @@ export class SubagentsWidget {
   }
 
   private lingering(agent_id: string, status: RunView["status"]): boolean {
-    // Keep needs-input Runs inspectable beyond normal linger. Historical status
-    // can outlive a pending question during release; only the current
-    // has_question fact earns the renderer's compact question-slot reservation.
+    // Keep needs-input Runs inspectable beyond normal linger. During release,
+    // the status can outlive the question, so status alone cannot reserve a
+    // question slot in the compact widget.
     if (status === "needs_input") return true;
     const limit =
       status === "failed" ? SubagentsWidget.LINGER.error : SubagentsWidget.LINGER.normal;
@@ -392,7 +392,7 @@ export class SubagentsWidget {
     const { active_tools, tool_uses, preview, thinking, channel, preparing_tool } = this.live(run);
     return { active_tools, tool_uses, preview, thinking, channel, preparing_tool };
   }
-  private project(view: DetailRunView): WidgetRun {
+  private project(view: AgentDetailRun): WidgetRun {
     return {
       agent_id: view.agent_id,
       task: view.task,
@@ -430,10 +430,10 @@ export class SubagentsWidget {
       ...this.widgetActivity(view),
     };
   }
-  private views(): DetailRunView[] {
+  private roster() {
     // Always take a fresh Owner read, including for Stop and inspection.
     // Retire the wake hint even without an Owner revision edge; the same fresh
-    // detached batch becomes the pane's next presentation baseline below.
+    // detached batch becomes the panel's next presentation baseline below.
     this.detailCache = undefined;
     this.versionKey = [];
     const revision = this.controller.presentationRevision;
@@ -441,7 +441,6 @@ export class SubagentsWidget {
     const at = performance.now();
     const known = new Set(all.map((view) => view.agent_id));
     for (const id of this.age.keys()) if (!known.has(id)) this.age.delete(id);
-    for (const id of this.liveCache.keys()) if (!known.has(id)) this.liveCache.delete(id);
     for (const view of all) {
       if (!terminal(view.status)) this.age.delete(view.agent_id);
       else if (this.age.get(view.agent_id)?.run_id !== view.run_id) {
@@ -458,7 +457,7 @@ export class SubagentsWidget {
           ((view.status === "failed" || view.outcome?.status === "failed") &&
             this.lingering(view.agent_id, "failed")),
       )
-      .map((view): DetailRunView => {
+      .map((view): AgentDetailRun => {
         // Unsettled blockers are still their Agents' latest Runs. Resolve
         // names and task ordinals in this roster, without extra Reader scans.
         const dependencyLabels = view.blocked_by?.length
@@ -488,19 +487,23 @@ export class SubagentsWidget {
       revision === undefined ? undefined : { revision, epoch: this.rosterEpoch, at, views };
     // Report presentation retention without owning observers or SDK sessions.
     // Released failure transcripts survive only their diagnostic linger.
-    this.onVisibleAgents?.(new Set(views.map((view) => view.agent_id)));
-    return views;
+    const ids = new Set(views.map((view) => view.agent_id));
+    for (const id of this.liveCache.keys()) if (!ids.has(id)) this.liveCache.delete(id);
+    this.onVisibleAgents?.(ids);
+    return { views, ids };
   }
   private rows(): WidgetSnapshot {
     // Only the overview follows recent Runs. Owner admission sequence is exact
     // even with equal or backward wall clocks; do not reorder the detail cache.
-    const views = this.views().toSorted((a, b) => b.enqueue_sequence - a.enqueue_sequence);
+    const roster = this.roster();
+    const views = roster.views.toSorted((a, b) => b.enqueue_sequence - a.enqueue_sequence);
     const stats = this.controller.stats();
     const error =
       stats.parent_error ??
       stats.internal_error ??
       (stats.cleanup_uncertain ? "cleanup uncertain" : undefined);
     return {
+      ids: roster.ids,
       runs: views.map((view) => this.project(view)),
       refresh: views.some(active) ? "animate" : stats.cleaning ? "cleanup" : "idle",
       owner: {
@@ -541,7 +544,7 @@ export class SubagentsWidget {
     // Best-effort UI coordination uses this projection, including hidden idle
     // residents and lingering released failures, before any show/clear decision.
     try {
-      this.rosterUpdate?.(snapshot.runs.length);
+      this.rosterUpdate?.(snapshot.ids);
     } catch {
       /* Optional subscriber cannot break widget updates. */
     }
@@ -741,7 +744,7 @@ export class SubagentsWidget {
           // A fresh read may itself replace the widget or its painted row.
           const open = this.open;
           try {
-            if (!open || !this.views().some((view) => view.agent_id === hit.id)) return;
+            if (!open || !this.roster().ids.has(hit.id)) return;
           } catch {
             return;
           }

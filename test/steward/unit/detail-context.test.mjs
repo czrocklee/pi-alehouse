@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { renderDetailFooter } from "../../../dist/packages/steward/ui/agent-detail-controls.js";
 import { renderDetailSummary } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { spec } from "../../support/controller-fixture.mjs";
@@ -39,6 +39,7 @@ const footer = (overrides = {}) => {
       : view({ runtime: { activity: "generating", context: context() } });
   return renderDetailFooter({
     width: 120,
+    x: 0,
     entries: current
       ? [entryOf(current), entryOf(view({ agent_id: "b", run_id: "run-b", name: "b" }))]
       : [],
@@ -113,11 +114,11 @@ function paneFixture(t, frame, { width = 120, onStop } = {}) {
       };
     },
   };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal: { columns: width, rows: 30 }, requestRender() {} },
     theme,
     frame,
-    initial: "a",
+    initialAgentId: "a",
     done() {},
     onStop,
     snapshot: () => entries,

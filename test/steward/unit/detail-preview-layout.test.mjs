@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { renderDetailFields } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { ChildActivity } from "../../../dist/packages/steward/runtime/activity-observer.js";
 import { spec } from "../../support/controller-fixture.mjs";
@@ -56,11 +56,11 @@ function paneFixture(t, frame = false) {
   };
   const stopped = [];
   const entries = [{ agent_id: "a", input: { view: state, live: generation } }];
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
     frame,
-    initial: "a",
+    initialAgentId: "a",
     snapshot: () => entries,
     transcript: () => rows,
     done() {},

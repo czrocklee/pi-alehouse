@@ -29,7 +29,7 @@ const RIGHT = "\x1b[C";
 const DOWN = "\x1b[B";
 const draft = "unsent resize fixture hjklz";
 
-// The real coordinator floats Agent Detail on the pinned renderer, which
+// The real coordinator floats the Agents panel on the pinned renderer, which
 // dispatches raw SGR events. No actual TTY, model, permission dialog or clipboard is used.
 async function fixture(t, labels, { transcriptRows = 0, agentView = {} } = {}) {
   const previous = panelAppearance().borderLabels;
@@ -54,7 +54,7 @@ async function fixture(t, labels, { transcriptRows = 0, agentView = {} } = {}) {
     tui.afterTerminalStop({ preserveScreen: true });
   });
 
-  // Agent Detail's own overlays: views with a backdrop, not Pi's search.
+  // The Agents panel has a backdrop, unlike Pi's search.
   const shown = [];
   const showOverlay = tui.showOverlay.bind(tui);
   tui.showOverlay = (component, options) => {

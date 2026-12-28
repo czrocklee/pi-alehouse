@@ -352,7 +352,18 @@ function checkProducts(args) {
     );
     for (const [name, { sha256 }] of digests) console.log(`${sha256}  ${name}`);
     process.stdout.write(stdout);
-    if (!delegation) {
+    if (delegation) {
+      const runs = "steward-runs-consumer.mjs";
+      copyFileSync(join(import.meta.dirname, runs), join(consumer, runs));
+      const output = run(
+        "Installed Steward Runs",
+        process.execPath,
+        ["--import", join(consumer, "product-offline-guard.mjs"), join(consumer, runs)],
+        workspace,
+        env,
+      );
+      process.stdout.write(output);
+    } else {
       // Verify the Node types pin and stage any missing compile-only inputs after runtime.
       stageDependencies(
         consumer,

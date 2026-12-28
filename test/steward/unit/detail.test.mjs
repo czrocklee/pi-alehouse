@@ -9,7 +9,7 @@ import { addToLedger, live, scoutView as view, usageFor } from "./detail-reviewe
 // current src/ tree, never a possibly stale dist/ build. The unit lane's
 // build step still serves the other dist-importing files.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { getDetailAttentionNotes, renderDetailFields, renderDetailTitle } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
@@ -526,10 +526,10 @@ const growable = (count) => {
 };
 const pane = (transcriptLines, rows = 20, extra = {}) => {
   const tui = { terminal: { columns: 80, rows }, requestRender: () => {} };
-  const p = new DetailPane({
+  const p = new AgentsPanel({
     tui,
     theme,
-    initial: "a",
+    initialAgentId: "a",
     done: () => {},
     snapshot: () => [{ agent_id: "a", input: { view: view(), live: live() } }],
     transcript: () => fakeRows(transcriptLines),
@@ -634,10 +634,10 @@ test("when the selected assistant exits, the pane adopts a row rather than drift
   let agents = ["a", "b", "c"],
     chosen;
   const tui = { terminal: { columns: 80, rows: 24 }, requestRender: () => {} };
-  const p = new DetailPane({
+  const p = new AgentsPanel({
     tui,
     theme: marked,
-    initial: "b",
+    initialAgentId: "b",
     done: () => {},
     onSelect: (id) => {
       chosen = id;
@@ -673,10 +673,10 @@ test("widget activation selects another assistant and toggles the selected one c
       renders++;
     },
   };
-  const p = new DetailPane({
+  const p = new AgentsPanel({
     tui,
     theme: marked,
-    initial: "a",
+    initialAgentId: "a",
     done: () => {
       closes++;
     },

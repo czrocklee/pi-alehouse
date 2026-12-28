@@ -101,7 +101,7 @@ function consumeStringProtocol(
   osc: boolean,
   c1Intro: boolean,
 ): readonly [number, string | null] {
-  const end = stringProtocolEnd(text, payloadStart, osc);
+  const end = stringProtocolEnd(text, payloadStart, osc ? "osc" : "st");
   if (end < 0) return [text.length, null]; // unterminated: the rest of the row goes too
   const terminator = text.charCodeAt(end);
   const resume = terminator === ESC ? end + 2 : end + 1;

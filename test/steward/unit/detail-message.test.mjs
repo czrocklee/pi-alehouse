@@ -11,7 +11,7 @@ import {
   TUI_KEYBINDINGS,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import {
   USER_STEER_MAX_UNITS,
   userSteerLead,
@@ -38,6 +38,7 @@ function paneFixture(
     views = [view()],
     freshViews = views,
     duringFreshRead,
+    revision,
     accept = true,
     draft,
     steer = true,
@@ -51,11 +52,13 @@ function paneFixture(
     drafts = [];
   let closes = 0,
     visible = true;
-  const pane = new DetailPane({
-    tui: { terminal, requestRender() {} },
+  const tui = { terminal, requestRender() {} };
+  const pane = new AgentsPanel({
+    tui,
+    revision,
     theme,
     frame,
-    initial: views[0].agent_id,
+    initialAgentId: views[0].agent_id,
     snapshot: () => views.map(entry),
     freshSnapshot: () => {
       duringFreshRead?.();
@@ -89,6 +92,7 @@ function paneFixture(
   };
   return {
     pane,
+    tui,
     views,
     freshViews,
     terminal,
@@ -638,15 +642,14 @@ test("a settled Run still gets a repaint to restore a draft's discard hint", (t)
   let now = 1_000;
   t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["setInterval"] });
-  const f = paneFixture(t);
-  f.pane.options.revision = () => 1;
+  const f = paneFixture(t, { revision: () => 1 });
   f.footer();
   f.pane.handleInput("m");
   f.type("draft");
   f.pane.handleInput("\x1b[");
   f.views[0] = view("a", { status: "completed", execution_exited: true });
   assert.doesNotMatch(f.composeHeading(), /Esc discard/);
-  const render = t.mock.method(f.pane.options.tui, "requestRender");
+  const render = t.mock.method(f.tui, "requestRender");
   now += 600;
   t.mock.timers.tick(120);
   assert.equal(render.mock.callCount(), 1);

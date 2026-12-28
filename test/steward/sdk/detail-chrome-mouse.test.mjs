@@ -6,7 +6,7 @@ import { plainTheme as theme, runningDetailView } from "../../support/detail-fix
 
 // Direct source import: this regression must not depend on a build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { applyPanelAppearance, panelAppearance } = await jiti.import(
   "../../../packages/joinery/controls.ts",
 );
@@ -69,11 +69,11 @@ function chromeFixture(
         }),
       }
     : undefined;
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: reference ? createInteractiveTuiReference(() => tui) : tui,
     theme,
     frame,
-    initial: `${name}0`,
+    initialAgentId: `${name}0`,
     done() {},
     snapshot: () => entries,
     freshSnapshot: () => (typeof fresh === "function" ? fresh() : fresh),
@@ -597,11 +597,11 @@ test("a structural host can click Message with full coordinates and a partial ov
   const terminal = { columns: 120, rows: 40 };
   const entry = { agent_id: "peer0", input: { view: view("peer0"), live } };
   const sent = [];
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { mode: "fullscreen", terminal, requestRender() {} },
     theme,
     frame: true,
-    initial: "peer0",
+    initialAgentId: "peer0",
     done() {},
     snapshot: () => [entry],
     onSteer: (id, text) => (sent.push([id, text]), true),

@@ -4,7 +4,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { clipPlainText, plainText, singleLineText, wrapPlainText } = await jiti.import(
+const { clipPlainText, plainText, previewText, singleLineText, wrapPlainText } = await jiti.import(
   "../../../packages/steward/ui/text.ts",
 );
 const { identifyingToolArgs, relativeToolPath } = await jiti.import(
@@ -42,6 +42,22 @@ for (const [kind, input, expected] of protocols)
     assert(!/\p{Cc}/u.test(expected));
     assert.equal(plainText(expected), expected, "already-normalized fields stay stable");
   });
+
+for (const csi of ["[?25l", "[2A"]) {
+  test(`unsupported CSI ${csi} cannot consume visible text up to a later m`, () => {
+    const input = `\x1b${csi}FAIL parser.test.ts · summary: \x1b[31m1 failed\x1b[0m\x07`;
+    const expected = `\\x1b${csi}FAIL parser.test.ts · summary: 1 failed\\x07`;
+    assert.equal(plainText(input), expected);
+    assert.equal(previewText(input), expected);
+    assert.deepEqual(wrapPlainText(input, 80), [expected]);
+  });
+}
+
+test("a C1 terminator ends a preview payload but is explicit in ordinary Pi metadata", () => {
+  const raw = "\x1b]title\x9cshown";
+  assert.equal(plainText(raw), "\\x1b]title\\x9cshown");
+  assert.equal(previewText(raw), "shown");
+});
 
 test("paragraph breaks and tabs stay readable rather than becoming hex escapes", () => {
   const input =

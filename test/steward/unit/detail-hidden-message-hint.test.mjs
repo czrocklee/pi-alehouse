@@ -6,7 +6,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { plainTheme as theme, runningDetailView } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { renderDetailInfo } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
@@ -36,10 +36,10 @@ function fixture(t, { rows = 40 } = {}) {
   let closes = 0;
   const sent = [];
   const terminal = { columns: 60, rows };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
-    initial: "peer0",
+    initialAgentId: "peer0",
     snapshot: () => entries(views),
     freshSnapshot: () => entries(fresh),
     visible: () => visible,

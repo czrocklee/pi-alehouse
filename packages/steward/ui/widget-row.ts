@@ -1,4 +1,4 @@
-import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   formatContext,
   formatTurns,
@@ -8,7 +8,7 @@ import {
   type Theme,
   type UsageThresholds,
 } from "./format.ts";
-import { clipPlainText, singleLineText } from "./text.ts";
+import { clipName, clipPlainText, singleLineText } from "./text.ts";
 import {
   active,
   agentIdentity,
@@ -264,42 +264,6 @@ function taskText(
   return (
     (plan.title ? theme.fg(tint, plan.title) : "") + (plan.title && suffix ? " " : "") + suffix
   );
-}
-
-// Only cut the middle when a prefix would identify more than one Agent.
-function clipName(
-  text: string,
-  width: number,
-  rows: readonly WidgetRow[],
-  nameWidth: (row: WidgetRow) => number = () => width,
-): string {
-  const length = visibleWidth(text);
-  if (length <= width) return text;
-  const prefix = clipPlainText(text, width);
-  if (width < 3) return prefix;
-  const unique = (head: string, tail: string) => {
-    const stem = head.slice(0, -1);
-    // A complete name can only look like a clipped one if it contains a literal ellipsis.
-    return !rows.some(
-      (row) =>
-        row.name !== text &&
-        row.name.startsWith(stem) &&
-        row.name.endsWith(tail) &&
-        (row.name.includes("…") || visibleWidth(row.name) > nameWidth(row)),
-    );
-  };
-  if (unique(prefix, "")) return prefix;
-  // A longer tail can lose a distinguishing prefix. Keep the last unique
-  // split if a balanced one would collide with another group of names.
-  let label = prefix;
-  for (let size = 1; size < width; size++) {
-    const tail = sliceByColumn(text, length - size, size, true);
-    const head = clipPlainText(text, width - visibleWidth(tail));
-    if (!unique(head, tail)) continue;
-    label = head + tail;
-    if (size >= Math.floor(width / 2)) break;
-  }
-  return label;
 }
 
 const pad = (text: string, width: number): string => truncateToWidth(text, width, "…", true);

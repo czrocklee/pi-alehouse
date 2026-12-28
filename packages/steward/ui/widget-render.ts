@@ -367,7 +367,7 @@ function fitGroups(
   const reserved = [
     groups.find(
       (group) =>
-        hasEarlierQuestion(group.run) || (group.state === "needs input" && group.run?.has_question),
+        hasEarlierQuestion(group.run) || (group.state === "needs input" && group.run?.answerable),
     ),
     groups.find((group) => group.state === "running"),
   ]

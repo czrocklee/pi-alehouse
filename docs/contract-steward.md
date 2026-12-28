@@ -19,7 +19,8 @@
   its Owner and bridges settled child usage into Pi accounting. Hearth alone
   transitions live Runs.
 - Steward owns the [Subagents widget](interface.md#subagents-widget),
-  [Agent Detail](interface.md#agent-detail-and-transcript) and the
+  the Agents panel ([Agent Detail](interface.md#agent-detail-and-transcript)
+  and [Runs](interface.md#runs)) and the
   [Delegation panel](interface.md#delegation-panel) in
   `packages/steward/ui/`, and this session's routing choices in
   `packages/steward/runtime/session-routing.ts`. A Run's
@@ -27,7 +28,7 @@
   [observed figure rules](architecture.md#observed-figures) to the selected Run;
   a confirmed Stop targets that Run through Hearth. Session monitoring and
   Pi-accounted totals belong to Lantern, without adding Run usage to those
-  totals again. The widget and Agent Detail use the Owner's snapshot of
+  totals again. The widget and Agents panel use the Owner's snapshot of
   [usage colors](design/settings/README.md#usage-colors). An invalid or workspace
   group falls back to its defaults without blocking delegation.
 
@@ -58,6 +59,22 @@
   group hidden until the user turns it on. A mode
   change re-registers `agent_spawn` with its new guideline, with the
   same parameters, so the group keeps its ownership.
+
+## Retained Runs
+
+The plugin reads Run summaries from Hearth for its own Owner. The Runs list
+shows one row per admitted task, newest first, including queued tasks and
+those of released Agents. It does not extend roster visibility. Read details
+and result pages only for the selected Run. Bind selection to the Owner
+generation and Run ID, never a row index or the Agent's latest task. Neither
+reuse nor release changes that target. Discard the selection and result on
+Owner replacement. There is no separate history store or restart recovery.
+
+Runs is read-only. Show retained text as terminal-safe plain text. Distinguish
+live previews from results and additional pages from incomplete retention.
+Inspection must leave updates, questions and completion notices intact. Stop
+and messages belong to Agent Detail only. Switching views must not carry an
+armed Stop or apply a stale click to another task.
 
 ## Run badges
 
@@ -476,8 +493,8 @@ rule.
   parent is not the same as binding its guards on children. A host API Run
   does not establish Pi delegation, automatic plugin discovery, or
   live-provider or human acceptance.
-- **Supervision is plugin-only:** the plugin shows the Subagents widget and Agent
-  Detail for its own Owner; the explicit host entry returns tools with no UI.
+- **Supervision is plugin-only:** the plugin shows the Subagents widget and
+  Agents panel for its own Owner; the explicit host entry returns tools with no UI.
 
 Review plugin delegation and the explicit host separately. Keep `/alehouse-delegation settings`
 read-only. An installed explicit host consumer must exercise a real bound

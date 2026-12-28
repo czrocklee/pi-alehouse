@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { renderRetainedRunResult } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { detailEntry, detailView, plainTheme as theme } from "../../support/detail-fixture.mjs";
 
@@ -23,8 +23,8 @@ test("Agent Info never reuses a cached result across Owner or generation changes
       ? { text: `Result from ${owner_id}`, moreRetained: false, retentionTruncated: false }
       : undefined,
   );
-  const pane = new DetailPane({
-    initial: view.agent_id,
+  const pane = new AgentsPanel({
+    initialAgentId: view.agent_id,
     tui: { terminal: { columns: 140, rows: 60 }, requestRender() {} },
     theme,
     snapshot: () => [detailEntry(view)],
@@ -57,8 +57,8 @@ test("Agent Info never reuses a cached result across Owner or generation changes
 
 function infoPane(t, duringRead, { frame, visible, requestRender = () => {} } = {}) {
   const entries = [settledView("otter"), settledView("fox")].map(detailEntry);
-  const pane = new DetailPane({
-    initial: "otter",
+  const pane = new AgentsPanel({
+    initialAgentId: "otter",
     tui: { terminal: { columns: 140, rows: 60 }, requestRender },
     theme,
     frame,

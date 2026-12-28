@@ -530,6 +530,7 @@ const footer = (overrides = {}) => {
     });
   return renderDetailFooter({
     width: 120,
+    x: overrides.framed ? 3 : 0,
     entries: [
       { agent_id: current.agent_id, input: { view: current, live: live() } },
       peer("b"),
@@ -591,6 +592,7 @@ test("framed tabs are space-separated and start where every label does", () => {
   assert.equal(confirming.flush?.start, false);
   const lone = renderDetailFooter({
     width: 60,
+    x: 3,
     entries: [peer("a")],
     selected: "a",
     below: 0,
@@ -693,6 +695,7 @@ test("under width pressure peers fold first, then the tail (framed) or the hints
     for (let width = 40; width <= 140; width++) {
       const frame = renderDetailFooter({
         width,
+        x: framed ? 3 : 0,
         entries: many,
         selected: "e",
         below: 120,
@@ -792,6 +795,7 @@ test("hidden attention rides the selected tab's marker, else a !N cue leads the 
   const lone = (width, overrides = {}) =>
     renderDetailFooter({
       width,
+      x: 0,
       entries: [peer("a")],
       selected: "a",
       below: 0,
@@ -855,8 +859,10 @@ test("hit ranges slice by terminal column through real ANSI, CJK and emoji", () 
     }),
   }));
   for (const framed of [false, true]) {
+    const offset = framed ? 3 : 0;
     const frame = renderDetailFooter({
       width: 60,
+      x: offset,
       entries,
       selected: "p1",
       below: 0,
@@ -868,7 +874,6 @@ test("hit ranges slice by terminal column through real ANSI, CJK and emoji", () 
       theme: host,
       framed,
     });
-    const offset = framed ? 3 : 0;
     assert.ok(frame.text.includes("\u001b["), `${framed}: real ANSI is painted`);
     // No background SGR anywhere on the edge, although the theme has one.
     assert.ok(!frame.text.includes("\u001b[48;"), `${framed}: the selected tab has no fill`);

@@ -2,11 +2,11 @@
 
 This guide covers the terminal views across **Lantern** (`/alehouse-stats`, `/alehouse-context`,
 `/alehouse-cost` and the optional `ui.footer`) and **Steward's** supervision view
-(Subagents widget and Agent Detail) and Delegation panel.
+(Subagents widget and Agents panel) and Delegation panel.
 
 In Pi's fullscreen renderer, Joinery-backed panels float and support mouse
-input. In regular mode, monitoring commands print text summaries and Agent
-Detail docks in the editor area. The Delegation panel requires fullscreen;
+input. In regular mode, monitoring commands print text summaries and the
+Agents panel docks in the editor area. The Delegation panel requires fullscreen;
 use `/alehouse-delegation on|off|NAME` for session choices without it. Use
 keyboard shortcuts if mouse input is unavailable. Short or narrow terminals
 can withhold controls: enlarge the terminal if an action or its confirmation
@@ -17,7 +17,7 @@ does not fit.
 Type `/alehouse-` in Pi to see which commands are available:
 
 - **Lantern** provides `/alehouse-stats`, `/alehouse-context` and `/alehouse-cost` (plus `/alehouse-stats footer` for read-only footer and panel-label settings inspection).
-- **Steward** provides [`/alehouse-delegation`](commands.md#alehouse-delegation) (including `settings [--json]` for read-only YAML inspection) and, once [plugin delegation](contract-steward.md#plugin-installation-target) opens in the TUI, the Subagents widget, Agent Detail and the Delegation panel below. Its explicit host entry has no UI.
+- **Steward** provides [`/alehouse-delegation`](commands.md#alehouse-delegation) (including `settings [--json]` for read-only YAML inspection) and, once [plugin delegation](contract-steward.md#plugin-installation-target) opens in the TUI, the Subagents widget, Agents panel and Delegation panel below. Its explicit host entry has no UI.
 
 ## Subagents widget
 
@@ -76,8 +76,9 @@ An activity line can show a running tool, tool preparation, or a short public
 thinking or reply preview. `preparing` does not mean a tool ran, and
 `thinking…` does not imply the provider exposed reasoning text. The activity
 clock is time in the current **turn**, not the displayed tool's runtime. Failed
-Runs can stay inspectable for three parent turns after their Agent is released
-without keeping a resident slot occupied or making the Agent reusable.
+Runs can stay on the roster for three parent turns after their Agent is released
+without keeping a resident slot occupied or making the Agent reusable. Once a
+row disappears, you can still [read retained results](#runs) with `Alt+A`.
 
 ### Beer-mug Easter egg
 
@@ -100,7 +101,7 @@ Cost never takes the keyboard.
 In Pi, Lantern reads `ui.borderLabels` from user and trusted workspace
 `alehouse.yaml` at interactive session start, and Steward reads it when it
 opens the session's Owner. Each applies it to every Joinery panel in the
-process, including Agent Detail. A trusted workspace value takes precedence,
+process, including the Agents panel. A trusted workspace value takes precedence,
 including `false`; absent a setting, labels are Inlaid, and an invalid value
 leaves the current placement. Edit the file to change it; the change applies
 in a future interactive session.
@@ -110,7 +111,7 @@ in a future interactive session.
 
 The [usage color settings](design/settings/README.md#usage-colors) apply wherever
 you see context occupancy or cache-read share: Lantern's footer, Context panel
-and **CHR** column in Cost, plus Steward's Subagents widget and Agent Detail.
+and **CHR** column in Cost, plus Steward's Subagents widget and Agents panel.
 By default, normal, warning and critical levels use Pi's `success`, `warning`
 and `error` colors, respectively. You can change each color independently.
 These colors say nothing about prices or savings.
@@ -157,8 +158,14 @@ dismiss it).
 
 ## Agent detail and transcript
 
-In Steward's supervision view, `Alt+A` or
-clicking a roster row opens Agent Detail. Its title names the Agent, then its
+Press `Alt+A` in regular or fullscreen Pi to open the **Agents** panel.
+The panel hosts **Agent Detail** and the read-only [Runs](#runs) view.
+With Agents on the roster, it opens in Agent Detail. In fullscreen you
+can also click a roster row. With an empty roster, `Alt+A` opens [Runs](#runs)
+directly if there are retained Runs. Otherwise Pi reports that there are no
+Agents to inspect.
+
+The Agent Detail title names the Agent, then its
 task after `#N` or a shortened Run ID. Tabs on the bottom edge follow Agent
 creation order. `+N` stands for tabs without room, counting those with a
 question (`?1`) or a problem (`!1`); click it to reach them. `!` after a name
@@ -173,7 +180,8 @@ means that Agent has something to look at; the rows above its figures say what.
 | `End` or the `↓ N more` cue          | Go to the end; on Transcript, follow new output again.                                          |
 | `I`                                  | Toggle Info without losing your place in the transcript.                                        |
 | `T` or Pi's tool-expand key          | Expand/collapse settled successful tool cards. Running/error cards remain open.                 |
-| `.` / **. more**                     | Open the page and tool actions. Use `↑` / `↓` or `Tab`, then `Enter`.                           |
+| `R`                                  | Open [Runs](#runs) on the selected Agent's current task.                                        |
+| `.` / **. more**                     | Open the menu, including Runs. Use `↑` / `↓` or `Tab`, then `Enter`.                            |
 | `Esc`                                | Back out one layer: actions menu, armed Stop, draft, Info, then the panel. Its hint says which. |
 
 The transcript renders recorded tools, retries and compaction summaries. `From user`
@@ -242,6 +250,44 @@ An accepted message is admitted, **not confirmed delivered**: a child blocked
 in a tool cannot read it until the tool returns. This is not an answer to a pending
 question; have the parent use [`agent_answer`](tool-contract.md#run-send-and-explicit-answer)
 for settled questions.
+
+## Runs
+
+To revisit a result after an Agent is reused or released, press `Alt+A`,
+then `R` in Agent Detail or choose **Runs** from **. more**. A separate
+**runs** hint appears when space permits. If the roster is empty but Runs
+remain, `Alt+A` takes you straight to the list.
+
+The list shows all tasks the current Owner admitted, newest first. From Agent
+Detail, you start on the selected Agent's current task. New tasks and Agent
+release don't move your selection. Cost and time refer to that task alone.
+`?` in the cost column means unknown, not free; `≥` marks a lower bound.
+For questions, **needs answer** means the parent can answer now. **Asked**
+records the question without saying whether it was answered.
+
+- **List:** Use `↑` / `↓` to choose a row and `Enter` to read its result.
+  In fullscreen you can also click a row.
+- **Result or Info:** `I` switches between the two. Info shows the role,
+  model, usage, dependencies and diagnostics. The numbered tabs at the
+  bottom are tasks of **the same Agent**. Use `←` for the previous task or `→`
+  for the next, without wrapping. For example, from `oak #2`, `←` opens
+  `oak #1` even if another Agent worked between those tasks.
+- **Back:** `Esc` from either page returns to the list on the last task you
+  viewed. From the list, `Esc` returns to Agent Detail if you came from there
+  and it's still available. Otherwise `Esc` closes the panel.
+
+Scroll to read the original result as plain text. Steward makes it safe to
+show in a terminal and loads more pages as you scroll. It doesn't redact
+secrets. Check warnings for incomplete results or uncertain outcomes:
+scrolling can't recover text Hearth didn't retain. Live output is a preview,
+not a transcript. For queued work, Runs shows why the task is waiting.
+Check the task's status if there's no result text: an empty result alone
+doesn't tell you whether the task failed.
+
+**The Runs view is read-only.** Reading a result doesn't consume anything
+the parent can collect. Stop and messages stay in Agent Detail. Results are
+[bounded](limitations.md#retention-history-and-accounting) and belong to
+this Owner only. Restarting Pi doesn't restore them.
 
 ## Delegation panel
 
@@ -408,8 +454,8 @@ Neither command writes `alehouse.yaml`.
 
 While a dialog in the editor's place has the keyboard (an approval prompt, or
 an extension's `select`, `confirm`, `input` or `editor`), every open Alehouse
-panel steps aside: Steward's Delegation panel and a fullscreen Agent Detail
-with its draft, and Lantern's Context, Cost and Stats. Each comes back in place
+panel steps aside: Steward's Delegation panel and fullscreen Agents panel
+(with any Agent Detail draft), and Lantern's Context, Cost and Stats. Each comes back in place
 when the dialog is answered. The previously focused panel normally regains
 the keyboard, but typing before a dock returns leaves it passive.
 
@@ -419,14 +465,14 @@ see. Panel presses do nothing and held gestures end. Lantern's footer clicks
 do not pin or unpin Stats, Context or Cost then;
 `/alehouse-context` and `/alehouse-cost` pin their panel, which shows once the dialog is
 answered, while `/alehouse-stats` prints a text summary. In regular mode Pi shows the
-dialog in Agent Detail's place: Agent Detail closes for it and returns with
-its draft for the same Run.
+dialog in the Agents panel's place: the panel closes for it and returns,
+including any Agent Detail draft for the same Run.
 
 When any permission integration emits [`pi-alehouse:shared:approval-ui:v1`](third-party-integrations.md#connecting-a-permission-plugin)
 on the foreground session, or a Pi dialog is pending, Agent Detail cancels any
 armed Stop and Steward cancels any save review. Until every such dialog is
-settled, neither the Delegation panel, Agent Detail nor Stats opens, and a
-Subagents row click neither closes Agent Detail nor switches its Agent. Stats
+settled, neither the Delegation panel, Agents panel nor Stats opens, and a
+Subagents row click neither closes the Agents panel nor switches its Agent. Stats
 counts overlapping reported approvals once, from when it starts observing.
 If too many approvals overlap to track, those panels cannot reopen until a
 fresh session. `/alehouse-stats` still gives a text summary.

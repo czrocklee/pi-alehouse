@@ -4,7 +4,7 @@ import { createJiti } from "jiti";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const theme = {
   fg: (color, text) =>
     `\x1b[${color === "muted" ? 90 : color === "error" ? 31 : 36}m${text}\x1b[39m`,
@@ -57,7 +57,8 @@ function hover(t, f, component) {
 function detail(t, extra = {}) {
   const f = host(),
     stops = [],
-    closes = [];
+    closes = [],
+    selections = [];
   const view = {
     owner_id: "owner",
     generation: "generation",
@@ -83,25 +84,26 @@ function detail(t, extra = {}) {
       context_mode: "none",
     },
   };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: f.tui,
     theme,
     frame: true,
-    initial: "agent",
+    initialAgentId: "agent",
     snapshot: () => [
       { agent_id: "agent", input: { view, live: { active_tools: [], tool_uses: 0, preview: "" } } },
     ],
     transcript: () => undefined,
     done: () => closes.push(true),
     onStop: (run) => stops.push(run),
+    onSelect: (id) => selections.push(id),
     ...extra,
   });
   t.after(() => pane.dispose());
   f.mount(pane);
-  return { ...f, pane, view, stops, closes };
+  return { ...f, pane, view, stops, closes, selections };
 }
 
-test("DetailPane hover affects only close chrome, never Stop intent or selection", (t) => {
+test("AgentsPanel hover affects only close chrome, never Stop intent or selection", (t) => {
   const f = detail(t);
   hover(t, f, f.pane);
   f.pane.handleInput("s");
@@ -112,7 +114,8 @@ test("DetailPane hover affects only close chrome, never Stop intent or selection
   assert.deepEqual(hovered.slice(1), armed.slice(1), "hover does not cancel or confirm Stop");
   assert.deepEqual(f.stops, []);
   assert.deepEqual(f.closes, []);
-  assert.equal(f.pane.selected, "agent");
+  assert.deepEqual(f.selections, []);
+  assert.match(stripTerminalSequences(hovered[0]), /Fixture task/);
   f.pane.resetCloseHover();
   assert.equal(f.tui.handleViewportInput, f.original, "approval hiding detaches hover immediately");
   f.tui.handleViewportInput(move());
@@ -122,7 +125,7 @@ test("DetailPane hover affects only close chrome, never Stop intent or selection
   assert.deepEqual(f.pane.render(80), armed, "reveal repaints without stale close hover");
 });
 
-test("DetailPane height-only relayout clears returned hover without Stop or selection effects", (t) => {
+test("AgentsPanel height-only relayout clears returned hover without Stop or selection effects", (t) => {
   let count = 0;
   const f = detail(t, {
     transcript: () => ({
@@ -146,10 +149,11 @@ test("DetailPane height-only relayout clears returned hover without Stop or sele
   assert.deepEqual(f.pane.render(80), hovered, "unchanged actual height retains hover");
   assert.deepEqual(f.stops, []);
   assert.deepEqual(f.closes, []);
-  assert.equal(f.pane.selected, "agent");
+  assert.deepEqual(f.selections, []);
+  assert.match(stripTerminalSequences(hovered[0]), /Fixture task/);
 });
 
-test("DetailPane narrow, invalidated, docked and disposed geometry never keeps hover", (t) => {
+test("AgentsPanel narrow, invalidated, docked and disposed geometry never keeps hover", (t) => {
   const f = detail(t);
   f.pane.render(80);
   f.tui.handleViewportInput(move());

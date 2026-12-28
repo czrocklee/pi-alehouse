@@ -11,12 +11,18 @@
 | Understand what persists when I reuse, stop or release an Agent  | [Agents, tasks and sessions](orchestration.md)                    |
 | Choose models, thinking effort, roles and Owner capacity         | [Routing, presets, roles and capacity](routing.md)                |
 | Inspect an Agent, steer a task or read Stats, Context and Cost   | [Panel and command guide](interface.md) · [Commands](commands.md) |
+| Read an earlier result after Agent reuse or release              | [Runs in the Agents panel](interface.md#runs)                     |
 | Know what can access files, the network, settings or credentials | [Security and authority boundaries](security.md)                  |
 | Decide whether these previews support my workflow                | [Limits and support](limitations.md)                              |
 
 ## Delegate a task
 
 In Steward, first [define a role and route](routing.md) and start a new Pi session. `/alehouse-delegation settings` reports the saved settings, not which roles this session can use. If delegation is Off, run `/alehouse-delegation on`. See the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
+
+## Product design
+
+- [Product philosophy](philosophy.md): how to make work inspectable without prescribing a workflow or asking models to maintain the UI.
+- [Runs design](design/runs.md): how Steward lets users inspect results retained by Hearth.
 
 ## Develop and verify
 

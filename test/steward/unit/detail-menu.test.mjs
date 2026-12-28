@@ -9,7 +9,7 @@ await isolateHome("alehouse-detail-menu-home-");
 const { getOsc8LinkAtColumn, stripTerminalSequences, visibleWidth } =
   await import("@earendil-works/pi-tui");
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { applyPanelAppearance, panelAppearance } = await jiti.import(
   "../../../packages/joinery/controls.ts",
 );
@@ -79,11 +79,11 @@ function paneFixture(t, options = {}) {
     }),
     setToolsExpanded: (expanded) => modes.push(expanded),
   };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     theme,
     frame,
-    initial: state.current.agent_id,
+    initialAgentId: state.current.agent_id,
     done: () => done.push(true),
     snapshot: entries,
     freshSnapshot: entries,

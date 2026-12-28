@@ -7,7 +7,6 @@ import {
   shortcutHint,
   type FrameEdges,
   type KeyHint,
-  panelChrome,
 } from "../../joinery/controls.ts";
 import { getDetailAttentionNotes, type DetailEntry } from "./agent-detail-fields.ts";
 import { GLYPHS, SPINNER, type Theme } from "./format.ts";
@@ -239,13 +238,14 @@ interface DetailFooterMessageAction {
   from: number;
   to: number;
 }
-/** Footer chrome only. The pane alone stores, expires, and clears actions. */
+/** Footer chrome only. Agent Detail stores, expires and clears actions. */
 export interface DetailFooterFrame {
   text: string;
   action?: DetailFooterAction;
   messageAction?: DetailFooterMessageAction;
   /** The optional actions menu `. more`. */
   menu?: { from: number; to: number };
+  runsEntryRange?: { from: number; to: number };
   /** What the draft's `Enter send` covers. */
   send?: { from: number; to: number };
   /** What the Esc hint covers. */
@@ -374,7 +374,7 @@ export function renderDetailComposeHeading(
   };
 }
 
-type FooterControl = "menu" | "message" | "stop" | "confirm" | "send" | "escape";
+type FooterControl = "menu" | "runsEntryRange" | "message" | "stop" | "confirm" | "send" | "escape";
 interface FooterPart {
   text: string;
   width: number;
@@ -411,19 +411,20 @@ function stopPrompt(theme: Theme, name: string): FooterPart {
   };
 }
 
-/** Pure bottom-edge layout. Confirmation lifetime and painted hit geometry stay with the pane.
+/** Pure bottom-edge layout. Agent Detail owns confirmation and painted control ranges.
  *
  * The edge holds the Agent tabs at the left and, at the right, the jump back to
  * the end (`↓ N more`) and the key hints. An armed Stop replaces the jump and
  * hints, leaving only the selected tab and peer counts if there is room.
  *
- * Under width pressure peer tabs fold into `+N` first. Framed, the jump goes
+ * Under width pressure the Runs hint goes before peer tabs fold into `+N`. Framed, the jump goes
  * next, because the scroll thumb also shows the position; without a frame the
  * hints shorten first. Prefer the menu, Stop and Esc keys over full tab names.
  * Hit ranges use pane columns, including any frame and inset.
  */
 export function renderDetailFooter(input: {
   width: number;
+  x: number;
   entries: readonly DetailEntry[];
   selected: string;
   /** Body rows below the viewport; a positive count offers the jump to the end. */
@@ -439,6 +440,7 @@ export function renderDetailFooter(input: {
   composing?: boolean;
   /** Offer the `. more` actions menu. */
   menu?: boolean;
+  showRunsEntry?: boolean;
   /** What Esc leaves next, unless Stop is armed. */
   layer?: EscapeLayer;
   /** Resize mode has the keys and names them in the title. */
@@ -455,9 +457,8 @@ export function renderDetailFooter(input: {
   edges?: FrameEdges;
 }): DetailFooterFrame {
   const { width, entries, selected, below, view, composing, hiddenNotes, spinnerFrame } = input;
-  const { theme: th, framed } = input;
+  const { theme: th, framed, x: base } = input;
   const inlaid = framed && input.borderLabels !== false;
-  const base = framed ? panelChrome.labelColumn(inlaid) : 0;
   const stroke = input.edges?.bottom ? "═" : "─";
   const multi = entries.length > 1;
   const agent = view && agentIdentity(view.name, view.spec.role, view.spec.difficulty).name;
@@ -505,8 +506,8 @@ export function renderDetailFooter(input: {
     };
   };
   const between = inlaid ? ` ${th.fg("borderMuted", stroke)} ` : "  ";
-  const right = (tail: string, room: number): FooterPart => {
-    const parts = [...(tail ? [jump(tail)] : []), fitHints(room)].filter((part) => part.width > 0);
+  const right = (tail: string, keys: FooterPart): FooterPart => {
+    const parts = [...(tail ? [jump(tail)] : []), keys].filter((part) => part.width > 0);
     let at = 0;
     const areas = parts.flatMap((part) => {
       const start = at;
@@ -560,8 +561,20 @@ export function renderDetailFooter(input: {
     }
     const short = `↓${below}`;
     const tails = below > 0 ? [`↓ ${below} more`, short, ...(framed ? [""] : [])] : [""];
+    if (input.showRunsEntry && !composing && !input.confirming && !input.resizing) {
+      const keys = fitKeyHints<FooterControl>(th, Infinity, [
+        { key: "R", label: "runs", action: "runsEntryRange" },
+        ...hints,
+      ]);
+      const actions = right(tails[0]!, keys);
+      // The first tab's leading pad doubles as the gap between tabs and hints.
+      const tabs = prepared?.windowWidth(0, entries.length - 1) ?? 0;
+      if (tabs + cueColumns + actions.width <= width)
+        return { left: strip(Infinity), right: actions, cue };
+    }
+    const full = fitHints(Infinity);
     const whole = tails
-      .map((tail) => right(tail, Infinity))
+      .map((tail) => right(tail, full))
       .find((candidate) => candidate.width <= free);
     // Beside the selected tab the hints shorten, but the keys that open, stop
     // and close outlast its full name, and without a frame also the jump.
@@ -570,7 +583,9 @@ export function renderDetailFooter(input: {
     const room = free - (kept ? visibleWidth(kept) + visibleWidth(between) : 0);
     const part =
       whole ??
-      (room >= bare ? right(kept, room) : right("", Math.min(width, Math.max(free, bare))));
+      (room >= bare
+        ? right(kept, fitHints(room))
+        : right("", fitHints(Math.min(width, Math.max(free, bare)))));
     const gap = part.width ? 1 : 0;
     return { left: strip(width - part.width - gap - cueColumns), right: part, cue };
   };

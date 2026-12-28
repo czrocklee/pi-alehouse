@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createStewardOwnerTools, fixtureRoles } from "../../support/owner-tools-fixture.mjs";
 import { SubagentsWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { boundedOutput } from "../../../dist/packages/hearth/core/result-text.js";
 import { ended, fixture, until } from "../../support/controller-fixture.mjs";
 import { headingClick, mounted, theme, viewOf } from "../../support/widget-fixture.mjs";
@@ -166,10 +166,10 @@ test("real Owner drives recent widget rows and stable detail, model and Owner or
       agent_id: agent.agent_id,
       input: { view: agent.view, live: agent.live },
     }));
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui,
     theme,
-    initial: ids.bravo,
+    initialAgentId: ids.bravo,
     done() {},
     snapshot: () => detailEntries(widget.presentationAgents()),
     freshSnapshot: () => detailEntries(widget.agents()),

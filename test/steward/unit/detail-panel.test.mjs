@@ -1,4 +1,4 @@
-// Agent Detail as a whole centered panel, at every width it opens in.
+// Agent Detail at every width of the centered Agents panel.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
@@ -9,7 +9,7 @@ import { styledText } from "../../support/panel-style.mjs";
 import { assertHintsAct, assertPanelRules, edgeLabel } from "../../support/panel-rules.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { addToLedger } = await jiti.import("../../../packages/hearth/core/usage-ledger.ts");
 
 const style = (code, off) => (text) => `\x1b[${code}m${text}\x1b[${off}m`;
@@ -79,7 +79,7 @@ function mount(
 ) {
   let closes = 0;
   const stops = [];
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal: { columns: 160, rows }, requestRender() {} },
     theme,
     snapshot: () => roster,
@@ -90,7 +90,7 @@ function mount(
           Array.from({ length: Math.min(count, lines - start) }, (_, i) => `line ${start + i}`),
       }),
     }),
-    initial: "elm",
+    initialAgentId: "elm",
     done: () => closes++,
     onStop: (run) => stops.push(run),
     onSteer: () => true,

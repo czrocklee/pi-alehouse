@@ -17,7 +17,7 @@ import {
   renderWidget,
 } from "../../../dist/packages/steward/ui/subagents-widget.js";
 import { ChildActivityRegistry } from "../../../dist/packages/steward/runtime/activity-observer.js";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { renderDetailFields } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
 import { addToLedger } from "../../../dist/packages/hearth/core/usage-ledger.js";
 import { SessionUnavailableError } from "../../../dist/packages/hearth/core/ports.js";
@@ -193,7 +193,7 @@ test("a reserved older question opens its painted Agent identity", (t) => {
   assert.deepEqual(opened, ["question-id"]);
 });
 
-test("mounted reservation uses the current question, not a newer cleared outcome", (t) => {
+test("mounted reservation requires an answerable question, not just a pending or recorded one", (t) => {
   const pending = {
     ...viewOf("pending-id", "needs_input"),
     name: "pending-question",
@@ -217,11 +217,13 @@ test("mounted reservation uses the current question, not a newer cleared outcome
   assert.match(lines[2], /\+2 more \(1 needs input, 1 running\)$/);
   assert.deepEqual(h.component().handleMouse({ ...headingClick, y: 1 }), { handled: true });
   assert.deepEqual(opened, ["pending-id"]);
-  h.set([{ ...pending, has_question: false, question_id: undefined }, live, cleared]);
-  h.widget.wake();
-  lines = h.lines();
-  assert.match(lines[1], /live/);
-  assert.match(lines[2], /\+2 more \(2 needs input\)$/);
+  for (const has_question of [true, false]) {
+    h.set([{ ...pending, has_question, question_id: undefined }, live, cleared]);
+    h.widget.wake();
+    lines = h.lines();
+    assert.match(lines[1], /live/);
+    assert.match(lines[2], /\+2 more \(2 needs input\)$/);
+  }
 });
 
 test("resuming paints the live Run and cumulative Agent prices without adding cost to the heading", (t) => {
@@ -334,7 +336,7 @@ test("appearance changes retire heading, Agent and page hits without Owner reads
   const { h, opened } = mountWithOpens(t, views, 16);
   const counts = [];
   h.tui.terminal.rows = 18;
-  h.widget.onRosterUpdate((count) => counts.push(count));
+  h.widget.onRosterUpdate((ids) => counts.push(ids.size));
   h.widget.setBeerMugs(false);
   assert.equal(h.reads(), 0, "setting appearance before a mount does not project the Owner");
   h.widget.wake();
@@ -449,7 +451,7 @@ test("resuming keeps who stable while changing what the widget says they are doi
 });
 
 /** The row retains actual reported cost, not an estimate from token counts. */
-test("a painted row keeps cost but leaves cumulative tokens to the detail pane", (t) => {
+test("a painted row keeps cost but leaves cumulative tokens to Agent Detail", (t) => {
   const usageFor = (input, output, cache_read, cache_write, cost) =>
     addToLedger(undefined, { input, output, cache_read, cache_write, cost }, "p/m");
   const paint = (usage, agent_cost) => {
@@ -526,9 +528,7 @@ test("idle editor renders reuse detached projections without Owner reads or obse
     counts = [];
   t.after(() => h.widget.dispose());
   const retain = t.mock.method(h.activities, "retain");
-  h.widget.onRosterUpdate((count) => {
-    counts.push(count);
-  });
+  h.widget.onRosterUpdate((ids) => counts.push(ids.size));
   h.widget.wake();
   const initial = h.lines();
   const held = { list: h.reads(), stats: h.statsReads(), retain: retain.mock.callCount() };
@@ -933,9 +933,7 @@ test("heading inspection refreshes explicitly; unseen controls and other events 
   const before = structuredClone(view);
   const { h, opened } = mountWithOpens(t, [view]);
   const counts = [];
-  h.widget.onRosterUpdate((count) => {
-    counts.push(count);
-  });
+  h.widget.onRosterUpdate((ids) => counts.push(ids.size));
   h.widget.wake();
   const component = h.component();
   const effects = () => ({
@@ -1149,9 +1147,9 @@ for (const hidden of [false, true])
     t.after(() => h.widget.dispose());
     const counts = [],
       showingAtEmpty = [];
-    h.widget.onRosterUpdate((count) => {
-      counts.push(count);
-      if (count === 0) showingAtEmpty.push(h.showing());
+    h.widget.onRosterUpdate((ids) => {
+      counts.push(ids.size);
+      if (!ids.size) showingAtEmpty.push(h.showing());
     });
     h.widget.wake();
     if (hidden) h.widget.onTurnStart();
@@ -1168,22 +1166,21 @@ for (const hidden of [false, true])
     );
   });
 
-test("roster notifications count released failure linger and expire it on turn start", (t) => {
+test("roster updates keep a released failure through its diagnostic linger", (t) => {
   const h = mounted([
     viewOf("idle", "completed"),
     { ...viewOf("failed", "failed"), resident: false },
     { ...viewOf("released", "completed"), resident: false },
   ]);
   t.after(() => h.widget.dispose());
-  const counts = [];
-  h.widget.onRosterUpdate((count) => {
-    counts.push(count);
-  });
+  const rosters = [];
+  h.widget.onRosterUpdate((ids) => rosters.push(ids));
   h.widget.wake();
   for (let turn = 0; turn < 3; turn++) h.widget.onTurnStart();
+  const lingering = new Set(["idle", "failed"]);
   assert.deepEqual(
-    counts,
-    [2, 2, 2, 1],
+    rosters,
+    [lingering, lingering, lingering, new Set(["idle"])],
     "inspectable includes diagnostics, not just residents or painted rows",
   );
   assert.equal(h.showing(), true, "the idle resident keeps the heading mounted");
@@ -1194,9 +1191,7 @@ test("every explicit empty update notifies even when the count is unchanged", (t
   const h = mounted();
   t.after(() => h.widget.dispose());
   const counts = [];
-  h.widget.onRosterUpdate((count) => {
-    counts.push(count);
-  });
+  h.widget.onRosterUpdate((ids) => counts.push(ids.size));
   h.widget.update();
   h.widget.wake();
   h.widget.update(true);
@@ -1218,9 +1213,7 @@ test("roster notifications use one successful update projection, never render or
     stats: () => ({ resident: 1, cleanup_uncertain: false }),
   });
   t.after(() => widget.dispose());
-  widget.onRosterUpdate((count) => {
-    counts.push(count);
-  });
+  widget.onRosterUpdate((ids) => counts.push(ids.size));
   widget.update();
   assert.equal(reads, 0, "an update before UI binding remains a no-op");
   widget.setUi({
@@ -1267,9 +1260,7 @@ for (const clearThrows of [false, true])
   test(`dispose detaches the roster subscriber (clearThrows=${clearThrows})`, (t) => {
     const h = refreshFixture(t, "completed");
     const counts = [];
-    h.widget.onRosterUpdate((count) => {
-      counts.push(count);
-    });
+    h.widget.onRosterUpdate((ids) => counts.push(ids.size));
     h.widget.wake();
     if (clearThrows) {
       h.failRemoval();
@@ -1490,10 +1481,10 @@ test("a real Controller's automatic release frees capacity but retains clickable
   });
   widget.wake();
   assert.match(content.render(120)[0], /\(full\)/, "use the Owner limit, not the widget fallback");
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal: { columns: 120, rows: 60 }, requestRender() {} },
     theme,
-    initial: run.agent_id,
+    initialAgentId: run.agent_id,
     done() {},
     snapshot: () =>
       widget.agents().map((agent) => ({

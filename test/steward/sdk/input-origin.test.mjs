@@ -53,7 +53,7 @@ const { ChildActivity } = await jiti.import(
 );
 const { TranscriptContent } = await jiti.import("../../../packages/steward/ui/transcript.ts");
 const { createTranscriptMessageCache } = await jiti.import(
-  "../../../packages/steward/ui/detail-transcript-cache.ts",
+  "../../../packages/steward/ui/agent-detail-transcript-cache.ts",
 );
 const { softBudgetMessage } = await jiti.import(
   "../../../packages/hearth/core/owner-controller.ts",

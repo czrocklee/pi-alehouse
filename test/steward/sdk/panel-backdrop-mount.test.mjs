@@ -38,7 +38,7 @@ function fixture(t) {
     openUrl: (value) => opened.push(value),
   });
   const nativeDispatch = tui.dispatchMouseToOverlay;
-  // Track Agent Detail's backdrop, not Pi's search overlay or the Stats dock.
+  // Track the Agents panel's backdrop, not Pi's search overlay or the Stats dock.
   const shown = new Set();
   const showOverlay = tui.showOverlay.bind(tui);
   tui.showOverlay = (component, options) => {
@@ -167,7 +167,7 @@ function fixture(t) {
   };
 }
 
-function mountDetails(t, f) {
+function mountAgentsPanel(t, f) {
   const shortcuts = new Map(),
     sent = [],
     stopped = [];
@@ -219,9 +219,9 @@ for (const [scenario, sequence] of [
   ["interrupted", "press before hide, release after restore"],
   ["search", "press before native search, release after Esc"],
 ]) {
-  test(`Details real onHandle: ${sequence} keeps the draft until a fresh backdrop click`, async (t) => {
+  test(`Agents panel real onHandle: ${sequence} keeps the draft until a fresh backdrop click`, async (t) => {
     const f = fixture(t);
-    const { open, sent, stopped } = mountDetails(t, f);
+    const { open, sent, stopped } = mountAgentsPanel(t, f);
     const done = open();
     await tick(); // A real SDK turn, including onHandle after the factory.
     f.paint();
@@ -253,7 +253,7 @@ for (const [scenario, sequence] of [
       answered();
       assert.ok(draftPainted(), "the draft returned with the same Run");
       await tick(); // The pane takes its keyboard back with the frame that shows it.
-      assert.equal(f.visibleHandle(), handle, "the Details pane was restored in place");
+      assert.equal(f.visibleHandle(), handle, "the Agents panel was restored in place");
     }
     if (interrupted) {
       f.release();
@@ -261,7 +261,7 @@ for (const [scenario, sequence] of [
       assert.deepEqual(f.opened, [], "the stale release did not activate the link underneath");
       assert.equal(f.settled.length, 0, "an interrupted gesture cannot close on release");
       assert.ok(draftPainted(), "the trailing release did not drop the draft");
-      assert.equal(f.visibleHandle(), handle, "the same Details pane stays open");
+      assert.equal(f.visibleHandle(), handle, "the same Agents panel stays open");
     }
 
     f.press();

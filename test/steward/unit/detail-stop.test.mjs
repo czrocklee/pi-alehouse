@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createEventBus, initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import {
   renderDetailFields,
   renderDetailTitle,
@@ -50,7 +50,7 @@ function paneFixture(
     snapshots = 0,
     renders = 0;
   const terminal = { columns: 120, rows: 40 };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: {
       terminal,
       requestRender() {
@@ -60,7 +60,7 @@ function paneFixture(
     theme: paneTheme,
     freshSnapshot,
     frame,
-    initial: views[0]?.agent_id ?? "a",
+    initialAgentId: views[0]?.agent_id ?? "a",
     snapshot: () => {
       snapshots++;
       return views.map(entry);

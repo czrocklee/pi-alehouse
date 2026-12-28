@@ -293,9 +293,9 @@ test("an approval dialog that opened before Steward bound its session still hold
   const f = fixture(t, { earlyApprovals: ["early"] });
   assert.equal(f.panels.openDelegation(f.ctx), false);
   assert.match(f.notices.at(-1), /Answer the open dialog first/);
-  f.openDetail();
+  f.openAgentsPanel();
   await tick();
-  assert.equal(f.detailOpen(), false, "Agent Detail waits for the dialog");
+  assert.equal(f.agentsPanelOpen(), false, "the Agents panel waits for the dialog");
   closeApproval(f.bus, "early");
   await tick();
   assert.equal(f.panels.openDelegation(f.ctx), true);
@@ -314,7 +314,7 @@ for (const overflow of [false, true])
     }
   });
 
-test("Agent Detail callbacks cannot open over a focused Pi confirm before its prompt report", async (t) => {
+test("Agents panel callbacks cannot open over a focused Pi confirm before its prompt report", async (t) => {
   const f = fixture(t, { lag: 10_000 });
   const answer = f.confirm();
   const dialog = f.focus();
@@ -322,7 +322,7 @@ test("Agent Detail callbacks cannot open over a focused Pi confirm before its pr
   const screen = f.paint();
   assert(screen.some((line) => line.includes("Allow fixture?")));
   const dialogStaysInFront = () => {
-    assert.equal(f.tui.hasOverlayEntries, false, "no Agent Detail overlay was mounted");
+    assert.equal(f.tui.hasOverlayEntries, false, "no Agents panel overlay was mounted");
     assert.equal(f.focus(), dialog, "the confirm keeps the keyboard");
     assert.deepEqual(f.paint(), screen, "the foreground does not change");
   };
@@ -331,7 +331,7 @@ test("Agent Detail callbacks cannot open over a focused Pi confirm before its pr
   // while a confirm holds focus. No await lets ui_prompt_start reach Steward.
   f.clickRow();
   dialogStaysInFront();
-  const shortcut = f.openDetail();
+  const shortcut = f.openAgentsPanel();
   dialogStaysInFront();
   f.input("\x1b");
   assert.equal(await answer, false, "Esc still answers the confirm");
@@ -356,7 +356,7 @@ test("Delegation open requests cannot open over a focused Pi confirm before its 
   assert.equal(await answer, false, "Esc still answers the confirm");
 });
 
-test("neither panel opens over a pending Pi dialog; Agent Detail opens once it is answered", async (t) => {
+test("neither panel opens over a pending Pi dialog; the Agents panel opens once it is answered", async (t) => {
   const f = fixture(t);
   const answer = f.confirm();
   await tick();
@@ -365,29 +365,29 @@ test("neither panel opens over a pending Pi dialog; Agent Detail opens once it i
   assert.deepEqual(f.notices, ["Answer the open dialog first."]);
   await f.clickRow();
   await tick();
-  assert.equal(f.detailOpen(), false, "a Subagents click opens nothing over the dialog");
+  assert.equal(f.agentsPanelOpen(), false, "a Subagents click opens nothing over the dialog");
   assert.equal(f.focus(), dialog, "the dialog keeps the keyboard");
   assert(f.shows("Allow fixture?"));
   f.input("\x1b");
   assert.equal(await answer, false);
   await tick();
 
-  const opened = f.openDetail();
+  const opened = f.openAgentsPanel();
   await tick();
-  assert.equal(f.detailOpen(), true);
-  assert.equal(f.mode.extensionOverlays.size, 0, "Agent Detail is no Pi prompt span");
+  assert.equal(f.agentsPanelOpen(), true);
+  assert.equal(f.mode.extensionOverlays.size, 0, "the Agents panel is no Pi prompt span");
   assert.equal(f.panels.openDelegation(f.ctx), true);
   f.panels.toggleDelegation(f.ctx);
   f.input("\x1b");
   await opened;
   await tick();
-  assert.equal(f.detailOpen(), false);
+  assert.equal(f.agentsPanelOpen(), false);
   assert.equal(f.panels.openDelegation(f.ctx, true), true);
 });
 
-test("a Pi dialog over Agent Detail steps it aside with its draft; the pane returns when answered", async (t) => {
+test("the Agents panel steps aside for a Pi dialog and returns with the Agent Detail draft", async (t) => {
   const f = fixture(t);
-  const opened = f.openDetail();
+  const opened = f.openAgentsPanel();
   await tick();
   const pane = f.focus();
   assert(f.shows("fixture-agent"));
@@ -395,7 +395,7 @@ test("a Pi dialog over Agent Detail steps it aside with its draft; the pane retu
   f.input("unsent draft");
   assert(f.shows("unsent draft"));
 
-  // Pi reports this dialog: Agent Detail holds no prompt span.
+  // Pi reports this dialog: the floating Agents panel holds no prompt span.
   const answer = f.confirm();
   await tick();
   assert.equal(f.pane().isHidden(), false, "the pane stays mounted");
@@ -413,14 +413,14 @@ test("a Pi dialog over Agent Detail steps it aside with its draft; the pane retu
   f.input("\x1b"); // Leave message mode.
   f.input("\x1b"); // Close the pane.
   await opened;
-  assert.equal(f.detailOpen(), false);
+  assert.equal(f.agentsPanelOpen(), false);
 });
 
-test("back-to-back Pi dialogs: the second keeps the keyboard, and Agent Detail returns after it", async (t) => {
+test("back-to-back Pi dialogs: the second keeps the keyboard, and the Agents panel returns after it", async (t) => {
   // Other extensions' span handlers run first, so Pi reports the first
   // dialog's end after the extension has already shown the second.
   const f = fixture(t, { lag: 4 });
-  const opened = f.openDetail();
+  const opened = f.openAgentsPanel();
   await tick();
   const pane = f.focus();
   assert(f.shows("fixture-agent"), "painted before composing");
@@ -452,7 +452,7 @@ test("back-to-back Pi dialogs: the second keeps the keyboard, and Agent Detail r
 
 test("a click on the old ✕ before Pi paints a dialog cannot discard the Agent's draft", async (t) => {
   const f = fixture(t, { manualPaint: true, lag: 10_000 });
-  const opened = f.openDetail();
+  const opened = f.openAgentsPanel();
   await tick();
   const pane = f.focus();
   f.paint();
@@ -475,13 +475,13 @@ test("a click on the old ✕ before Pi paints a dialog cannot discard the Agent'
   assert.deepEqual(f.at("✕"), close);
   f.click(close);
   await opened;
-  assert.equal(f.detailOpen(), false);
+  assert.equal(f.agentsPanelOpen(), false);
 });
 
 for (const timing of ["before", "after"])
   test(`roster clicks keep the Agent and draft ${timing} Pi reports a focused dialog`, async (t) => {
     const f = fixture(t, { peer: true });
-    const opened = f.openDetail();
+    const opened = f.openAgentsPanel();
     await tick();
     const pane = f.focus();
     assert(f.shows("fixture-agent"), "painted before composing");
@@ -521,14 +521,14 @@ test("a pane mount that throws after Pi inserted it leaves no overlay or focus b
     assert.notEqual(f.focus(), f.mode.editor, "Pi already focused the inserted pane");
     throw fault;
   };
-  await f.openDetail();
-  assert.match(f.notices.at(-1), /could not open: Error: fixture paint failure/);
+  await f.openAgentsPanel();
+  assert.equal(f.notices.at(-1), "The Agents panel could not open: Error: fixture paint failure");
   assert.equal(f.tui.hasOverlayEntries, false, "the inserted pane was removed");
   assert.equal(f.focus(), f.mode.editor);
   // A new pane opens normally, and closing it returns to the editor.
-  const opened = f.openDetail();
+  const opened = f.openAgentsPanel();
   await tick();
-  assert.equal(f.detailOpen(), true);
+  assert.equal(f.agentsPanelOpen(), true);
   f.input("\x1b");
   await opened;
   assert.equal(f.tui.hasOverlayEntries, false);

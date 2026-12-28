@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { plainTheme as theme, runningDetailView } from "../../support/detail-fixture.mjs";
+import { plainTheme as theme, runningDetailView, sgrTheme } from "../../support/detail-fixture.mjs";
 
 // Direct source import: this regression must not depend on a build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
+
+const { renderDetailFooter } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-controls.ts",
+);
+const { detailChromeHits, overlayDetailMenu } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-layout.ts",
+);
+const { renderDetailActionsMenu } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-actions-menu.ts",
+);
 
 const config = {
   provider: "fixture",
@@ -21,13 +31,85 @@ const entries = ["p0", "p1", "p2"].map((id) => ({
   input: { view: runningDetailView(id, { description: `Task ${id}`, spec: config }), live },
 }));
 
+const footer = (overrides = {}) =>
+  renderDetailFooter({
+    width: 120,
+    entries,
+    selected: "p0",
+    below: 5,
+    view: entries[0].input.view,
+    available: true,
+    confirming: false,
+    messaging: true,
+    menu: true,
+    showRunsEntry: true,
+    spinnerFrame: 0,
+    theme,
+    framed: false,
+    x: 0,
+    ...overrides,
+  });
+
+test("Runs hits cover the inline footer hint, then only the popup row while open", () => {
+  assert.ok(footer({ theme: sgrTheme }).text.includes("\x1b[1mr\x1b[22muns"));
+  for (const [framed, borderLabels, x] of [
+    [false, false, 0],
+    [true, false, 2],
+    [true, true, 3],
+    [true, true, 7],
+  ]) {
+    const edge = footer({ framed, borderLabels, x });
+    assert.equal(edge.tabs[0].from, x);
+    const at = edge.text.indexOf("runs");
+    assert.ok(at >= 0);
+    const from = x + visibleWidth(edge.text.slice(0, at));
+    const hits = detailChromeHits(edge, 10, 2, 1, false, "pane");
+    assert.deepEqual(
+      hits.find((hit) => hit.kind === "runs"),
+      { kind: "runs", y: 10, from, to: from + 4 },
+    );
+    const menu = renderDetailActionsMenu({
+      width: 40,
+      height: 6,
+      info: false,
+      toolsExpanded: false,
+      showRunsEntry: true,
+      selected: 2,
+      theme,
+    });
+    const { rows, chrome } = overlayDetailMenu(Array(6).fill(""), menu, hits, 40, 2, 1);
+    const y = rows.findIndex((row) => row.includes("▸ Runs"));
+    assert.ok(y >= 0);
+    const start = 2 + visibleWidth(rows[y].slice(0, rows[y].indexOf("▸ Runs")));
+    assert.deepEqual(
+      chrome.filter((hit) => hit.kind === "runs"),
+      [{ kind: "runs", y: y + 1, from: start, to: start + 6 }],
+    );
+  }
+});
+
+test("Runs yields to the existing footer and to modes that own the keys", () => {
+  for (const mode of ["composing", "confirming", "resizing"]) {
+    const edge = footer({ [mode]: true });
+    assert.equal(edge.runsEntryRange, undefined, mode);
+    assert.doesNotMatch(edge.text, /\bruns\b/, mode);
+  }
+  const full = footer();
+  const width = full.tabs.at(-1).to + visibleWidth(full.text) - full.tail.from;
+  assert.deepEqual(footer({ width }), footer({ width, showRunsEntry: false }));
+  assert.ok(
+    footer({ width: width + 1 }).runsEntryRange,
+    "one gap column fits all the tabs and hints",
+  );
+});
+
 function fixture(t, { width = 120, visible } = {}) {
   const tui = { terminal: { columns: width, rows: 40 }, requestRender() {} };
   const selections = [];
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui,
     theme,
-    initial: "p0",
+    initialAgentId: "p0",
     done() {},
     snapshot: () => entries,
     onSelect: (id) => selections.push(id),

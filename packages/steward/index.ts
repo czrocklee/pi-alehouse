@@ -199,7 +199,7 @@ export default function steward(pi: ExtensionAPI): void {
         if (!supervised && hasUI)
           notify(
             ctx,
-            "The Subagents widget and Agent Detail could not start; delegation continues without them.",
+            "The Subagents widget and Agents panel could not start; delegation continues without them.",
           );
         const handle = { ...session, shutdown };
         opened = true;

@@ -1,41 +1,36 @@
-import {
-  createBackdropDismiss,
-  createCenteredPanel,
-  createPanelCloseControl,
-  createPanelTextSelection,
-  movingKey,
-  onPanelAppearanceChange,
-  panelChrome,
-  type CenteredResize,
-  type ResizeMouse,
-} from "../../joinery/controls.ts";
+import { movingKey, type FrameEdges } from "../../joinery/controls.ts";
 import {
   decodeKittyPrintable,
   getKeybindings,
   Input,
   matchesKey,
   truncateToWidth,
-  visibleWidth,
-  type OverlayHandle,
 } from "@earendil-works/pi-tui";
 import type { RunIdentity } from "../../hearth/core/index.ts";
 import { USER_STEER_MAX_UNITS, type HearthRunView } from "../../hearth/index.ts";
 import { type Theme, type TranscriptFrame, type TranscriptRows } from "./format.ts";
 import {
-  DETAIL_INSET,
-  MIN_VIEWPORT,
+  geometryChanged,
+  type PaintDimensions,
+  type AgentsPanelContent,
+  type AgentsPanelViewport,
+} from "./agents-panel-layout.ts";
+import {
   detailBounds,
   detailChromeHits,
   draftHits,
   layoutDetailDock,
   overlayDetailMenu,
-  renderDetailFrame,
   type ChromeHit,
   type DetailBands,
-  type DetailScroll,
 } from "./agent-detail-layout.ts";
+import { sameRun } from "./run-presentation.ts";
 import { plainText, wrapPlainText as wrapText } from "./text.ts";
-import { detailMenuFits, renderDetailActionsMenu } from "./detail-actions-menu.ts";
+import {
+  detailMenuActions,
+  detailMenuFits,
+  renderDetailActionsMenu,
+} from "./agent-detail-actions-menu.ts";
 import {
   renderComposeFooter,
   renderDetailFooter,
@@ -49,20 +44,11 @@ import {
   renderDetailInfo,
   renderRetainedRunResult,
   type DetailEntry,
-  type DetailInput,
-  type DetailLive,
   type RetainedRunResult,
 } from "./agent-detail-fields.ts";
 
-export type { DetailInput, DetailLive };
-
 const CONFIRM_LIFETIME_MS = 10_000;
 const STEER_NOTICE_MS = 5_000;
-interface PaintDimensions {
-  columns: number;
-  rows: number;
-  width: number;
-}
 interface StopConfirmation {
   target: RunIdentity;
   expiresAt: number;
@@ -76,24 +62,16 @@ interface PaintEvidence {
   compose?: { target: RunIdentity; action?: DetailFooterFrame["messageAction"] };
   stop?: { target: RunIdentity; action: DetailFooterAction };
 }
-type DetailPointerHit = {
-  dimensions: PaintDimensions;
-  action:
-    | ChromeHit
-    | {
-        kind: "message" | "stop" | "confirm";
-        y: number;
-        from: number;
-        to: number;
-        target: RunIdentity;
-      };
-};
-type DetailAction = DetailPointerHit["action"];
-interface DetailPress {
-  event: PaneMouseEvent;
-  hit: DetailPointerHit;
-  state: "held" | "released" | "cancelled";
-}
+export type DetailAction =
+  | ChromeHit
+  | (ChromeHit & { kind: "runs"; target: RunIdentity })
+  | {
+      kind: "message" | "stop" | "confirm";
+      y: number;
+      from: number;
+      to: number;
+      target: RunIdentity;
+    };
 interface TranscriptRead {
   target: RunIdentity;
   source: TranscriptRows;
@@ -140,19 +118,6 @@ const overLimit = (compose: Compose): boolean =>
  * The shared sanitizer preserves script/emoji joiners, selectors and graphemes. */
 const composeText = (text: string): string =>
   plainText(text.replace(/\t/g, "    ")).replace(/\n+/g, " ");
-const sameRun = (target: RunIdentity, view: RunIdentity | undefined): boolean =>
-  !!view &&
-  view.agent_id === target.agent_id &&
-  view.owner_id === target.owner_id &&
-  view.generation === target.generation &&
-  view.run_id === target.run_id;
-const sameAction = (a: DetailAction, b: DetailAction): boolean =>
-  a.kind === b.kind &&
-  (!("layer" in a) || ("layer" in b && a.layer === b.layer)) &&
-  (!("target" in a) || ("target" in b && sameRun(a.target, b.target))) &&
-  (!("agent_id" in a) || ("agent_id" in b && a.agent_id === b.agent_id));
-const sameCell = (a: PaneMouseEvent, b: PaneMouseEvent): boolean =>
-  a.x === b.x && a.y === b.y && a.screenX === b.screenX && a.screenY === b.screenY;
 /** A queued Run can be stopped, but only a running one can take a message. */
 const steerable = (view: HearthRunView): boolean =>
   view.status === "running" && !view.execution_exited && !view.stop_reason;
@@ -163,38 +128,27 @@ const stoppable = (view: HearthRunView): boolean =>
 const sameStop = (
   target: RunIdentity,
   view: HearthRunView | undefined,
-  selected: string,
-): boolean => selected === target.agent_id && !!view && sameRun(target, view) && stoppable(view);
-const DOCKED_HEIGHT_PCT = 70;
-export const FLOATING_PANE_HEIGHT_PCT = 84;
-export const FLOATING_PANE_MIN_WIDTH = 40;
+  selectedAgentId: string,
+): boolean =>
+  selectedAgentId === target.agent_id && !!view && sameRun(target, view) && stoppable(view);
 
-export interface PaneTui {
-  readonly terminal: { readonly columns: number; readonly rows: number };
-  requestRender(): void;
-}
-/** The pointer event as the pane reads it; a structural subset of pi-tui's. */
-export interface PaneMouseEvent extends ResizeMouse {
-  wheelDelta?: number;
-}
-export interface DetailPaneOptions {
-  tui: PaneTui;
+export interface AgentDetailOptions {
+  tui: {
+    readonly terminal: { readonly columns: number; readonly rows: number };
+    requestRender(): void;
+  };
   theme: Theme;
   /** Presentation snapshot for a frame. It may lag the Owner. */
   snapshot: () => DetailEntry[];
   /** Supply an uncached read for action-time checks if snapshot can be stale. */
   freshSnapshot?: () => DetailEntry[];
-  /** Cheap data invalidation hint, independent of animation and elapsed time. */
-  revision?: () => unknown;
   visible?: () => boolean;
-  invalidate?: () => void;
   /** One Agent's transcript rows, created once per Agent and reused; undefined
    * when its child session has not started and there is nothing to render. */
   transcript: (agent_id: string) => TranscriptRows | undefined;
+  retainTranscripts?: (ids: ReadonlySet<string>) => void;
   /** Non-consuming first-page read for the exact settled Run shown on Info. */
   readRetainedResult?: (target: RunIdentity) => RetainedRunResult | undefined;
-  initial: string;
-  done: () => void;
   /** The Agent on screen changed. Lets a caller that reopens the pane -- after
    * yielding to a permission dialog -- come back to what was being watched. */
   onSelect?: (agent_id: string) => void;
@@ -211,43 +165,43 @@ export interface DetailPaneOptions {
   draft?: DetailDraft;
   /** Text to retain across a dialog, or undefined to clear the host's saved draft. */
   onDraft?: (draft: DetailDraft | undefined) => void;
-  /**
-   * Draw a border. Set when the pane floats as a centred overlay, where nothing
-   * brackets it; docked it sits between the agents widget and Pi's footer, which
-   * already bound it, so a frame would cost columns for nothing.
-   */
   frame?: boolean;
-  /** Only the coordinator's fullscreen centered mount enables resizing. */
-  centeredResize?: boolean;
 }
 
-/**
- * The detail pane: one agent at a time, ←/→ between them, ↑/↓ through the
- * body. Esc unwinds one layer at a time: the menu, an armed Stop, a draft, the
- * Info page, and only then closes the pane. In regular mode it docks through
- * `ui.custom`'s NON-overlay path — Pi's regular-mode renderer composites
- * overlays into the buffer that backs scrollback, so an overlay would bake this
- * pane's rows into terminal history. In fullscreen it floats (`frame`) on the
- * renderer itself; see the panel coordinator.
- */
-export class DetailPane {
+interface DetailHost {
+  isActive(): boolean;
+  dismiss(): void;
+  openRuns?(agentId: string, target?: RunIdentity): void;
+  cancelPress(): void;
+  resetSelection(): void;
+  dispatchInput(data: string): void;
+  resizeInput(data: string): boolean;
+  bodyHeight(): { height: number; explicit: boolean };
+}
+interface DetailViewport extends AgentsPanelViewport {
+  isCurrent(): boolean;
+  dimensions: PaintDimensions;
+  explicit: boolean;
+  borderLabels: boolean;
+  focused?: boolean;
+  resizing: boolean;
+  edges?: FrameEdges;
+  frame: number;
+}
+
+/** Agent-specific navigation, painted action evidence and the only input path
+ * for messages and Stop. Leaving this view retires its actionable paint. */
+export class AgentDetailView {
   private scrollOffset = 0;
   /** Follow the live tail, as the main conversation does, until the reader
    * scrolls away from the end; reaching the end again resumes following. */
   private followTail = true;
-  private selected: string;
-  private closed = false;
   /** Body height as last painted. Keys scroll what is on screen, so they read
    * this instead of rendering a second copy of a transcript that can run long. */
   private painted = 0;
-  /** Width of the last framed paint; the close control's hit area follows it. */
-  private paintedWidth = 0;
-  private paintedHeight = 0;
   private inlineComposePainted = false;
   /** Visible tab cells remain protected even when the menu retires their actions. */
   private paintedFooterTabs: DetailFooterFrame["tabs"];
-  private layout = panelChrome.layout();
-  private readonly unwatchBorderLabels: () => void;
   private bands: DetailBands | undefined;
   private readonly wrapped = new Map<string, { width: number; rows: string[] }>();
   private transcriptRead: TranscriptRead | undefined;
@@ -256,14 +210,11 @@ export class DetailPane {
   private retainedResult: RetainedResultRead | undefined;
   private transcriptPosition: { offset: number; follow: boolean } | undefined;
   private toolsExpanded = false;
-  /** Null means the press missed every action; undefined permits click-only hosts. */
-  private pointerPress: DetailPress | null | undefined;
-  private firstClick: DetailAction | undefined;
-  private clickedCell: PaneMouseEvent | undefined;
+  /** R can still follow the displayed Run after invalidation retires every action. */
+  private displayedRun?: RunIdentity;
   private paint: PaintEvidence | undefined;
   private actionsMenu:
-    { target: RunIdentity; dimensions: PaintDimensions; selected: 0 | 1 } | undefined;
-  private menuDismissPress = false;
+    { target: RunIdentity; dimensions: PaintDimensions; selected: number } | undefined;
   /** Admission only: the UI has no delivery acknowledgement to correlate. */
   private recentSteer: { target: RunIdentity; expiresAt: number } | undefined;
   private confirmation: StopConfirmation | undefined;
@@ -274,101 +225,43 @@ export class DetailPane {
   private strayPaste: { seen: string; deadline: number } | undefined;
   /** A prompt can expire, or a submission finish, before Pi paints what's below it. */
   private shownPrompt: "menu" | "confirmation" | "draft" | undefined;
-  private frame = 0;
-  private animating = false;
-  private renderedRevision: unknown;
-  private readonly timer: ReturnType<typeof setInterval>;
-  private readonly backdrop = createBackdropDismiss();
-  private overlay: OverlayHandle | undefined;
-  private unwatchBackdrop: (() => void) | undefined;
-  private readonly closeHover: ReturnType<typeof createPanelCloseControl>;
-  private readonly textSelection: ReturnType<typeof createPanelTextSelection>;
-  readonly resize: CenteredResize | undefined;
 
-  constructor(private readonly options: DetailPaneOptions) {
-    this.textSelection = createPanelTextSelection({ host: options.tui, component: this });
-    this.selected = options.initial;
-    this.layout = panelChrome.layout({ framed: !!options.frame });
+  constructor(
+    private readonly options: AgentDetailOptions,
+    private readonly host: DetailHost,
+    private selectedAgentId: string,
+  ) {
     const draft = options.draft;
     if (draft) {
-      const view = options.snapshot().find((entry) => entry.agent_id === this.selected)?.input.view;
-      if (options.onSteer && draft.target.agent_id === this.selected && sameRun(draft.target, view))
+      const view = options.snapshot().find((entry) => entry.agent_id === this.selectedAgentId)
+        ?.input.view;
+      if (
+        options.onSteer &&
+        draft.target.agent_id === this.selectedAgentId &&
+        sameRun(draft.target, view)
+      )
         this.beginCompose(draft.target, draft.text);
       else options.onDraft?.(undefined);
     }
-    this.closeHover = createPanelCloseControl({
-      host: options.tui,
-      requestRender: () => options.tui.requestRender(),
-    });
-    if (options.frame && options.centeredResize) {
-      this.resize = createCenteredPanel({
-        backdrop: this.backdrop,
-        terminal: () => options.tui.terminal,
-        host: options.tui,
-        theme: options.theme,
-        requestRender: () => options.tui.requestRender(),
-        minWidth: FLOATING_PANE_MIN_WIDTH,
-        independentAxes: true, // Widening a short live transcript must not cap its later growth.
-        get minHeight() {
-          // Keep the current chrome, three reading rows, and the pinned status;
-          // a border-labeled pane needs four fewer rows than an inset one.
-          return panelChrome.layout({ framed: true }).rows + MIN_VIEWPORT + 1;
-        },
-        changed: () => {
-          this.resetPointerPaint(false);
-          this.resetStopInteraction();
-          this.painted = 0;
-          this.paintedHeight = 0;
-          options.tui.requestRender();
-        },
-      });
-    }
-    this.unwatchBorderLabels = onPanelAppearanceChange(() => {
-      if (this.closed) return;
-      this.layout = panelChrome.layout({ framed: !!options.frame });
-      this.resetCloseHover(false);
-      this.resetStopInteraction();
-      this.painted = 0;
-      this.paintedHeight = 0;
-      options.tui.requestRender();
-    });
-    this.timer = setInterval(() => {
-      if (this.closed) return;
-      if (this.options.visible?.() === false) {
-        this.cancelPointerPress();
-        this.clearHiddenPaint();
-        return;
-      }
-      const staleStop = this.staleStopPaint();
-      const revision = this.options.revision?.();
-      if (
-        !staleStop &&
-        !this.animating &&
-        revision !== undefined &&
-        revision === this.renderedRevision
-      )
-        return;
-      this.frame++;
-      this.options.tui.requestRender();
-    }, 120);
   }
 
   /**
    * If the selected Agent disappears from the roster, adopt the fallback so
    * navigation and the host's selection follow what the body shows.
    */
-  private current(): { entries: DetailEntry[]; index: number } {
-    const entries = this.options.snapshot();
-    const index = entries.findIndex((entry) => entry.agent_id === this.selected);
-    if (index === -1 && entries[0]) this.adopt(entries[0].agent_id);
-    return { entries, index: index === -1 ? 0 : index };
+  private currentIndex(entries: readonly DetailEntry[]): number {
+    const index = entries.findIndex((entry) => entry.agent_id === this.selectedAgentId);
+    if (index >= 0) return index;
+    if (entries[0]) this.adopt(entries[0].agent_id);
+    return 0;
   }
   /** Move the selection, resetting everything that described the old one. */
   private adopt(agent_id: string): void {
-    this.cancelPointerPress();
+    this.host.cancelPress();
     this.paint = undefined;
-    this.textSelection.reset();
-    this.selected = agent_id;
+    this.displayedRun = undefined;
+    this.host.resetSelection();
+    this.selectedAgentId = agent_id;
     this.scrollOffset = 0;
     this.followTail = true;
     this.painted = 0;
@@ -384,7 +277,7 @@ export class DetailPane {
   }
   private select(entries: { agent_id: string }[], index: number): void {
     const next = entries[(index + entries.length) % entries.length];
-    if (!next || next.agent_id === this.selected) return;
+    if (!next || next.agent_id === this.selectedAgentId) return;
     this.adopt(next.agent_id);
   }
 
@@ -395,61 +288,22 @@ export class DetailPane {
     );
   }
 
-  /** A roster click selects an Agent; clicking the selected row again closes
-   * the pane outright. */
-  activate(agent_id: string): void {
-    if (this.closed) return;
-    if (!this.freshEntry(agent_id)) return;
-    if (agent_id === this.selected) {
-      this.closed = true;
-      this.resetCloseHover();
-      this.resetStopInteraction();
-      this.endCompose();
-      this.options.done();
-      return;
-    }
-    this.adopt(agent_id);
-    this.options.tui.requestRender();
+  /** A repeat roster click toggles the panel only when this view is already visible. */
+  selectAgent(agentId: string): boolean {
+    if (agentId === this.selectedAgentId) return false;
+    this.adopt(agentId);
+    return true;
   }
 
-  isOpen(): boolean {
-    return !this.closed;
+  private openRuns(): void {
+    if (!this.host.openRuns || this.compose) return;
+    const target = this.displayedRun;
+    this.clearHiddenPaint();
+    this.host.openRuns(this.selectedAgentId, target);
   }
 
-  get focused(): boolean {
-    return this.backdrop.focused;
-  }
-  set focused(value: boolean) {
-    if (!value && this.backdrop.focused) {
-      this.closeHover.cancel();
-      this.cancelPointerPress();
-      this.resize?.reset();
-    }
-    this.backdrop.focused = value;
-  }
-
-  attachBackdrop(handle: OverlayHandle): void {
-    if (this.closed || !this.options.frame || this.unwatchBackdrop) return;
-    this.overlay = handle;
-    this.unwatchBackdrop = this.backdrop.attach(this.options.tui, handle, () => this.dismiss());
-  }
-
-  detachBackdrop(): void {
-    this.cancelPointerPress();
-    this.overlay = undefined;
-    const unwatch = this.unwatchBackdrop;
-    this.unwatchBackdrop = undefined;
-    unwatch?.();
-  }
-
-  /** Close glyph and backdrop both dismiss the whole pane, discarding any draft. */
-  private dismiss(): void {
-    if (this.closed || this.options.visible?.() === false) return;
-    this.closed = true;
-    this.resetStopInteraction();
+  discardDraft(): void {
     this.endCompose();
-    this.resetCloseHover();
-    this.options.done();
   }
 
   /** Retire intent without consuming a prompt that may still be on screen. */
@@ -477,34 +331,27 @@ export class DetailPane {
     this.resetStopInteraction();
   }
 
-  private clearHiddenPaint(): void {
+  clearHiddenPaint(): void {
+    this.displayedRun = undefined;
     this.paint = undefined;
     this.replacePrompt();
   }
-
-  /** Permission yield can hide the mounted pane without disposing it. */
-  resetCloseHover(render = true): void {
-    this.resize?.reset();
-    this.resetPointerPaint(render);
-  }
-
-  private resetPointerPaint(render: boolean): void {
-    this.cancelPointerPress();
+  resetPointerPaint(): void {
     this.paint = this.paint?.stop
       ? { dimensions: this.paint.dimensions, canSubmit: false, stop: this.paint.stop }
       : undefined;
-    this.textSelection.reset();
     this.actionsMenu = undefined;
-    this.menuDismissPress = false;
-    this.paintedWidth = 0;
     this.inlineComposePainted = false;
     this.paintedFooterTabs = undefined;
-    this.closeHover.reset(render);
+  }
+  resetViewport(): void {
+    this.resetStopInteraction();
+    this.painted = 0;
   }
 
   /** Timers request repaint without consuming the still-visible confirmation:
    * its first Esc must cancel, even if the render request has not been serviced. */
-  private staleStopPaint(width?: number): boolean {
+  staleStopPaint(width?: number): boolean {
     const painted =
       (this.paint?.stop || this.paint?.compose || this.paint?.chrome
         ? this.paint.dimensions
@@ -517,7 +364,7 @@ export class DetailPane {
 
   /** Actions and rendering retire expired intent/stale geometry immediately.
    * A delayed repaint cannot extend the confirmation's ten-second lifetime. */
-  private retireStopPaint(width?: number): void {
+  retireStopPaint(width?: number): void {
     const stale = this.staleStopPaint(width);
     if (this.paint?.chrome && this.geometryChanged(this.paint.dimensions, width))
       this.paint.chrome = undefined;
@@ -529,12 +376,7 @@ export class DetailPane {
   }
 
   private geometryChanged(paint: PaintDimensions, width?: number): boolean {
-    const terminal = this.options.tui.terminal;
-    return (
-      paint.columns !== terminal.columns ||
-      paint.rows !== terminal.rows ||
-      (width !== undefined && paint.width !== width)
-    );
+    return geometryChanged(this.options.tui.terminal, paint, width);
   }
 
   /** Actions get fresh authority; rendering reuses its one captured snapshot. */
@@ -542,12 +384,12 @@ export class DetailPane {
     const entry = this.freshEntry(stop.target.agent_id);
     // The fresh host read can itself hide, resize or repaint this pane.
     return (
-      sameStop(stop.target, entry?.input.view, this.selected) &&
+      sameStop(stop.target, entry?.input.view, this.selectedAgentId) &&
       this.options.visible?.() !== false &&
       !this.geometryChanged(paint.dimensions) &&
       this.paint === paint &&
       paint.stop === stop &&
-      !this.closed
+      this.host.isActive()
     );
   }
 
@@ -635,7 +477,7 @@ export class DetailPane {
   }
 
   /** Drop what still arrives of a stray paste. Returns the input after its end. */
-  private afterStrayPaste(data: string): string {
+  afterStrayPaste(data: string): string {
     const stray = this.strayPaste;
     if (!stray) return data;
     this.strayPaste = undefined;
@@ -663,7 +505,7 @@ export class DetailPane {
   /** Fresh authority, as for Stop: the draft only ever reaches its original Run. */
   private canSteerDraft(): boolean {
     const compose = this.compose;
-    if (!compose || this.selected !== compose.target.agent_id) return false;
+    if (!compose || this.selectedAgentId !== compose.target.agent_id) return false;
     const view = this.freshEntry(compose.target.agent_id)?.input.view;
     return !!view && sameRun(compose.target, view) && steerable(view);
   }
@@ -691,7 +533,7 @@ export class DetailPane {
       this.options.visible?.() === false ||
       this.geometryChanged(paint.dimensions) ||
       this.paint !== paint ||
-      this.closed ||
+      !this.host.isActive() ||
       this.confirmation ||
       this.compose !== compose ||
       pendingPaste(compose) ||
@@ -730,12 +572,17 @@ export class DetailPane {
     if (
       this.options.visible?.() === false ||
       this.geometryChanged(paint.dimensions) ||
-      this.closed ||
+      !this.host.isActive() ||
       this.paint !== paint ||
       paint.compose !== compose
     )
       return;
-    if (this.selected !== target.agent_id || !view || !sameRun(target, view) || !steerable(view)) {
+    if (
+      this.selectedAgentId !== target.agent_id ||
+      !view ||
+      !sameRun(target, view) ||
+      !steerable(view)
+    ) {
       this.resetStopInteraction();
       return;
     }
@@ -790,7 +637,7 @@ export class DetailPane {
         const now = performance.now();
         if (now > compose.pasteDeadline) {
           this.flushPaste(compose);
-          if (this.compose === compose) this.handleInput(data);
+          if (this.compose === compose) this.host.dispatchInput(data);
           return true;
         }
         compose.pasteDeadline = now + PASTE_SETTLE_MS;
@@ -810,7 +657,7 @@ export class DetailPane {
       compose.paste = undefined;
       this.editCompose(compose, buffered.slice(0, end), true);
       const remaining = buffered.slice(end + PASTE_END.length);
-      if (remaining) this.handleInput(remaining);
+      if (remaining) this.host.dispatchInput(remaining);
       return true;
     }
     const start = data.indexOf(PASTE_START);
@@ -852,16 +699,7 @@ export class DetailPane {
     return true;
   }
 
-  handleInput(data: string): void {
-    if (this.closed) return;
-    data = this.afterStrayPaste(data);
-    if (!data) return;
-    this.cancelPointerPress();
-    this.textSelection.reset();
-    if (this.options.visible?.() === false) {
-      this.clearHiddenPaint();
-      return;
-    }
+  input(data: string): void {
     const compose = this.compose;
     // Even after the hints return, recognize a late marker. A key that rules
     // the marker out belongs to the pane: Esc may be answering a Stop click.
@@ -890,7 +728,7 @@ export class DetailPane {
     const pasteInFlight = compose && pendingPaste(compose);
     // Resize mode owns new input, but a function-key sequence inside an
     // in-flight paste is still draft data, not a request to resize.
-    if (!pasteInFlight && this.resize?.input(data)) return;
+    if (!pasteInFlight && this.host.resizeInput(data)) return;
     if (
       compose &&
       (pasteInFlight ||
@@ -927,20 +765,23 @@ export class DetailPane {
     this.retireStopPaint();
     const move = movingKey(data);
     if (this.actionsMenu) {
+      const actions = detailMenuActions(this.info, !!this.host.openRuns);
       if (move === "up" || move === "down" || matchesKey(data, "tab")) {
-        this.actionsMenu.selected = this.actionsMenu.selected === 0 ? 1 : 0;
+        const count = actions.length;
+        this.actionsMenu.selected =
+          (this.actionsMenu.selected + (move === "up" ? -1 : 1) + count) % count;
         if (this.paint) this.paint.chrome = undefined;
         this.options.tui.requestRender();
         return;
       }
       if (matchesKey(data, "enter")) {
-        const kind =
-          this.actionsMenu.selected === 0 ? (this.info ? "transcript" : "info") : "tools";
+        const kind = actions[this.actionsMenu.selected];
         const hit = this.paint?.chrome?.find((item) => item.kind === kind);
         if (hit) this.activateChrome(hit);
         return;
       }
     }
+    if (matchesKey(data, "r") || matchesKey(data, "shift+r")) return this.openRuns();
     if (!this.compose && matchesKey(data, ".")) {
       this.toggleMenu();
       return;
@@ -969,11 +810,13 @@ export class DetailPane {
       if (!this.confirmation) this.requestStop();
       return;
     }
-    // Pi's focused-input dispatcher requests an immediate render on return.
-    // The 120 ms timer animates live activity; it does not gate keyboard paints.
-    const { entries, index } = this.current();
-    if (move === "left") return this.select(entries, index - 1);
-    if (move === "right" || matchesKey(data, "tab")) return this.select(entries, index + 1);
+    // Pi may deliver several keys before repaint. Only Agent navigation can
+    // replace the displayed target of a later R in that batch.
+    if (move === "left" || move === "right" || matchesKey(data, "tab")) {
+      const entries = this.options.snapshot();
+      const index = this.currentIndex(entries);
+      return this.select(entries, index + (move === "left" ? -1 : 1));
+    }
 
     // Nothing has been laid out yet, so there is no geometry to scroll against.
     // Acting on `painted === 0` would read maxScroll as 0 and mistake every key
@@ -1036,144 +879,62 @@ export class DetailPane {
     }
     this.retireStopPaint();
     if (layer === "info") return this.toggleInfo();
-    this.closed = true;
-    this.resetStopInteraction();
-    this.resetCloseHover();
-    this.options.done();
+    this.host.dismiss();
   }
 
-  /**
-   * Wheel over the pane. The alternate-screen renderer offers every wheel event
-   * to the overlay under the pointer before it reaches the conversation, and a
-   * handled result stops it there, so the page behind never scrolls along.
-   * Pi's alternate-screen renderer already applies the wheel step and Alt
-   * multiplier to `wheelDelta`; use the resulting logical lines as given.
-   */
-  handleMouse(event: PaneMouseEvent): { handled: boolean; capture?: boolean } | undefined {
-    const visible = this.options.visible?.() !== false;
-    if (event.type === "press") {
-      this.pointerPress = null;
-      this.menuDismissPress = false;
-    } else if (event.type === "drag" || event.type === "wheel") {
-      this.cancelPointerPress();
-    }
-    if (this.resize) {
-      if (this.closed || !visible) this.resize.reset();
-      const sized = this.resize.mouse(event, !this.footerExcludesResize(event));
-      if (sized) return sized;
-    }
-    const close = this.closeHover.mouse(
-      event,
-      !this.closed && !!this.options.frame && this.paintedWidth > 0 && visible,
-    );
-    if (close?.handled) {
-      if (close.close) this.dismiss();
-      return { handled: true };
-    }
-    if (this.closed) return undefined;
-    if (!visible) {
-      if (event.type === "click") this.pointerPress = undefined;
-      else this.cancelPointerPress();
-      this.clearHiddenPaint();
-      return undefined;
-    }
-    this.retireStopPaint();
-    if (event.type === "click" && this.menuDismissPress) {
-      this.menuDismissPress = false;
-      this.pointerPress = undefined;
-      return { handled: true };
-    }
-    if (event.type === "release" || event.type === "press" || event.type === "click")
-      return this.handlePointerAction(event);
-    if (this.actionsMenu && event.type === "wheel") this.dismissMenu();
-    if (event.type !== "wheel" || !event.wheelDelta || this.painted === 0) return undefined;
-    this.textSelection.reset();
+  scroll(delta: number): boolean {
+    if (this.actionsMenu) this.dismissMenu();
+    if (!delta || this.painted === 0) return false;
+    this.host.resetSelection();
     this.resetStopInteraction();
     const { viewportHeight, maxScroll } = this.bounds(this.painted);
-    if (viewportHeight === 0) return { handled: true };
-    this.scrollOffset = Math.max(0, Math.min(maxScroll, this.scrollOffset + event.wheelDelta));
-    // Same rule as the keys: reaching the end resumes following the live tail.
+    if (viewportHeight === 0) return true;
+    this.scrollOffset = Math.max(0, Math.min(maxScroll, this.scrollOffset + delta));
     this.followTail = this.scrollOffset >= maxScroll;
     this.options.tui.requestRender();
-    return { handled: true };
+    return true;
   }
 
-  private emptyFrame(width: number): string[] {
-    this.resetCloseHover(false);
-    this.clearHiddenPaint();
-    this.painted = 0;
-    this.paintedHeight = 0;
-    return this.resize?.paint([], width) ?? [];
-  }
-
-  render(width: number): string[] {
-    this.retireStopPaint(width);
-    this.clickedCell = undefined;
+  render(size: DetailViewport): AgentsPanelContent | undefined {
+    const { width: contentWidth, x: contentX, edgeWidth: chrome, titleWidth, dimensions } = size;
+    const reachable = Number.isFinite(dimensions.columns) && dimensions.width <= dimensions.columns;
+    this.retireStopPaint(dimensions.width);
+    if (!size.isCurrent()) return;
     this.paint = undefined;
-    this.paintedHeight = 0;
     this.inlineComposePainted = false;
     this.paintedFooterTabs = undefined;
-    this.bands = undefined;
-    this.animating = false;
-    const inner = this.options.frame ? width - 2 : width;
-    const chrome = this.options.frame ? panelChrome.labelWidth(width, "bottom") : inner;
-    const budget = this.heightBudget();
-    if (
-      this.closed ||
-      this.options.visible?.() === false ||
-      !Number.isFinite(width) ||
-      width < 12 ||
-      inner < 10 ||
-      chrome < 8 ||
-      (Number.isFinite(this.options.tui.terminal.rows) && budget < this.layout.rows + 1)
-    )
-      return this.emptyFrame(width);
-    const contentX = this.options.frame ? DETAIL_INSET : 0;
-    const contentWidth = width - contentX * 2;
-    // Reserve the maximize cells before fitting the description, so they
-    // never cut the trailing Run cue. Leave the docked title at full width.
-    const titleWidth = this.resize
-      ? this.resize.titleWidth(width)
-      : this.options.frame
-        ? panelChrome.labelWidth(width, "top", true)
-        : chrome;
-    this.paintedWidth = this.options.frame ? width : 0;
-    const { entries, index } = this.current();
-    const entry = entries[index];
-    this.renderedRevision = this.options.revision?.();
-    const { columns, rows: terminalRows } = this.options.tui.terminal;
-    const dimensions = { columns, rows: terminalRows, width };
-    /** Every cell of the panel is on screen, so a pointer event names one of them. */
-    const reachable = Number.isFinite(columns) && width <= columns;
+    const entries = this.options.snapshot();
+    if (this.options.visible?.() === false || !size.isCurrent()) return;
+    const entry = entries[this.currentIndex(entries)];
+    if (!size.isCurrent()) return;
     if (!entry) {
+      this.displayedRun = undefined;
       this.retainedResult = undefined;
       this.resetStopInteraction();
       this.painted = 0; // No visible body for keys/wheel to scroll against.
       const body = [
         truncateToWidth(this.options.theme.fg("muted", "No Agents to show."), contentWidth, "…"),
       ];
-      if (this.resize?.height !== undefined)
-        while (body.length + this.layout.rows < budget) body.push("");
-      this.paintedHeight = this.layout.rows + body.length;
-      const footer = this.footer(chrome, []);
+      if (size.explicit) while (body.length < size.height) body.push("");
+      const footer = this.footer(size, []);
       this.shownPrompt = undefined;
       const hits = draftHits(
         { escape: footer.escape },
-        this.paintedHeight - this.layout.footerFromBottom,
+        size.edgeY(body.length),
         this.escapeLayer(),
       );
       if (reachable) this.paint = { dimensions, canSubmit: false, chrome: hits };
-      return this.dress(
-        this.options.theme.fg("accent", this.options.theme.bold("Agents")),
+      return {
+        title: this.options.theme.fg("accent", this.options.theme.bold("Agents")),
         body,
         footer,
-        width,
-      );
+        animating: false,
+      };
     }
     const view = entry.input.view;
-    this.animating =
+    let animating =
       view.status === "queued" || view.status === "running" || view.status === "stopping";
-    if (this.confirmation && !sameStop(this.confirmation.target, view, this.selected))
+    if (this.confirmation && !sameStop(this.confirmation.target, view, this.selectedAgentId))
       this.resetStopInteraction();
     const { owner_id, generation, agent_id, run_id } = view;
     const runTarget = { owner_id, generation, agent_id, run_id };
@@ -1194,14 +955,13 @@ export class DetailPane {
       th,
       {
         width: contentWidth,
-        bodyRows: budget - this.layout.rows,
+        bodyRows: size.height,
         info: this.info,
         recentSteer: !!this.recentSteer,
         allowTray: !!this.options.onSteer && (steerable(view) || !!this.compose),
-        spinnerFrame: this.frame,
+        spinnerFrame: size.frame,
       },
     );
-    this.bands = bands;
     const source = this.info ? undefined : this.options.transcript(entry.agent_id);
     source?.setToolsExpanded?.(this.toolsExpanded);
     const info = this.info
@@ -1209,44 +969,49 @@ export class DetailPane {
       : undefined;
     if (info) {
       const retained = this.retainedResultRows(view, contentWidth);
-      if (this.closed) return [];
-      // A nested paint owns its own bands and hits, even for the same Run.
-      // It painted before the read finished, so refresh it with the result.
-      if (this.bands !== bands && this.options.visible?.() !== false) {
-        if (retained) this.options.tui.requestRender();
-        return [];
+      if (!retained) return;
+      // A nested Info paint may have missed the result while the read was in progress.
+      if (!size.isCurrent()) {
+        this.options.tui.requestRender();
+        return;
       }
-      if (!retained) return this.emptyFrame(width);
       if (retained.length) info.push("", ...retained);
     }
     const rows: TranscriptFrame | undefined = info
       ? { lineCount: info.length, slice: (start, count) => info.slice(start, start + count) }
       : source?.frame(contentWidth);
+    const current = () =>
+      size.isCurrent() && this.selectedAgentId === entry.agent_id && this.info === !!info;
+    if (!current()) return;
     const total = Math.max(1, rows?.lineCount ?? 0);
-    this.painted = total;
     // Transcript and retained-result reads can synchronously cancel the draft.
     const composeRows = this.compose ? trayRows : 0;
-    if (composeRows) this.bands = { ...bands, composeRows };
-    if (!this.info && this.pendingToolAnchor) {
+    const nextBands = composeRows ? { ...bands, composeRows } : bands;
+    let offset = this.scrollOffset;
+    if (!info && this.pendingToolAnchor) {
       const pending = this.pendingToolAnchor;
       if (
         source === pending.source &&
         contentWidth === pending.width &&
         sameRun(pending.target, view)
-      ) {
-        const restored = rows?.resolveAnchor?.(pending.anchor);
-        if (restored !== undefined) this.scrollOffset = restored;
-      }
-      this.pendingToolAnchor = undefined;
+      )
+        offset = rows?.resolveAnchor?.(pending.anchor) ?? offset;
     }
-    const { viewportHeight, maxScroll, fits } = this.bounds(total);
+    const { viewportHeight, maxScroll, fits } = detailBounds(
+      total,
+      size.height,
+      size.explicit,
+      nextBands,
+    );
     // A live transcript grows under the reader; only follow when they are at the end.
     // Clamped, not merely read: a body that SHRANK -- compaction, a resize, an
     // Agent with a shorter transcript -- would otherwise leave the offset above
     // the new maximum, and the next key up would still be `>= maxScroll` and so
     // re-engage following instead of scrolling.
-    this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
-    if (this.followTail) this.scrollOffset = maxScroll;
+    const start = this.followTail ? maxScroll : Math.min(offset, maxScroll);
+    const anchor = !info && !this.followTail ? rows?.anchorAt?.(start) : undefined;
+    const window = this.window(rows, contentWidth, start, viewportHeight);
+    if (!current()) return;
     const inputAvailable = fits && reachable;
     const canCompose =
       !this.compose &&
@@ -1254,19 +1019,6 @@ export class DetailPane {
       !!this.options.onSteer &&
       steerable(view) &&
       inputAvailable;
-    const start = this.scrollOffset;
-    if (!this.info) {
-      const anchor = !this.followTail ? rows?.anchorAt?.(start) : undefined;
-      this.transcriptRead =
-        source && anchor !== undefined
-          ? {
-              source,
-              width: contentWidth,
-              target: runTarget,
-              anchor,
-            }
-          : undefined;
-    }
     // Settle the menu first: every hint below says what is true with or without it.
     const menuState = this.actionsMenu;
     const menu =
@@ -1278,30 +1030,35 @@ export class DetailPane {
             toolsExpanded: this.toolsExpanded,
             hiddenNotes: overflowNotes,
             selected: menuState.selected,
+            showRunsEntry: !!this.host.openRuns,
             theme: th,
           })
         : undefined;
-    if (!menu) this.dismissMenu();
+    if (!menu && this.actionsMenu) {
+      this.dismissMenu();
+      if (!current()) return;
+    }
     const compose = this.compose;
-    if (compose && this.resize) compose.input.focused = this.focused && !this.resize.modal;
+    if (compose && size.focused !== undefined)
+      compose.input.focused = size.focused && !size.resizing;
     const waitingForPaste = !!compose && pasting(compose);
     const sameTask = !!compose && sameRun(compose.target, view);
     const inFooter = compose !== undefined && composeRows === 0 && !this.confirmation;
-    this.inlineComposePainted = inFooter;
     const footer: DetailFooterFrame = inFooter
       ? renderComposeFooter({
           width: chrome,
-          x: this.options.frame ? panelChrome.labelColumn() : 0,
+          x: size.edgeX,
           input: (room) => compose.input.render(room)[0] ?? "",
           sendable: sameTask && steerable(view),
           empty: compose.empty,
           tooLong: overLimit(compose),
           hiddenNotes,
           unavailable: inputAvailable ? undefined : "geometry",
-          quiet: this.resize?.modal || waitingForPaste,
+          quiet: size.resizing || waitingForPaste,
           theme: this.options.theme,
         })
-      : this.footer(chrome, entries, {
+      : this.footer(size, entries, {
+          live: !this.info && animating,
           view,
           below: Math.max(0, total - (start + viewportHeight)),
           available: inputAvailable && !!this.options.onStop && stoppable(view),
@@ -1310,15 +1067,12 @@ export class DetailPane {
             inputAvailable &&
             !this.compose &&
             !this.confirmation &&
-            detailMenuFits(contentWidth, viewportHeight),
+            detailMenuFits(contentWidth, viewportHeight, !!this.host.openRuns),
           hiddenNotes,
         });
     // Even a settled Run needs a repaint when a lost marker releases the hints.
-    this.animating ||= waitingForPaste;
-    this.paintedHeight = bands.fixedHeight + viewportHeight + composeRows + this.layout.rows;
-    this.paintedFooterTabs = footer.tabs;
+    animating ||= waitingForPaste;
     if (!footer.action) this.resetStopInteraction();
-    // Geometry is published once per paint; formatting never admits input.
     const paint: PaintEvidence = {
       dimensions,
       // Even after Esc, Enter cannot send through a still-painted Stop prompt.
@@ -1327,30 +1081,6 @@ export class DetailPane {
       ...(footer.action ? { stop: { target: stopTarget, action: footer.action } } : {}),
     };
     const layer = this.escapeLayer();
-    this.shownPrompt = layer === "pane" || layer === "info" ? undefined : layer;
-    if (reachable) {
-      const edge = this.paintedHeight - this.layout.footerFromBottom;
-      // Too small to act on an Agent, the panel can still be left.
-      const hits = fits
-        ? detailChromeHits(footer, edge, contentX, this.layout.bodyY, back.length > 0, layer)
-        : draftHits({ escape: footer.escape }, edge, layer);
-      if (hits.length) paint.chrome = hits;
-      if (fits && footer.menu && !this.compose && !this.confirmation) paint.menu = runTarget;
-    }
-    this.paint = paint;
-    let window = this.window(rows, contentWidth, start, viewportHeight);
-    if (menu) {
-      const overlay = overlayDetailMenu(
-        window,
-        menu,
-        paint.chrome ?? [],
-        contentWidth,
-        contentX,
-        this.layout.bodyY + back.length,
-      );
-      window = overlay.rows;
-      paint.chrome = overlay.chrome;
-    }
     const body = [...back, ...window, ...fixed];
     if (compose && composeRows) {
       const heading = renderDetailComposeHeading({
@@ -1361,19 +1091,60 @@ export class DetailPane {
         sendable: sameTask && steerable(view),
         empty: compose.empty,
         tooLong: overLimit(compose),
-        quiet: this.resize?.modal || !!this.confirmation || waitingForPaste,
+        quiet: size.resizing || !!this.confirmation || waitingForPaste,
         theme: th,
       });
-      const hits = draftHits(heading, this.layout.bodyY + body.length, "draft");
-      if (inputAvailable && hits.length) paint.chrome = [...(paint.chrome ?? []), ...hits];
+      const hits = draftHits(heading, size.y + body.length, "draft");
+      if (inputAvailable && hits.length) paint.chrome = hits;
       body.push(heading.text, compose.input.render(contentWidth)[0] ?? "");
     }
-    return this.dress(
-      renderDetailTitle(entry.input, this.options.theme, titleWidth),
+    if (reachable) {
+      // A transcript slice can cancel the draft after its rows were reserved.
+      const edge = size.edgeY(body.length);
+      // Too small to act on an Agent, the panel can still be left.
+      const hits = fits
+        ? detailChromeHits(footer, edge, contentX, size.y, back.length > 0, layer)
+        : draftHits({ escape: footer.escape }, edge, layer);
+      if (hits.length) paint.chrome = paint.chrome ? hits.concat(paint.chrome) : hits;
+      if (fits && footer.menu && !this.compose && !this.confirmation) paint.menu = runTarget;
+    }
+    if (menu) {
+      const overlay = overlayDetailMenu(
+        window,
+        menu,
+        paint.chrome ?? [],
+        contentWidth,
+        contentX,
+        size.y + back.length,
+      );
+      body.splice(back.length, window.length, ...overlay.rows);
+      paint.chrome = overlay.chrome;
+    }
+    const title = renderDetailTitle(entry.input, this.options.theme, titleWidth);
+    // A transcript read can synchronously paint another Run. Commit the scroll
+    // state, reading target and actionable geometry only for the surviving frame.
+    if (this.options.visible?.() === false || !current()) return;
+    this.bands = nextBands;
+    this.painted = total;
+    this.scrollOffset = start;
+    if (!info) {
+      this.pendingToolAnchor = undefined;
+      this.transcriptRead =
+        source && anchor !== undefined
+          ? { source, width: contentWidth, target: runTarget, anchor }
+          : undefined;
+    }
+    this.inlineComposePainted = inFooter;
+    this.paintedFooterTabs = footer.tabs;
+    this.shownPrompt = layer === "pane" || layer === "info" ? undefined : layer;
+    this.displayedRun = runTarget;
+    this.paint = paint;
+    return {
+      title,
       body,
       footer,
-      width,
-      {
+      animating,
+      scroll: {
         from: back.length,
         height: viewportHeight,
         offset: start,
@@ -1389,32 +1160,26 @@ export class DetailPane {
           start,
         ]),
       },
-    );
+    };
+  }
+
+  retainTranscripts(ids: ReadonlySet<string>): void {
+    // A read anchor holds the transcript source even after its mount is gone.
+    if (!ids.has(this.selectedAgentId)) this.invalidate();
+    this.options.retainTranscripts?.(ids);
   }
 
   invalidate(): void {
-    this.resetCloseHover();
-    this.resetStopInteraction();
     this.wrapped.clear();
     if (this.retainedResult) this.retainedResult.layout = undefined;
     this.transcriptRead = undefined;
     this.pendingToolAnchor = undefined;
-    this.options.invalidate?.();
   }
+
   dispose(): void {
-    this.closed = true;
-    this.resize?.reset();
-    this.unwatchBorderLabels();
-    this.closeHover.dispose();
-    this.textSelection.dispose();
-    this.paint = undefined;
-    this.resetStopInteraction();
-    clearInterval(this.timer);
-    this.wrapped.clear();
+    this.clearHiddenPaint();
+    this.invalidate();
     this.retainedResult = undefined;
-    this.transcriptRead = undefined;
-    this.pendingToolAnchor = undefined;
-    this.detachBackdrop();
   }
 
   private wrapInfo(text: string, width: number): string[] {
@@ -1437,7 +1202,7 @@ export class DetailPane {
     }
     let cached = this.retainedResult;
     if (!cached || !sameRun(cached.target, view)) {
-      if (this.closed || this.options.visible?.() === false) return undefined;
+      if (!this.host.isActive() || this.options.visible?.() === false) return undefined;
       const { owner_id, generation, agent_id, run_id } = view;
       const target = { owner_id, generation, agent_id, run_id };
       cached = this.retainedResult = { target, result: undefined };
@@ -1449,7 +1214,11 @@ export class DetailPane {
         // pane or a reason to display host diagnostics. Cache refusals too.
       }
     }
-    if (this.retainedResult !== cached || this.closed || this.options.visible?.() === false)
+    if (
+      this.retainedResult !== cached ||
+      !this.host.isActive() ||
+      this.options.visible?.() === false
+    )
       return undefined;
     if (cached.layout?.width !== width)
       cached.layout = {
@@ -1459,137 +1228,61 @@ export class DetailPane {
     return cached.layout.rows;
   }
 
-  /** An inlaid draft or tab nickname can contain a rule glyph. Their painted
-   * cells are not resize handles; the two corners remain part of the frame. */
-  private footerExcludesResize(event: PaneMouseEvent): boolean {
-    const { x, y } = event;
-    if (
-      event.type !== "press" ||
-      this.layout.bottom.placement !== "border" ||
-      y !== this.paintedHeight - this.layout.footerFromBottom ||
-      x === undefined ||
-      x <= 0 ||
-      x >= this.paintedWidth - 1
-    )
-      return false;
-    if (this.inlineComposePainted) return true;
-    return this.paintedFooterTabs?.some((tab) => x >= tab.from && x < tab.to) === true;
+  protectsFooter(x: number): boolean {
+    return (
+      this.inlineComposePainted ||
+      this.paintedFooterTabs?.some((tab) => x >= tab.from && x < tab.to) === true
+    );
   }
 
-  private cancelPointerPress(): void {
-    if (this.pointerPress) this.pointerPress.state = "cancelled";
-  }
-
-  private pointerHit(event: PaneMouseEvent, native: boolean): DetailPointerHit | undefined {
-    const { x, y, width, screenX, screenY } = event;
-    if (x === undefined || y === undefined) return;
-    // Pi retargets captured events using the press-time origin. A centered
-    // overlay may have moved since then even if the terminal did not resize.
-    if (native && this.overlay) {
-      if (typeof this.overlay.getBounds !== "function") return;
-      const bounds = this.overlay.getBounds();
-      if (!bounds || bounds.col + x !== screenX || bounds.row + y !== screenY) return;
-    }
+  hitAt(
+    x: number,
+    y: number,
+    edge: number,
+  ): { dimensions: PaintDimensions; action: DetailAction } | undefined {
     const paint = this.paint;
-    if (!paint || this.geometryChanged(paint.dimensions, width)) return;
+    if (!paint) return;
     const { dimensions } = paint;
     const matches = (item: { from: number; to: number }) => x >= item.from && x < item.to;
     const hit = paint.chrome?.find((item) => item.y === y && matches(item));
+    if (hit?.kind === "runs") {
+      if (!this.displayedRun) return;
+      return { dimensions, action: { ...hit, kind: "runs", target: this.displayedRun } };
+    }
     if (hit) return { dimensions, action: hit };
-    if (y !== this.paintedHeight - this.layout.footerFromBottom) return;
+    if (y !== edge) return;
     if (paint.compose?.action && matches(paint.compose.action))
       return { dimensions, action: { ...paint.compose.action, y, target: paint.compose.target } };
     if (paint.stop && matches(paint.stop.action))
       return { dimensions, action: { ...paint.stop.action, y, target: paint.stop.target } };
   }
 
-  private handlePointerAction(event: PaneMouseEvent): { handled: true } | undefined {
-    const press = this.pointerPress;
-    // Pi's stable reference forwards the gesture capability to the renderer.
-    // Structural dispatch may carry full coordinates or call a Pi component locally.
-    const native =
-      "mousePressTarget" in this.options.tui &&
-      (event.screenX !== undefined || event.screenY !== undefined);
-    const hit = this.pointerHit(event, native);
-    // A spent control is still on screen until repaint. Leaving its next press
-    // to Pi's text selection would start a separate click count mid-gesture.
+  get menuOpen(): boolean {
+    return !!this.actionsMenu;
+  }
+
+  dismissOutsideMenu(action?: DetailAction): boolean {
     if (
-      !hit &&
-      event.type === "press" &&
-      event.button === "left" &&
-      this.clickedCell &&
-      sameCell(this.clickedCell, event)
+      !this.actionsMenu ||
+      (action &&
+        ["menu", ...detailMenuActions(this.info, !!this.host.openRuns)].includes(action.kind))
     )
-      return { handled: true };
-    const matchesPress = () => {
-      if (!press || press.state === "cancelled" || !hit) return false;
-      if (this.geometryChanged(press.hit.dimensions, hit.dimensions.width)) return false;
-      const before = press.hit.action,
-        now = hit.action;
-      return (
-        sameCell(press.event, event) &&
-        before.from === now.from &&
-        before.to === now.to &&
-        sameAction(before, now)
-      );
-    };
-    if (event.type === "release") {
-      if (press && (event.button === "left" || event.button === "none") && matchesPress())
-        press.state = "released";
-      else this.cancelPointerPress();
-      return;
-    }
-    if (event.type === "click") {
-      this.pointerPress = undefined;
-      // Pi counts even a cancelled press. A retry can still select that Agent,
-      // never a different one that moved into the same cell.
-      if ((event.clickCount ?? 1) === 1)
-        this.firstClick = !native && press === undefined ? hit?.action : press?.hit.action;
-      // A selection press can yield a native click on a newly painted control
-      // without a release here. Only click-only hosts may skip the press.
-      if (press === null || (press && !matchesPress()) || (native && press?.state !== "released"))
-        return;
-    }
-    const action = event.button === "left" ? hit?.action : undefined;
-    if (
-      this.actionsMenu &&
-      (!action || !["menu", "info", "transcript", "tools"].includes(action.kind))
-    ) {
-      // This gesture dismisses the menu only, not a newly revealed control.
-      this.firstClick = undefined;
-      this.clickedCell = event;
-      this.menuDismissPress = event.type === "press";
-      this.escape();
-      return { handled: true };
-    }
-    if (!hit || !action) return;
-    if (event.type === "press") {
-      // Claim the press so Pi tracks component clicks instead of starting
-      // text selection. A release or an ordinary repaint never activates it.
-      this.pointerPress = { event: { ...event }, hit, state: "held" };
-      return { handled: true };
-    }
-    if (
-      (event.clickCount ?? 1) !== 1 &&
-      ("target" in action ||
-        action.kind === "escape" ||
-        action.kind === "send" ||
-        !this.firstClick ||
-        !sameAction(this.firstClick, action))
-    )
-      return { handled: true };
-    this.clickedCell = event;
-    if ("target" in action) {
-      if (action.kind === "message") this.requestCompose(action.target);
-      else if (action.kind === "confirm") this.confirmStop();
-      else this.requestStop();
-    } else this.activateChrome(action);
-    return { handled: true };
+      return false;
+    this.escape();
+    return true;
+  }
+
+  click(action: DetailAction): void {
+    if (action.kind === "runs" || !("target" in action)) this.activateChrome(action);
+    else if (action.kind === "message") this.requestCompose(action.target);
+    else if (action.kind === "confirm") this.confirmStop();
+    else if (action.kind === "stop") this.requestStop();
   }
 
   /** A chrome click: the same transitions as the keys that the chrome names. */
   private activateChrome(hit: ChromeHit): void {
     if (hit.kind === "menu") return this.toggleMenu();
+    if (hit.kind === "runs") return this.openRuns();
     if (hit.kind === "send") return this.clickSend();
     if (hit.kind === "escape") {
       // What it promised to leave may have ended before the next paint. The
@@ -1600,7 +1293,8 @@ export class DetailPane {
       return;
     }
     if (hit.kind === "agent") {
-      if (hit.agent_id !== this.selected && this.freshEntry(hit.agent_id)) this.adopt(hit.agent_id);
+      if (hit.agent_id !== this.selectedAgentId && this.freshEntry(hit.agent_id))
+        this.adopt(hit.agent_id);
       this.options.tui.requestRender();
       return;
     }
@@ -1645,7 +1339,7 @@ export class DetailPane {
 
   private dismissMenu(): void {
     if (!this.actionsMenu) return;
-    this.textSelection.reset();
+    this.host.resetSelection();
     this.retireMenu();
     this.resetStopInteraction();
     this.options.tui.requestRender();
@@ -1656,7 +1350,7 @@ export class DetailPane {
     const paint = this.paint,
       target = paint?.menu;
     if (!paint || !target || this.compose || this.confirmation) return;
-    const view = this.freshEntry(this.selected)?.input.view;
+    const view = this.freshEntry(this.selectedAgentId)?.input.view;
     if (
       this.paint !== paint ||
       paint.menu !== target ||
@@ -1665,7 +1359,7 @@ export class DetailPane {
     )
       return;
     this.replacePrompt();
-    this.textSelection.reset();
+    this.host.resetSelection();
     this.actionsMenu = { target, dimensions: paint.dimensions, selected: 0 };
     this.options.tui.requestRender();
   }
@@ -1688,72 +1382,17 @@ export class DetailPane {
     return out;
   }
 
-  /** Chrome around the body. Bands share one layout for their row budget and
-   * hit coordinates; inset labels keep the outer frame and scrollbar. */
-  private dress(
-    title: string,
-    body: string[],
-    footer: Pick<DetailFooterFrame, "text" | "flush">,
-    width: number,
-    scroll?: DetailScroll & { key: string; divider: number | undefined },
-  ): string[] {
-    this.textSelection.paint(
-      this.options.frame && !this.actionsMenu && !this.resize?.modal
-        ? panelChrome.textRect(width, body.length + this.layout.rows, {
-            inset: DETAIL_INSET,
-            ...(scroll
-              ? {
-                  top: this.layout.bodyY + scroll.from,
-                  bottom: this.layout.bottom.rows + body.length - scroll.from - scroll.height,
-                }
-              : {}),
-          })
-        : undefined,
-      scroll?.key,
-    );
-    this.closeHover.paint(
-      width,
-      !!this.options.frame && this.options.visible?.() !== false,
-      body.length + this.layout.rows,
-    );
-    if (!this.options.frame)
-      return [title, ...body, footer.text].map((line) => truncateToWidth(line, width, "…"));
-    const lines = renderDetailFrame(this.options.theme, {
-      width,
-      title,
-      body,
-      footer,
-      insetFooter: this.layout.bottom.placement === "inside",
-      hovered: this.closeHover.hovered,
-      edges: this.resize?.edges,
-      scroll,
-      divider: scroll?.divider,
-    });
-    return this.resize?.paint(lines, width, visibleWidth(title)) ?? lines;
-  }
-
   private bounds(total: number) {
-    return detailBounds(
-      total,
-      this.heightBudget() - this.layout.rows,
-      this.resize?.height !== undefined,
-      this.bands,
-    );
-  }
-
-  private heightBudget(): number {
-    const explicit = this.resize?.height;
-    if (explicit !== undefined) return explicit;
-    const rows = this.options.tui.terminal.rows;
-    const pct = this.options.frame ? FLOATING_PANE_HEIGHT_PCT : DOCKED_HEIGHT_PCT;
-    return Number.isFinite(rows) ? Math.max(0, Math.floor((rows * pct) / 100)) : 0;
+    const { height, explicit } = this.host.bodyHeight();
+    return detailBounds(total, height, explicit, this.bands);
   }
 
   /** Pure chrome layout. Only render publishes its optional painted action. */
   private footer(
-    width: number,
+    size: DetailViewport,
     entries: readonly DetailEntry[],
     state?: {
+      live: boolean;
       view: HearthRunView;
       below: number;
       available: boolean;
@@ -1763,21 +1402,21 @@ export class DetailPane {
     },
   ): DetailFooterFrame {
     return renderDetailFooter({
-      width,
+      width: size.edgeWidth,
+      x: size.edgeX,
       entries,
-      selected: this.selected,
+      selected: this.selectedAgentId,
       ...(state ?? { view: undefined, below: 0, available: false }),
-      // Only a live Run's transcript keeps growing under the reader.
-      live: !this.info && this.animating,
+      showRunsEntry: !!this.host.openRuns && !!state,
       confirming: !!this.confirmation,
       composing: !!this.compose,
       layer: this.escapeLayer(false),
-      resizing: this.resize?.modal,
-      spinnerFrame: this.frame,
+      resizing: size.resizing,
+      spinnerFrame: size.frame,
       theme: this.options.theme,
       framed: !!this.options.frame,
-      borderLabels: this.layout.bottom.placement === "border",
-      edges: this.resize?.edges,
+      borderLabels: size.borderLabels,
+      edges: size.edges,
     });
   }
 }

@@ -7,7 +7,7 @@ import { spec } from "../../support/controller-fixture.mjs";
 import { runningDetailView } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { renderDetailFields } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-fields.ts",
 );
@@ -46,11 +46,11 @@ function fixture(
       };
     },
   };
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal, requestRender() {} },
     frame,
     theme: { fg: (_color, text) => text, bold: (text) => text },
-    initial: "amber",
+    initialAgentId: "amber",
     done() {},
     snapshot: () =>
       [current, ...peers].map((v) => ({
