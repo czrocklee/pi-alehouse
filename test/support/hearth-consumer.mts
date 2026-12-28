@@ -10,6 +10,7 @@ import {
   type OwnerControllerOptions,
   type OwnerReader,
   type ResultPage,
+  type RunSummary,
   type SendOptions,
   type SubmitRequest,
 } from "@pi-alehouse/hearth/core";
@@ -298,6 +299,21 @@ try {
   check(view.history_ref?.end_entry_id === "end" && view.resident, "history and residency");
   check(reader.listAgents()[0]?.run_id === runId && reader.stats().runs === 1, "reader snapshots");
   check(owner.listAgents()[0]?.run_id === runId, "Owner also lists Agents");
+  const runs: RunSummary[] = reader.listRuns();
+  const summary = runs[0];
+  check(
+    runs.length === 1 &&
+      summary?.run_id === runId &&
+      summary.generation === lease.generation &&
+      summary.task === 1 &&
+      summary.status === "completed" &&
+      summary.cost === undefined &&
+      !summary.question &&
+      !summary.answerable,
+    "installed reader lists the completed Run",
+  );
+  // @ts-expect-error Summary rows never expose an answer token.
+  void summary.question_id;
 
   const first: ResultPage = getResult(runId, { limit: 6 });
   check(first.next_cursor && !first.complete, "first result page");

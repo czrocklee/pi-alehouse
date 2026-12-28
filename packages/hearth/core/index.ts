@@ -41,6 +41,7 @@ export {
   type RunExecutionIdentity,
   type RunIdentity,
   type RunStatus,
+  type RunSummary,
   type RunTelemetry,
   type RunView,
   type StopReason,

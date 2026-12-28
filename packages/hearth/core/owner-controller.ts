@@ -19,6 +19,7 @@ import {
   type ResultRef,
   type RunIdentity,
   type RunStatus,
+  type RunSummary,
   type RunTelemetry,
   type RunView,
   type StopReason,
@@ -56,6 +57,7 @@ import {
   defaultObservationTargets,
   enqueueUpdate,
   enqueueHostFeedback,
+  finalizationPending,
   finishedCandidates,
   isCommunicationSettled,
   owesObservation,
@@ -121,6 +123,7 @@ import {
   includeRun,
   projectResultRef,
   projectRun,
+  runCost,
   taskAttribution,
   type AgentRunTotals,
 } from "./owner-projection.ts";
@@ -473,6 +476,7 @@ export type OwnerReader<Extra extends object = object> = Readonly<
     | "presentationRevision"
     | "view"
     | "listAgents"
+    | "listRuns"
     | "stats"
     | "getResult"
     | "pendingUpdates"
@@ -493,6 +497,7 @@ function makeReader<Extra extends object>(
     },
     view: (id) => snapshot(() => owner.view(id)),
     listAgents: (options) => snapshot(() => owner.listAgents(options)),
+    listRuns: () => snapshot(() => owner.listRuns()),
     stats: () => snapshot(() => owner.stats()),
     getResult: (id, options) => snapshot(() => owner.getResult(id, options)),
     pendingUpdates: (id) => snapshot(() => owner.pendingUpdates(id)),
@@ -2477,6 +2482,34 @@ export class OwnerController<Extra extends object = object> {
     const returned = this.observations.guardRead(() => clonePendingUsage(ledger));
     this.unreported = mergeLedgers(this.unreported, returned);
     this.presentationVersion++;
+  }
+  /** Every admitted Run in admission order, including queued work and released Agents. */
+  listRuns(): RunSummary[] {
+    if (!this.runs.size) return [];
+    const healthy = this.communicationHealthy() && this.observationLeaseHeld();
+    const ordinals = new Map<string, number>();
+    const rows: RunSummary[] = [];
+    for (const run of this.runs.values()) {
+      const { record } = run;
+      const agent = this.requireAgent(record.agent_id);
+      const task = (ordinals.get(agent.id) ?? 0) + 1;
+      ordinals.set(agent.id, task);
+      const cost = runCost(run);
+      rows.push({
+        ...runIdentity(record),
+        name: record.name,
+        task,
+        description: record.description,
+        enqueue_sequence: record.enqueue_sequence,
+        status: record.status,
+        elapsed_ms: record.elapsed_ms ?? this.elapsed(run.submittedMono),
+        finalization_pending: finalizationPending(record),
+        ...(cost ? { cost } : {}),
+        question: run.question !== undefined,
+        answerable: canAnswerQuestion(agent, run, healthy),
+      });
+    }
+    return rows;
   }
   /** One latest Run per Agent in creation order, including released Agents by
    * default. This is a roster, not a list of every retained Run. */

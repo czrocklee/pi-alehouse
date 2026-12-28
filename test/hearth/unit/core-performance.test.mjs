@@ -128,7 +128,7 @@ test("chunk-local retention matches the whole-prefix rule at every split and cap
     }
 });
 
-test("Owner delta ingestion and roster projections never access buffered text", async (t) => {
+test("Owner delta ingestion, listRuns and listAgents never access buffered text", async (t) => {
   const { controller: c, ports } = await fixture(t);
   const run = await c.submit("stream", task("stream", { name: "otter" }));
   await until(() => ports[0]?.streaming);
@@ -150,9 +150,10 @@ test("Owner delta ingestion and roster projections never access buffered text", 
     assert(revision > before);
     c.view(run.run_id);
     c.listAgents();
+    c.reader.listRuns();
     c.stats();
     assert.equal(c.presentationRevision, revision, "projections do not invalidate themselves");
-    assert.equal(textReads, 0, "neither ingestion nor widget-style roster reads materialize text");
+    assert.equal(textReads, 0, "neither ingestion nor list reads materialize text");
     assert.equal(c.getResult(run.run_id).text, "abcd".repeat(1024));
     assert(textReads > 0, "an explicit result reader requests text");
   } finally {
@@ -275,6 +276,7 @@ test("history wait entry/exit invalidates presentation without making projection
   assert.equal(c.stats().finalizing_waits[0].wait, "history");
   c.validateObservationEntry(() => {
     c.listAgents();
+    assert.equal(c.reader.listRuns()[0].finalization_pending, true);
     c.stats();
   });
   assert.equal(c.presentationRevision, waiting);
@@ -282,6 +284,7 @@ test("history wait entry/exit invalidates presentation without making projection
   await ended(c, run);
   assert(c.presentationRevision > waiting);
   assert.equal(c.stats().finalizing_waits, undefined);
+  assert.equal(c.reader.listRuns()[0].finalization_pending, false);
 });
 
 test("old Run delta callbacks ignore late payloads before inspection during settling and Agent reuse", async (t) => {

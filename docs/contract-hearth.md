@@ -55,9 +55,17 @@ any trusted host without Pi.
 ## Allowed interactions
 
 - Trusted hosts use `@pi-alehouse/hearth/core` for explicit lifecycle controls
-  and give observers only `owner.reader`. Reading one Run's result, pending
-  question or usage is inspection of that work, not session monitoring. A read
-  must not consume a notice, answer or control work.
+  and give observers only `owner.reader`. `listAgents()` shows the latest Run
+  per Agent. `listRuns()` returns one detached `RunSummary` per admission to
+  this Owner, oldest first, including queued work, answers and Runs of released
+  Agents. Summaries identify the Run and task, show status, finalization,
+  elapsed time and observed cost for that Run alone (absent if unknown), and
+  distinguish a recorded question (`question`) from one currently eligible
+  for `pendingQuestion` (`answerable`). No answer token, prompt, transcript
+  or result body belongs in the list. Use `view(run_id)` and `getResult(run_id)`
+  on the same reader for details. This is inspection of work, not session
+  monitoring or durable history. Reads must not consume updates or completion
+  notices, reserve or answer questions, or control work.
 - Only Hearth's parent tools bind the model publisher; `/core` does not export
   it. The parent tools validate their live context; successful local publication consumes only notices shown in the
   result. Publication is not proof of SDK persistence or model receipt.

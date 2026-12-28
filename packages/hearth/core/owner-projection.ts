@@ -6,7 +6,7 @@ import {
   taskOutcomeReason,
   type CommunicationAgent,
 } from "./communication-state.ts";
-import type { ResultRef, RunView } from "./contracts.ts";
+import type { ResultRef, RunSummary, RunView } from "./contracts.ts";
 import { taskMetadata } from "./task-metadata.ts";
 import { reported } from "./usage-ledger.ts";
 
@@ -44,6 +44,13 @@ interface ViewSource<Extra extends object = object> {
   readonly runtime?: RunView["runtime"];
 }
 const usageOf = (run: ViewSource) => run.record.usage ?? run.runtime?.usage;
+
+export function runCost(run: ViewSource): RunSummary["cost"] {
+  const usage = usageOf(run);
+  const amount = reported(usage, "cost");
+  if (!usage || amount === undefined || !Number.isFinite(amount)) return undefined;
+  return { amount, partial: usage.partial.includes("cost") };
+}
 
 export function taskAttribution(record: Pick<TaskRecord, "stop_source" | "user_steered">) {
   return {
