@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import {
   detailBounds,
   detailChromeHits,
@@ -61,10 +61,10 @@ test("a draft cancelled while reading the transcript leaves no phantom composer 
     detailView("oak", { status: "running", phase: "executing", execution_exited: false }),
   );
   let cancel = false;
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: { terminal: { columns: 100, rows: 24 }, requestRender() {} },
     theme,
-    initial: "oak",
+    initialAgentId: "oak",
     snapshot: () => [entry],
     transcript: () => ({
       frame() {

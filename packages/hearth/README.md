@@ -147,9 +147,10 @@ something, the binding queues one fixed, non-triggering reminder
 ### Supervise an open session
 
 An open session also gives a supervision UI what it needs without a second
-copy of Run state. `reader` is the Owner's read-only projection (`listAgents`,
-`view`, `stats`, `getResult`, `pendingQuestion`, `pendingUpdates` and a
-`presentationRevision` repaint hint); reading never consumes communication.
+copy of Run state. `reader` (`HearthReader`) is the Owner's [read-only
+projection](#observe-runs-and-results). Use `listAgents()` for a roster,
+`listRuns()` for all admitted Runs and `presentationRevision` as a repaint
+hint. Reading never consumes communication.
 `stopRun(runId)` is a user Stop: a cooperative stop of that Run, not
 confirmed exit. `steerRun(runId, message)` admits one bounded user message to
 that Run; admission is not delivery, and a Run that cannot take input refuses
@@ -301,10 +302,27 @@ monotonic clock at both ends. A timer never confirms a stop, exit or release.
 ### Observe Runs and results
 
 Give observers **`owner.reader`**, not the controller. This frozen handle exposes
-synchronous snapshots, not execution controls. `listAgents()` returns the latest
-Run for each Agent, including released Agents by default; it is not a list of
-all Runs. `view(run_id)` reads an exact Run; its `pending_updates` counts that
-Run's queued updates, not the model reply's scoped `updates_pending`.
+synchronous snapshots, not execution controls.
+
+- `listAgents()` returns the latest Run for each Agent, including released
+  Agents by default. Use `{ include_released: false }` for the resident roster.
+- `listRuns()` returns a detached `RunSummary[]` in admission order, oldest
+  first. It includes queued work, each reuse or answer and Runs of released
+  Agents. A new Owner does not restore these rows. Use `run_id` with the same
+  reader to inspect `view(run_id)` or page through `getResult(run_id)` for one
+  selection. The list carries no prompt, transcript or result text.
+
+A summary's `cost` is the observed USD for that Run alone, not the Agent's
+running total. An absent cost is unknown, `amount: 0` is an observed zero and
+`partial: true` marks an incomplete amount.
+
+In a summary, `question` means the Run recorded a question, even if answered
+or abandoned. `answerable` means `pendingQuestion(agent_id)` can currently
+return it. While an answer reserves the question, `RunView.has_question` stays
+true but `answerable` is false. The summary carries no answer token.
+
+`view(run_id)` reads an exact Run; its `pending_updates` counts that Run's
+queued updates, not the model reply's scoped `updates_pending`.
 `pendingUpdates(run_id)` returns those updates in FIFO order without consuming
 them, even if the Agent has no name. The queue is not a durable history.
 Even without a bound model adapter, `RunCallbacks.update` can queue only 64

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { plainTheme as theme } from "../../support/detail-fixture.mjs";
 import { actionView } from "../detail-action-view.mjs";
 
@@ -24,11 +24,11 @@ function mouseFixture(t, frame, width, { status = "running", freshView } = {}) {
   const snapshot = (view) => [
     { agent_id: "a", input: { view, live: { active_tools: [], tool_uses: 0, preview: "" } } },
   ];
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui,
     theme,
     frame,
-    initial: "a",
+    initialAgentId: "a",
     done() {},
     onStop: (id) => stopped.push(id),
     snapshot: () => snapshot(view),

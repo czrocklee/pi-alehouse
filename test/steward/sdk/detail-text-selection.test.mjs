@@ -3,9 +3,10 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { TuiAltScreen, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { applyPanelAppearance } from "../../../packages/joinery/controls.ts";
+import { detailEntry } from "../../support/detail-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const theme = {
   fg: (_color, text) => text,
   bg: (_color, text) => text,
@@ -59,13 +60,13 @@ function fixture(t, borderLabels, { scrollable = false } = {}) {
       context_mode: "none",
     },
   };
-  const panel = new DetailPane({
+  const panel = new AgentsPanel({
     tui,
     theme,
     frame: true,
-    initial: "worker",
+    initialAgentId: "worker",
     done: () => actions.push("close"),
-    snapshot: () => [{ agent_id: "worker", input: { view } }],
+    snapshot: () => [detailEntry(view)],
     transcript: () => ({
       frame: () => ({
         lineCount: body.length,

@@ -7,7 +7,7 @@ import {
   PaneYield,
   paneYieldHandlers,
 } from "../../../dist/packages/steward/ui/permission-dialog-yield.js";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import promptQueue from "../../support/prompt-queue-fixture.mjs";
 import { PARENT_SESSION, showApproval, closeApproval } from "../../support/approval-ui.mjs";
 
@@ -103,7 +103,7 @@ function fixture(t) {
         current = undefined;
       },
       addChild(component) {
-        if (failMount && component instanceof DetailPane) throw new Error("mount failed");
+        if (failMount && component instanceof AgentsPanel) throw new Error("mount failed");
         current = component;
         log.push(label(component));
       },
@@ -149,10 +149,10 @@ function fixture(t) {
           );
           const build = () => {
             pane = attempt.own(
-              new DetailPane({
+              new AgentsPanel({
                 tui,
                 theme: { fg: (_color, text) => text, bold: (text) => text },
-                initial: "a",
+                initialAgentId: "a",
                 done: attempt.close,
                 snapshot: () => [],
                 transcript: () => undefined,
@@ -242,7 +242,7 @@ test("pane requests settle queued, blocked and mounted attempts exactly once", (
 
 for (const trigger of ["escape", "external close"]) {
   test(
-    `real detail overlay ${trigger} preserves focus and removes newer transient overlays`,
+    `real Agents panel overlay ${trigger} preserves focus and removes newer transient overlays`,
     { timeout: 5000 },
     async () => {
       const layers = [];
@@ -295,10 +295,10 @@ for (const trigger of ["escape", "external close"]) {
             true,
           );
           pane = request.own(
-            new DetailPane({
+            new AgentsPanel({
               tui,
               theme: { fg: (_color, text) => text, bold: (text) => text },
-              initial: "agent",
+              initialAgentId: "agent",
               done: request.close,
               snapshot: () => [],
               transcript: () => undefined,

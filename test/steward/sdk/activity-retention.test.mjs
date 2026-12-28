@@ -25,7 +25,7 @@ const { ChildActivity } = await jiti.import(
   "../../../packages/steward/runtime/activity-observer.ts",
 );
 const { createTranscriptMessageCache } = await jiti.import(
-  "../../../packages/steward/ui/detail-transcript-cache.ts",
+  "../../../packages/steward/ui/agent-detail-transcript-cache.ts",
 );
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));

@@ -17,7 +17,7 @@ const { getDetailAttentionNotes, renderDetailAttention, renderDetailFields, rend
 const { renderDetailAgentStrip, renderDetailFooter } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-controls.ts",
 );
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { OwnerController } = await jiti.import("../../../packages/hearth/core/owner-controller.ts");
 const { memoryLease } = await import("../../support/memory-lease.mjs");
 const { describeHearthSpec } = await jiti.import("../../../packages/hearth/runtime/session.ts");
@@ -133,11 +133,11 @@ const transcript = () => ({
 /** A complete short pane: the geometry where hidden notes become `!N` and
  * `Info +N` cues, so a false alarm cannot hide behind a row budget. */
 const shortPane = (t, entries, chosen) => {
-  const p = new DetailPane({
+  const p = new AgentsPanel({
     tui: { terminal: { columns: 60, rows: 6 }, requestRender() {} },
     theme,
     frame: true,
-    initial: chosen,
+    initialAgentId: chosen,
     done() {},
     snapshot: () => entries,
     transcript,
@@ -191,6 +191,7 @@ test("real busy Agent views carry agent_busy without faults, completed or execut
   assert.equal(strip.markerVisible, false);
   const frame = renderDetailFooter({
     width: 60,
+    x: 0,
     entries: [
       { agent_id: busy.agent_id, input },
       { agent_id: "peer", input: { view: view("peer", { status: "running" }), live } },

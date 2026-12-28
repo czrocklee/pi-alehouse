@@ -4,7 +4,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { PANEL_FRAME, panelCloseHit } from "../../../packages/joinery/internal/panel-frame.mjs";
 import { panelInlayWidth } from "../../../packages/joinery/internal/panel-chrome.mjs";
 import { panelChrome } from "../../../dist/packages/joinery/controls.js";
-import { renderDetailFrame } from "../../../dist/packages/steward/ui/agent-detail-layout.js";
+import { renderAgentsPanelFrame } from "../../../dist/packages/steward/ui/agents-panel-layout.js";
 
 const { labelRows, titleRows } = panelChrome;
 const closable = { closable: true };
@@ -33,7 +33,7 @@ test("panel chrome has rounded accent corners with muted spans and sides", () =>
   assert.equal(visibleWidth(top), 24);
 
   colors.clear();
-  const [, row] = renderDetailFrame(theme, {
+  const [, row] = renderAgentsPanelFrame(theme, {
     width: 12,
     title: "",
     body: ["hello"],

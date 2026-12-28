@@ -62,9 +62,10 @@ desktop configuration.
   delegation modes, five-slot presets chosen per role, and routing against
   physical models the host actually provides. Sessions start Off unless the
   settings turn delegation on; the user can turn it on per session.
-- Own [Agent Detail](interface.md#agent-detail-and-transcript) (`Alt+A`) as one
-  supervision workspace: roster, transcript, Run info, send and stop, without
-  splitting its Info tab into Lantern or making Lantern a requirement.
+- Own the Subagents widget and the Agents panel (`Alt+A`). [Agent Detail](interface.md#agent-detail-and-transcript)
+  shows the transcript and controls for live work. [Runs](interface.md#runs)
+  lets users read earlier results even after an Agent is released. Neither
+  view requires Lantern.
 - Own the [Delegation panel](interface.md#delegation-panel) (`Alt+S`) and
   `/alehouse-delegation`: turning delegation on or off, this session's mode,
   default preset, slot models and efforts (for new Agents only), the
@@ -168,7 +169,7 @@ stays available without an Owner or parent tools. Otherwise, even with
 delegation Off, the plugin can open an Owner and keep its parent tools hidden.
 Passing the startup check does not guarantee a child will start: Hearth
 verifies the tools again in the child. With an open Owner in the TUI,
-the plugin shows the [Subagents widget and Agent Detail](interface.md#subagents-widget)
+the plugin shows the [Subagents widget and Agents panel](interface.md#subagents-widget)
 for it, and the [Delegation panel](interface.md#delegation-panel) changes
 this session's routing for new Agents without writing YAML. To change defaults
 for future Owners, edit YAML directly or use the panel's separate

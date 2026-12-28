@@ -22,16 +22,24 @@ usage without reading settings. On a template it can send a prompt to the
 model. Avoid template names like `alehouse-delegation:2.md`: if Pi assigns
 that name to an extension, selecting the template runs the command instead.
 
-Once delegation opens in the TUI, the plugin shows the Subagents widget above
-the editor, Agent Detail (`Alt+A`) for transcripts, Run info, Stop and messages, and the
-fullscreen Delegation panel (`Alt+S`) to turn delegation on or off and change this
-session's mode, preset and slot models and efforts; see the
-[panel guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/interface.md#subagents-widget).
+Once delegation opens in the TUI, the Subagents widget above the editor shows
+the roster. Press `Alt+A` in regular or fullscreen Pi to open the **Agents**
+panel. Its Agent Detail view shows the transcript and Run info and lets you
+stop or message live work; its Runs view provides read-only results. In fullscreen, `Alt+S` opens the Delegation panel to turn
+delegation on or off and change this session's mode, preset, slot models and
+efforts. See the [panel guide](https://github.com/czrocklee/pi-alehouse/blob/main/docs/interface.md#subagents-widget).
+
+To read an earlier result, press `R` in Agent Detail or choose **Runs** from
+**. more**. With an empty roster and retained Runs, `Alt+A` opens the list
+directly. Choose a task with `↑` / `↓` and press `Enter`. Use `←` / `→` to
+compare tasks of the same Agent. [Runs](https://github.com/czrocklee/pi-alehouse/blob/main/docs/interface.md#runs)
+is read-only. Results survive Agent release but are bounded and stay with the
+current Owner only. Restarting Pi doesn't restore them.
 
 `/alehouse-delegation settings` reads fresh user YAML and, if Pi trusts the
 current project, workspace YAML, printing a text report of saved
 settings and their source layers. The text report also checks user-only
-`ui.contextUsage` and `ui.cacheHitRate`. The Subagents widget and Agent Detail
+`ui.contextUsage` and `ui.cacheHitRate`. The Subagents widget and Agents panel
 use these [usage colors](https://github.com/czrocklee/pi-alehouse/blob/main/docs/design/settings/README.md#usage-colors)
 from Owner open. Invalid or workspace groups fall back independently without
 blocking delegation. `--json` reports

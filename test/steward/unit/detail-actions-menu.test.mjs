@@ -5,8 +5,8 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 // Direct source import: this regression must not depend on a build.
 const { createJiti } = await import("jiti");
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { renderDetailActionsMenu } = await jiti.import(
-  "../../../packages/steward/ui/detail-actions-menu.ts",
+const { detailMenuFits, renderDetailActionsMenu } = await jiti.import(
+  "../../../packages/steward/ui/agent-detail-actions-menu.ts",
 );
 
 const plain = { fg: (_color, text) => text, bold: (text) => text };
@@ -44,6 +44,27 @@ test("menu is undefined below or at the minimum viewport and for invalid dimensi
   // Fractional viewports floor to whole cells: 16.9 cells is 16.
   assert.ok(menu({ width: 16.9 }), "16.9 floors to a usable 16");
   assert.equal(menu({ width: 15.9 }), undefined, "15.9 floors to an unusable 15");
+});
+
+test("Runs adds a selectable third row and takes priority over the frame", () => {
+  assert.deepEqual(menu({ selected: 2 }), menu(), "no third selection without Runs");
+  assert.equal(detailMenuFits(16, 2, true), false);
+  assert.equal(menu({ height: 2, showRunsEntry: true }), undefined);
+  for (const height of [3, 4, 5]) {
+    assert.equal(detailMenuFits(16, height, true), true);
+    const out = menu({ width: 16, height, showRunsEntry: true, selected: 2, info: true });
+    assert.equal(out.rows.length, height === 5 ? 5 : 3);
+    assert.deepEqual(
+      out.items.map(({ kind }) => kind),
+      ["transcript", "tools", "runs"],
+    );
+    assert.equal(label(out, 0), "  Transcript");
+    assert.equal(label(out, 2), "▸ Runs");
+    for (const row of out.rows) assert.equal(visibleWidth(row), 16);
+  }
+  const idle = menu({ showRunsEntry: true, theme: ansi });
+  assert.equal(label(idle, 2), "  Runs");
+  assert.ok(idle.rows[idle.items[2].y].includes("\x1b[36m\x1b[1mR\x1b[22m"));
 });
 
 test("sizes 1..200: every row spans the viewport and every item stays inside it", () => {

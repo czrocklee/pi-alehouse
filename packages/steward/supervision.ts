@@ -52,8 +52,8 @@ export function unfinishedWork(session: Pick<OpenHearthSession, "reader">): numb
   }
 }
 
-/** Steward's supervision for one plugin lifetime: the Subagents widget, Agent
- * Detail with user Stop and Steer, and child activity and Stats sources. It
+/** Steward's supervision for one plugin lifetime: the Subagents widget,
+ * Agents panel, and child activity and Stats sources. It
  * reads the open Hearth session and never owns it. */
 export class StewardSupervision {
   private session: OpenHearthSession | undefined;
@@ -186,7 +186,10 @@ export class StewardSupervision {
         observeDisplay(() => ctx.ui.notify(warning, "warning"));
       }
       this.widget.setUi(ctx.ui, presentation.thresholds);
-      this.panels.attachHost(ctx, this.pi.events);
+      this.panels.attachHost(ctx, this.pi.events, {
+        reader: session.reader,
+        thresholds: presentation.thresholds,
+      });
       if (routing) {
         this.statusUi = ctx;
         const publish = () => {

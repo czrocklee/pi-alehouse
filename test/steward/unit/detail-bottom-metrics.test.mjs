@@ -707,6 +707,7 @@ const footer = (overrides = {}) => {
     spinnerFrame: 0,
     theme,
     framed: false,
+    x: overrides.framed ? 3 : 0,
     ...overrides,
   });
 };
@@ -789,6 +790,7 @@ test("layout is a projection: title, dock and footer never mutate their input", 
   const before = structuredClone(entries);
   renderDetailFooter({
     width: 40,
+    x: 3,
     entries,
     selected: "a",
     below: 5,

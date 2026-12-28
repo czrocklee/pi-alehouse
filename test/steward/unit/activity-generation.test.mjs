@@ -12,7 +12,7 @@ import {
   renderDetailFields,
   renderDetailSummary,
 } from "../../../dist/packages/steward/ui/agent-detail-fields.js";
-import { renderDetailFrame } from "../../../dist/packages/steward/ui/agent-detail-layout.js";
+import { renderAgentsPanelFrame } from "../../../dist/packages/steward/ui/agents-panel-layout.js";
 import { spec } from "../../support/controller-fixture.mjs";
 
 const theme = { fg: (_color, value) => value, bold: (value) => value };
@@ -689,7 +689,7 @@ test("a badge cannot absorb a separator and displace the styled Agent Detail bor
   for (const icon of ["👍🏽", "X\u0d4e", "\u{11a84}", "🏽"]) {
     setIcon(icon);
     const body = renderDetailSummary({ view: detailView(), live: h.snapshot() }, styled, 56);
-    const [, row] = renderDetailFrame(styled, {
+    const [, row] = renderAgentsPanelFrame(styled, {
       width: 60,
       title: "",
       body,

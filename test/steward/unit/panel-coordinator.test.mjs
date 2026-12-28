@@ -4,6 +4,7 @@ import test from "node:test";
 import { createEventBus, initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { SubagentsWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
+import { TranscriptContent } from "../../../dist/packages/steward/ui/transcript.js";
 import { ChildActivityRegistry } from "../../../dist/packages/steward/runtime/activity-observer.js";
 import { spec } from "../../support/controller-fixture.mjs";
 import { panelChrome } from "../../../packages/joinery/controls.ts";
@@ -478,13 +479,18 @@ function detailRosterPanels(
   {
     mode = "regular",
     ids = ["a"],
+    runs = false,
+    dequeue,
     closeFailure,
     notificationFailure,
     prompts,
     overlayFailure,
   } = {},
 ) {
-  const views = ids.map((id) => ({
+  const agentView = (id) => ({
+    owner_id: "owner",
+    generation: "generation",
+    task: 1,
     agent_id: id,
     run_id: `run-${id}`,
     name: `agent-${id}`,
@@ -503,7 +509,8 @@ function detailRosterPanels(
     cleanup_errors: [],
     discarded_inputs: [],
     spec: spec,
-  }));
+  });
+  const views = ids.map(agentView);
   const widget = new SubagentsWidget({
     listAgents: () => views,
     stats: () => ({
@@ -585,8 +592,9 @@ function detailRosterPanels(
         },
         theme,
         setWidget: (_key, factory) => factory?.(renderer),
-        custom(factory, options) {
+        async custom(factory, options) {
           mounts.push(options);
+          if (dequeue) await dequeue;
           return new Promise((resolve) => {
             pane = factory(renderer, theme, {}, () => {
               closes++;
@@ -599,6 +607,15 @@ function detailRosterPanels(
       },
     },
     bus,
+    runs
+      ? {
+          reader: {
+            identity: views[0],
+            listRuns: () => views.slice(),
+            view: (id) => views.find((view) => view.run_id === id),
+          },
+        }
+      : undefined,
   );
   t.after(() => {
     panels.dispose();
@@ -618,6 +635,8 @@ function detailRosterPanels(
     notices,
     open: () => shortcuts.get("alt+a").handler(),
     refresh: () => widget.wake(),
+    admit: (id) => views.push(agentView(id)),
+    key: (data) => pane.handleInput(data),
     render: (width = 120) => pane.render(width).join("\n"),
     mouse: (event) => pane.handleMouse(event),
     get closes() {
@@ -628,7 +647,7 @@ function detailRosterPanels(
 
 for (const mode of ["regular", "fullscreen"])
   for (const width of [undefined, 8, 120]) {
-    test(`an open ${mode} detail pane closes on roster refresh without painting (width=${width ?? "unpainted"})`, async (t) => {
+    test(`the ${mode} Agents panel closes on roster refresh without painting (width=${width ?? "unpainted"})`, async (t) => {
       const h = detailRosterPanels(t, { mode }),
         opening = h.open();
       assert.equal(h.mounts[0].overlay, mode === "fullscreen");
@@ -653,7 +672,162 @@ for (const mode of ["regular", "fullscreen"])
     });
   }
 
-test("the centered Details close button settles the pane once, on release", async (t) => {
+test("a roster refresh cannot cancel direct Runs while the dock is queued", async (t) => {
+  const queue = Promise.withResolvers();
+  const h = detailRosterPanels(t, { runs: true, dequeue: queue.promise });
+  h.views[0].resident = false;
+  const opening = h.open();
+  h.refresh();
+  queue.resolve();
+  await tick();
+  assert.match(h.render(), /Runs[\s\S]*agent-a #1/);
+  assert.equal(h.closes, 0);
+  h.key("\x1b");
+  await opening;
+});
+
+test("queued direct Runs vacates the prompt slot and returns after approval", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const queue = Promise.withResolvers();
+  const h = detailRosterPanels(t, { runs: true, dequeue: queue.promise });
+  h.views[0].resident = false;
+  const opening = h.open();
+  showApproval(h.bus, "queued");
+  queue.resolve();
+  await tick();
+  assert.equal(h.closes, 1, "the cancelled request settles as soon as Pi supplies done");
+  await opening;
+  t.mock.timers.tick(1);
+  assert.equal(h.mounts.length, 1, "no reopen over the approval");
+  closeApproval(h.bus, "queued");
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(h.mounts.length, 2);
+  assert.match(h.render(), /Runs[\s\S]*agent-a #1/);
+});
+
+test("direct Runs stays direct when approval ends and an Agent arrives before dequeue", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const queue = Promise.withResolvers();
+  const h = detailRosterPanels(t, { runs: true, dequeue: queue.promise });
+  h.views[0].resident = false;
+  const opening = h.open();
+  showApproval(h.bus, "queued");
+  closeApproval(h.bus, "queued");
+  h.admit("b");
+  h.refresh();
+  queue.resolve();
+  await opening;
+  t.mock.timers.tick(1);
+  await tick();
+  assert.match(h.render(), /Runs[\s\S]*agent-b #1[\s\S]*Esc close/);
+  h.key("\x1b");
+  assert.equal(h.closes, 2, "no Agent Detail layer was opened");
+});
+
+test("a new Agent during approval does not give direct Runs a back layer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = detailRosterPanels(t, { runs: true });
+  h.views[0].resident = false;
+  const opening = h.open();
+  assert.match(h.render(), /Esc close/);
+  showApproval(h.bus, "direct");
+  await opening;
+  h.admit("b");
+  h.refresh();
+  closeApproval(h.bus, "direct");
+  t.mock.timers.tick(1);
+  assert.match(h.render(), /agent-b #1[\s\S]*▸.*agent-a #1[\s\S]*Esc close/);
+  h.key("\x1b");
+  assert.equal(h.closes, 2, "Esc closes rather than entering the new Agent's Detail");
+});
+
+test("approval restores the selected Run independently of the Agent to return to", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = detailRosterPanels(t, { runs: true, ids: ["a", "b"] });
+  const opening = h.open();
+  h.key("\t");
+  assert.match(h.render(), /^agent-b/);
+  h.key("r");
+  assert.match(h.render(), /▸.*agent-b #1/);
+  h.key("\x1b[B");
+  assert.match(h.render(), /▸.*agent-a #1/);
+  showApproval(h.bus, "from-detail");
+  await opening;
+  h.admit("c");
+  h.refresh();
+  closeApproval(h.bus, "from-detail");
+  t.mock.timers.tick(1);
+  assert.match(h.render(), /▸.*agent-a #1[\s\S]*Esc back/);
+  h.key("\x1b");
+  assert.match(h.render(), /^agent-b/);
+});
+
+test("Runs drops only departed Agents' transcripts without another Detail paint", async (t) => {
+  const h = detailRosterPanels(t, { runs: true, ids: ["a", "b"] });
+  h.views[0].status = "failed";
+  const frames = t.mock.method(TranscriptContent.prototype, "frame");
+  const opening = h.open();
+  assert.match(h.render(), /^agent-a/);
+  const a = t.mock.method(frames.mock.calls.at(-1).this, "dispose");
+  h.key("\t");
+  assert.match(h.render(), /^agent-b/);
+  const source = frames.mock.calls.at(-1).this;
+  const b = t.mock.method(source, "dispose");
+  const messages = [{ role: "user", content: "line\n".repeat(120), timestamp: 0 }];
+  t.mock.method(source.options.source, "messages", () => messages);
+  h.render();
+  h.key("\x1b[A");
+  h.render();
+  const detail = h.panels.agentsPanel.agentDetailView;
+  h.key("r");
+  assert.match(h.render(), /▸.*agent-b #1/);
+
+  h.views[0].resident = false;
+  h.refresh();
+  assert.equal(b.mock.callCount(), 0, "the selected Agent is still resident");
+  assert.equal(detail.transcriptRead?.source, source);
+  h.views[1].resident = false;
+  h.refresh();
+  assert.equal(b.mock.callCount(), 1);
+  assert.ok(!detail.transcriptRead, "the read anchor must not retain the transcript");
+  assert.equal(a.mock.callCount(), 0, "a released failure is still inspectable");
+  for (let turn = 0; turn < 3; turn++) h.widget.onTurnStart();
+  assert.equal(a.mock.callCount(), 1, "the diagnostic linger expired");
+  assert.match(h.render(), /▸.*agent-b #1[\s\S]*Esc close/);
+  h.key("\x1b");
+  await opening;
+  assert.equal(a.mock.callCount(), 1);
+  assert.equal(b.mock.callCount(), 1);
+});
+
+test("Runs reads the return hint from roster updates, not repeated detail projections", async (t) => {
+  const h = detailRosterPanels(t, { runs: true });
+  const opening = h.open();
+  h.render();
+  h.key("r");
+  const snapshots = t.mock.method(h.widget, "presentationAgents");
+  const reads = t.mock.method(h.widget, "agents");
+  assert.match(h.render(), /Esc back/);
+  h.views[0].resident = false;
+  h.refresh();
+  assert.match(h.render(), /Esc close/);
+  assert.equal(snapshots.mock.callCount(), 0);
+  assert.equal(reads.mock.callCount(), 0);
+
+  h.admit("b"); // Ahead of the next roster update, the old hint is no longer authoritative.
+  h.key("\x1b");
+  assert.equal(h.closes, 0);
+  assert.match(h.render(), /agent-b/);
+  h.key("r");
+  assert.match(h.render(), /Esc back/, "the newer projection updates the hint");
+  h.views[1].resident = false;
+  h.key("\x1b");
+  assert.equal(h.closes, 1, "Esc rechecks a release before the next roster update");
+  await opening;
+});
+
+test("the centered Agents panel close button settles the pane once, on release", async (t) => {
   const h = detailRosterPanels(t, { mode: "fullscreen" }),
     opening = h.open();
   assert.match(h.render(80), /✕/u);
@@ -732,7 +906,7 @@ test("losing the selected resident keeps the pane open until the last inspectabl
   await opening;
 });
 
-test("an inspectable Agent without any transcript does not auto-close its detail pane", async (t) => {
+test("the Agents panel stays open for an inspectable Agent without a transcript", async (t) => {
   const h = detailRosterPanels(t, { mode: "fullscreen" }),
     opening = h.open();
   assert.equal(h.widget.agents()[0].entries(), undefined, "the child has no bound history");
@@ -825,7 +999,7 @@ test("a renderer that refuses the floating pane is reported, and the next open w
     overlayFailure: new Error("OVERLAY_FAILED"),
   });
   await h.open();
-  assert.match(h.notices[0], /could not open: Error: OVERLAY_FAILED/);
+  assert.equal(h.notices[0], "The Agents panel could not open: Error: OVERLAY_FAILED");
   assert.deepEqual(h.renderer.layers, []);
   assert.equal(h.mounts.length, 0);
   const opening = h.open();

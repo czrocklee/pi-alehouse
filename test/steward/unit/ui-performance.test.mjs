@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { ChildActivityRegistry } from "../../../dist/packages/steward/runtime/activity-observer.js";
 import { SubagentsWidget } from "../../../dist/packages/steward/ui/subagents-widget.js";
-import { DetailPane } from "../../../dist/packages/steward/ui/agent-detail.js";
+import { AgentsPanel } from "../../../dist/packages/steward/ui/agents-panel.js";
 import { PanelCoordinator } from "../../../dist/packages/steward/ui/panel-coordinator.js";
 import { TranscriptContent } from "../../../dist/packages/steward/ui/transcript.js";
 import { wrapPlainText } from "../../../dist/packages/steward/ui/text.js";
@@ -310,10 +310,10 @@ for (const refresh of ["agents", "wake"])
     h.widget.wake();
     assert.equal(h.widget.presentationAgents()[0].view.unavailable_reason, undefined);
     const beforeVersion = h.widget.presentationVersion();
-    const pane = new DetailPane({
+    const pane = new AgentsPanel({
       tui: h.tui,
       theme,
-      initial: "a",
+      initialAgentId: "a",
       done() {},
       revision: () => h.widget.presentationVersion(),
       snapshot: () =>
@@ -415,10 +415,10 @@ test("fresh views seed pane clocks once, while Stop still takes an independent f
 
   // A paint is not command evidence, even when that paint's batch was just refreshed.
   const stopped = [],
-    pane = new DetailPane({
+    pane = new AgentsPanel({
       tui: h.tui,
       theme,
-      initial: "a",
+      initialAgentId: "a",
       done() {},
       snapshot: () =>
         h.widget.presentationAgents().map((agent) => ({
@@ -472,7 +472,7 @@ test("pane frames capture one snapshot and one transcript frame; idle/hidden tic
     renders = 0,
     visible = true;
   let current = view({ status: "completed", execution_exited: true });
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: {
       terminal: { columns: 120, rows: 40 },
       requestRender() {
@@ -480,7 +480,7 @@ test("pane frames capture one snapshot and one transcript frame; idle/hidden tic
       },
     },
     theme,
-    initial: "a",
+    initialAgentId: "a",
     done() {},
     revision: () => revision,
     visible: () => visible,
@@ -534,7 +534,7 @@ test("Stop bypasses presentation caches, and expiry is checked and repainted on 
     stops = 0,
     renders = 0,
     freshReads = 0;
-  const pane = new DetailPane({
+  const pane = new AgentsPanel({
     tui: {
       terminal: { columns: 120, rows: 40 },
       requestRender() {
@@ -542,7 +542,7 @@ test("Stop bypasses presentation caches, and expiry is checked and repainted on 
       },
     },
     theme,
-    initial: "a",
+    initialAgentId: "a",
     done() {},
     snapshot: () => detail(cached),
     revision: () => 1,

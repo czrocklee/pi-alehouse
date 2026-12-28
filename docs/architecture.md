@@ -19,7 +19,7 @@ The map below locates the implementation in this repository.
 | `packages/hearth/tools/`                                  | Parent tool schemas/executors and the `tell_parent`/`ask_parent` communication tools.                         |
 | `packages/steward/index.ts`, `host.ts`                    | Pi delegation plugin (`.`) and explicit host entry.                                                           |
 | `packages/steward/router.ts`, `runtime/`, `settings/`     | Role routing, YAML snapshots and reports, save planning and commit, child activity and optional Stats source. |
-| `packages/steward/supervision.ts`, `ui/`, `presentation/` | The Subagents widget, Agent Detail, Delegation and save review, plus width-independent text projections.      |
+| `packages/steward/supervision.ts`, `ui/`, `presentation/` | The Subagents widget, Agents panel, Delegation and save review, plus width-independent text projections.      |
 | `packages/lantern/`                                       | Pi monitoring plugin (`/alehouse-stats`, `/alehouse-context`, `/alehouse-cost`) and optional footer.          |
 | `packages/joinery/`                                       | Centered and docked panels, focus, selection, resize controls and shared number formatting for Pi TUI.        |
 | `src/commands/`, `src/settings/`, `src/shared/`           | Per-plugin command registration helper, YAML envelope/appearance/report helpers and protocols.                |
@@ -59,14 +59,20 @@ the Owner. It does not admit or release Runs independently. Supervision UI
 (`packages/steward/ui/`) only projects Owner state; it owns presentation and
 painted input, never an SDK session or a second lifecycle. An explicit user
 Stop is routed to the Owner with the identity of the Run it targets; rendering
-cannot issue it. Runtime and UI can both use `presentation/`, while runtime
-must not import UI or Joinery.
+cannot issue it. `AgentsPanel` hosts `AgentDetailView` (transcript, Info,
+Stop and Message) and `RunsView` (read-only list, Result and Info). It owns
+navigation between them, including whether `Esc` has a view to return to.
+
+`ui/run-presentation.ts` maps Run facts to labels and marks. `ui/run-fields.ts`
+lays out those facts for both views. Neither imports a view. Agent Detail adds
+live child activity and Agent totals in `ui/agent-detail-fields.ts`.
+Runtime and UI can both use `presentation/`, while runtime must not import UI or Joinery.
 
 [Joinery](products.md#joinery-preview) owns panel frames, focus, pointer
 capture, selection and resize in `packages/joinery/`. A plugin can open a text
 panel from `@pi-alehouse/joinery` or use `@pi-alehouse/joinery/controls` to
-frame its own view. Stats, Context and Cost belong to Lantern; Agent Detail
-and Delegation belong to Steward. Each owns its content and actions, and none
+frame its own view. Stats, Context and Cost belong to Lantern; the Agents
+panel and Delegation belong to Steward. Each owns its content and actions, and none
 imports Joinery's private `internal/` files.
 
 In [Lantern's dock adapter](../packages/lantern/monitor-dock.ts),

@@ -5,9 +5,9 @@ import {
 } from "../../../src/shared/ui-prompt-observer.mjs";
 
 /**
- * Watches `pi-alehouse:shared:approval-ui:v1` spans so the detail pane can get out of the
- * way of an approval dialog on this session. A docked pane holds Pi's prompt
- * queue, and mounting over a dialog abandons its ask, which a forwarding
+ * Watches `pi-alehouse:shared:approval-ui:v1` spans so Steward's panels yield
+ * to approval dialogs in this session. The docked Agents panel holds Pi's
+ * prompt queue. Mounting over a dialog abandons its ask, which a forwarding
  * permission integration may record as a denial.
  *
  * Two facts this file depends on and cannot check:
@@ -73,7 +73,7 @@ export interface YieldHost {
 export const mountable = (yielding: PaneYield, pending: number): boolean =>
   !yielding.active && !pending;
 
-/** One Agent Detail mount. A queued `ui.custom` can be cancelled before Pi
+/** One Agents panel mount. A queued `ui.custom` can be cancelled before Pi
  * supplies `done`: latch the reason immediately, then settle on dequeue. */
 export class PaneRequest {
   private cancelled = false;

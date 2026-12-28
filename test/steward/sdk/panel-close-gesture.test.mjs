@@ -4,7 +4,7 @@ import { createJiti } from "jiti";
 import { TuiAltScreen, stripTerminalSequences } from "@earendil-works/pi-tui";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 
 const theme = {
   fg: (_color, text) => text,
@@ -27,11 +27,11 @@ function fixture(t, { compose = false, centered = false } = {}) {
     steers = [],
     events = [];
   const done = () => closes.push(true);
-  const panel = new DetailPane({
+  const panel = new AgentsPanel({
     tui,
     theme,
     frame: true,
-    initial: "worker",
+    initialAgentId: "worker",
     done,
     onSelect: (id) => selections.push(id),
     onStop: (id) => stops.push(id),

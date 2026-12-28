@@ -1,4 +1,4 @@
-// Inert inputs for the source-level detail pane and tab rendering tests.
+// Inert inputs for Agents panel and Agent tab rendering tests.
 export const plainTheme = { fg: (_color, text) => text, bold: (text) => text };
 export const sgrTheme = {
   ...plainTheme,

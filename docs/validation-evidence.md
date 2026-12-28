@@ -7,13 +7,13 @@ operating boundaries.
 
 ## Lanes
 
-| Lane                            | Command                                                       | What a pass establishes                                                                                                                                          | What it does not establish                                                                   |
-| ------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Repository gate                 | `npm run check`                                               | Lint, Prettier check, offline `dist/` build, package/helper declaration checks, and all `unit`, `sdk`, `packaging`.                                              | Behavior of packed tarballs in an external consumer without running product gates.           |
-| Focused product or layer suites | `npm run test:<product>` / `test:{unit,sdk,packaging}`        | Targeted verification of one package (`hearth`, `steward`, `lantern`, `joinery`, `settings`, `repo`) or lane.                                                    | Cross-package regressions outside the selected glob.                                         |
-| Installed preview gate          | `npm run check:products -- "$previews"`                       | Checksum-verified offline install of all four `.tgz` archives, public library imports, Pi plugin smoke and an explicit host Run with synthetic guards.           | An installed plugin Run, upstream permission policy, human approval, or real provider calls. |
-| Pi delegation gate              | `npm run check:plugin-delegation -- "$previews"`              | Pi CLI Run through installed Steward, Hearth and Joinery with a child that loads the parent's extensions but not Steward, executing native `read` and releasing. | Guarded child execution, custom tools, or explicit `@pi-alehouse/steward/host` usage.        |
-| Steward packaging fixture       | `node --test test/steward/packaging/steward-package.test.mjs` | Installed entrypoint and package boundaries, read-only settings inspection, preset restoration with `pi -c` and reset to the YAML default with `--fork`.         | A Run through either Steward entry, upstream permission policy, or human approval.           |
+| Lane                            | Command                                                       | What a pass establishes                                                                                                                                  | What it does not establish                                                                      |
+| ------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Repository gate                 | `npm run check`                                               | Lint, Prettier check, offline `dist/` build, package/helper declaration checks, and all `unit`, `sdk`, `packaging`.                                      | Behavior of packed tarballs in an external consumer without running product gates.              |
+| Focused product or layer suites | `npm run test:<product>` / `test:{unit,sdk,packaging}`        | Targeted verification of one package (`hearth`, `steward`, `lantern`, `joinery`, `settings`, `repo`) or lane.                                            | Cross-package regressions outside the selected glob.                                            |
+| Installed preview gate          | `npm run check:products -- "$previews"`                       | Checksum-verified offline install of all four `.tgz` archives, public library imports, Pi plugin smoke and an explicit host Run with synthetic guards.   | An installed plugin Run, upstream permission policy, human approval, or real provider calls.    |
+| Pi delegation gate              | `npm run check:plugin-delegation -- "$previews"`              | Pi CLI Run through installed Steward, Hearth and Joinery with native `read` and release; scripted SDK inspection of retained Runs.                       | Guarded child execution, custom tools, physical terminals or `@pi-alehouse/steward/host` usage. |
+| Steward packaging fixture       | `node --test test/steward/packaging/steward-package.test.mjs` | Installed entrypoint and package boundaries, read-only settings inspection, preset restoration with `pi -c` and reset to the YAML default with `--fork`. | A Run through either Steward entry, upstream permission policy, or human approval.              |
 
 A negative assertion about unsupported live-Owner `/reload` or an SDK
 post-guard race is evidence of that limit, not authorization to run that
@@ -98,6 +98,14 @@ no setter on its own bus during the child's first model request. JSON mode
 has no observer and must still complete the same work. This checks the
 installed event exchange, not terminal rendering, a provider's service tier,
 other extension tools or permission plugins in children.
+
+A separate [SDK fixture](../scripts/checks/steward-runs-consumer.mjs) uses
+that same installation with a scripted regular TUI. After reusing `oak`, it
+opens Agent Detail with the registered `Alt+A` shortcut and presses `R` to
+inspect `oak #2`. After releasing `oak`, it checks that `Alt+A` opens Runs
+directly, reads both results and verifies that the parent still receives the
+update and completion notice. This exercises the installed plugin, not a
+physical terminal.
 
 ## Owner transitions and supervision
 

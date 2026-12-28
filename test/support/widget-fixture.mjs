@@ -34,7 +34,7 @@ export const run = (id, overrides) => ({
   ...base,
   agent_id: id,
   run_id: `${id}-run`,
-  has_question: overrides?.status === "needs_input",
+  answerable: overrides?.status === "needs_input",
   ...overrides,
 });
 

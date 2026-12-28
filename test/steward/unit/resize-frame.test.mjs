@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { panelChrome } from "../../../dist/packages/joinery/controls.js";
-import { renderDetailFrame } from "../../../dist/packages/steward/ui/agent-detail-layout.js";
+import { renderAgentsPanelFrame } from "../../../dist/packages/steward/ui/agents-panel-layout.js";
 import {
   panelAppearance,
   panelChromeCloseHit,
@@ -73,7 +73,7 @@ test("border chrome emphasizes only its own edges, fills and flush pads", (t) =>
   assert.equal(labelRows(theme, 5, styledLabel, "bottom", { flush, edges })[0], "╘═══╝");
   assert.deepEqual(titleRows(theme, 18, label, closable), [`╒═ ${label} ══ ✕ ═╗`]);
   assert.deepEqual(titleRows(theme, 2, label, closable), ["╒╗"]);
-  const [, row] = renderDetailFrame(theme, {
+  const [, row] = renderAgentsPanelFrame(theme, {
     width: 12,
     title: "",
     body: [styledLabel],

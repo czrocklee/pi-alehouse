@@ -1,15 +1,5 @@
-import {
-  compositeTuiLine,
-  sliceByColumn,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
-import {
-  panelChrome,
-  scrollThumb,
-  type FrameEdges,
-  type PanelScroll,
-} from "../../joinery/controls.ts";
+import { compositeTuiLine, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import type { DetailActionsMenu } from "./agent-detail-actions-menu.ts";
 import type { DetailFooterFrame, EscapeLayer } from "./agent-detail-controls.ts";
 import {
   getDetailAttentionNotes,
@@ -18,12 +8,9 @@ import {
   type DetailAttentionNote,
   type DetailInput,
 } from "./agent-detail-fields.ts";
-import type { DetailActionsMenu } from "./detail-actions-menu.ts";
+import { MIN_VIEWPORT } from "./agents-panel-layout.ts";
 import type { Theme } from "./format.ts";
 
-export const MIN_VIEWPORT = 3;
-/** One side cell and one gutter cell on each side of a framed pane. */
-export const DETAIL_INSET = 2;
 const COMPOSE_ROWS = 2;
 const BACK = "← Transcript";
 
@@ -118,7 +105,7 @@ export function detailBounds(
 /** A clickable range in pane cells. Run identity and input eligibility stay in the pane. */
 export type ChromeHit = { y: number; from: number; to: number } & (
   | { kind: "agent"; agent_id: string }
-  | { kind: "tail" | "transcript" | "info" | "tools" | "menu" | "send" }
+  | { kind: "tail" | "transcript" | "info" | "tools" | "runs" | "menu" | "send" }
   /** `layer` is what its label promised to leave. */
   | { kind: "escape"; layer: EscapeLayer }
 );
@@ -134,6 +121,7 @@ export function detailChromeHits(
   const hits: ChromeHit[] = (footer.tabs ?? []).map((tab) => ({ kind: "agent", y: edge, ...tab }));
   if (footer.tail) hits.push({ kind: "tail", y: edge, ...footer.tail });
   if (footer.menu) hits.push({ kind: "menu", y: edge, ...footer.menu });
+  if (footer.runsEntryRange) hits.push({ kind: "runs", y: edge, ...footer.runsEntryRange });
   hits.push(...draftHits(footer, edge, layer));
   if (back)
     hits.push({ kind: "transcript", y: bodyY, from: contentX, to: contentX + visibleWidth(BACK) });
@@ -178,53 +166,4 @@ export function overlayDetailMenu(
     chrome.push({ kind: item.kind, y: y + offset + item.y, from: x + item.from, to: x + item.to });
   }
   return { rows, chrome };
-}
-
-export interface DetailScroll extends PanelScroll {
-  /** The body row the reading area starts at. */
-  from: number;
-}
-
-/** Framed panes have a one-cell gutter on each side of the reading area. */
-export function renderDetailFrame(
-  theme: Theme,
-  options: {
-    width: number;
-    title: string;
-    body: readonly string[];
-    footer: Pick<DetailFooterFrame, "text" | "flush">;
-    insetFooter: boolean;
-    hovered: boolean;
-    edges?: FrameEdges;
-    scroll?: DetailScroll;
-    /** The body row to draw as a divider joined to both sides. */
-    divider?: number;
-  },
-): string[] {
-  const { width, title, body, footer, insetFooter, hovered, edges, scroll, divider } = options;
-  const left = panelChrome.side(theme, edges);
-  const right = panelChrome.side(theme, edges, "right");
-  const top = panelChrome.labelRows(theme, width, title, "top", {
-    closable: true,
-    closeHovered: hovered,
-    edges,
-  });
-  // Reserve the bottom band even when no label fits, so changing the footer
-  // cannot shift the viewport or the hit targets of painted controls.
-  const bottom =
-    footer.text || insetFooter
-      ? panelChrome.labelRows(theme, width, footer.text, "bottom", { flush: footer.flush, edges })
-      : [panelChrome.rule(theme, width, "bottom", { edges })];
-  const columns = width - DETAIL_INSET * 2;
-  const thumb = scroll ? scrollThumb(theme, scroll) : undefined;
-  return [
-    ...top,
-    ...body.map((row, i) => {
-      if (i === divider) return panelChrome.rule(theme, width, "divider", { edges });
-      const edge = thumb?.(i - scroll!.from) ?? right;
-      const line = truncateToWidth(row, columns, "…");
-      return left + " " + line + " ".repeat(Math.max(0, columns - visibleWidth(line))) + " " + edge;
-    }),
-    ...bottom,
-  ];
 }

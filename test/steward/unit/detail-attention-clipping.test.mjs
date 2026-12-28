@@ -15,7 +15,7 @@ import {
 // a tab too narrow to carry its marker must never silently erase the only
 // warning on a short pane. Direct source via Jiti, no build.
 const jiti = createJiti(import.meta.url, { fsCache: false });
-const { DetailPane } = await jiti.import("../../../packages/steward/ui/agent-detail.ts");
+const { AgentsPanel } = await jiti.import("../../../packages/steward/ui/agents-panel.ts");
 const { renderDetailAgentStrip, renderDetailFooter } = await jiti.import(
   "../../../packages/steward/ui/agent-detail-controls.ts",
 );
@@ -33,13 +33,13 @@ const transcript = () => ({
 
 /** A complete pane at the given geometry; `entries` are shared by reference. */
 function pane(t, { width, rows = 6, frame = true, entries, chosen, onStop }) {
-  const p = new DetailPane({
+  const p = new AgentsPanel({
     tui: { terminal: { columns: width, rows }, requestRender() {} },
     theme,
     frame,
     snapshot: () => entries,
     transcript,
-    initial: chosen,
+    initialAgentId: chosen,
     done() {},
     ...(onStop ? { onStop } : {}),
   });
@@ -192,6 +192,7 @@ test("a glyph-only tab covers a question but not an additional warning", () => {
     const entries = [waiting(warned ? { history_error: "unavailable" } : {}), entry(view("cedar"))];
     return renderDetailFooter({
       width,
+      x: 0,
       entries,
       selected: "aspen",
       view: entries[0].input.view,
@@ -229,6 +230,7 @@ test("attention overflow dims its separators and accents only the info key", () 
 test("the detail menu hint mutes its label without muting its shortcut", () => {
   const { theme, calls } = recording();
   const { text } = renderDetailFooter({
+    x: 3,
     entries: [],
     selected: "",
     width: 48,
@@ -282,6 +284,7 @@ test("in a clipped tab the marker outranks the nickname, not the lifecycle glyph
 test("a whole selected tab carries its marker, so the footer cue stays suppressed", () => {
   const frame = renderDetailFooter({
     width: 80,
+    x: 0,
     entries: warned,
     selected: "aspen",
     below: 0,
@@ -307,6 +310,7 @@ function forcedCueFooter(theme) {
     });
   return renderDetailFooter({
     width: 6,
+    x: 3,
     entries: [entry(running("aspen")), entry(running("cedar"))],
     selected: "aspen",
     below: 0,
@@ -460,6 +464,7 @@ test("an unmarked selected tab never grew a marker to keep the cue suppressed", 
   const entries = [entry(view("aspen")), entry(view("cedar", { history_error: "x" }))];
   const frame = renderDetailFooter({
     width: 55,
+    x: 3,
     entries,
     selected: "aspen",
     below: 0,

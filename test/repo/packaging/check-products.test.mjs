@@ -174,6 +174,15 @@ test("Steward inventory requires both entries and their exact closures", () => {
       "packages/steward/supervision",
       "packages/steward/presentation/observe-display",
       "packages/steward/ui/subagents-widget",
+      "packages/steward/ui/agents-panel",
+      "packages/steward/ui/agents-panel-layout",
+      "packages/steward/ui/agent-detail",
+      "packages/steward/ui/agent-detail-actions-menu",
+      "packages/steward/ui/agent-detail-transcript-cache",
+      "packages/steward/ui/run-fields",
+      "packages/steward/ui/runs",
+      "packages/steward/ui/runs-layout",
+      "packages/steward/ui/run-result",
     ]),
     "lib/src/shared/usage-figures.d.mts",
     "lib/src/shared/usage-figures.mjs",
@@ -205,6 +214,36 @@ test("Steward inventory requires both entries and their exact closures", () => {
     const row = `package/${member}\n`;
     assert(listing.includes(row), member);
     assert.throws(() => assertStewardTarball(listing.replace(row, "")), /plugin and host closures/);
+  }
+});
+
+test("Steward's Agents panel owns both views; shared Run facts depend on neither", () => {
+  const ui = (name) => `lib/packages/steward/ui/${name}.js`;
+  const edge = (from, to, typeOnly = false) =>
+    allowsStewardLocalEdge(ui(from), ui(to), { typeOnly });
+  for (const view of ["agent-detail", "runs"]) {
+    assert(edge("agents-panel", view));
+    assert(edge("panel-coordinator", view, true));
+    assert(!edge("panel-coordinator", view));
+  }
+  assert(edge("agent-detail-fields", "run-fields"));
+  assert(edge("runs", "run-fields"));
+  const detail = [
+    "agent-detail",
+    "agent-detail-actions-menu",
+    "agent-detail-layout",
+    "agent-detail-fields",
+    "agent-detail-controls",
+    "agent-detail-transcript-cache",
+  ];
+  const runs = ["runs", "runs-layout", "run-result"];
+  for (const [views, other] of [
+    [detail, runs],
+    [runs, detail],
+  ]) {
+    for (const from of [...views, "run-fields", "run-presentation"])
+      for (const to of ["agents-panel", ...other])
+        assert(!edge(from, to, true), `${from} -> ${to}`);
   }
 });
 

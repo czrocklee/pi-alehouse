@@ -263,10 +263,10 @@ export function panelHost(t, options = {}) {
     select,
     input: (data) => tui.handleTerminalInput(data),
     focus: () => tui.getFocusedComponent(),
-    openDetail: () => shortcuts.get("alt+a").handler(),
+    openAgentsPanel: () => shortcuts.get("alt+a").handler(),
     toggleDelegation: () => shortcuts.get("alt+s").handler(ctx),
     clickRow: (id = "fixture-agent") => rowClick(id),
     pane: () => paneHandle,
-    detailOpen: () => paneHandle !== undefined && tui.hasOverlay() && !paneHandle.isHidden(),
+    agentsPanelOpen: () => paneHandle !== undefined && tui.hasOverlay() && !paneHandle.isHidden(),
   };
 }

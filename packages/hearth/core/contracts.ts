@@ -118,6 +118,23 @@ export interface HistoryRef extends RunIdentity {
   start_entry_id: string;
   end_entry_id?: string;
 }
+/** Detached admission facts and current status, without the Run's bodies or spec. */
+export interface RunSummary extends RunIdentity {
+  name: string;
+  /** 1-based admission ordinal within this Agent, including unexecuted tasks. */
+  task: number;
+  description: string;
+  enqueue_sequence: number;
+  status: RunStatus;
+  elapsed_ms: number;
+  finalization_pending: boolean;
+  /** Observed USD for this Run alone. Absent when unknown. */
+  cost?: { amount: number; partial: boolean };
+  /** The Run recorded a question, even if since answered or abandoned. */
+  question: boolean;
+  /** A question on this Run is currently eligible for pendingQuestion(). */
+  answerable: boolean;
+}
 export interface RunView<Extra extends object = object> {
   owner_id: string;
   generation: string;

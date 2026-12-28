@@ -185,6 +185,16 @@ const ownerCases = {
       );
     },
   },
+  listRuns: {
+    kind: "projection",
+    args: () => [],
+    check: (value, f) => {
+      assert.deepEqual(
+        value.map(({ run_id, task }) => [run_id, task]),
+        [[f.run.run_id, 1]],
+      );
+    },
+  },
   stats: {
     kind: "projection",
     args: () => [],

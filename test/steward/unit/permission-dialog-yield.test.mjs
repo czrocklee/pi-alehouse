@@ -429,7 +429,7 @@ test("a queued pane yields to an approval behind it in the real PromptQueue", as
   await blocker;
   await opening;
   await tick();
-  assert.equal(h.mounts(), 0, "cancelled factory never builds a detail pane");
+  assert.equal(h.mounts(), 0, "cancelled factory never builds the Agents panel");
   assert.equal(h.permissionShown(), true, "the queued approval gets the prompt slot");
   assert.equal(h.watch.pending, 1);
   h.answer();

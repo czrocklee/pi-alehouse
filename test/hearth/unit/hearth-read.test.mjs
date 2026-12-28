@@ -160,6 +160,91 @@ test("Hearth spec omit absent options and distinguish an empty snapshot", async 
   });
 });
 
+test("listRuns detaches each Run's own cost and status through reuse and release", async (t) => {
+  let now = 10;
+  const { controller: c, ports } = await fixture(t, {
+    family: "plain",
+    controller: { clock: { mono: () => now } },
+  });
+  const { listRuns } = c.reader;
+  const first = await c.submit(
+    "first",
+    task("private prompt", { name: "oak", description: "Check" }),
+  );
+  await until(() => ports[0]?.streaming);
+  ports[0].callbacks.runtime({
+    activity: "generating",
+    usage: { byModel: { "local/one": { cost: 0.5 } }, partial: ["cost"] },
+  });
+  now = 15;
+  const [live] = listRuns();
+  assert.deepEqual(live, {
+    ...c.reader.identity,
+    agent_id: first.agent_id,
+    run_id: first.run_id,
+    name: "oak",
+    task: 1,
+    description: "Check",
+    enqueue_sequence: 1,
+    status: "running",
+    elapsed_ms: 5,
+    finalization_pending: false,
+    cost: { amount: 0.5, partial: true },
+    question: false,
+    answerable: false,
+  });
+  live.name = "changed";
+  live.cost.amount = 42;
+  ports[0].finish("original failure");
+  await ended(c, first);
+  assert.equal(live.status, "running", "earlier snapshots stay detached");
+
+  const peer = await c.submit("peer", task("other"));
+  await until(() => ports[1]?.streaming);
+  const next = await c.submit("reuse", {
+    resume: first.agent_id,
+    prompt: "fix",
+    description: "Fix",
+  });
+  now = 22;
+  const queued = listRuns()[2];
+  assert.equal(queued.run_id, next.run_id);
+  assert.equal(queued.status, "queued");
+  assert.equal(queued.elapsed_ms, 7);
+  assert(!Object.hasOwn(queued, "cost"), "a queued Run does not inherit prior cost");
+  ports[1].calls[0].done.resolve({
+    kind: "success",
+    output: { text: "", total_chars: 0, truncated: false },
+    usage: { byModel: { "local/one": { cost: 2 } } },
+  });
+  await ended(c, peer);
+  await until(() => ports[0].streaming);
+  ports[0].callbacks.runtime({
+    activity: "tool",
+    usage: { byModel: { "local/one": { cost: 0 } } },
+  });
+  ports[0].finish("fixed");
+  await ended(c, next);
+  for (const run of [first, peer]) assert.equal((await c.release(run.agent_id)).released, true);
+  assert.deepEqual(c.reader.listAgents({ include_released: false }), []);
+
+  const scans = t.mock.method(c.runs, "values");
+  const rows = listRuns();
+  assert(scans.mock.callCount() <= 1, "do not rescan retained Runs for each row");
+  assert.deepEqual(
+    rows.map(({ run_id, task, enqueue_sequence, cost }) => [run_id, task, enqueue_sequence, cost]),
+    [
+      [first.run_id, 1, 1, { amount: 0.5, partial: true }],
+      [peer.run_id, 1, 2, { amount: 2, partial: false }],
+      [next.run_id, 2, 3, { amount: 0, partial: false }],
+    ],
+  );
+  assert.equal(rows[0].name, "oak");
+  assert.equal(rows[0].elapsed_ms, 5);
+  assert.equal(rows[2].description, "Fix");
+  assert.equal(c.reader.getResult(rows[0].run_id).text, "original failure");
+});
+
 test("getResult detaches allowlisted refs without changing cursors or consuming communication", async (t) => {
   const { controller: c, ports } = await fixture(t, { family: "plain" });
   const publisher = c.bindModelCommunication();

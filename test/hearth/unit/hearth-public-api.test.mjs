@@ -158,7 +158,7 @@ for (const [factory, closeResult] of [
   });
 }
 
-test("the frozen Hearth reader keeps each Run's update FIFO and lists only the latest Run per Agent", async (t) => {
+test("the frozen Hearth reader keeps each Run's update FIFO and distinguishes Runs from the Agent roster", async (t) => {
   const { owner, lease, started } = await openOwner(t);
   const reader = owner.reader;
   assert.notEqual(reader, owner);
@@ -171,6 +171,7 @@ test("the frozen Hearth reader keeps each Run's update FIFO and lists only the l
       "presentationRevision",
       "view",
       "listAgents",
+      "listRuns",
       "stats",
       "getResult",
       "pendingUpdates",
@@ -206,8 +207,9 @@ test("the frozen Hearth reader keeps each Run's update FIFO and lists only the l
   assert.deepEqual(reader.identity, identity);
 
   // Detached methods work without a controller (or even a reader) as `this`.
-  const { view, listAgents, stats, getResult, pendingUpdates } = reader;
+  const { view, listAgents, listRuns, stats, getResult, pendingUpdates } = reader;
   assert.deepEqual(listAgents(), []);
+  assert.deepEqual(listRuns(), []);
   const initialRevision = reader.presentationRevision;
   const first = await owner.submit("first", task("first", "same-name"));
   const peer = await owner.submit("peer", task("peer", "same-name"));
@@ -242,6 +244,15 @@ test("the frozen Hearth reader keeps each Run's update FIFO and lists only the l
   assert.equal(listAgents().length, 3);
   assert.equal(owner.listAgents().length, 3);
   assert.equal(stats().runs, 4);
+  assert.deepEqual(
+    listRuns().map(({ run_id, task }) => [run_id, task]),
+    [
+      [first.run_id, 1],
+      [peer.run_id, 1],
+      [unnamed.run_id, 1],
+      [latest.run_id, 2],
+    ],
+  );
   assert.equal(view(first.run_id).status, "completed");
   assert.equal(getResult(first.run_id).text, "first result");
   assert.equal(getResult(latest.run_id).text, "later result");
@@ -281,6 +292,7 @@ test("the bound publisher consumes updates only after validation; reader calls d
   port.callbacks.update("publish me once");
   port.finish("finished result");
   assert.equal(await wait(owner, run), "ready");
+  assert.equal(reader.listRuns()[0].status, "completed");
   assert.equal(reader.getResult(run.run_id).text, "finished result");
   assert.deepEqual(reader.pendingUpdates(run.run_id), [{ message: "publish me once" }]);
 
@@ -542,9 +554,16 @@ test("stopping an answer before input reopens only the original Run's question",
   const original = await owner.submit("ask", task("ask"));
   const port = await started(original);
   port.callbacks.question("Try again?");
+  const [asking] = reader.listRuns();
+  assert.equal(asking.question, true);
+  assert.equal(asking.answerable, false, "recorded but not settled");
   port.finish();
   assert.equal(await wait(owner, original), "ready");
   const { run_id, agent_id } = original;
+  const [asked] = reader.listRuns();
+  assert.equal(asked.answerable, true);
+  assert.equal(asked.question, true);
+  assert(!Object.hasOwn(asked, "question_id"));
   const token = reader.view(run_id).question_id;
   assert.match(token, /^q_[0-9a-f]{32}$/u);
 
@@ -552,6 +571,8 @@ test("stopping an answer before input reopens only the original Run's question",
   const blockerPort = await started(blocker);
   const stopped = await owner.answer("stopped", agent_id, token, "yes");
   assert.equal(reader.view(stopped.run_id).status, "queued");
+  assert.equal(reader.view(run_id).has_question, true, "the question is still pending");
+  assert.equal(reader.listRuns()[0].answerable, false, "an answer reserved the question");
   assert.equal(reader.pendingQuestion(agent_id), undefined, "reserved by an accepted answer");
   assert.equal(reader.view(run_id).question_id, undefined);
   owner.stop(stopped.run_id);
@@ -560,6 +581,7 @@ test("stopping an answer before input reopens only the original Run's question",
   assert.equal(reader.view(stopped.run_id).status, "stopped");
   assert.equal(reader.view(stopped.run_id).question_id, undefined);
   assert.equal(reader.view(run_id).question_id, token);
+  assert.equal(reader.listRuns()[0].answerable, true, "the original question reopened");
   assert.equal(reader.listAgents().find((run) => run.agent_id === agent_id).run_id, stopped.run_id);
   assert.equal((await owner.answer("stopped", agent_id, token, "yes")).run_id, stopped.run_id);
   assert.equal(
@@ -590,6 +612,7 @@ test("stopping an answer before input reopens only the original Run's question",
       undefined,
       "no actionable token without a held lease",
     );
+    assert.equal(reader.listRuns()[0].answerable, false);
     assert.equal(reader.stats().internal_error, undefined, "inspection did not latch lease loss");
   } finally {
     lease.assertHeld = held;
@@ -600,6 +623,17 @@ test("stopping an answer before input reopens only the original Run's question",
   assert.equal(await started(retry), port);
   port.finish();
   assert.equal(await wait(owner, retry), "ready");
+  assert.deepEqual(
+    reader
+      .listRuns()
+      .map(({ run_id, task, question, answerable }) => [run_id, task, question, answerable]),
+    [
+      [run_id, 1, true, false],
+      [blocker.run_id, 1, false, false],
+      [stopped.run_id, 2, false, false],
+      [retry.run_id, 3, false, false],
+    ],
+  );
   assert.equal(reader.pendingQuestion(agent_id), undefined);
   assert.equal(reader.view(run_id).question_id, undefined);
 });

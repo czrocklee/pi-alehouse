@@ -58,6 +58,7 @@ test("Info, attention and tab hits project the same unanswered Run without consu
       theme,
       spinnerFrame: 0,
       framed: true,
+      x: 3,
       below: 0,
       available: false,
       confirming: false,

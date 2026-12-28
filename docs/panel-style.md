@@ -1,7 +1,7 @@
 # Panel style
 
 How every Alehouse panel looks, speaks and responds. The rules cover Cost,
-Context, Stats, Agent Detail, the Delegation panel, the save review and
+Context, Stats, the Agents panel, the Delegation panel, the save review and
 resize mode. The Subagents widget and the footer have no frame, but share the
 [marks](#marks), [figures](#figures), [colors](#color) and [words](#words).
 
@@ -60,9 +60,11 @@ body text on both sides. Both placements must show the same text.
 
 **Tabs.** Views of a docked panel sit on the top edge after the title, because
 rows are scarce. A centered panel gives them the first body row, with a
-divider below. Agent Detail's top edge names the selected Agent, so its Agent
-tabs stay on the bottom edge, with the actions on the right. The title is never
-a tab: `Context · All  System`.
+divider below. The **Agents** panel keeps tabs on the bottom edge. In Agent
+Detail they name Agents, with actions on the right. In the sibling [Runs view](interface.md#runs),
+a Run's Result or Info tabs show task numbers for that Agent only. Keep the Agent name and task
+number together in the Runs list: different Agents can both have a `#1`.
+The title is never a tab: `Context · All  System`.
 
 **Too narrow.** Joinery decides how [tabs](../packages/joinery/README.md#tabs) shorten and
 which [key hints](../packages/joinery/README.md#key-hints) give way to the position. On an
@@ -91,8 +93,9 @@ never into a label or its padding. All other strokes and dividers stay
 Figures and warnings keep their colors. Without the keyboard, Delegation shows
 its current mode, preset and model marks in plain text and dims the stripe
 beside idle guidance. Drag previews and feedback keep their colors, and Off
-keeps its warning color. Cost never takes the keyboard. Agent Detail and the
-save review are centered: they have the keyboard while they show.
+keeps its warning color. Cost never takes the keyboard. In fullscreen, the
+Agents panel and the save review are centered: they have the keyboard while
+they show.
 
 ## Selection
 
@@ -132,6 +135,8 @@ Do not rely on color alone: a mark, bold or underline must also show it.
 
 `Esc` closes one layer at a time. `Tab` moves to the next view or area,
 `Enter` acts on the selection, and arrows never save or stop anything.
+In Runs, the result and Info share one layer: `I` switches pages and `Esc`
+returns from either to the last task viewed in the list.
 
 **Moving.** Every panel that scrolls or has a list accepts the same
 [moving keys](../packages/joinery/README.md#lists-groups-and-keys). Letter keys ignore case.
