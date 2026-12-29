@@ -34,7 +34,9 @@ npm run check:plugin-delegation -- "$previews"
 ```
 
 Use a real temporary directory outside the checkout without a surrounding
-`node_modules`. The checksums in `SHA256SUMS` identify the exact bytes tested;
+`node_modules`. The Lantern packaging test also checks for surrounding
+`node_modules` so that missing imports cannot resolve from another project.
+The checksums in `SHA256SUMS` identify the exact bytes tested;
 they do not authenticate an untrusted publisher. Both product checks compare
 Steward's installed `defaults.yaml`, configuration guide and JSON Schema
 byte for byte with the candidate checkout. This comparison applies only to
@@ -65,13 +67,16 @@ preview must resolve a registered fixture model and flag a missing model
 without starting a model request, changing tools or appending history.
 
 Both the default and `--upgrade-from` checks install the candidate Lantern and
-Joinery archives with YAML in a separate consumer. The pinned Pi host runs
-outside that directory so its own dependencies cannot mask missing plugin
-imports. The [Lantern fixture](../scripts/checks/lantern-consumer.mjs) rejects
-nested `node_modules` in either package and exercises Stats, Context and Cost
-without Hearth or Steward. Scripted fullscreen sessions check footer clicks
-and verify that an absent or disabled footer, a repeated recipe part, malformed
-YAML or a workspace footer setting leaves Pi's footer alone. The
+Joinery archives with YAML in a separate consumer. The pinned Pi host sits
+outside that directory, and Node's global module search is disabled for this
+check. Before Pi loads Lantern, the consumer [imports Joinery's `/format`
+entry](../scripts/checks/joinery-format-consumer.mjs) with native ESM and
+formats a cost without Pi. The [Lantern fixture](../scripts/checks/lantern-consumer.mjs)
+rejects nested `node_modules` in either package and exercises Stats, Context
+and Cost without Hearth or Steward. Scripted fullscreen sessions verify that
+footer clicks open panels without taking focus and that an absent or disabled
+footer, a repeated recipe part, malformed YAML or a workspace footer setting
+leaves Pi's footer alone. The
 [packaging test](../test/lantern/packaging/lantern-package.test.mjs) runs the
 same fixture on tarballs it builds from source.
 

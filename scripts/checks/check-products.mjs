@@ -25,7 +25,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkLanternInstall } from "../../test/support/lantern-install.mjs";
-import { offlineNpmOptions, previewEnvironment } from "../preview-workspace.mjs";
+import {
+  assertNoAmbientModules,
+  offlineNpmOptions,
+  previewEnvironment,
+} from "../preview-workspace.mjs";
 import {
   assertStewardEntrypoints,
   assertStewardTarball,
@@ -287,14 +291,7 @@ function checkProducts(args) {
     );
   const temp = realpathSync(tmpdir());
   assert(!inside(repo, temp), "Use TMPDIR outside the checkout");
-  // Node would search these ancestors if a local dependency were missing.
-  for (let dir = temp; ; dir = dirname(dir)) {
-    assert(
-      !lstatSync(join(dir, "node_modules"), { throwIfNoEntry: false }),
-      `Use a TMPDIR without ambient ancestor node_modules: ${dir}`,
-    );
-    if (dirname(dir) === dir) break;
-  }
+  assertNoAmbientModules(temp);
   const scratch = mkdtempSync(join(temp, "alehouse-products-"));
   try {
     const base = previewEnvironment(scratch);

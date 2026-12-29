@@ -1,5 +1,17 @@
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import assert from "node:assert/strict";
+import { lstatSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+// Node still searches these ancestors with --no-global-search-paths.
+export function assertNoAmbientModules(temp) {
+  for (let dir = temp; ; dir = dirname(dir)) {
+    assert(
+      !lstatSync(join(dir, "node_modules"), { throwIfNoEntry: false }),
+      `Use a TMPDIR without ambient ancestor node_modules: ${dir}`,
+    );
+    if (dirname(dir) === dir) break;
+  }
+}
 
 // Start from an allowlist, not the caller's npm, Pi or shell configuration.
 export function previewEnvironment(scratch) {

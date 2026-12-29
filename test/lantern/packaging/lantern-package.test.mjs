@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { assertNoAmbientModules } from "../../../scripts/preview-workspace.mjs";
 import { checkLanternInstall } from "../../support/lantern-install.mjs";
 import {
   offlineNpm,
@@ -27,6 +28,7 @@ const yamlVersion = readJson(join(repo, "package.json")).dependencies.yaml;
 
 test("the Lantern and Joinery tarballs provide inspection and an optional footer in offline Pi", (t) => {
   const scratch = packageScratch(t, "lantern");
+  assertNoAmbientModules(dirname(scratch));
   const stage = join(scratch, "lantern");
   const joineryStage = join(scratch, "joinery");
   const modules = join(scratch, "node_modules");
@@ -36,12 +38,10 @@ test("the Lantern and Joinery tarballs provide inspection and an optional footer
     npm_config_offline: "true",
   };
   mkdirSync(env.HOME);
-  mkdirSync(env.PI_CODING_AGENT_DIR);
   run(process.execPath, ["scripts/stage-package.mjs", "lantern", stage], repo, env);
   run(process.execPath, ["scripts/stage-package.mjs", "joinery", joineryStage], repo, env);
 
-  // Keep npm's project prefix out of any enclosing checkout, even if its
-  // TMPDIR is inside one. Pack the stage as a local path, not a registry spec.
+  // Keep npm's project prefix here even under an enclosing package.json.
   writeFileSync(join(scratch, "package.json"), '{"private":true}\n');
   const localNpm = offlineNpm(scratch, env);
   const yamlSource = join(repo, "node_modules/yaml");

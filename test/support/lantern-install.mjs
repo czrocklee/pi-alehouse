@@ -6,8 +6,12 @@ import { piVersion } from "./pi-baseline.mjs";
 
 // Pi supplies the plugin's peers through its loader, not the consumer's node_modules.
 export function checkLanternInstall(consumer, host, env, timeout) {
-  for (const file of ["lantern-consumer.mjs", "product-offline-guard.mjs"])
-    copyFileSync(new URL(`../../scripts/checks/${file}`, import.meta.url), join(host, file));
+  for (const [file, dir] of [
+    ["lantern-consumer.mjs", host],
+    ["product-offline-guard.mjs", host],
+    ["joinery-format-consumer.mjs", consumer],
+  ])
+    copyFileSync(new URL(`../../scripts/checks/${file}`, import.meta.url), join(dir, file));
 
   const workspace = join(consumer, ".pi", "alehouse.yaml");
   const workspaceYaml = "version: 1\nui:\n  footer: { left: [location], right: [] }\n";
@@ -22,7 +26,7 @@ export function checkLanternInstall(consumer, host, env, timeout) {
 
   const output = run(
     process.execPath,
-    [join(host, "lantern-consumer.mjs"), piVersion],
+    ["--no-global-search-paths", join(host, "lantern-consumer.mjs"), piVersion],
     consumer,
     env,
     timeout,

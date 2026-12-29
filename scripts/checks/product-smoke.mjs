@@ -19,8 +19,6 @@ const { OwnerController } = await import("@pi-alehouse/hearth/core");
 const { openHearthSession, bindAgentTools } = await import("@pi-alehouse/hearth");
 const { openCenteredPanel, openDockedPanel } = await import("@pi-alehouse/joinery");
 const { mountOverlay, panelChrome, shortcutHint } = await import("@pi-alehouse/joinery/controls");
-const { formatCost } = await import("@pi-alehouse/joinery/format");
-assert.equal(formatCost(1.005, { digits: 3, partial: true }), "≥$1.005");
 for (const value of [
   OwnerController,
   openHearthSession,

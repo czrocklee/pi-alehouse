@@ -9,6 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as tick } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 const sdkName = "@earendil-works/pi-coding-agent";
 const sdkManifest = new URL("../package.json", import.meta.resolve(sdkName));
@@ -25,6 +27,9 @@ assert.deepEqual(readdirSync(products).sort(), ["joinery", "lantern"]);
 // npm's lockfile need not list a node_modules directory shipped under lib/.
 for (const item of readdirSync(products, { recursive: true, withFileTypes: true }))
   assert.notEqual(item.name, "node_modules", `Nested dependencies in ${item.parentPath}`);
+
+// Resolve Joinery's public format entry from the consumer before Pi can supply SDK aliases.
+await import(pathToFileURL(join(process.cwd(), "joinery-format-consumer.mjs")));
 
 const packageDir = join(products, "lantern");
 const entry = join(packageDir, "lib/packages/lantern/index.js");
@@ -45,11 +50,7 @@ function longPrefix(mode) {
   return padding + (mode === "print" ? "𠮷" : "abcdef");
 }
 
-function checkSettingsPath({ message, level }, path) {
-  const pattern =
-    level === "error"
-      ? /^User settings file ("[ -~]*")( \(clipped\))?\.$/mu
-      : /^Edit ("[ -~]*")( \(clipped\))? to change saved user settings/mu;
+function checkSettingsPath(message, path, pattern) {
   const match = pattern.exec(message);
   assert(match, message);
   const shown = JSON.parse(match[1]);
@@ -69,6 +70,7 @@ async function observeInPi(
     projectTrusted = false,
     labelsWorkspace = false,
     costTemplate = false,
+    warning,
   } = {},
 ) {
   const { InMemoryCredentialStore } = await import("@earendil-works/pi-ai");
@@ -92,12 +94,8 @@ async function observeInPi(
         : `version: 1\nui:\n  footer: ${JSON.stringify(configuredFooter)}\n${fromSettings ? "  borderLabels: true\n" : ""}`;
   if (userYaml !== undefined) writeFileSync(userSettings, userYaml);
   else assert(!existsSync(userSettings));
-  const warns =
-    configuredFooter === malformedYaml ||
-    configuredFooter === repeatedPart ||
-    (projectTrusted && !labelsWorkspace);
   const configuredRecipe =
-    !warns && (configuredFooter === recipe || configuredFooter === reordered);
+    !warning && (configuredFooter === recipe || configuredFooter === reordered);
   // Exercise both documented user files together in one TUI case. Other cases
   // load the same package through Pi's explicit extension path.
   if (fromSettings)
@@ -183,6 +181,13 @@ async function observeInPi(
   const statuses = new Map();
   const noop = () => {};
   const component = (...lines) => ({ render: () => lines, invalidate: noop });
+  // Joinery distinguishes Pi's editor from a focused dialog by getText and setText.
+  const editor = {
+    ...component("Fixture editor"),
+    handleInput: noop,
+    getText: () => "",
+    setText: noop,
+  };
   const builtinFooter = component("Built-in fixture footer");
   const columns = 120;
   let tui;
@@ -231,10 +236,11 @@ async function observeInPi(
         document,
         pendingMessages: empty,
         status: empty,
-        editor: empty,
+        editor,
         footer: footerSlot,
       }).root,
     );
+    tui.setFocus(editor);
     const screen = () => {
       // Pins measure bottom-up and settle over successive paints.
       for (let pass = 0; pass < 4; pass++) tui.renderNow();
@@ -370,18 +376,27 @@ async function observeInPi(
       assert.equal(tui.hasOverlay(), false, "no panel is open before a command");
       assert.deepEqual(footerRequests, configuredRecipe ? [true] : [], "only a recipe mounts once");
       if (configuredRecipe) {
+        async function checkPinFocus(panel) {
+          assert.equal(tui.getFocusedComponent(), editor, `pinning ${panel} preserves focus`);
+          // Joinery defers reveal callbacks until after layout.
+          await tick();
+          assert.equal(tui.getFocusedComponent(), editor, `revealing ${panel} preserves focus`);
+        }
         const screen = paint();
         const row = screen.split("\n").at(-1);
         assert.doesNotMatch(screen, /Built-in fixture footer|omitted-branch/u);
         assert(!row.includes(cwd), "the recipe omits the workspace location");
         if (configuredFooter === recipe) {
           assert.match(row, /^fixture-model · \d+\/1\.0k.*\s{2,}↑.*↓6.*\$0\.125 · ○$/u);
-          const editor = tui.getFocusedComponent();
           click("○");
           assert.match(paint(), /\bStats\b/u, "the right health control opens Stats");
-          assert.equal(tui.getFocusedComponent(), editor, "pinning leaves focus alone");
+          await checkPinFocus("Stats");
           await showStats();
-          assert.notEqual(tui.getFocusedComponent(), editor, "/alehouse-stats focuses the pin");
+          assert.equal(
+            tui.getFocusedComponent(),
+            tui.overlayStack.at(-1).component,
+            "/alehouse-stats focuses the pin",
+          );
           assert.match(paint(), /Esc close/u);
           click("○");
           assert.equal(tui.hasOverlay(), false);
@@ -412,12 +427,14 @@ async function observeInPi(
         assert.doesNotMatch(paint(), /→ brief/u);
         click("/1.0k");
         assert.match(paint(), /\bContext\b/u, "the painted context control opens Context");
+        await checkPinFocus("Context");
         click("↑");
         assert.match(
           paint(),
           /[─│] {1,2}Usage · estimated cost /u,
           "the painted cost control opens the Cost panel",
         );
+        await checkPinFocus("Cost");
         click("/1.0k");
         click("↑");
         assert.equal(tui.hasOverlay(), false, "both painted controls toggle closed");
@@ -447,13 +464,11 @@ async function observeInPi(
       await command("alehouse-context");
       await command("alehouse-cost");
       assert.equal(tui.hasOverlay(), false, "session shutdown retires standalone panels");
-      if (warns) {
+      if (warning) {
         assert.equal(notices.length, 1, "invalid settings warn once and do not mount a footer");
         assert.equal(notices[0].level, "warning");
         assert.match(notices[0].message, /alehouse\.yaml/u);
-        if (projectTrusted) assert.match(notices[0].message, /workspace.*ui\.footer.*user-only/u);
-        if (configuredFooter === repeatedPart)
-          assert.match(notices[0].message, /user settings: ui\.footer:.*distinct parts/u);
+        assert.match(notices[0].message, warning);
       } else assert.deepEqual(notices, [], "fullscreen commands paint panels, not notifications");
       assert.deepEqual(errors, []);
       assert.deepEqual(unexpectedUI, []);
@@ -469,19 +484,28 @@ async function observeInPi(
 
     await command("alehouse-stats", "footer");
     assert.equal(notices.length, 1, "/alehouse-stats footer inspects saved settings via notify");
-    checkSettingsPath(notices[0], userSettings);
+    const [{ message, level }] = notices;
     if (configuredFooter === malformedYaml) {
-      assert.equal(notices[0].level, "error");
-      assert.match(
-        notices[0].message,
-        /^Invalid alehouse\.yaml: user settings at line \d+, column \d+\./u,
+      assert.equal(level, "error");
+      assert.match(message, /^Invalid alehouse\.yaml: user settings at line \d+, column \d+\./u);
+      checkSettingsPath(
+        message,
+        userSettings,
+        /^User settings file ("[ -~]*")( \(clipped\))?\.$/mu,
       );
     } else {
-      assert.equal(notices[0].level, "info");
-      assert.match(notices[0].message, /^Lantern settings \|/u);
-      assert.match(notices[0].message, /ui\.footer/u);
-      assert.match(notices[0].message, /ui\.borderLabels/u);
-      assert.match(notices[0].message, /new interactive (?:Pi )?session/iu);
+      assert.equal(level, configuredFooter === repeatedPart ? "error" : "info");
+      if (configuredFooter === repeatedPart)
+        assert.match(message, /Invalid: user settings: ui\.footer:/u);
+      assert.match(message, /^Lantern settings \|/u);
+      assert.match(message, /ui\.footer/u);
+      assert.match(message, /ui\.borderLabels/u);
+      assert.match(message, /new interactive (?:Pi )?session/iu);
+      checkSettingsPath(
+        message,
+        userSettings,
+        /^Edit ("[ -~]*")( \(clipped\))? to change saved user settings/mu,
+      );
     }
     notices.length = 0;
 
@@ -572,22 +596,24 @@ async function observeInPi(
   }
 }
 
-for (const [mode, footer, options] of [
+for (const [mode, footer, { longPath, ...options } = {}] of [
   ["rpc", undefined],
   ["rpc", undefined, { fromSettings: true, costTemplate: true }],
   ["tui", undefined],
   ["tui", false],
-  ["tui", malformedYaml],
-  ["tui", repeatedPart],
+  ["tui", malformedYaml, { warning: /user settings at line \d+, column \d+/u }],
+  ["tui", repeatedPart, { warning: /user settings: ui\.footer:.*distinct parts/u }],
   // Same user true and workspace false; only Pi's trust decision changes.
   ["tui", recipe, { fromSettings: true, labelsWorkspace: true }],
   ["tui", recipe, { fromSettings: true, projectTrusted: true, labelsWorkspace: true }],
   ["tui", reordered],
-  ["tui", recipe, { projectTrusted: true }],
+  ["tui", recipe, { projectTrusted: true, warning: /workspace.*ui\.footer.*user-only/u }],
+  ["rpc", repeatedPart, { longPath: true }],
   ["rpc", malformedYaml],
-  ["print", malformedYaml],
+  ["rpc", malformedYaml, { longPath: true }],
+  ["print", malformedYaml, { longPath: true }],
 ]) {
-  const prefix = footer === malformedYaml && mode !== "tui" ? longPrefix(mode) : "fixture 预览-";
+  const prefix = longPath ? longPrefix(mode) : "fixture 预览-";
   process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(import.meta.dirname, prefix));
   await observeInPi(mode, footer, options);
 }
