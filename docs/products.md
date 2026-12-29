@@ -335,6 +335,32 @@ pi --offline --no-extensions -e "$consumer/node_modules/@pi-alehouse/steward"
 `--offline` disables Pi's startup network activity; it does not block network
 access by prompts or tools, isolate extension code or authorize a live-provider trial.
 
+#### Upgrade or remove plugins
+
+For an upgrade, [install the new archives in a new consumer](#pack-and-install-locally).
+Different builds can have the **same preview version and filenames**. Check the
+new build's own trusted `SHA256SUMS`. Don't install over the old directory or
+mix the two builds' packages. For removal alone, skip the install.
+
+1. Read any [Run results](interface.md#runs) you need before leaving. Finish
+   or stop work, release Agents and **exit Pi**. Retained Runs do not survive
+   a restart. Don't use `/reload` with an open Owner. If you're removing the
+   active Joinery theme, switch to another theme before exiting.
+2. In Pi's user `settings.json`, **replace** each old plugin directory in
+   `packages` with its new path, or remove the entry to stop loading that
+   plugin. Don't append a second copy. Keep unrelated entries and settings.
+   Update or remove any `themes` path into the old Joinery directory.
+   Leave `alehouse.yaml` in place: Steward and Lantern share it.
+3. Restart Pi. In the command picker, check that the plugins you kept each
+   supply their [commands](commands.md) once. Inspect saved settings with
+   `/alehouse-delegation settings --json` for Steward and `/alehouse-stats footer`
+   for Lantern. After removal, check the picker rather than sending a missing
+   command: Pi can treat it as a prompt.
+
+If the new setup fails, exit Pi and restore the old paths. Retire an old
+consumer only when nothing else uses it, including any theme or library.
+Removing a plugin from `packages` doesn't uninstall files or erase sessions.
+
 #### Optional Pi theme: alehouse-base16-terminal
 
 Use [alehouse-base16-terminal.json](../packages/joinery/themes/alehouse-base16-terminal.json)

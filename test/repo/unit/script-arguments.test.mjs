@@ -89,11 +89,11 @@ test("type check rejects options and extra checkouts before finding the compiler
   run(["one", "two"]);
 });
 
-test("product checks reject options and bad preview paths in both modes", (t) => {
+test("product checks reject unknown options and incomplete preview sets before installing", (t) => {
   const run = cli(
     t,
     "checks/check-products.mjs",
-    "check-products: Usage: check-products.mjs [--plugin-delegation] [<verified-preview-directory>]",
+    "check-products: Usage: check-products.mjs [--plugin-delegation] [<previews>] | --upgrade-from <previous> <previews>",
   );
   for (const prefix of [[], ["--plugin-delegation"]]) {
     run([...prefix, "--help"]);
@@ -102,4 +102,15 @@ test("product checks reject options and bad preview paths in both modes", (t) =>
     run([...prefix, "one", "two"]);
   }
   run(["--plugin-delegation", "--plugin-delegation"]);
+  for (const args of [
+    [],
+    ["old"],
+    ["", "new"],
+    ["old", ""],
+    ["--plugin-delegation", "new"],
+    ["old", "--unknown"],
+    ["old", "new", "extra"],
+  ])
+    run(["--upgrade-from", ...args]);
+  run(["--plugin-delegation", "--upgrade-from", "old", "new"]);
 });
