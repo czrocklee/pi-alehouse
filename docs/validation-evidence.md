@@ -58,7 +58,11 @@ The delegation report covers no roles, saved Off, invalid settings and an
 explicit role preset equal to the default. Saving settings outside Pi and
 inspecting them in an already-open session does not open an Owner.
 `state: "configured"` describes saved settings, **not** a successful Run or
-an authority binding.
+an authority binding. `/alehouse-delegation --status` must still report the
+startup role check after saved settings change. In a fresh SDK session, the
+report must agree with the roles `agent_spawn` actually offers. The role
+preview must resolve a registered fixture model and flag a missing model
+without starting a model request, changing tools or appending history.
 
 The same gate separately runs an installed `@pi-alehouse/steward/host`
 consumer. Its scripted model and synthetic guards exercise a real SDK child,

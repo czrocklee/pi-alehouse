@@ -68,9 +68,12 @@ test("Alt+S accounts for a missing Steward command without guessing its name", (
   open();
   panels.attachDelegation({ routing: { subscribe: () => () => {} } });
   open();
-  assert.match(notices[0], /\bif\b.*picker.*Steward.*settings/iu);
-  assert.match(notices[1], /\bif\b.*picker.*Steward.*\bon\b.*\boff\b/iu);
-  for (const notice of notices) assert.doesNotMatch(notice, /\/alehouse-delegation\b/u);
+  assert.match(notices[0], /panel is unavailable/u);
+  assert.match(notices[1], /needs fullscreen Pi/u);
+  for (const notice of notices) {
+    assert.match(notice, /\bif\b.*picker.*Steward.*\bon\b.*\boff\b/iu);
+    assert.doesNotMatch(notice, /\/alehouse-delegation\b/u);
+  }
 });
 
 test("a coordinator rejects every second host attachment without orphaning its first binding", async (t) => {

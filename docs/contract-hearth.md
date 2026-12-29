@@ -89,6 +89,13 @@ any trusted host without Pi.
   plugin delegation refuses with `HOST_RESERVED` even if the host's own open
   fails. Plugin delegation that finds a previous plugin Owner still draining (for
   example after `/reload`) waits for its release and then opens.
+- **Plugin role offer.** Only `openPluginSession` returns `toolIssues`, and
+  only when tools exclude roles the router accepted. On `open` or `no_routes`,
+  report every blocking tool in role and tool declaration order. A
+  `PluginToolIssue` contains only `role`, `tool` and `reason` (`not_registered`,
+  `inactive` or `parent_only` for an active tool a plain child cannot use).
+  Use the same parent tool sample as the offer. These detached diagnostics
+  neither grant permission nor replace the checks when a child opens.
 - **Tool group.** Opening a session returns tool definitions, not a Pi
   registration. Hosts that publish the definitions directly do not get the
   group checks, live presentation updates, usage delivery, compaction reminder

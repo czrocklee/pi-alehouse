@@ -46,6 +46,7 @@ import {
   createTranscriptMounts,
 } from "./agent-detail-transcript-cache.ts";
 import type { DelegationSave, DelegationSaveReceipt } from "../runtime/delegation-save.ts";
+import { closedDelegation, type DelegationStartupIssue } from "./delegation-layout.ts";
 import { DelegationPanel, type DelegationPanelSource } from "./delegation-panel.ts";
 import { canReviewDelegationSave, openDelegationSaveReview } from "./delegation-save-review.ts";
 import { TranscriptContent } from "./transcript.ts";
@@ -77,6 +78,7 @@ export interface PanelCoordinatorOptions {
   widget: SubagentsWidget;
   /** Whether this session's Owner is open; a closed one opens no panel and sends nothing. */
   ready(): boolean;
+  startupIssue?(): DelegationStartupIssue | undefined;
   readRetainedResult?: AgentsPanelOptions["readRetainedResult"];
   /** Host core command only. Display refresh is a separate best-effort effect. */
   stopRun?: (run_id: string) => UserStopResult;
@@ -233,21 +235,24 @@ export class PanelCoordinator {
     quiet = false,
   ): boolean {
     if (this.delegationPanel) return true;
-    const notice = (message: string) => {
-      if (!quiet) observeDisplay(() => ctx?.ui.notify(message, "info"));
+    const notice = (message: string, level: "info" | "warning" = "info") => {
+      if (!quiet) observeDisplay(() => ctx?.ui.notify(message, level));
     };
     const host = this.host;
     const delegation = this.delegation;
-    if (!host || !delegation || !this.options.ready()) {
-      notice(
-        `Delegation is not open in this session. If Pi's picker lists Steward's Delegation command, add "settings" to inspect saved settings and find the configuration guide.`,
-      );
+    if (!this.options.ready()) {
+      const { message, level } = closedDelegation(this.options.startupIssue?.());
+      notice(message, level);
       return false;
     }
     const tui = this.floatingTui();
-    if (!tui) {
+    if (!host || !delegation || !tui) {
+      const reason =
+        host && delegation
+          ? "The Delegation panel needs fullscreen Pi."
+          : "The Delegation panel is unavailable in this session.";
       notice(
-        `The Delegation panel needs fullscreen Pi. If Pi's picker lists Steward's Delegation command, select it and add "on", "off" or a preset name.`,
+        `${reason} If Pi's picker lists Steward's Delegation command, select it and add "on", "off" or a preset name.`,
       );
       return false;
     }

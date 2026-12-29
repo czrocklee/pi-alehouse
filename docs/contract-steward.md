@@ -60,6 +60,22 @@
   change re-registers `agent_spawn` with its new guideline, with the
   same parameters, so the group keeps its ownership.
 
+## Session inspection
+
+`/alehouse-delegation --status [ROLE]` is a read-only plugin command form.
+It uses Hearth's actual offered roles and startup `toolIssues`, including
+when all roles failed the tool check. Show On/Off as a session choice,
+not proof that the parent tools are active or that a child can open. Do not
+inspect or change tool activation, repeat the startup check or read YAML.
+While Off, show what the session would offer if turned on.
+
+Use this session's current default preset, explicit role presets and slot
+edits for new Agents. Only a requested, offered role needs a slot preview.
+Resolve it with the same policy as spawn against Pi's local registry and
+current parent thinking. Never ask a provider, probe permissions, record a
+choice or start work. Show neither role instructions nor raw errors. The
+[saved settings report](commands.md#alehouse-delegation) remains separate.
+
 ## Retained Runs
 
 The plugin reads Run summaries from Hearth for its own Owner. The Runs list

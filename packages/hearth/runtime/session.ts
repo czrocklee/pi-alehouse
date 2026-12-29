@@ -175,6 +175,19 @@ export interface OpenHearthSession extends BoundSession {
  * and binding. Neither opens an Owner, acquires a lease or returns tools. */
 export type HearthSession = { readonly state: "no_roles" | "no_routes" } | OpenHearthSession;
 
+/** A role tool that prevented a routable role from being offered at plugin open. */
+export type PluginToolIssue = {
+  readonly role: string;
+  readonly tool: string;
+  readonly reason: "not_registered" | "inactive" | "parent_only";
+};
+
+type PluginSession =
+  | { readonly state: "no_roles" }
+  | (({ readonly state: "no_routes" } | OpenHearthSession) & {
+      readonly toolIssues?: readonly PluginToolIssue[];
+    });
+
 // Core and Hearth own these names; a route field cannot claim one.
 const reservedFields = new Set([
   "provider",
@@ -278,9 +291,10 @@ export function parentModelRouter(): HearthRouter {
 async function openSession(
   ctx: ExtensionContext,
   options: HearthSessionOptions,
-  host: Pick<HearthHost, "acquireLease" | "supportedTools">,
-  children: { bind: () => ChildOpener } | { prepare: () => Promise<ChildOpener> },
-): Promise<HearthSession> {
+  children:
+    | { host: HearthHost }
+    | { tools: ReturnType<typeof plainChildTools>; prepare: () => Promise<ChildOpener> },
+): Promise<PluginSession> {
   const manager = ctx.sessionManager;
   const parentSessionId = manager.getSessionId();
   const registry = ctx.modelRegistry;
@@ -315,22 +329,32 @@ async function openSession(
   if (!Object.keys(roles).length) return { state: "no_roles" };
   const router = options.router ?? parentModelRouter();
   if (!router || typeof router.route !== "function") throw new OrchestrationError("INVALID_ROUTER");
-  const supported = host.supportedTools && new Set(host.supportedTools);
+  const host = "host" in children ? children.host : undefined;
+  const supported = host?.supportedTools && new Set(host.supportedTools);
   const routable = router.routable;
+  const toolIssues: PluginToolIssue[] = [];
   const offered = Object.fromEntries(
-    Object.entries(roles).filter(
-      ([name, role]) =>
-        (routable === undefined ||
-          requireDecision(routable.call(router, name), "INVALID_ROUTER")) &&
-        (!supported || role.tools.every((tool) => supported.has(tool))),
-    ),
+    Object.entries(roles).filter(([role, { tools }]) => {
+      if (routable !== undefined && !requireDecision(routable.call(router, role), "INVALID_ROUTER"))
+        return false;
+      if ("host" in children) return !supported || tools.every((tool) => supported.has(tool));
+      let available = true;
+      for (const tool of tools) {
+        const reason = children.tools.get(tool) ?? "not_registered";
+        if (reason === "supported") continue;
+        available = false;
+        toolIssues.push({ role, tool, reason });
+      }
+      return available;
+    }),
   );
-  if (!Object.keys(offered).length) return { state: "no_routes" };
+  const diagnostics = toolIssues.length ? { toolIssues } : {};
+  if (!Object.keys(offered).length) return { state: "no_routes", ...diagnostics };
   assertParentCurrent();
   // Validate an explicit host before taking its lease. Only a claimed plugin
   // Owner discovers extensions, and no child can open until we publish it.
   let openChild: ChildOpener;
-  if ("bind" in children) openChild = children.bind();
+  if ("host" in children) openChild = childOpenerFor(ctx, children.host);
   // Pi's model scope picks the parent's startup and cycling models; Agents
   // route to any registered model their preset names.
   const catalogue = () => registry.getAll();
@@ -407,7 +431,7 @@ async function openSession(
       );
     },
     // Acquire last: a throwing option getter must not strand a lease before open takes it.
-    owner: await claimParent(parentSessionId, host.acquireLease, host),
+    owner: await claimParent(parentSessionId, host?.acquireLease, host),
   });
   const shutdown = async (timeoutMs?: number) => {
     retired = true;
@@ -492,6 +516,7 @@ async function openSession(
         state: "open" as const,
         tools,
         roles: Object.keys(offered),
+        ...diagnostics,
         shutdown,
         reader: owner.reader,
         stopRun(runId: string) {
@@ -543,7 +568,7 @@ export async function openHearthSession(
   host: HearthHost,
 ): Promise<HearthSession> {
   reserveParentForHost(ctx);
-  return openSession(ctx, options, host, { bind: () => childOpenerFor(ctx, host) });
+  return openSession(ctx, options, { host });
 }
 
 export interface PluginSessionOptions extends HearthSessionOptions {
@@ -562,28 +587,24 @@ export async function openPluginSession(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   { parentOnlyPackages = [], ...options }: PluginSessionOptions,
-): Promise<HearthSession> {
+): Promise<PluginSession> {
   if (isParentHostReserved(ctx.sessionManager.getSessionId()))
     throw new OrchestrationError("HOST_RESERVED");
   const parentOnlySnapshot = [...parentOnlyPackages];
   let active = true;
-  const session = await openSession(
-    ctx,
-    options,
-    { supportedTools: plainChildTools(pi) },
-    {
-      async prepare() {
-        const extensions = await findChildExtensions(ctx, parentOnlySnapshot);
-        return (request) =>
-          openPlainChild(pi, ctx, request, {
-            extensions,
-            assertSessionActive() {
-              if (!active) throw new Error("Plugin parent session closed");
-            },
-          });
-      },
+  const session = await openSession(ctx, options, {
+    tools: plainChildTools(pi),
+    async prepare() {
+      const extensions = await findChildExtensions(ctx, parentOnlySnapshot);
+      return (request) =>
+        openPlainChild(pi, ctx, request, {
+          extensions,
+          assertSessionActive() {
+            if (!active) throw new Error("Plugin parent session closed");
+          },
+        });
     },
-  );
+  });
   if (session.state !== "open") return session;
   return {
     ...session,

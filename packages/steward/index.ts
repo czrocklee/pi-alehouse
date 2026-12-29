@@ -14,17 +14,25 @@ import {
   takeCarriedChoices,
 } from "./runtime/session-handoff.ts";
 import { bindSessionPreset, type SessionPreset } from "./runtime/session-preset.ts";
+import { delegationSessionReport, type StartupRoles } from "./runtime/session-report.ts";
 import { SessionRouting } from "./runtime/session-routing.ts";
 import { delegationStatusJson, readDelegationSettingsReport } from "./runtime/settings-report.ts";
 import { StewardSupervision, unfinishedWork } from "./supervision.ts";
-import { cantTurnOff } from "./ui/delegation-layout.ts";
+import {
+  cantTurnOff,
+  closedDelegation,
+  type DelegationStartupIssue,
+} from "./ui/delegation-layout.ts";
 
 /** Alehouse's own plugins stay with the parent: a child neither delegates nor
  * draws Alehouse UI. */
 const ALEHOUSE_PLUGINS = ["@pi-alehouse/steward", "@pi-alehouse/lantern"];
 
 const delegationUsage = (command: string) =>
-  `Usage: ${command} [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings shows saved values and paths to the configuration guide and schema (--json prints machine-readable status).`;
+  `Usage: ${command} [on|off|<preset>|--status [ROLE]|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. --status lists this session's roles and presets; add a role for slot previews or blocked tools. settings shows saved values and paths to the configuration guide and schema (--json prints machine-readable status).`;
+
+const statusUsage = (command: string) =>
+  `Usage: ${command} --status [ROLE]\nInspect this session's roles and presets. Add a role to preview its slots or list the tools that blocked it at startup. For saved settings, run ${command} settings.`;
 
 const settingsUsage = (command: string) =>
   `Usage: ${command} settings [--json]\nInspect saved delegation settings and locate the configuration guide, JSON Schema and user alehouse.yaml. --json prints only the saved delegation status, not live readiness.`;
@@ -111,6 +119,7 @@ function reportCarried(ctx: ExtensionContext, routing: SessionRouting, dropped: 
 }
 
 interface LiveDelegation {
+  readonly roles: StartupRoles;
   readonly routing: SessionRouting;
   readonly unfinished: () => number;
   preset?: SessionPreset;
@@ -119,26 +128,36 @@ interface LiveDelegation {
 export default function steward(pi: ExtensionAPI): void {
   // Another extension's /clear can start a new session that keeps this one's choices.
   sessionHandoff();
-  const supervision = new StewardSupervision(pi);
+  // A fresh settings report must not change why this session stayed closed.
+  let closed: { issue: DelegationStartupIssue; roles?: StartupRoles } | undefined;
+  const supervision = new StewardSupervision(pi, () => closed?.issue);
   /** This plugin lifetime's open Owner and its session routing. */
   let current: LiveDelegation | undefined;
   // Register while Pi loads the plugin, never after acquiring an Owner.
   pi.on("session_tree", () => current?.preset?.restore());
-  /** Why this session has no Owner although roles are configured. */
-  let unavailable: string | undefined;
   bindAgentTools(pi, async (ctx) => {
     // One YAML snapshot per Owner, plus an explicit handoff or this Pi
     // session's preset. Plain children come from Hearth.
     // Saved Off still opens the Owner, with its tools hidden, so the
     // session can turn it on.
-    unavailable = undefined;
+    closed = undefined;
     const sessionId = ctx.sessionManager.getSessionId();
     const carried = takeCarriedChoices(sessionId);
     let opened = false;
     try {
-      const saved = readStewardSessionOptions(ctx);
-      if (saved.state !== "configured") return { state: saved.state };
-      const routing = new SessionRouting(saved.settings, Object.keys(saved.options.roles));
+      let saved;
+      try {
+        saved = readStewardSessionOptions(ctx);
+      } catch (error) {
+        closed = { issue: "invalid_settings" };
+        throw error;
+      }
+      if (saved.state === "no_roles") {
+        closed = { issue: saved.state };
+        return saved;
+      }
+      const configured = Object.keys(saved.options.roles);
+      const routing = new SessionRouting(saved.settings, configured);
       const hasUI = ctx.hasUI;
       const session = await openPluginSession(pi, ctx, {
         ...saved.options,
@@ -156,14 +175,22 @@ export default function steward(pi: ExtensionAPI): void {
           onRunAdmitted: () => supervision.onRunAdmitted(),
         }),
       });
+      if (session.state === "no_roles") return session;
+      const roles = { names: configured, toolIssues: session.toolIssues };
       if (session.state === "no_routes") {
-        unavailable =
-          "No saved role can run here: each lists a tool that is not active in this session or that a child cannot load (MCP, or from -e or an SDK host).";
+        closed = { issue: session.state, roles };
         // Saved Off asked for no delegation; say why only when it is asked for.
-        if (saved.settings.enabled) notify(ctx, unavailable);
+        if (saved.settings.enabled) {
+          const { message, level } = closedDelegation(closed.issue);
+          notify(ctx, message, level);
+        }
+        return session;
       }
-      if (session.state !== "open") return session;
-      const live: LiveDelegation = { routing, unfinished: () => unfinishedWork(session) };
+      const live: LiveDelegation = {
+        roles,
+        routing,
+        unfinished: () => unfinishedWork(session),
+      };
       let withdraw: (() => void) | undefined;
       const shutdown = (timeoutMs?: number) => {
         if (current === live) current = undefined;
@@ -219,7 +246,7 @@ export default function steward(pi: ExtensionAPI): void {
   });
   alehouseCommands(pi).registerCommand("alehouse-delegation", {
     description:
-      "Steward: control delegation (panel, on/off, preset) or inspect settings and locate the guide",
+      "Steward: control delegation, inspect session roles (--status) or find saved settings and the guide",
     getArgumentCompletions: (prefix) => {
       if (/^settings\s+/u.test(prefix)) {
         const rest = prefix.replace(/^settings\s+/u, "");
@@ -227,8 +254,14 @@ export default function steward(pi: ExtensionAPI): void {
           .filter((flag) => flag.startsWith(rest))
           .map((flag) => ({ value: `settings ${flag}`, label: `settings ${flag}` }));
       }
+      if (/^--status\s+/u.test(prefix)) {
+        const rest = prefix.replace(/^--status\s+/u, "");
+        return (current?.roles.names ?? closed?.roles?.names ?? [])
+          .filter((name) => name.startsWith(rest))
+          .map((name) => ({ value: `--status ${name}`, label: `--status ${name}` }));
+      }
       if (/\s/u.test(prefix)) return null;
-      const choices = ["settings"];
+      const choices = ["settings", "--status"];
       if (current) {
         choices.push("on", "off");
         if (current.routing.followsDefault) choices.push(...current.routing.presets);
@@ -268,13 +301,23 @@ export default function steward(pi: ExtensionAPI): void {
         return;
       }
       const live = current;
+      if (tokens[0] === "--status") {
+        const name = tokens[1];
+        if (tokens.length > 2 || name?.startsWith("-")) {
+          const help = tokens.length === 2 && name === "--help";
+          notify(ctx, statusUsage(command), help ? "info" : "warning");
+          return;
+        }
+        const roles = live?.roles ?? closed?.roles;
+        if (roles) {
+          const report = delegationSessionReport(ctx, roles, live?.routing, command, name);
+          notify(ctx, report.message, report.level);
+          return;
+        }
+      }
       if (!live) {
-        notify(
-          ctx,
-          unavailable ??
-            `Delegation is not open in this session. Run ${command} settings to inspect saved settings and find the configuration guide.`,
-          unavailable ? "warning" : "info",
-        );
+        const { message, level } = closedDelegation(closed?.issue, command);
+        notify(ctx, message, level);
         return;
       }
       if (tokens.length === 0) {

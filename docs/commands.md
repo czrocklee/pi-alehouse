@@ -15,7 +15,7 @@ Type `/alehouse-` in Pi and look for **Lantern** or **Steward** in the picker de
 | Lantern | [`/alehouse-stats`](#alehouse-stats)           | Inspect session activity or saved display settings. |
 | Lantern | [`/alehouse-context`](#alehouse-context)       | Estimate context occupancy.                         |
 | Lantern | [`/alehouse-cost`](#alehouse-cost)             | Inspect usage by model.                             |
-| Steward | [`/alehouse-delegation`](#alehouse-delegation) | Control delegation or inspect saved settings.       |
+| Steward | [`/alehouse-delegation`](#alehouse-delegation) | Manage delegation; inspect routes and settings.     |
 
 [Install either or both plugins](products.md#pack-and-install-locally) from verified local tarballs. Hearth and Joinery are libraries; neither they nor shared helpers register commands on their own.
 
@@ -41,10 +41,21 @@ Inspect the cost and tokens Pi recorded for this session, grouped by model. In f
 
 ### /alehouse-delegation
 
-- **No argument:** `/alehouse-delegation` opens the [Delegation panel](interface.md#delegation-panel) in fullscreen Pi when a plugin Owner is open and no dialog is pending. If an Owner is open but the panel cannot open, the command prints the mode and preset names, plus the default preset if any offered role uses it.
+- **No argument:** `/alehouse-delegation` opens the [Delegation panel](interface.md#delegation-panel) in fullscreen Pi when a plugin Owner is open and no dialog is pending. If an Owner is open but the panel cannot open, the command prints the mode and preset names, plus the default preset if any offered role uses it. You can still use the command to change session choices.
 - **On/Off:** `/alehouse-delegation on` enables delegation for this session. `/alehouse-delegation off` hides the `agent_*` tools until you turn delegation on again. Off is refused while any task is running, queued, finishing or waiting for an answer. Wait or stop active work in Agent Detail (`Alt+A`). For pending questions, ask the parent to answer (`agent_answer`) or release the Agent (`agent_kill`).
 - **Preset:** `/alehouse-delegation NAME` routes new Agents of roles without their own [role preset](routing.md#role-presets) through the named preset for the rest of this session. If every offered role has its own preset, the command suggests no preset names and typing a known one explains why nothing changes. Choosing a preset never turns delegation on or reroutes existing Agents.
-- **Session choices:** Pi remembers the [selected preset name](contract-steward.md#session-preset) on this branch for resume, not On/Off. The command never writes YAML. New sessions, forks and clones start from `alehouse.yaml`. To carry choices to a new session, use Steward's [session handoff](contract-steward.md#session-handoff) (for example from a `/clear` in your own extension). Session choices need an open plugin Owner, which opens only if at least one configured role can run in this session. If no Owner opened, the command reports that delegation is not open or that no saved role can run here.
+- **Session choices:** Pi remembers the [selected preset name](contract-steward.md#session-preset) on this branch for resume, not On/Off. The command never writes YAML. New sessions, forks and clones start from `alehouse.yaml`. To carry choices to a new session, use Steward's [session handoff](contract-steward.md#session-handoff) (for example from a `/clear` in your own extension). Session choices need an open plugin Owner.
+
+#### Inspect this session's roles and routes
+
+`/alehouse-delegation --status` shows which roles passed the [startup tool check](design/settings/delegation.md#roles-and-tools), their current presets and why other roles were excluded. It works in regular and fullscreen Pi, even while delegation is Off. `status` without the dashes still selects a preset named `status`.
+
+**On is a session choice, not a live tool check.** If another extension deactivates an `agent_*` tool, Hearth can withdraw the whole group without changing that choice. `--status` doesn't check or restore the active tools.
+
+- `/alehouse-delegation --status reader` previews all five slots for new Agents of the `reader` role. It shows model, requested effort and resulting thinking level or a local routing problem. The preview uses this session's edits and Pi's current model registry and parent thinking. It doesn't check credentials, permissions or provider availability. Existing Agents keep their route.
+- For an excluded role, the same command lists **all** its blocking tools. The overview shows up to three per role. `not registered` means Pi didn't list the tool, `inactive` means the parent didn't have it active, and `parent only` means it didn't qualify for children. The reasons come from startup, not a second check.
+
+**`settings --json` says `configured`, but `on` doesn't work?** The settings report reads the files as they are now. `--status` and `Alt+S` can tell you why delegation stayed closed at startup: no roles were configured, Steward couldn't read or validate the settings, or no role passed the tool check. After editing YAML, use `/new` to load it. Neither `on` nor `--status` rereads the files.
 
 #### Inspect the saved settings, not this session's choices
 

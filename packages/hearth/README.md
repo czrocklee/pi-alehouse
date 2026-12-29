@@ -66,11 +66,23 @@ Each role has a one-line `description`, literal `instructions` and an exact
 (`communicationToolNames`: `tell_parent` and `ask_parent`, which every child
 already has) is rejected with `INVALID_ROLE_DEFINITION`. An empty role map
 returns `{ state: "no_roles" }`. Hearth filters configured roles by the router
-and the tool names available at open. If none remain, it returns
-`{ state: "no_routes" }`. Neither result registers tools. An offered role is
-not proof that a child can open: for example, a parent tool from a package in
-`parentOnlyPackages` cannot be supplied by that extension in a child.
+and the tools available at open. If none remain, the result has
+`state: "no_routes"`. Neither result registers tools.
 `capacity` and `childSkills` are optional; skills are enabled by default.
+
+Only `openPluginSession` reports `toolIssues`, on `open` or `no_routes` when
+role tools blocked at least one role the router accepted. Each `PluginToolIssue`
+contains only `role`, `tool` and `reason`, in role map order and then tool list
+order. Check every issue for a role:
+
+- `not_registered`: Pi did not list the tool in the parent session.
+- `inactive`: the tool was registered but not active.
+- `parent_only`: the tool was active but its source or exposure ruled it out
+  for plain children, as with an inline extension.
+
+This is a snapshot, not a live check or permission decision. An offered role
+is not proof that a child can open: for example, a role tool from a package in
+`parentOnlyPackages` cannot be supplied by that extension in a child.
 
 ### Routing and live policy
 

@@ -86,6 +86,25 @@ test("a child observer's late rejection does not replace the host's open failure
   late.reject(new Error("display retired"));
 });
 
+test("an explicit host filters roles by supported tools without plugin diagnostics", async (t) => {
+  const options = {
+    roles: {
+      scout: { ...roles.worker, tools: ["read"] },
+      editor: { ...roles.worker, tools: ["read", "edit"] },
+    },
+  };
+  const host = { openChild: assert.fail, supportedTools: ["read"] };
+  const partial = await openHearthSession(context(), options, host);
+  assert.equal(partial.state, "open");
+  t.after(async () => assert.deepEqual(await partial.shutdown(), { closed: true }));
+  assert.deepEqual(partial.roles, ["scout"]);
+  assert(!("toolIssues" in partial));
+
+  const refused = await openHearthSession(context(), options, { ...host, supportedTools: [] });
+  assert.deepEqual(refused, { state: "no_routes" });
+  assert(!("toolIssues" in refused));
+});
+
 test("a pending role check cannot offer a role", async (t) => {
   const late = Promise.withResolvers();
   const router = { routable: () => late.promise, route: assert.fail };

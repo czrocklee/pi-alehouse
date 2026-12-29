@@ -28,6 +28,15 @@ The guide includes a minimal role and preset. Find both reference files in
 `lib/docs/design/settings/` as `delegation.md` and `alehouse.schema.json`.
 Use `/new` to load edits.
 
+**Current session:** `/alehouse-delegation --status` shows which roles passed
+the startup tool check, their current presets and which tools blocked other
+roles. On/Off is a session choice, not a check that `agent_*` tools are
+active. Add a role name, as in `/alehouse-delegation --status reader`, to
+preview all five slots or see all its blocking tools, even while Off.
+It doesn't reread YAML, start work or test credentials or permissions.
+The slot preview uses Pi's local model registry and current parent thinking;
+spawn checks again.
+
 Once delegation opens in the TUI, the Subagents widget above the editor shows
 the roster. Press `Alt+A` in regular or fullscreen Pi to open the **Agents**
 panel. Its Agent Detail view shows the transcript and Run info and lets you

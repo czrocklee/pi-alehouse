@@ -50,8 +50,12 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
 `,
   );
   const presetEntry = "pi-alehouse:steward:session-preset:v1";
-  const noRoutes =
-    "No saved role can run here: each lists a tool that is not active in this session or that a child cannot load (MCP, or from -e or an SDK host).";
+  function checkNoRoutesNotice(notice) {
+    assert.match(notice, /No role passed the tool check at startup/u);
+    assert.match(notice, /If .*picker.*Steward.*--status/u);
+    assert.doesNotMatch(notice, /\/alehouse-delegation/u);
+    assert.match(notice, /\/new\b/u);
+  }
   /** What the command says without an argument: `mode/preset`, or `off`. */
   const choiceIn = (text) => {
     const [, mode, preset] =
@@ -61,6 +65,12 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     return mode === "off" ? mode : `${mode}/${preset}`;
   };
   const unexpected = (operation) => () => assert.fail(`Unexpected ${operation}`);
+  const pressAltS = ({ extensionRunner }) =>
+    extensionRunner.getShortcuts({}).get("alt+s").handler(extensionRunner.createContext());
+  function completions({ extensionRunner }) {
+    const command = extensionRunner.getCommand("alehouse-delegation");
+    return (prefix) => command.getArgumentCompletions(prefix).map(({ value }) => value);
+  }
 
   const settings = () =>
     sdk.SettingsManager.inMemory(
@@ -235,9 +245,13 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       },
     });
     assert.match(notify.mock.calls[0].arguments[0], /delegation continues/);
+    await pressAltS(parent);
+    const [notice] = notify.mock.calls[1].arguments;
+    assert.match(notice, /Delegation panel is unavailable/u);
+    assert.doesNotMatch(notice, /not open|\/new\b/u);
     assert(parent.getActiveToolNames().includes("agent_spawn"));
     await parent.prompt("/alehouse-delegation off", { preflightResult: () => {} });
-    assert.match(notify.mock.calls[1].arguments[0], /Delegation is off/);
+    assert.match(notify.mock.calls[2].arguments[0], /Delegation is off/);
     late.reject(new Error("UI closed"));
     await nextTurn();
     assert(!parent.getActiveToolNames().some((name) => name.startsWith("agent_")));
@@ -438,18 +452,39 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const f = await fixture(t, { noTools: "all" });
     assert.deepEqual(f.parent.getActiveToolNames(), [], "respect the parent SDK tool exclusion");
     // The role needs read, which Pi withheld: no Owner opens and nothing publishes.
-    assert.deepEqual(f.notices.splice(0), [noRoutes]);
+    checkNoRoutesNotice(f.notices.shift());
+    const complete = completions(f.parent);
+    assert.deepEqual(complete(""), ["settings", "--status"]);
+    assert.deepEqual(complete("--status "), ["--status fixture"]);
+    assert.deepEqual(complete("--status x"), []);
     const expected = { state: "configured", enabled: true, roles: ["fixture"], preset: "team" };
     assert.deepEqual(await f.status(), expected);
     assert.deepEqual(f.requests, []);
   });
 
   test("saved Off stays quiet when no role can run, and turning it on says why", async (t) => {
-    const f = await fixture(t, { yaml: off, noTools: "all" });
-    assert.deepEqual(f.notices, []);
+    const notices = [];
+    const f = await fixture(t, {
+      yaml: off,
+      noTools: "all",
+      notify: (...args) => notices.push(args),
+    });
+    assert.deepEqual(notices, []);
     await f.parent.prompt("/alehouse-delegation on", { preflightResult: () => {} });
-    assert.deepEqual(f.notices.splice(0), [noRoutes]);
+    await pressAltS(f.parent);
+    assert.equal(notices.length, 2);
+    const [[message, level], [shortcut, shortcutLevel]] = notices.splice(0);
+    assert.match(message, /tool check at startup\. Run \/alehouse-delegation --status/u);
+    checkNoRoutesNotice(shortcut);
+    assert.equal(level, "warning");
+    assert.equal(shortcutLevel, level);
+    await f.parent.prompt("/alehouse-delegation --status fixture", { preflightResult: () => {} });
+    const [[report]] = notices;
+    assert.match(report, /Closed · no role passed/u);
+    assert.match(report, /fixture: read \(not registered\)/u);
+    assert.doesNotMatch(report, /Roles that passed|Slot preview|delegation on/u);
     assert.deepEqual(f.parent.getActiveToolNames(), []);
+    assert.deepEqual(f.requests, []);
   });
 
   test("saved Off opens the Owner with its tools hidden until the session turns it on", async (t) => {
@@ -794,6 +829,39 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     return { runtime, notices, command, status };
   }
 
+  test("fixing invalid YAML changes saved status before a new session can use the roles", async (t) => {
+    const { runtime, notices, command, status } = await handoffFixture(t, {
+      yaml: "version: 1\ndelegation: [PRIVATE_INPUT\n",
+    });
+    assert.deepEqual(notices.splice(0), [
+      ["Delegation could not open for this session.", "warning"],
+    ]);
+    await writeFile(userYaml, off);
+    const [[saved]] = await command("/alehouse-delegation settings --json");
+    assert.equal(JSON.parse(saved).state, "configured");
+
+    const [[closed, level]] = await command("/alehouse-delegation on");
+    assert.equal(level, "warning");
+    assert.match(closed, /\/alehouse-delegation settings\b/u);
+    await pressAltS(runtime.session);
+    assert.equal(notices.length, 1);
+    const [[shortcut, shortcutLevel]] = notices.splice(0);
+    assert.equal(shortcutLevel, level);
+    assert.doesNotMatch(shortcut, /\/alehouse-delegation/u);
+    for (const message of [closed, shortcut]) {
+      assert.match(message, /could not read or validate delegation settings at startup/u);
+      assert.match(message, /\/new\b/u);
+      assert.doesNotMatch(message, /PRIVATE_INPUT|No roles/u);
+    }
+    const active = () => runtime.session.getActiveToolNames().includes("agent_spawn");
+    assert.equal(active(), false);
+    await runtime.newSession();
+    assert.equal(await status(), "off");
+    await command("/alehouse-delegation on");
+    assert.equal(active(), true);
+    assert.equal(await readFile(userYaml, "utf8"), off);
+  });
+
   test("the active Delegation summary keeps Pi's suffix for a duplicate command", async (t) => {
     const { command } = await handoffFixture(t, {
       extensionFactories: [
@@ -803,6 +871,9 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const [[summary]] = await command("/alehouse-delegation:1");
     assert.equal(choiceIn(summary), "lead/team");
     assert.match(summary, /\/alehouse-delegation:1 on, off\b/u);
+    const [[report]] = await command("/alehouse-delegation:1 --status");
+    assert.match(report, /\/alehouse-delegation:1 --status ROLE/u);
+    assert.match(report, /\/alehouse-delegation:1 settings/u);
   });
 
   test("opening an Owner needs no late Pi registrations and leaves the session reusable", async (t) => {
@@ -833,7 +904,10 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       { times: 1 },
     );
     const first = await fixture(t, { sessionManager });
-    assert.deepEqual(first.notices, ["Delegation could not open for this session."]);
+    assert.deepEqual(first.notices.splice(0), ["Delegation could not open for this session."]);
+    await first.parent.prompt("/alehouse-delegation on", { preflightResult: () => {} });
+    assert.match(first.notices[0], /Delegation is not open in this session/u);
+    assert.doesNotMatch(first.notices[0], /at startup|\/new\b/u, "not a settings failure");
     assert(!first.parent.getActiveToolNames().includes("agent_spawn"));
     const next = await fixture(t, { sessionManager });
     assert.deepEqual(next.notices, []);
@@ -1068,15 +1142,89 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.equal(notices[0][1], "warning");
   });
 
+  test("--status distinguishes the startup offer from a withdrawn parent tool group", async (t) => {
+    const { parent, notices, requests } = await fixture(t);
+    const active = parent.getActiveToolNames();
+    assert(active.includes("agent_wait") && active.includes("agent_spawn"));
+    parent.setActiveToolsByName(active.filter((name) => name !== "agent_wait"));
+    await parent.extensionRunner.emit({ type: "before_agent_start", prompt: "", images: [] });
+    const withdrawn = parent.getActiveToolNames();
+    assert(!withdrawn.some((name) => name.startsWith("agent_")));
+
+    const before = notices.length;
+    await parent.prompt("/alehouse-delegation --status", { preflightResult: () => {} });
+    assert.equal(notices.length, before + 1);
+    const report = notices[before];
+    assert.match(report, /Session choice: On\b/u);
+    assert.match(report, /Roles that passed the startup tool check:/u);
+    assert.match(report, /fixture: team \(default\)/u);
+    assert.match(report, /Current agent_\* tool activation is not checked\./u);
+    assert.deepEqual(parent.getActiveToolNames(), withdrawn);
+    assert.deepEqual(requests, []);
+  });
+
+  test("--status reports the current offer and preset choices, not a later settings file", async (t) => {
+    const yaml = withHelper("read")
+      .replace(
+        "  models:\n",
+        `    blocked:
+      description: Hidden role
+      instructions: PRIVATE_INPUT
+      tools: [read, missing_one, missing_two, missing_three, missing_four]
+  models:
+`,
+      )
+      .replaceAll("wide", "status");
+    const { command, runtime } = await handoffFixture(t, { yaml });
+    const session = runtime.session;
+    const report = async (arg = "", level = "info") => {
+      const notices = await command(`/alehouse-delegation --status${arg}`);
+      assert.equal(notices.length, 1);
+      assert.equal(notices[0][1], level);
+      return notices[0][0];
+    };
+    const before = await report();
+    assert.match(before, /fixture: status \(role preset\)/u);
+    assert.match(before, /helper: team \(default\)/u);
+    assert.match(before, /blocked: missing_one \(not registered\), .*\+1 more/u);
+    assert.doesNotMatch(before, /PRIVATE_INPUT|missing_four|Slot preview/u);
+    assert.match(await report(" fixture"), /d1: "plugin-entry-fixture\/scout-child" · off → off/u);
+    assert.match(await report(" helper"), /d1: "plugin-entry-fixture\/child" · off → off/u);
+    await command("/alehouse-delegation status");
+    await command("/alehouse-delegation off");
+    await writeFile(userYaml, "version: 1\n");
+    const [[saved]] = await command("/alehouse-delegation settings --json");
+    assert.equal(JSON.parse(saved).state, "no_roles");
+    const entries = session.sessionManager.getEntries();
+    const after = await report();
+    assert.match(after, /Session choice: Off · mode: lead/u);
+    assert.match(after, /fixture: status \(role preset\)/u);
+    assert.match(after, /helper: status \(default\)/u);
+    const blocked = await report(" blocked");
+    assert.match(blocked, /missing_four \(not registered\)/u);
+    assert.doesNotMatch(blocked, /PRIVATE_INPUT|Slot preview|helper:|fixture:|read \(/u);
+    const preview = await report(" helper");
+    assert.equal(preview.match(/"plugin-entry-fixture\/scout-child" · off → off/gu)?.length, 5);
+    assert.doesNotMatch(preview, /missing_one|fixture:|PRIVATE_INPUT/u);
+    const unknown = await report(" UNKNOWN_INPUT", "warning");
+    assert.match(unknown, /^No such role in this session\./u);
+    assert.doesNotMatch(unknown, /UNKNOWN_INPUT/u);
+    assert.match(await report(" helper extra", "warning"), /^Usage: .* --status/u);
+    assert.deepEqual(session.sessionManager.getEntries(), entries);
+    assert(!session.getActiveToolNames().includes("agent_spawn"));
+    assert.equal(await readFile(userYaml, "utf8"), "version: 1\n");
+  });
+
   for (const [tool, presets] of [
     ["read", ["wide", "team"]],
     ["missing_fixture_tool", []],
   ]) {
     test(`/alehouse-delegation completes presets only for offered roles following the default (${tool})`, async (t) => {
       const { parent } = await fixture(t, { yaml: withHelper(tool) });
-      const command = parent.extensionRunner.getCommand("alehouse-delegation");
-      const complete = (prefix) => command.getArgumentCompletions(prefix).map(({ value }) => value);
-      assert.deepEqual(complete(""), ["settings", "on", "off", ...presets]);
+      const complete = completions(parent);
+      assert.deepEqual(complete(""), ["settings", "--status", "on", "off", ...presets]);
+      assert.deepEqual(complete("--status "), ["--status fixture", "--status helper"]);
+      assert.deepEqual(complete("--status h"), ["--status helper"]);
       assert.deepEqual(
         complete("w"),
         presets.filter((name) => name.startsWith("w")),

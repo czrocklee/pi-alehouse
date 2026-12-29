@@ -75,6 +75,31 @@ const FIRST = 0;
 /** Dividers show only when everything else fits. */
 const DIVIDER_RANK = 90;
 
+export type DelegationStartupIssue = "no_roles" | "invalid_settings" | "no_routes";
+
+export function closedDelegation(
+  issue?: DelegationStartupIssue,
+  command?: string,
+): { message: string; level: "info" | "warning" } {
+  const inspect = (arg: string) =>
+    command
+      ? `Run ${command} ${arg}`
+      : `If Pi's picker lists Steward's Delegation command, add "${arg}"`;
+  const reload = "Start a new session (/new in the TUI) to load YAML edits.";
+  if (issue === "no_routes")
+    return {
+      message: `No role passed the tool check at startup. ${inspect("--status")} to see which tools blocked each role. ${reload}`,
+      level: "warning",
+    };
+  const lines = ["Delegation is not open in this session."];
+  if (issue === "no_roles") lines.push("No roles were configured at startup.");
+  if (issue === "invalid_settings")
+    lines.push("Steward could not read or validate delegation settings at startup.");
+  lines.push(`${inspect("settings")} to inspect saved settings and find the configuration guide.`);
+  if (issue) lines.push(reload);
+  return { message: lines.join(" "), level: issue === "invalid_settings" ? "warning" : "info" };
+}
+
 export const cantTurnOff = (unfinished: number): Note => ({
   text: `Cannot turn off: ${unfinished} unfinished. Wait for active work or stop it in Agent Detail (Alt+A). For questions, have the parent answer (agent_answer) or release the Agent (agent_kill).`,
   tone: "warning",

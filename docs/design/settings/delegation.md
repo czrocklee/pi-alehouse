@@ -164,14 +164,30 @@ in a new session.
 
 ## Validation and troubleshooting
 
-`settings` and `settings --json` inspect disk, not the current session.
-Neither tests models, credentials, tool availability or permissions.
+**Which roles passed the startup check?** `/alehouse-delegation --status`
+shows their current presets, even while delegation is Off. For an excluded
+role, check its [tools and their sources](#roles-and-tools). The listed tools
+were missing from Pi's registry, inactive in the parent or available only to
+the parent at startup. On is a session choice, not proof that the `agent_*`
+tools are still active.
+
+For the example above, `/alehouse-delegation --status summarizer` previews
+`d1`–`d5` for a new Agent. Each row shows the model, effort and resulting
+thinking level or a routing problem. This uses Pi's current local registry,
+not a provider request. For an excluded role, the command lists all blocking
+tools instead of previewing slots.
+
+**What is saved?** `settings` and `settings --json` inspect disk, not the
+current session. If the session started without roles or with invalid settings,
+fixing the file changes the report right away. Neither `--status` nor `on`
+loads the edits. Use `/new` when you're ready to switch. Neither report
+verifies credentials or permissions.
 
 | Result                               | Check                                                                                   |
 | ------------------------------------ | --------------------------------------------------------------------------------------- |
 | `no_roles`                           | User path and `delegation.roles`. Installing Steward doesn't create roles.              |
 | `invalid_settings`                   | Check file paths and readability, then the text report for YAML or routing errors.      |
-| `configured` but delegation not open | Start a fresh session. If no role can run, check active parent tools and their sources. |
+| `configured` but delegation not open | `/alehouse-delegation --status` explains startup issues. Use `/new` to load YAML edits. |
 | `PRESET_MODEL_UNAVAILABLE`           | Exact physical model ID in the selected preset and slot.                                |
 | `THINKING_INCOMPATIBLE`              | Parent thinking and the slot's supported effort levels.                                 |
 | `QUEUE_FULL`                         | Waiting Runs. A full queue rejects new work even if another provider is idle.           |
