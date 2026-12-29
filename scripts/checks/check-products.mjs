@@ -32,6 +32,7 @@ import {
   stewardData,
 } from "./steward-artifact.mjs";
 
+const childTimeoutMs = 180_000;
 const version = "0.1.0-preview.0";
 const pi = "@earendil-works/pi-coding-agent";
 const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
@@ -138,7 +139,7 @@ export function snapshotPreviews(raw, snapshot) {
 }
 
 function run(label, command, args, cwd, env) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 180_000 });
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: childTimeoutMs });
   if (result.status !== 0 || result.error)
     throw new Error(
       `${label} failed (${result.error?.message ?? result.signal ?? result.status})\n${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd(),
@@ -357,7 +358,7 @@ function checkProducts(args) {
       mkdirSync(host);
       installPreviews(install, standalone, snapshot, digests, env, ["joinery", "lantern"]);
       stageDependencies(host, locked, hostPins, new Set());
-      process.stdout.write(checkLanternInstall(standalone, host, env));
+      process.stdout.write(checkLanternInstall(standalone, host, env, childTimeoutMs));
 
       mkdirSync(first);
       installPreviews(install, first, initial, before, env, names);

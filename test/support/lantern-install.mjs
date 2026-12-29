@@ -5,7 +5,7 @@ import { run } from "./package-fixture.mjs";
 import { piVersion } from "./pi-baseline.mjs";
 
 // Pi supplies the plugin's peers through its loader, not the consumer's node_modules.
-export function checkLanternInstall(consumer, host, env) {
+export function checkLanternInstall(consumer, host, env, timeout) {
   for (const file of ["lantern-consumer.mjs", "product-offline-guard.mjs"])
     copyFileSync(new URL(`../../scripts/checks/${file}`, import.meta.url), join(host, file));
 
@@ -25,6 +25,7 @@ export function checkLanternInstall(consumer, host, env) {
     [join(host, "lantern-consumer.mjs"), piVersion],
     consumer,
     env,
+    timeout,
   );
   assert.match(
     output,
