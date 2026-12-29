@@ -203,6 +203,7 @@ for (const product of ["hearth", "joinery", "lantern", "steward"]) {
       "package.json",
       "packages",
       "scripts/stage-package.mjs",
+      "scripts/checks/package-imports.mjs",
       "scripts/checks/steward-artifact.mjs",
       "src",
       "tsconfig.json",

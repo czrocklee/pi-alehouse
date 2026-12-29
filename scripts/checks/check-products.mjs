@@ -24,6 +24,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertHearthPeers, checkHearthInstall } from "../../test/support/hearth-install.mjs";
 import { checkLanternInstall } from "../../test/support/lantern-install.mjs";
 import {
   assertNoAmbientModules,
@@ -216,11 +217,11 @@ function stageDependencies(consumer, locked, pins, copied) {
 
 function prepareInstall(scratch, env, locked) {
   const options = offlineNpmOptions(scratch);
-  const npm = (cwd, verb, ...args) =>
+  const npm = (cwd, verb, flags, ...args) =>
     run(
       `Offline npm ${verb}`,
       "npm",
-      [verb, ...options, "--legacy-peer-deps", "--no-audit", "--no-fund", "--prefix", cwd, ...args],
+      [verb, ...flags, "--no-audit", "--no-fund", "--prefix", cwd, ...args],
       cwd,
       env,
     );
@@ -229,14 +230,19 @@ function prepareInstall(scratch, env, locked) {
   assert.equal(realpathSync(yaml), yaml, "YAML must be a physical development dependency");
   assert.equal(readJson(manifest(yaml)).version, yamlVersion);
   assert.equal(locked["node_modules/yaml"]?.version, yamlVersion);
-  npm(scratch, "pack", "--pack-destination", scratch, yaml);
-  return (consumer, ...archives) => {
+  npm(scratch, "pack", options, "--pack-destination", scratch, yaml);
+  return (consumer, hearthOnly, ...archives) => {
     writeFileSync(manifest(consumer), '{"private":true,"type":"module"}\n', { flag: "wx" });
-    npm(consumer, "install", "--omit=dev", join(scratch, `yaml-${yamlVersion}.tgz`), ...archives);
+    // Hearth alone gets an empty cache and normal peer resolution, not the plugins' YAML.
+    if (hearthOnly)
+      return npm(consumer, "install", offlineNpmOptions(consumer), "--omit=dev", ...archives);
+    const yamlTarball = join(scratch, `yaml-${yamlVersion}.tgz`);
+    npm(consumer, "install", options, "--legacy-peer-deps", "--omit=dev", yamlTarball, ...archives);
   };
 }
 
 function installPreviews(install, consumer, snapshot, digests, env, selected) {
+  const hearthOnly = selected.length === 1 && selected[0] === "hearth";
   // Allow only the known preview dependency edges before npm sees the inputs.
   for (const product of selected) {
     const tarball = join(snapshot, archiveName(product));
@@ -255,10 +261,11 @@ function installPreviews(install, consumer, snapshot, digests, env, selected) {
     assert.equal(pkg.scripts, undefined, `${pkg.name} must not ship lifecycle hooks`);
     assert.deepEqual(pkg.dependencies ?? {}, products[product], `${pkg.name} dependencies`);
     if (product === "steward") assertStewardEntrypoints(pkg);
+    if (hearthOnly) assertHearthPeers(pkg);
     for (const field of ["optionalDependencies", "bundleDependencies", "bundledDependencies"])
       assert.equal(pkg[field], undefined, `${pkg.name} must not declare ${field}`);
   }
-  install(consumer, ...selected.map((name) => join(snapshot, archiveName(name))));
+  install(consumer, hearthOnly, ...selected.map((name) => join(snapshot, archiveName(name))));
   const installed = readJson(join(consumer, "package-lock.json")).packages;
   for (const product of names) {
     const key = `node_modules/@pi-alehouse/${product}`;
@@ -348,6 +355,11 @@ function checkProducts(args) {
 
     const first = join(scratch, "first-consumer");
     if (!delegation) {
+      const hearth = join(scratch, "hearth-consumer");
+      mkdirSync(hearth);
+      installPreviews(install, hearth, snapshot, digests, env, ["hearth"]);
+      process.stdout.write(checkHearthInstall(hearth, env, childTimeoutMs));
+
       // Neither the other products nor Pi's own dependencies should satisfy plugin imports.
       const standalone = join(scratch, "lantern-consumer");
       const host = join(scratch, "lantern-host");

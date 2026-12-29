@@ -10,6 +10,7 @@ import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { isRelative, moduleEdges, moduleReferences } from "./checks/package-imports.mjs";
 import {
   allowsStewardExternal,
   allowsStewardLocalEdge,
@@ -110,7 +111,6 @@ const specs = new Map([
 ]);
 
 const isIn = (path, dir) => path.startsWith(dir + sep);
-const isRelative = (specifier) => specifier.startsWith("./") || specifier.startsWith("../");
 const isDeclaration = (path) => /\.d\.(ts|mts)$/.test(path);
 const packageNameOf = (specifier) => specifier.match(/^(@[^/]+\/[^/]+|[^/]+)/)?.[0];
 const isSiblingPackage = (name) => name?.startsWith("@pi-alehouse/");
@@ -125,47 +125,6 @@ function failDiagnostics(diagnostics) {
       }),
     );
   }
-}
-
-// Include declaration and JSDoc imports in the closure. Only literal ESM
-// references can be checked against the staged files.
-function moduleReferences(path, text, visit) {
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-  function scan(node) {
-    let reference;
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      reference = node.moduleSpecifier;
-    } else if (ts.isImportTypeNode(node)) {
-      reference = ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined;
-      if (!reference) throw new Error(`${path}: cannot resolve import type`);
-    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      reference = node.arguments[0];
-      if (!reference) throw new Error(`${path}: missing dynamic import specifier`);
-    } else if (
-      ts.isExternalModuleReference(node) ||
-      (ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === "require")
-    ) {
-      throw new Error(`${path}: unexpected CommonJS module reference`);
-    }
-    if (reference) {
-      if (!ts.isStringLiteralLike(reference))
-        throw new Error(`${path}: cannot resolve non-literal module reference`);
-      visit(reference, node);
-    }
-    ts.forEachChild(node, scan);
-    for (const doc of node.jsDoc ?? []) scan(doc);
-  }
-  scan(source);
-  if (
-    source.referencedFiles.length ||
-    source.typeReferenceDirectives.length ||
-    source.libReferenceDirectives.length
-  ) {
-    throw new Error(`${path}: unexpected triple-slash reference`);
-  }
-  return source;
 }
 
 function rewriteSpecifiers(path, text, replacement) {
@@ -270,29 +229,15 @@ function auditImports(modules, manifest, spec, siblingEntries) {
   // The entry audit walks both closures over these same verified imports.
   const imports = new Map();
   for (const [member, contents] of modules) {
-    const core = spec.isolatedCore;
-    const inCore = core && member.startsWith(core);
-    const edges = [];
+    const edges = moduleEdges(member, contents, modules, spec.isolatedCore);
     imports.set(member, edges);
-    moduleReferences(member, contents.toString(), ({ text: specifier }, node) => {
-      const typeOnly = isDeclaration(member) || ts.isImportTypeNode(node);
-      const target = isRelative(specifier) ? join(dirname(member), specifier) : undefined;
-      edges.push({ specifier, target, typeOnly });
-      if (target) {
-        const file = typeOnly ? target.replace(/\.(m?)js$/, ".d.$1ts") : target;
-        if (!modules.has(file) || (inCore && !file.startsWith(core)))
-          throw new Error(`${member} imports ${specifier} outside its package closure`);
-      } else if (!isBuiltin(specifier)) {
-        const name = packageNameOf(specifier);
-        if (
-          inCore ||
-          !declared.has(name) ||
-          (isSiblingPackage(name) && !publicEntries.has(specifier))
-        )
-          throw new Error(`${member} imports undeclared ${specifier}`);
-        if (!typeOnly) runtimeImports.add(specifier);
-      }
-    });
+    for (const { specifier, target, typeOnly } of edges) {
+      if (target || isBuiltin(specifier)) continue;
+      const name = packageNameOf(specifier);
+      if (!declared.has(name) || (isSiblingPackage(name) && !publicEntries.has(specifier)))
+        throw new Error(`${member} imports undeclared ${specifier}`);
+      if (!typeOnly) runtimeImports.add(specifier);
+    }
   }
   if (spec.requiredSiblingEntry && !runtimeImports.has(spec.requiredSiblingEntry))
     throw new Error(`Missing runtime import of ${spec.requiredSiblingEntry}`);

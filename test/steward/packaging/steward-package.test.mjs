@@ -584,6 +584,33 @@ test("installed Steward reports settings, restores the preset and supplies host 
   assert.deepEqual(readFileSync(yamlPath), yamlBytes);
   await checkInstalledTypes(t, consumer, host, env);
 
+  const artifacts = [...standaloneArtifacts, packPreview("lantern")];
+  function previewSet(scratch, name, changed) {
+    const previews = join(scratch, name);
+    mkdirSync(previews);
+    for (const { preview, tarball } of artifacts) {
+      if (preview === changed)
+        offlineNpm(scratch, env)("pack", "--pack-destination", previews, join(scratch, preview));
+      else cpSync(tarball, join(previews, basename(tarball)));
+    }
+    const sums = run("sha256sum", readdirSync(previews), previews, env);
+    writeFileSync(join(previews, "SHA256SUMS"), sums);
+    return previews;
+  }
+
+  function rejectPreviews(scratch, ...args) {
+    const script = join(repo, "scripts/checks/check-products.mjs");
+    const result = spawnSync(process.execPath, [script, ...args], {
+      cwd: scratch,
+      env,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    return result.stderr;
+  }
+
   await t.test("the product gate rejects stale Steward data even with fresh checksums", (t) => {
     const scratch = packageScratch(t, "stale-steward");
     const copy = join(scratch, "steward");
@@ -595,32 +622,26 @@ test("installed Steward reports settings, restores the preset and supplies host 
       "lib/docs/design/settings/alehouse.schema.json",
     ];
     for (const member of data) appendFileSync(join(copy, member), "\n");
-    const previews = join(scratch, "previews");
-    mkdirSync(previews);
-    offlineNpm(scratch, env)("pack", "--pack-destination", previews, copy);
-    for (const { preview, tarball } of [...standaloneArtifacts, packPreview("lantern")]) {
-      if (preview !== "steward") cpSync(tarball, join(previews, basename(tarball)));
-    }
-    const sums = run("sha256sum", readdirSync(previews), previews, env);
-    writeFileSync(join(previews, "SHA256SUMS"), sums);
-
-    const result = spawnSync(
-      process.execPath,
-      [join(repo, "scripts/checks/check-products.mjs"), previews],
-      {
-        cwd: scratch,
-        env,
-        encoding: "utf8",
-        timeout: 60_000,
-      },
-    );
-    assert.ifError(result.error);
-    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const stderr = rejectPreviews(scratch, previewSet(scratch, "candidate", "steward"));
     const mismatch = /^check-products: Installed Steward data differs from source: (.+)$/mu.exec(
-      result.stderr,
+      stderr,
     );
-    assert.ok(mismatch, result.stderr);
+    assert.ok(mismatch, stderr);
     assert.deepEqual(mismatch[1].split(", ").sort(), data.sort());
+  });
+
+  await t.test("the paired gate rejects a lazy Pi import in the candidate core", (t) => {
+    const scratch = packageScratch(t, "candidate-hearth");
+    const previous = previewSet(scratch, "previous");
+    const copy = join(scratch, "hearth");
+    cpSync(join(consumer, "node_modules", nameOf("hearth")), copy, { recursive: true });
+    appendFileSync(
+      join(copy, "lib/packages/hearth/core/index.js"),
+      '\nconst lazy = () => import("@earendil-works/pi-ai");\n',
+    );
+    const candidate = previewSet(scratch, "candidate", "hearth");
+    const stderr = rejectPreviews(scratch, "--upgrade-from", previous, candidate);
+    assert.match(stderr, /core\/index\.js imports undeclared @earendil-works\/pi-ai/u);
   });
 });
 
