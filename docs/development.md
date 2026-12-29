@@ -83,8 +83,9 @@ gate and product gates are offline and make no live provider calls.
 
 - `npm run build` compiles Hearth, Joinery, Steward, the shared command entry
   and settings TypeScript with the root `tsconfig.json`. It copies the shared
-  and Joinery `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml` into `dist/`
-  for local test execution. There is no `generated/` directory or dependency
+  and Joinery `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml`,
+  [configuration guide](design/settings/delegation.md) and [schema](design/settings/alehouse.schema.json)
+  into `dist/` for local test execution. There is no `generated/` directory or dependency
   patching.
 - `npm run lint` checks typed TypeScript, `.mjs` helpers, `scripts/**/*.mjs`
   and tests with zero warnings allowed and no autofix. The repository unit
@@ -175,9 +176,10 @@ Verify the packed archives and exercise them offline in an isolated consumer:
 ```
 
 - `npm run check:products -- "$previews"` installs the exact four tarballs
-  offline in a clean consumer. It checks public Hearth and Joinery entries,
-  both plugin load orders in Pi RPC, host command collisions and an explicit
-  Steward host Run with a real SDK child, a scripted model and synthetic guards.
+  offline in two clean consumers. It checks [plugin replacement and removal](validation-evidence.md#first-setup-replacement-and-removal),
+  public Hearth and Joinery entries, both plugin load orders in Pi RPC,
+  host command collisions and an explicit Steward host Run with a real SDK
+  child, a scripted model and synthetic guards.
   It also compiles a [strict host consumer](../test/support/steward-host-consumer.mts)
   and the guide and contract examples of Steward's session handoff. It compiles
   the packaged guide's [Run badge example](../packages/steward/README.md#report-a-run-badge)

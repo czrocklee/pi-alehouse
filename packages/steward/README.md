@@ -22,6 +22,12 @@ usage without reading settings. On a template it can send a prompt to the
 model. Avoid template names like `alehouse-delegation:2.md`: if Pi assigns
 that name to an extension, selecting the template runs the command instead.
 
+**Configuration:** `/alehouse-delegation settings` shows saved values and
+locates the offline configuration guide, JSON Schema and user `alehouse.yaml`.
+The guide includes a minimal role and preset. Find both reference files in
+`lib/docs/design/settings/` as `delegation.md` and `alehouse.schema.json`.
+Use `/new` to load edits.
+
 Once delegation opens in the TUI, the Subagents widget above the editor shows
 the roster. Press `Alt+A` in regular or fullscreen Pi to open the **Agents**
 panel. Its Agent Detail view shows the transcript and Run info and lets you

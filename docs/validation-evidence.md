@@ -35,7 +35,10 @@ npm run check:plugin-delegation -- "$previews"
 
 Use a real temporary directory outside the checkout without a surrounding
 `node_modules`. The checksums in `SHA256SUMS` identify the exact bytes tested;
-they do not authenticate an untrusted publisher.
+they do not authenticate an untrusted publisher. Both product checks compare
+Steward's installed `defaults.yaml`, configuration guide and JSON Schema
+byte for byte with the candidate checkout. This comparison applies only to
+the candidate, not the earlier build in an upgrade check.
 
 `npm run check:products -- "$previews"` installs those exact bytes offline and
 checks the public Hearth and Joinery entries, including Joinery's `/format`.
@@ -106,6 +109,38 @@ inspect `oak #2`. After releasing `oak`, it checks that `Alt+A` opens Runs
 directly, reads both results and verifies that the parent still receives the
 update and completion notice. This exercises the installed plugin, not a
 physical terminal.
+
+## First setup, replacement and removal
+
+The [installed product smoke](../scripts/checks/product-smoke.mjs) checks
+first setup without `alehouse.yaml`: Steward reports `no_roles` with delegation
+Off and inspection creates no YAML file. The [plugin switch](products.md#upgrade-or-remove-plugins)
+uses a separate Pi agent directory with fixture settings. Each step starts a
+fresh Pi RPC process. The check follows the plugin paths reported by Pi across
+the switch and both removals. It checks command names, saved delegation settings
+and both usage color groups. After removing Steward from `packages`, Lantern must
+still report the same footer settings. After removing both, only the unrelated
+fixture command may remain. That command must work throughout. Each restart must
+leave user YAML and unrelated Pi settings unchanged and workspace YAML absent.
+
+By default `check:products` installs the **same verified archives twice**.
+This checks replacing the consumer directory, not upgrading between builds.
+For a paired check, use two trusted preview sets. First run the earlier build's
+own `check:products` on its archives: only that revision knows its exact Steward
+file inventory. Then, from the candidate checkout, run:
+
+```sh
+npm run check:products -- --upgrade-from "$previous" "$previews"
+```
+
+Both arguments are preview directories, not checkouts. The gate verifies both
+checksum lists before installing, rejects identical archive sets and always
+checks the candidate's exact Steward inventory. The earlier build must have
+the same preview version, package dependencies, Steward entries and compatible
+commands and reports. Record both revisions and archive hashes: different
+archives can differ only in documentation. This is not a settings migration,
+an in-place npm update, a theme switch or a test of physical file deletion.
+The [Runs trial](design/runs.md#validation-and-next-decisions) is separate.
 
 ## Owner transitions and supervision
 

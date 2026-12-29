@@ -93,6 +93,7 @@ test("check rejects product type errors without publishing a failed build", (t) 
     "packages/lantern",
     "packages/steward",
     "scripts/build",
+    "scripts/checks/steward-artifact.mjs",
     "src/commands",
     "src/settings",
     "src/shared",
@@ -115,7 +116,13 @@ test("check rejects product type errors without publishing a failed build", (t) 
 });
 
 test("check preserves published dist output when leaf copying rejects a symlink alias", (t) => {
-  const cwd = checkFixture(t, ["packages", "scripts/build", "src", "tsconfig.json"]);
+  const cwd = checkFixture(t, [
+    "packages",
+    "scripts/build",
+    "scripts/checks/steward-artifact.mjs",
+    "src",
+    "tsconfig.json",
+  ]);
   const markerPath = "dist/previous-build.txt";
   const markerContents = "previous compiler output\n";
   put(cwd, markerPath, markerContents);

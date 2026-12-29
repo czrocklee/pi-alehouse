@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -7,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -75,6 +77,46 @@ test("snapshots exactly the bytes verified by the current preview inventory", (t
       observed.get(name).integrity,
       `sha512-${createHash("sha512").update(name).digest("base64")}`,
     );
+  }
+});
+
+test("upgrade paths must unambiguously select two distinct verified builds", (t) => {
+  const previous = fixture(t);
+  const candidate = fixture(t);
+  const reject = (from, to, reason) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${candidate.root}`,
+        join(import.meta.dirname, "../../../scripts/checks/check-products.mjs"),
+        "--upgrade-from",
+        from,
+        to,
+      ],
+      { encoding: "utf8", env: { TMPDIR: candidate.root }, timeout: 10_000 },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, reason);
+    assert.deepEqual(readdirSync(candidate.root), ["input"]);
+  };
+  writeFileSync(previous.checksums, previous.rows.toReversed().join("\n") + "\n");
+  reject(previous.input, candidate.input, /identical preview archives/);
+
+  const link = join(previous.root, "current");
+  symlinkSync(candidate.input, link);
+  // The filesystem selects candidate.input; lexical normalization selects previous.input.
+  const ambiguous = `${link}/../input`;
+  reject(ambiguous, candidate.input, /real, canonical preview directory/);
+  reject(previous.input, ambiguous, /real, canonical preview directory/);
+
+  for (const { input } of [previous, candidate]) {
+    const path = join(input, archives[0]);
+    writeFileSync(path, "changed");
+    reject(previous.input, candidate.input, /Checksum mismatch/);
+    writeFileSync(path, archives[0]);
   }
 });
 

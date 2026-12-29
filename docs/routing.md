@@ -14,12 +14,11 @@ preset and changed preset slots. Sessions
 start [Off](#off) unless the file sets `delegation.enabled: true`; spawning an
 Agent requires at least one [role](#agent-roles) and a preset for each role.
 
-For a first setup, combine [a model preset](#model-presets) and
-[a role](#agent-roles) in the same `delegation` map in
-`<Pi agent directory>/alehouse.yaml`. Replace the example model IDs with
-physical models in your Pi registry. Run `/alehouse-delegation settings` to
-check the saved role names, presets and source layers. This does not test
-models or tools, or open delegation in the current session.
+Run `/alehouse-delegation settings` to check saved role names, presets and
+source layers. The report also locates your user file and the installed
+[configuration guide](design/settings/delegation.md), which pairs a
+[role](#agent-roles) with a [model preset](#model-presets). Inspection does
+not test models or tools, or open delegation in the current session.
 
 With plugin delegation open, the [Delegation panel](interface.md#delegation-panel)
 (`Alt+S`, fullscreen only) changes this session's mode, default preset and

@@ -195,10 +195,10 @@ coordinate separate Pi processes. The host
 binds required guards in each child, registers and activates the returned
 parent tools and owns teardown. The explicit host entry does not write YAML.
 
-`node scripts/stage-package.mjs steward <new-dir>` stages only the plugin
-and explicit host closures, plus the packaged mode defaults
-(`lib/packages/steward/defaults.yaml`) their settings reader loads. The tarball
-contains no CLI, role catalogue or permission implementation. It pins `@pi-alehouse/hearth`, `@pi-alehouse/joinery`
+`node scripts/stage-package.mjs steward <new-dir>` stages the plugin and
+explicit host closures, the packaged modes (`lib/packages/steward/defaults.yaml`)
+and the offline configuration guide and schema (`lib/docs/design/settings/`).
+The tarball contains no CLI, role catalogue or permission implementation. It pins `@pi-alehouse/hearth`, `@pi-alehouse/joinery`
 and `yaml@2.9.1`, with no `@gotgenes/pi-permission-system` or `pi-web-access`
 dependency.
 The host supplies Pi and TypeBox. See
@@ -321,8 +321,10 @@ invoke `@pi-alehouse/steward/host` on your behalf. Start `pi` without
 native command picker to discover the [direct commands](commands.md). With both
 plugins and no name conflicts, look for `/alehouse-context`, `/alehouse-cost`,
 `/alehouse-delegation` and `/alehouse-stats`. `/alehouse-delegation settings --json`
-can report `no_roles` on a successful installation; [configure roles and routes](routing.md)
-before trying to delegate.
+can report `no_roles` on a successful installation. Run
+`/alehouse-delegation settings` to locate your user `alehouse.yaml` and
+Steward's installed [configuration guide](design/settings/delegation.md)
+and [JSON Schema](design/settings/alehouse.schema.json).
 
 For an authorized one-off local trial, use a separate scratch cwd, HOME, XDG
 state and `PI_CODING_AGENT_DIR`, and load one installed plugin directly without
@@ -334,6 +336,32 @@ pi --offline --no-extensions -e "$consumer/node_modules/@pi-alehouse/steward"
 
 `--offline` disables Pi's startup network activity; it does not block network
 access by prompts or tools, isolate extension code or authorize a live-provider trial.
+
+#### Upgrade or remove plugins
+
+For an upgrade, [install the new archives in a new consumer](#pack-and-install-locally).
+Different builds can have the **same preview version and filenames**. Check the
+new build's own trusted `SHA256SUMS`. Don't install over the old directory or
+mix the two builds' packages. For removal alone, skip the install.
+
+1. Read any [Run results](interface.md#runs) you need before leaving. Finish
+   or stop work, release Agents and **exit Pi**. Retained Runs do not survive
+   a restart. Don't use `/reload` with an open Owner. If you're removing the
+   active Joinery theme, switch to another theme before exiting.
+2. In Pi's user `settings.json`, **replace** each old plugin directory in
+   `packages` with its new path, or remove the entry to stop loading that
+   plugin. Don't append a second copy. Keep unrelated entries and settings.
+   Update or remove any `themes` path into the old Joinery directory.
+   Leave `alehouse.yaml` in place: Steward and Lantern share it.
+3. Restart Pi. In the command picker, check that the plugins you kept each
+   supply their [commands](commands.md) once. Inspect saved settings with
+   `/alehouse-delegation settings --json` for Steward and `/alehouse-stats footer`
+   for Lantern. After removal, check the picker rather than sending a missing
+   command: Pi can treat it as a prompt.
+
+If the new setup fails, exit Pi and restore the old paths. Retire an old
+consumer only when nothing else uses it, including any theme or library.
+Removing a plugin from `packages` doesn't uninstall files or erase sessions.
 
 #### Optional Pi theme: alehouse-base16-terminal
 

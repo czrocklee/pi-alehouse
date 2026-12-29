@@ -25,7 +25,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { offlineNpmOptions, previewEnvironment } from "../preview-workspace.mjs";
-import { assertStewardEntrypoints, assertStewardTarball } from "./steward-artifact.mjs";
+import {
+  assertStewardEntrypoints,
+  assertStewardTarball,
+  stewardData,
+} from "./steward-artifact.mjs";
 
 const version = "0.1.0-preview.0";
 const pi = "@earendil-works/pi-coding-agent";
@@ -85,10 +89,12 @@ function readPlainFile(path, limit) {
 
 // Copy only verified bytes into an absent, private destination. Do not hand npm
 // caller-controlled filenames or re-open caller-controlled archives after hashing.
-export function snapshotPreviews(input, snapshot) {
+export function snapshotPreviews(raw, snapshot) {
+  // Only native lookup follows a symlink before processing a subsequent '..'.
+  const input = resolve(raw);
   assert(
-    lstatSync(input).isDirectory() && realpathSync(input) === input,
-    `Expected a real, canonical preview directory: ${input}`,
+    realpathSync.native(raw) === input && lstatSync(input).isDirectory(),
+    `Expected a real, canonical preview directory: ${raw}`,
   );
   assert.deepEqual(
     readdirSync(input).sort(),
@@ -202,34 +208,32 @@ function stageDependencies(consumer, locked, pins, copied) {
   }
 }
 
-function installPreviews(consumer, snapshot, digests, scratch, env, locked, selected) {
-  const npmOptions = offlineNpmOptions(scratch);
-  writeFileSync(manifest(consumer), '{"private":true,"type":"module"}\n', { flag: "wx" });
-  const npm = (verb, ...args) =>
+function prepareInstall(scratch, env, locked) {
+  const options = offlineNpmOptions(scratch);
+  const npm = (cwd, verb, ...args) =>
     run(
       `Offline npm ${verb}`,
       "npm",
-      [
-        verb,
-        ...npmOptions,
-        "--legacy-peer-deps",
-        "--no-audit",
-        "--no-fund",
-        "--prefix",
-        consumer,
-        ...args,
-      ],
-      consumer,
+      [verb, ...options, "--legacy-peer-deps", "--no-audit", "--no-fund", "--prefix", cwd, ...args],
+      cwd,
       env,
     );
+  // Supply the third-party YAML pin once; the product archives are not repacked.
+  const yaml = join(repo, "node_modules/yaml");
+  assert.equal(realpathSync(yaml), yaml, "YAML must be a physical development dependency");
+  assert.equal(readJson(manifest(yaml)).version, yamlVersion);
+  assert.equal(locked["node_modules/yaml"]?.version, yamlVersion);
+  npm(scratch, "pack", "--pack-destination", scratch, yaml);
+  return (consumer, ...archives) => {
+    writeFileSync(manifest(consumer), '{"private":true,"type":"module"}\n', { flag: "wx" });
+    npm(consumer, "install", "--omit=dev", join(scratch, `yaml-${yamlVersion}.tgz`), ...archives);
+  };
+}
 
+function installPreviews(install, consumer, snapshot, digests, env, selected) {
   // Allow only the known preview dependency edges before npm sees the inputs.
   for (const product of selected) {
     const tarball = join(snapshot, archiveName(product));
-    if (product === "steward") {
-      const listing = run("Listing Steward tarball", "tar", ["-tzf", tarball], consumer, env);
-      assertStewardTarball(listing);
-    }
     const pkg = JSON.parse(
       run(
         `Reading ${archiveName(product)}`,
@@ -248,18 +252,7 @@ function installPreviews(consumer, snapshot, digests, scratch, env, locked, sele
     for (const field of ["optionalDependencies", "bundleDependencies", "bundledDependencies"])
       assert.equal(pkg[field], undefined, `${pkg.name} must not declare ${field}`);
   }
-  const yaml = join(repo, "node_modules/yaml");
-  assert.equal(realpathSync(yaml), yaml, "YAML must be a physical development dependency");
-  assert.equal(readJson(manifest(yaml)).version, yamlVersion);
-  assert.equal(locked["node_modules/yaml"]?.version, yamlVersion);
-  // Supply the third-party YAML pin locally; the four product archives are not repacked.
-  npm("pack", "--pack-destination", scratch, yaml);
-  npm(
-    "install",
-    "--omit=dev",
-    join(scratch, `yaml-${yamlVersion}.tgz`),
-    ...selected.map((name) => join(snapshot, archiveName(name))),
-  );
+  install(consumer, ...selected.map((name) => join(snapshot, archiveName(name))));
   const installed = readJson(join(consumer, "package-lock.json")).packages;
   for (const product of names) {
     const key = `node_modules/@pi-alehouse/${product}`;
@@ -281,10 +274,14 @@ function installPreviews(consumer, snapshot, digests, scratch, env, locked, sele
 
 function checkProducts(args) {
   const delegation = args[0] === "--plugin-delegation";
-  const paths = delegation ? args.slice(1) : args;
-  if (paths.length > 1 || paths[0]?.startsWith("-") || paths[0] === "")
+  const upgrade = args[0] === "--upgrade-from";
+  const paths = delegation || upgrade ? args.slice(1) : args;
+  if (
+    (upgrade ? paths.length !== 2 : paths.length > 1) ||
+    paths.some((path) => !path || path.startsWith("-"))
+  )
     throw new Error(
-      "Usage: check-products.mjs [--plugin-delegation] [<verified-preview-directory>]",
+      "Usage: check-products.mjs [--plugin-delegation] [<previews>] | --upgrade-from <previous> <previews>",
     );
   const temp = realpathSync(tmpdir());
   assert(!inside(repo, temp), "Use TMPDIR outside the checkout");
@@ -312,7 +309,7 @@ function checkProducts(args) {
     };
     for (const dir of [env.PI_CODING_AGENT_DIR, consumer, workspace, env.TMPDIR])
       mkdirSync(dir, { recursive: true });
-    const input = paths.length ? resolve(paths[0]) : join(scratch, "packed");
+    const input = paths.at(-1) ?? join(scratch, "packed");
     if (!paths.length)
       run(
         "Packing previews once",
@@ -323,16 +320,40 @@ function checkProducts(args) {
       );
     const snapshot = join(scratch, "verified");
     const digests = snapshotPreviews(input, snapshot);
+    const initial = upgrade ? join(scratch, "previous") : snapshot;
+    const before = upgrade ? snapshotPreviews(paths[0], initial) : digests;
+    if (upgrade)
+      assert.notDeepEqual(
+        before,
+        digests,
+        "Cannot check an upgrade with identical preview archives",
+      );
+
+    // The earlier build has its own source inventory. Always check this build's
+    // exact closure, including in paired runs, before installing either set.
+    const steward = join(snapshot, archiveName("steward"));
+    assertStewardTarball(run("Listing Steward tarball", "tar", ["-tzf", steward], consumer, env));
     const locked = readJson(join(repo, "package-lock.json")).packages;
-    installPreviews(
-      consumer,
-      snapshot,
-      digests,
-      scratch,
-      env,
-      locked,
-      delegation ? ["hearth", "joinery", "steward"] : names,
+    const install = prepareInstall(scratch, env, locked);
+    const selected = delegation ? ["hearth", "joinery", "steward"] : names;
+    installPreviews(install, consumer, snapshot, digests, env, selected);
+    const mismatches = [];
+    for (const [file, member] of stewardData) {
+      const installed = readFileSync(join(consumer, "node_modules/@pi-alehouse/steward", member));
+      if (!installed.equals(readFileSync(join(repo, file)))) mismatches.push(member);
+    }
+    assert(
+      !mismatches.length,
+      `Installed Steward data differs from source: ${mismatches.join(", ")}`,
     );
+
+    const first = join(scratch, "first-consumer");
+    if (!delegation) {
+      mkdirSync(first);
+      installPreviews(install, first, initial, before, env, names);
+      if (upgrade)
+        for (const [name, { sha256 }] of before) console.log(`previous: ${sha256}  ${name}`);
+    }
     const copied = new Set();
     stageDependencies(consumer, locked, hostPins, copied);
     for (const file of ["product-smoke.mjs", "product-offline-guard.mjs"])
@@ -346,7 +367,7 @@ function checkProducts(args) {
     const stdout = run(
       label,
       process.execPath,
-      [join(consumer, delegation ? fixture : "product-smoke.mjs")],
+      delegation ? [join(consumer, fixture)] : [join(consumer, "product-smoke.mjs"), first],
       workspace,
       env,
     );
@@ -364,6 +385,9 @@ function checkProducts(args) {
       );
       process.stdout.write(output);
     } else {
+      console.log(
+        `Pi plugin ${upgrade ? "upgrade between builds" : "same-build replacement"} and removal passed`,
+      );
       // Verify the Node types pin and stage any missing compile-only inputs after runtime.
       stageDependencies(
         consumer,

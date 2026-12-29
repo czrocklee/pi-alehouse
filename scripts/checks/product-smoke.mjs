@@ -1,6 +1,13 @@
 // Run only from check-products.mjs with the installed preview consumer.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -27,7 +34,10 @@ for (const value of [
 assert.equal(typeof panelChrome.layout, "function", "Public panelChrome must be usable");
 
 const modules = join(import.meta.dirname, "node_modules");
-const productDir = (name) => join(modules, "@pi-alehouse", name);
+const productDir = (name, consumer = import.meta.dirname) =>
+  join(consumer, "node_modules/@pi-alehouse", name);
+const pluginDirs = (order, consumer) =>
+  new Map(order.map((name) => [name, productDir(name, consumer)]));
 const readManifest = (dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
 for (const product of ["hearth", "joinery"])
   assert.deepEqual(
@@ -36,36 +46,37 @@ for (const product of ["hearth", "joinery"])
     `${product} is not a plugin`,
   );
 const plugins = ["steward", "lantern"];
-const entries = new Map(
-  plugins.map((name) => {
-    const dir = productDir(name);
-    const manifest = readManifest(dir);
-    assert.equal(manifest.pi?.extensions?.length, 1, `Expected one manifest entry for ${name}`);
-    const path = join(dir, manifest.pi.extensions[0]);
-    assert(
-      path.startsWith(join(dir, "lib") + "/") && realpathSync(path) === path,
-      `Expected a physical prebuilt plugin entry for ${name}`,
-    );
-    return [name, path];
-  }),
-);
+function pluginEntry(dir) {
+  const manifest = readManifest(dir);
+  assert.equal(manifest.pi?.extensions?.length, 1, `Expected one manifest entry for ${dir}`);
+  const path = join(dir, manifest.pi.extensions[0]);
+  assert(
+    path.startsWith(join(dir, "lib") + "/") && realpathSync(path) === path,
+    `Expected a physical prebuilt plugin entry for ${dir}`,
+  );
+  return path;
+}
+const entries = new Map(plugins.map((name) => [name, pluginEntry(productDir(name))]));
 const host = join(modules, "@earendil-works/pi-coding-agent");
 const cliPath = join(host, readManifest(host).bin.pi);
 const model = "products-fixture/idle";
-writeFileSync(
-  join(agentDir, "models.json"),
-  JSON.stringify({
-    providers: {
-      "products-fixture": {
-        api: "openai-completions",
-        baseUrl: "http://127.0.0.1:0/v1",
-        apiKey: "synthetic-not-a-credential",
-        models: [{ id: "idle" }],
+const switchDir = join(process.env.HOME, "switch-agent");
+mkdirSync(switchDir);
+for (const dir of [agentDir, switchDir])
+  writeFileSync(
+    join(dir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "products-fixture": {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:0/v1",
+          apiKey: "synthetic-not-a-credential",
+          models: [{ id: "idle" }],
+        },
       },
-    },
-  }),
-  { flag: "wx" },
-);
+    }),
+    { flag: "wx" },
+  );
 
 const yamlPath = join(agentDir, "alehouse.yaml");
 const yaml = `version: 1
@@ -108,46 +119,53 @@ const {
 } = await import("@earendil-works/pi-coding-agent");
 const cwd = process.cwd();
 
-function checkRegistrations(commands, order, hostCommand, hostPath) {
+const keptDir = join(switchDir, "fixture-package");
+const keptEntry = join(keptDir, "index.mjs");
+
+function checkRegistrations(commands, installed, hostCommand, hostPath) {
   const duplicate = hostCommand === "alehouse-stats";
-  const expected = [
-    ["alehouse-delegation", entries.get("steward")],
-    ["alehouse-context", entries.get("lantern")],
-    ["alehouse-cost", entries.get("lantern")],
-    [duplicate ? "alehouse-stats:2" : "alehouse-stats", entries.get("lantern")],
-  ];
+  const expected = [];
+  const steward = installed.has("steward") && pluginEntry(installed.get("steward"));
+  if (steward) expected.push(["alehouse-delegation", steward]);
+  if (installed.has("lantern")) {
+    const lantern = pluginEntry(installed.get("lantern"));
+    expected.push(
+      ["alehouse-context", lantern],
+      ["alehouse-cost", lantern],
+      [duplicate ? "alehouse-stats:2" : "alehouse-stats", lantern],
+    );
+  }
+  if (installed.has("fixture")) expected.push(["fixture-kept", keptEntry]);
   if (hostCommand) expected.push([duplicate ? "alehouse-stats:1" : hostCommand, hostPath]);
   assert.deepEqual(
     commands.map(({ name, sourceInfo }) => [name, sourceInfo.path]).sort(),
     expected.sort(),
-    `Command names and owners in ${order.join(" then ")} order (host: ${hostCommand ?? "none"})`,
+    `Command names and owners for ${[...installed.keys()].join(", ")} (host: ${hostCommand ?? "none"})`,
   );
   for (const { source, sourceInfo, description } of commands) {
     assert.equal(source, "extension");
     if (sourceInfo.path === hostPath) continue;
     assert.equal(sourceInfo.origin, "package");
     assert.equal(sourceInfo.scope, "user");
-    const product = order.find((name) => entries.get(name) === sourceInfo.path);
-    assert.equal(sourceInfo.baseDir, productDir(product));
+    if (sourceInfo.path === keptEntry) {
+      assert.equal(sourceInfo.baseDir, keptDir);
+      continue;
+    }
+    const product = sourceInfo.path === steward ? "steward" : "lantern";
+    assert.equal(sourceInfo.baseDir, installed.get(product));
     assert.match(description, product === "steward" ? /\bSteward\b/u : /\bLantern\b/u);
   }
 }
 
-async function inspectInPi(order, inspect, hostCommand) {
-  writeFileSync(
-    join(agentDir, "settings.json"),
-    JSON.stringify({
-      packages: order.map(productDir),
-      extensions: [
-        "-builtin:mcp",
-        "-builtin:llama.cpp",
-        "-builtin:codemode",
-        "-builtin:tool-search",
-      ],
-      defaultProjectTrust: "never",
-      cacheWarming: "off",
-    }),
-  );
+async function inspectInPi(installed, inspect, { hostCommand, dir = agentDir } = {}) {
+  const settingsPath = join(dir, "settings.json");
+  const settings = {
+    packages: [...installed.values()],
+    extensions: ["-builtin:mcp", "-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
+    defaultProjectTrust: "never",
+    cacheWarming: "off",
+  };
+  writeFileSync(settingsPath, JSON.stringify(settings));
   const args = ["--offline", "--no-session", "--no-skills", "--no-mcp", "--no-approve"];
   let hostPath;
   if (hostCommand) {
@@ -169,6 +187,7 @@ async function inspectInPi(order, inspect, hostCommand) {
     model,
     args,
     env: {
+      PI_CODING_AGENT_DIR: dir,
       NODE_OPTIONS: `--import=${pathToFileURL(join(import.meta.dirname, "product-offline-guard.mjs"))}`,
     },
   });
@@ -178,7 +197,7 @@ async function inspectInPi(order, inspect, hostCommand) {
   try {
     await rpc.start();
     const commands = await rpc.getCommands();
-    checkRegistrations(commands, order, hostCommand, hostPath);
+    checkRegistrations(commands, installed, hostCommand, hostPath);
     const before = await rpc.getState();
     assert.equal(`${before.model?.provider}/${before.model?.id}`, model);
     const sessionEntries = await rpc.getEntries();
@@ -202,7 +221,7 @@ async function inspectInPi(order, inspect, hostCommand) {
       assert.equal(requests[0].notifyType, level, command);
       return requests[0].message;
     }
-    result = await inspect(notify);
+    result = await inspect(notify, commands);
     assert.deepEqual(await rpc.getEntries(), sessionEntries, "Inspection appended history");
     assert.deepEqual(await rpc.getState(), before, "Inspection changed the live Pi session");
     assert.deepEqual(
@@ -215,7 +234,17 @@ async function inspectInPi(order, inspect, hostCommand) {
     await rpc.stop();
   }
   assert.equal(rpc.getStderr().trim(), "", "Pi must not report startup or runtime diagnostics");
-  assert.equal(readFileSync(yamlPath, "utf8"), yaml, "Inspection must leave YAML untouched");
+  assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), settings);
+  assert.equal(
+    lstatSync(join(cwd, ".pi/alehouse.yaml"), { throwIfNoEntry: false }),
+    undefined,
+    "Inspection must not create workspace YAML",
+  );
+  assert.equal(
+    readFileSync(join(dir, "alehouse.yaml"), "utf8"),
+    yaml,
+    "Inspection must leave YAML untouched",
+  );
   return result;
 }
 
@@ -267,12 +296,12 @@ async function reports(notify) {
   return { delegation, footer };
 }
 
-const first = await inspectInPi(plugins, async (notify) => {
+const candidate = pluginDirs(plugins);
+const first = await inspectInPi(candidate, async (notify) => {
   // No Owner is open here, so there is no session choice to make.
-  assert.equal(
-    await notify("/alehouse-delegation off"),
-    "Delegation is not open in this session. To inspect saved settings, run /alehouse-delegation settings.",
-  );
+  const closed = await notify("/alehouse-delegation off");
+  assert.match(closed, /^Delegation is not open in this session\./u);
+  assert.match(closed, /\/alehouse-delegation settings\b/u);
   assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
     state: "no_roles",
     enabled: false,
@@ -295,6 +324,18 @@ const first = await inspectInPi(plugins, async (notify) => {
   assert.match(textReport, /^Delegation settings \|/u);
   assert.match(textReport, /enabled: false \(user\)/u);
   assert.match(textReport, /roles: reader, scout \(user-only\)/u);
+  const docs = join(productDir("steward"), "lib/docs/design/settings");
+  const locations = [
+    ...textReport.matchAll(/^(Configuration guide|JSON Schema|User settings): (.+)$/gmu),
+  ];
+  assert.deepEqual(
+    locations.map(([, label, path]) => [label, JSON.parse(path)]),
+    [
+      ["Configuration guide", join(docs, "delegation.md")],
+      ["JSON Schema", join(docs, "alehouse.schema.json")],
+      ["User settings", yamlPath],
+    ],
+  );
   checkUsageReport(textReport);
   assert.equal(readFileSync(yamlPath, "utf8"), off);
   const invalid = yaml.replace("defaultPreset: team", "defaultPreset: missing");
@@ -314,25 +355,25 @@ const first = await inspectInPi(plugins, async (notify) => {
 });
 // New RPC processes, same installation and saved settings. This time a configured
 // session must return the same reports with the plugin order reversed.
-assert.deepEqual(await inspectInPi(plugins.toReversed(), reports), first);
+assert.deepEqual(await inspectInPi(pluginDirs(plugins.toReversed()), reports), first);
 await inspectInPi(
-  plugins,
+  candidate,
   async (notify) => {
     assert.equal(await notify("/alehouse"), "host alehouse:");
     assert.equal(await notify("/alehouse host-only"), "host alehouse:host-only");
     assert.equal(await notify("/alehouse-delegation settings --json"), first.delegation);
     assert.equal(await notify("/alehouse-stats footer"), first.footer);
   },
-  "alehouse",
+  { hostCommand: "alehouse" },
 );
 await inspectInPi(
-  plugins,
+  candidate,
   async (notify) => {
     assert.equal(await notify("/alehouse-stats:1 footer"), "host alehouse-stats:footer");
     assert.match(await notify("/alehouse-stats:2 --help"), /^Usage: \/alehouse-stats:2 /u);
     assert.equal(await notify("/alehouse-stats:2 footer"), first.footer);
   },
-  "alehouse-stats",
+  { hostCommand: "alehouse-stats" },
 );
 
 const themePath = join(productDir("joinery"), "themes/alehouse-base16-terminal.json");
@@ -431,3 +472,59 @@ console.log(
 
 const { checkStewardHostConsumer } = await import("./steward-host-consumer.mjs");
 await checkStewardHostConsumer({ cwd, agentDir, yamlPath });
+
+// Switch only package paths between fresh Pi processes. A working unrelated
+// command distinguishes removal from a profile that failed to load at all.
+const previous = process.argv[2];
+assert(isAbsolute(previous) && realpathSync(previous) !== import.meta.dirname);
+mkdirSync(keptDir);
+writeFileSync(
+  join(keptDir, "package.json"),
+  JSON.stringify({ pi: { extensions: ["./index.mjs"] } }),
+);
+writeFileSync(
+  keptEntry,
+  `export default function fixture(pi) {
+  pi.registerCommand("fixture-kept", {
+    handler: async (_args, ctx) => ctx.ui.notify("still here", "info"),
+  });
+}`,
+);
+writeFileSync(join(switchDir, "alehouse.yaml"), yaml, { flag: "wx" });
+const loadedRoots = [];
+async function restart(installed) {
+  const packages = new Map(installed).set("fixture", keptDir);
+  return inspectInPi(
+    packages,
+    async (notify, commands) => {
+      assert.equal(await notify("/fixture-kept"), "still here");
+      const owner = (name) => commands.find((command) => command.name === name)?.sourceInfo.baseDir;
+      const steward = owner("alehouse-delegation");
+      const lantern = owner("alehouse-stats");
+      loadedRoots.push([steward, lantern]);
+      if (steward) {
+        const saved = await notify("/alehouse-delegation settings --json");
+        assert.deepEqual(JSON.parse(saved), JSON.parse(first.delegation));
+      }
+      if (lantern) {
+        const footer = await notify("/alehouse-stats footer");
+        checkUsageReport(footer);
+        return footer;
+      }
+    },
+    { dir: switchDir },
+  );
+}
+await restart(pluginDirs(plugins, previous));
+const footer = await restart(candidate);
+assert.equal(await restart(pluginDirs(["lantern"])), footer);
+await restart(new Map());
+
+// Check the sequence independently of the package lists used to start Pi.
+const prior = join(previous, "node_modules/@pi-alehouse");
+assert.deepEqual(loadedRoots, [
+  [join(prior, "steward"), join(prior, "lantern")],
+  [productDir("steward"), productDir("lantern")],
+  [undefined, productDir("lantern")],
+  [undefined, undefined],
+]);

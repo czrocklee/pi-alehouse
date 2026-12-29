@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fixtureWorkspace, isolateFixtureAgentDir } from "../../../scripts/checks/ui-fixture.mjs";
 import { DEFAULT_USAGE_THRESHOLDS } from "../../../dist/src/settings/ui.js";
+import { checkSettingsFiles } from "../../support/steward-guide.mjs";
 
 const defaults = { thresholds: DEFAULT_USAGE_THRESHOLDS, warnings: [] };
 
@@ -13,6 +14,32 @@ const { readStewardSessionOptions } =
 
 const { readDelegationSettingsReport } =
   await import("../../../dist/packages/steward/runtime/settings-report.js");
+
+test("even without project trust information, the report locates the built references and full Pi user path", (t) => {
+  t.after(() => {
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+  });
+  const directory = join(agentDir, 'a "quote"\n\x1b[31m', "路".repeat(80), "径".repeat(80));
+  process.env.PI_CODING_AGENT_DIR = directory;
+  const cwd = t.mock.fn(() => fixtureWorkspace());
+  const { message, level } = readDelegationSettingsReport({
+    get cwd() {
+      return cwd();
+    },
+    isProjectTrusted() {
+      throw new Error("unavailable");
+    },
+  });
+  assert.equal(level, "error");
+  assert.equal(cwd.mock.callCount(), 0);
+  assert.match(message, /Pi project trust is unavailable/u);
+  assert.doesNotMatch(message, /[^ -~\n]/u);
+  checkSettingsFiles(
+    message,
+    join(import.meta.dirname, "../../../dist"),
+    join(directory, "alehouse.yaml"),
+  );
+});
 
 const delegation = `delegation:
   enabled: true

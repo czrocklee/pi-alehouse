@@ -476,6 +476,9 @@ rule.
   [`/alehouse-delegation settings`](commands.md#alehouse-delegation) command
   reads fresh YAML on request and prints
   a text report including both usage color groups and their validation messages.
+  Even when inspection fails, the report ends with the paths to the installed
+  [configuration guide](design/settings/delegation.md), [JSON Schema](design/settings/alehouse.schema.json)
+  and user `alehouse.yaml`.
   `--json` reports
   `{ state: "no_roles" | "configured", enabled, roles, preset?, rolePresets? }`
   with sorted role names, never role instructions. `preset` is present only

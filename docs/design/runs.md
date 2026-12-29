@@ -90,5 +90,6 @@ and defer filters, a dedicated copy command and a permanent status row.
 - If users hunt for a particular command or failure, try a jump to it before
   building full transcript search. If users compare routes by cost, first
   establish which usage can be attributed without double counting.
-- Before broader distribution, verify first setup, upgrade and removal from
-  installed packages. Track these checks separately from the Runs trial.
+- Before broader distribution, run the [installed setup, upgrade and removal checks](../validation-evidence.md#first-setup-replacement-and-removal)
+  with the previous and candidate builds. Record the results separately from
+  the Runs trial.

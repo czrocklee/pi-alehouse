@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  appendFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -16,7 +17,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -27,12 +28,14 @@ import {
 } from "../../../scripts/checks/steward-artifact.mjs";
 import {
   inside,
+  offlineNpm,
   packageConsumer,
   packageEnvironment,
   packageScratch,
   run,
 } from "../../support/package-fixture.mjs";
 import { onPiLine } from "../../support/pi-jsonl.mjs";
+import { checkSettingsFiles, guideExample } from "../../support/steward-guide.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 const hostPackages = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai", "typebox"];
@@ -543,7 +546,9 @@ test("installed Steward reports settings, restores the preset and supplies host 
     }) + "\n",
     { flag: "wx" },
   );
+  const pinnedPi = join(host, "node_modules", hostPackages[0], "dist/bundle/cli.js");
   const yamlPath = join(env.PI_CODING_AGENT_DIR, "alehouse.yaml");
+  await checkOfflineSetup(pinnedPi, cwd, env, directory, yamlPath);
   const yamlBytes = Buffer.from(
     [
       "version: 1",
@@ -567,7 +572,6 @@ test("installed Steward reports settings, restores the preset and supplies host 
     ].join("\n"),
   );
   writeFileSync(yamlPath, yamlBytes, { flag: "wx" });
-  const pinnedPi = join(host, "node_modules", hostPackages[0], "dist/bundle/cli.js");
   const status = JSON.parse(await bundledPiDelegation(pinnedPi, cwd, env, "settings --json"));
   assert.deepEqual(status, {
     state: "configured",
@@ -579,7 +583,68 @@ test("installed Steward reports settings, restores the preset and supplies host 
   await checkContinue(pinnedPi, cwd, home, env);
   assert.deepEqual(readFileSync(yamlPath), yamlBytes);
   await checkInstalledTypes(t, consumer, host, env);
+
+  await t.test("the product gate rejects stale Steward data even with fresh checksums", (t) => {
+    const scratch = packageScratch(t, "stale-steward");
+    const copy = join(scratch, "steward");
+    cpSync(directory, copy, { recursive: true });
+    // Change only bytes, not the inventory or the meaning of the YAML and JSON.
+    const data = [
+      "lib/packages/steward/defaults.yaml",
+      "lib/docs/design/settings/delegation.md",
+      "lib/docs/design/settings/alehouse.schema.json",
+    ];
+    for (const member of data) appendFileSync(join(copy, member), "\n");
+    const previews = join(scratch, "previews");
+    mkdirSync(previews);
+    offlineNpm(scratch, env)("pack", "--pack-destination", previews, copy);
+    for (const { preview, tarball } of [...standaloneArtifacts, packPreview("lantern")]) {
+      if (preview !== "steward") cpSync(tarball, join(previews, basename(tarball)));
+    }
+    const sums = run("sha256sum", readdirSync(previews), previews, env);
+    writeFileSync(join(previews, "SHA256SUMS"), sums);
+
+    const result = spawnSync(
+      process.execPath,
+      [join(repo, "scripts/checks/check-products.mjs"), previews],
+      {
+        cwd: scratch,
+        env,
+        encoding: "utf8",
+        timeout: 60_000,
+      },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const mismatch = /^check-products: Installed Steward data differs from source: (.+)$/mu.exec(
+      result.stderr,
+    );
+    assert.ok(mismatch, result.stderr);
+    assert.deepEqual(mismatch[1].split(", ").sort(), data.sort());
+  });
 });
+
+async function checkOfflineSetup(pinnedPi, cwd, env, directory, yamlPath) {
+  const workspacePath = join(cwd, ".pi/alehouse.yaml");
+  assert(!existsSync(yamlPath));
+  assert(!existsSync(workspacePath));
+  const report = await bundledPiDelegation(pinnedPi, cwd, env, "settings");
+  assert(!existsSync(yamlPath), "inspection must not seed user settings");
+  assert(!existsSync(workspacePath), "inspection must not seed workspace settings");
+  assert.match(report, /^roles: none\b/mu);
+  assert.doesNotMatch(report, /^ +ROLE_NAME:/mu);
+  const guide = checkSettingsFiles(report, join(directory, "lib"), yamlPath);
+  const { template, status } = guideExample(guide);
+  const filled = template
+    .replaceAll("ROLE_NAME", "summarizer")
+    .replaceAll("MODEL_ID", "steward-rpc-fixture/idle");
+  writeFileSync(yamlPath, filled, { flag: "wx" });
+  const actual = await bundledPiDelegation(pinnedPi, cwd, env, "settings --json");
+  assert.deepEqual(JSON.parse(actual), status);
+  assert.match(await bundledPiDelegation(pinnedPi, cwd, env, "on"), /on for this session/u);
+  assert.equal(readFileSync(yamlPath, "utf8"), filled);
+  rmSync(yamlPath);
+}
 
 async function checkInstalledTypes(t, consumer, host, env) {
   // Only after the standalone CLI checks, give the isolated SDK host a copy
