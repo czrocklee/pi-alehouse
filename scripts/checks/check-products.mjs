@@ -374,16 +374,22 @@ function checkProducts(args) {
     for (const [name, { sha256 }] of digests) console.log(`${sha256}  ${name}`);
     process.stdout.write(stdout);
     if (delegation) {
-      const runs = "steward-runs-consumer.mjs";
-      copyFileSync(join(import.meta.dirname, runs), join(consumer, runs));
-      const output = run(
-        "Installed Steward Runs",
-        process.execPath,
-        ["--import", join(consumer, "product-offline-guard.mjs"), join(consumer, runs)],
-        workspace,
-        env,
-      );
-      process.stdout.write(output);
+      for (const scenario of ["runs", "save"]) {
+        const script = `steward-${scenario}-consumer.mjs`;
+        copyFileSync(join(import.meta.dirname, script), join(consumer, script));
+        const agent = join(env.HOME, scenario, "agent");
+        const project = join(env.HOME, scenario, "project");
+        mkdirSync(agent, { recursive: true });
+        mkdirSync(project);
+        const output = run(
+          `Installed Steward ${scenario}`,
+          process.execPath,
+          ["--import", join(consumer, "product-offline-guard.mjs"), join(consumer, script)],
+          project,
+          { ...env, PI_CODING_AGENT_DIR: agent },
+        );
+        process.stdout.write(output);
+      }
     } else {
       console.log(
         `Pi plugin ${upgrade ? "upgrade between builds" : "same-build replacement"} and removal passed`,

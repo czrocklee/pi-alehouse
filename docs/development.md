@@ -190,7 +190,10 @@ Verify the packed archives and exercise them offline in an isolated consumer:
   parent's extensions but not Steward, executes native `read` and returns its
   result to the parent before Agent release. The configured case runs in both
   JSON and RPC modes to check [Run badge](contract-steward.md#run-badges)
-  availability with and without a parent UI context.
+  availability with and without a parent UI context. Separate SDK sessions
+  use the same installation to inspect retained Runs and exercise the
+  [fullscreen save review](validation-evidence.md#stewards-fullscreen-save-review)
+  on temporary settings files.
 
 See [validation scope](validation-evidence.md#npm-products) for what
 each gate establishes.
