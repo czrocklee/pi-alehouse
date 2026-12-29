@@ -437,8 +437,10 @@ in an offline consumer. Its plugin discovery and saved status checks do not
 establish child binding or release readiness. The gate separately exercises a
 real SDK child through the explicit Steward host entry with a scripted model
 and synthetic guards.
-`npm run check:plugin-delegation -- "$previews"` is the separate plugin CLI
-acceptance check for an actual installed Run.
+`npm run check:plugin-delegation -- "$previews"` checks an installed Run
+through the Pi CLI. It also uses scripted Pi SDK sessions to inspect retained
+Runs and [save delegation settings](validation-evidence.md#stewards-fullscreen-save-review)
+in the fullscreen renderer.
 
 `test/{hearth,steward,lantern,joinery}/packaging/*-package.test.mjs`
 exercise packed artifacts: a third-party typed Hearth host, on-demand YAML

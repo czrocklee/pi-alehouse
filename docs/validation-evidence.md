@@ -12,7 +12,7 @@ operating boundaries.
 | Repository gate                 | `npm run check`                                               | Lint, Prettier check, offline `dist/` build, package/helper declaration checks, and all `unit`, `sdk`, `packaging`.                                      | Behavior of packed tarballs in an external consumer without running product gates.              |
 | Focused product or layer suites | `npm run test:<product>` / `test:{unit,sdk,packaging}`        | Targeted verification of one package (`hearth`, `steward`, `lantern`, `joinery`, `settings`, `repo`) or lane.                                            | Cross-package regressions outside the selected glob.                                            |
 | Installed preview gate          | `npm run check:products -- "$previews"`                       | Checksum-verified offline install of all four `.tgz` archives, public library imports, Pi plugin smoke and an explicit host Run with synthetic guards.   | An installed plugin Run, upstream permission policy, human approval, or real provider calls.    |
-| Pi delegation gate              | `npm run check:plugin-delegation -- "$previews"`              | Pi CLI Run through installed Steward, Hearth and Joinery with native `read` and release; scripted SDK inspection of retained Runs.                       | Guarded child execution, custom tools, physical terminals or `@pi-alehouse/steward/host` usage. |
+| Pi delegation gate              | `npm run check:plugin-delegation -- "$previews"`              | Installed Pi CLI Run with native `read` and release; scripted SDK checks of retained Runs and fullscreen saves.                                          | Guarded child execution, custom tools, physical terminals or `@pi-alehouse/steward/host` usage. |
 | Steward packaging fixture       | `node --test test/steward/packaging/steward-package.test.mjs` | Installed entrypoint and package boundaries, read-only settings inspection, preset restoration with `pi -c` and reset to the YAML default with `--fork`. | A Run through either Steward entry, upstream permission policy, or human approval.              |
 
 A negative assertion about unsupported live-Owner `/reload` or an SDK
@@ -184,24 +184,27 @@ of these checks establishes complete provider billing.
 
 ## Steward's fullscreen save review
 
-The [pinned Pi SDK tests](../test/steward/sdk/panel-sdk-dialogs.test.mjs)
-exercise the composed fullscreen review with both a recording writer and
-Steward's real YAML writer on temporary files. They compare the selected
-review with the bytes saved by `G` and `W`, check which choices remain unsaved
-and check both layers after cancellation, clipping, resize, obstruction, terminal
-focus reports, dialog interruption and stale reviews. The [Steward save tests](../test/steward/unit/delegation-save.test.mjs)
-cover adoption across saves, refusals and cleanup warnings. The [file writer tests](../test/settings/unit/settings-write.test.mjs)
+The [SDK tests](../test/steward/sdk/panel-sdk-dialogs.test.mjs) and the
+[installed save fixture](../scripts/checks/steward-save-consumer.mjs) compare
+`G` and `W` reviews on Pi's composed fullscreen display with the exact bytes of
+both temporary YAML files. Cancellation, early `Enter`, clipping, resize, a
+covering overlay, a Pi dialog, edits to either file or replacement of the
+target must prevent saving. With **Save** selected, focus loss followed
+immediately by focus return and `Enter` must leave both files unchanged.
+Without focus observation, the warning must name the file to edit directly.
+
+`check:plugin-delegation` invokes the installed `Alt+S` shortcut and changes
+the mode, default preset and one slot's model and effort. Saving must leave
+On/Off alone. `W` must refuse missing or withdrawn project trust. Fresh SDK
+sessions use `/alehouse-delegation --status tester` to check the user route
+without project trust and the workspace override with trust. A scripted
+terminal cannot verify physical focus reports or rendering.
+
+The SDK tests also use a recording writer and check which choices remain unsaved.
+The [Steward save tests](../test/steward/unit/delegation-save.test.mjs) cover
+adoption across saves, refusals and cleanup warnings. The [file writer tests](../test/settings/unit/settings-write.test.mjs)
 inject I/O failures and check the target, locks, backup and fresh reads. See the
 [writer source map](design/settings/README.md#gated-writer-source).
-
-The installed-preview gates do not exercise the fullscreen save workflow.
-Installed acceptance needs a separate pinned Pi fullscreen run that confirms
-only reviewed routing values reach disk. Verify that cancellation, [interrupted
-reviews](contract-steward.md#settings-changes) and stale settings prevent writes.
-For both `G` and `W`, have the terminal report focus loss followed immediately by
-focus return with **Save** selected. `Enter` must not save until a fresh review
-is selected and confirmed. If observation is unavailable, verify that the warning
-names the YAML file to edit directly. Scripted checks are not human terminal acceptance.
 
 ## Running the gates
 
