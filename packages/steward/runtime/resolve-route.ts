@@ -4,6 +4,7 @@ import {
   selectRolePreset,
   slotEffort,
   type DelegationModels,
+  type Effort,
   type ThinkingLevel,
 } from "../settings/delegation.ts";
 import { OrchestrationError } from "../../hearth/index.ts";
@@ -86,6 +87,27 @@ function resolveThinking(
   });
 }
 
+/** Spawn and the session preview resolve the same effective model and effort. */
+export function resolveSlot<M extends ModelRef>(
+  exact: string,
+  effort: Effort,
+  parentThinking: string | undefined,
+  modelCatalogue: readonly M[],
+  supportedThinking: (model: M) => readonly string[],
+): ResolvedModelRoute {
+  const level =
+    effort === "inherit" ? THINKING_LEVELS.find((item) => item === parentThinking) : effort;
+  if (level === undefined)
+    throw new OrchestrationError("PARENT_THINKING_UNAVAILABLE", {
+      error: "Pi did not provide a valid parent thinking level.",
+      resolution:
+        "Ask the user to check Pi's thinking setting or restart Pi. Do not change reasoning_difficulty to bypass settings errors.",
+    });
+  const model = selectPhysicalModel(modelCatalogue, exact);
+  const thinking = resolveThinking(level, effort === "inherit", [...supportedThinking(model)]);
+  return { provider: model.provider, model: model.id, thinking };
+}
+
 /** Resolve just the requested slot. The caller supplies the Owner's presets
  * with any session choices already applied, and the current Pi catalogue. */
 export function resolveYamlRoute<M extends ModelRef>(
@@ -105,19 +127,13 @@ export function resolveYamlRoute<M extends ModelRef>(
     });
   const slot = DELEGATION_SLOTS[difficulty - 1]!;
   try {
-    const exact = preset.slots[slot].model;
-    const effort = slotEffort(models, name, slot);
-    const level =
-      effort === "inherit" ? THINKING_LEVELS.find((item) => item === parentThinking) : effort;
-    if (level === undefined)
-      throw new OrchestrationError("PARENT_THINKING_UNAVAILABLE", {
-        error: "Pi did not provide a valid parent thinking level.",
-        resolution:
-          "Ask the user to check Pi's thinking setting or restart Pi. Do not change reasoning_difficulty to bypass settings errors.",
-      });
-    const model = selectPhysicalModel(modelCatalogue, exact);
-    const thinking = resolveThinking(level, effort === "inherit", [...supportedThinking(model)]);
-    return { provider: model.provider, model: model.id, thinking };
+    return resolveSlot(
+      preset.slots[slot].model,
+      slotEffort(models, name, slot),
+      parentThinking,
+      modelCatalogue,
+      supportedThinking,
+    );
   } catch (error) {
     if (
       error instanceof OrchestrationError &&

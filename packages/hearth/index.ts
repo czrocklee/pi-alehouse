@@ -20,6 +20,7 @@ export {
   type HearthStopResult,
   type OpenHearthSession,
   type PluginSessionOptions,
+  type PluginToolIssue,
   type Route,
   type RouteRequest,
   type RouteValue,

@@ -284,8 +284,9 @@ async function registerCases() {
     const seen = globalThis.__plainChild;
     assert.equal(seen.factories, 1);
     // The parent's ls and fixture_lookup come from the guard extension.
+    const availability = plainChildTools(pi);
     for (const name of ["read", "bash", "ls", "fixture_lookup"])
-      assert(plainChildTools(pi).includes(name), name);
+      assert.equal(availability.get(name), "supported", name);
 
     const tools = ["bash", "ls", "fixture_lookup", "tell_parent", "ask_parent"];
     const handle = await open({ tools });
@@ -546,17 +547,77 @@ async function registerCases() {
     }
   });
 
+  test("plugin open reports every blocking tool in role and tool order from one sample", async (t) => {
+    const { pi, ctx } = await fixture(t, { registration: "fixture_lookup" });
+    pi.setActiveTools(["bash", "fixture_lookup"]);
+    const active = t.mock.method(pi, "getActiveTools");
+    const all = t.mock.method(pi, "getAllTools");
+    const blocked = {
+      description: "Private description",
+      instructions: "Private instructions",
+      tools: ["read", "bash", "fixture_missing", "fixture_lookup"],
+    };
+    const routable = t.mock.fn((role) => role !== "skipped");
+    const owner = await openPluginSession(pi, ctx, {
+      roles: {
+        scout: blocked,
+        ...roles,
+        skipped: blocked,
+        audit: { ...blocked, tools: ["fixture_missing"] },
+        helper: { ...roles.worker, tools: [] },
+      },
+      router: { routable, route: unexpected("model choice") },
+    });
+    assert.equal(owner.state, "open");
+    try {
+      assert.deepEqual(owner.roles, ["worker", "helper"]);
+      assert.deepEqual(
+        routable.mock.calls.map(({ arguments: [name] }) => name),
+        ["scout", "worker", "skipped", "audit", "helper"],
+      );
+      const expected = [
+        { role: "scout", tool: "read", reason: "inactive" },
+        { role: "scout", tool: "fixture_missing", reason: "not_registered" },
+        { role: "scout", tool: "fixture_lookup", reason: "parent_only" },
+        { role: "audit", tool: "fixture_missing", reason: "not_registered" },
+      ];
+      assert.deepEqual(owner.toolIssues, expected);
+      assert.doesNotMatch(
+        JSON.stringify(owner.tools),
+        /Private description|Private instructions|fixture_lookup|fixture_missing/,
+      );
+      assert.equal(active.mock.callCount(), 1);
+      assert.equal(all.mock.callCount(), 1);
+      pi.setActiveTools(["read"]);
+      blocked.tools.length = 0;
+      assert.deepEqual(owner.toolIssues, expected);
+      assert.deepEqual(owner.roles, ["worker", "helper"]);
+    } finally {
+      assert.deepEqual(await owner.shutdown(), { closed: true });
+    }
+  });
+
   test("only an offered role starts extension discovery", async (t) => {
-    const { pi, ctx } = await fixture(t, { cwd: project(), trusted: true });
+    const { pi, ctx } = await fixture(t, { cwd: project(), trusted: true, registration: "inline" });
+    pi.setActiveTools(["bash"]);
     const scan = t.mock.method(sdk.DefaultPackageManager.prototype, "resolve");
     assert.deepEqual(await openPluginSession(pi, ctx, { roles: {} }), { state: "no_roles" });
-    const unavailable = { worker: { ...roles.worker, tools: ["missing"] } };
+    const unavailable = { worker: { ...roles.worker, tools: ["missing", "inline"] } };
     assert.deepEqual(await openPluginSession(pi, ctx, { roles: unavailable }), {
+      state: "no_routes",
+      toolIssues: [
+        { role: "worker", tool: "missing", reason: "not_registered" },
+        { role: "worker", tool: "inline", reason: "inactive" },
+      ],
+    });
+    const router = { routable: () => false, route: unexpected("model choice") };
+    assert.deepEqual(await openPluginSession(pi, ctx, { roles: unavailable, router }), {
       state: "no_routes",
     });
     assert.equal(scan.mock.callCount(), 0);
     const owner = await openPluginSession(pi, ctx, { roles });
     assert.equal(owner.state, "open");
+    assert(!("toolIssues" in owner));
     assert.deepEqual(await owner.shutdown(), { closed: true });
     assert.equal(scan.mock.callCount(), 1);
   });
@@ -671,7 +732,7 @@ async function registerCases() {
     const cwd = project({ extensions: { "guard.ts": guardExtension } });
     const { pi, open } = await fixture(t, { cwd });
     assert.equal(globalThis.__plainChild, undefined);
-    assert(!plainChildTools(pi).includes("fixture_lookup"));
+    assert(!plainChildTools(pi).has("fixture_lookup"));
     const handle = await open({ tools: ["bash", "tell_parent", "ask_parent"] });
     try {
       assert.equal(globalThis.__plainChild, undefined);
@@ -683,7 +744,7 @@ async function registerCases() {
   test("a child never gets a tool from an inline factory, even when active on the parent", async (t) => {
     const { pi, refuse } = await fixture(t, { registration: "fixture_lookup" });
     assert(pi.getActiveTools().includes("fixture_lookup"));
-    assert(!plainChildTools(pi).includes("fixture_lookup"));
+    assert.equal(plainChildTools(pi).get("fixture_lookup"), "parent_only");
     await refuse(
       { tools: ["read", "fixture_lookup"] },
       { message: "Plain child tool unavailable in the parent: fixture_lookup" },
@@ -698,7 +759,12 @@ async function registerCases() {
     pi.setActiveTools(["bash"]);
     assert.equal(source(pi), "builtin");
     assert(!pi.getActiveTools().includes("read"));
-    assert.deepEqual(plainChildTools(pi), ["bash"]);
+    const availability = plainChildTools(pi);
+    assert.equal(availability.get("read"), "inactive");
+    assert.deepEqual(
+      [...availability].filter(([, status]) => status === "supported"),
+      [["bash", "supported"]],
+    );
     await refuse({}, readUnavailable);
   });
 

@@ -18,7 +18,7 @@
 
 ## Delegate a task
 
-In Steward, first [define a role and route](design/settings/delegation.md) and start a new Pi session. `/alehouse-delegation settings` reports the saved settings, not which roles this session can use. If delegation is Off, run `/alehouse-delegation on`. See the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
+In Steward, first [define a role and route](design/settings/delegation.md) and start a new Pi session. Run `/alehouse-delegation --status` to see which roles passed the startup tool check and which presets they use. Add a role name to preview its slots or see why it was excluded. `/alehouse-delegation settings` reads the saved settings instead. If delegation is Off, run `/alehouse-delegation on`. See the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
 
 ## Product design
 

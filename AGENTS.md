@@ -62,8 +62,9 @@ before changing ownership or dependencies. Read `docs/development.md`,
 - Root `pi.extensions: []` keeps Pi from treating the repository root as a
   `pi install` extension. Steward's plugin changes this session's delegation on
   `/alehouse-delegation` (`on`, `off`, `<preset>`, or opens the Delegation
-  panel), and inspects saved YAML delegation settings on
-  `/alehouse-delegation settings [--json]`.
+  panel). `/alehouse-delegation --status [ROLE]` reports the startup tool
+  check and current session choices without rereading YAML or testing tool
+  activation. `/alehouse-delegation settings [--json]` reads saved YAML.
   The same plugin is Steward's only autoload. For configured delegation it
   asks Hearth to open a plugin Owner, and Hearth registers the real
   parent tools in `resources_discover` after `session_start`, so explicitly

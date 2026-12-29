@@ -83,7 +83,7 @@ async function fixture(t, { templates = [], peer } = {}) {
   return { session, notices, prompt };
 }
 
-test("Steward registers only /alehouse-delegation and skips settings lookup for help and invalid flags", async (t) => {
+test("Steward skips settings lookup for help, invalid flags and a closed session's startup guidance", async (t) => {
   const { session, prompt, notices } = await fixture(t);
   assert.deepEqual(
     session.extensionRunner.getRegisteredCommands().map(({ invocationName }) => invocationName),
@@ -103,9 +103,26 @@ test("Steward registers only /alehouse-delegation and skips settings lookup for 
   for (const flag of ["--help", "--unknown"]) {
     assert.deepEqual(await prompt(`/alehouse-delegation settings ${flag}`), ["handled"]);
     assert.match(notices.shift(), /^Usage: \/alehouse-delegation settings\b/u);
+    assert.deepEqual(await prompt(`/alehouse-delegation --status ${flag}`), ["handled"]);
+    assert.match(notices.shift(), /^Usage: \/alehouse-delegation --status \[ROLE\]/u);
   }
+  for (const action of ["on", "--status"]) {
+    assert.deepEqual(await prompt(`/alehouse-delegation ${action}`), ["handled"]);
+    const closed = notices.shift();
+    assert.match(closed, /not open in this session/u);
+    assert.match(closed, /No roles were configured at startup/u);
+    assert.match(closed, /\/alehouse-delegation settings\b/u);
+    assert.match(closed, /\/new\b/u);
+  }
+  const runner = session.extensionRunner;
+  const command = runner.getCommand("alehouse-delegation");
+  assert.deepEqual(command.getArgumentCompletions("--status "), [
+    { value: "--status --help", label: "--status --help" },
+  ]);
+  await runner.getShortcuts({}).get("alt+s").handler(runner.createContext());
+  assert.match(notices.shift(), /No roles were configured at startup/u);
   assert.deepEqual(notices, []);
-  assert.equal(probed(), false, "help and invalid flags skip settings lookup");
+  assert.equal(probed(), false, "only explicit inspection should reread the file");
   assert.deepEqual(await prompt("/alehouse-delegation settings --json"), ["handled"]);
   assert.equal(probed(), true, "the same probe observes a real settings lookup");
 });
@@ -120,6 +137,8 @@ test("Steward keeps Pi's suffix in help and the settings suggestion when delegat
   assert.match(notices.shift(), /^Usage: \/alehouse-delegation:2 /u);
   assert.deepEqual(await prompt(`${command} settings --help`), ["handled"]);
   assert.match(notices.shift(), /^Usage: \/alehouse-delegation:2 settings /u);
+  assert.deepEqual(await prompt(`${command} --status --help`), ["handled"]);
+  assert.match(notices.shift(), /^Usage: \/alehouse-delegation:2 --status /u);
   assert.deepEqual(await prompt(command), ["handled"]);
   assert.match(notices.shift(), /\/alehouse-delegation:2 settings\b/u);
   assert.equal(foreign.mock.callCount(), 0);
@@ -140,4 +159,11 @@ test("Steward leaves a matching delegation prompt template to Pi", async (t) => 
     session.clearQueue();
   }
   assert.deepEqual(session.extensionRunner.getRegisteredCommands(), []);
+  const runner = session.extensionRunner;
+  await runner.getShortcuts({}).get("alt+s").handler(runner.createContext());
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /No roles were configured at startup/u);
+  assert.match(notices[0], /If .*picker.*Steward.*settings/u);
+  assert.match(notices[0], /\/new\b/u);
+  assert.doesNotMatch(notices[0], /\/alehouse-delegation/u);
 });

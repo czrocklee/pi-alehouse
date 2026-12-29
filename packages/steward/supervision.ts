@@ -15,6 +15,7 @@ import { planDelegationSave, saveDelegation } from "./runtime/delegation-save.ts
 import { settingsLocation, type StewardPresentation } from "./runtime/delegation-settings.ts";
 import { requestUserStop } from "./runtime/user-stop.ts";
 import type { SessionRouting } from "./runtime/session-routing.ts";
+import type { DelegationStartupIssue } from "./ui/delegation-layout.ts";
 import type { PanelModel } from "./ui/delegation-panel.ts";
 import { SourceStatsObserver } from "./runtime/source-stats.ts";
 import type { RetainedRunResult } from "./ui/agent-detail-fields.ts";
@@ -66,7 +67,10 @@ export class StewardSupervision {
   private statusUi: Pick<ExtensionContext, "ui"> | undefined;
 
   /** Construct while Pi loads the extension: it registers Alt+A and events. */
-  constructor(private readonly pi: ExtensionAPI) {
+  constructor(
+    private readonly pi: ExtensionAPI,
+    startupIssue?: () => DelegationStartupIssue | undefined,
+  ) {
     const reader = () => this.session?.reader;
     this.widget = new SubagentsWidget(
       {
@@ -84,6 +88,7 @@ export class StewardSupervision {
     this.panels = new PanelCoordinator({
       pi,
       widget: this.widget,
+      startupIssue,
       ready: () => this.session !== undefined,
       readRetainedResult: (target) => this.readRetainedResult(target),
       stopRun: (run_id) => requestUserStop((id) => this.require().stopRun(id), pi, run_id),

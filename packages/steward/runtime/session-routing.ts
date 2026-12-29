@@ -2,6 +2,7 @@ import {
   DELEGATION_EFFORTS,
   isDelegationSlot,
   selectFreshPreset,
+  selectRolePreset,
   slotEffort,
   workGuideline,
   type DelegationBehavior,
@@ -95,6 +96,16 @@ export class SessionRouting {
    * default changes no route. */
   get followsDefault(): boolean {
     return this.offered.some((role) => !Object.hasOwn(this.saved.models.rolePresets, role));
+  }
+
+  /** Hearth's startup offer stays fixed, but the session's default can change. */
+  offeredPreset(role: string) {
+    if (!this.offered.includes(role)) return;
+    const { models } = this.saved;
+    return {
+      preset: selectRolePreset({ ...models, defaultPreset: this.presetValue }, role),
+      explicit: Object.hasOwn(models.rolePresets, role),
+    };
   }
 
   /** Limit `followsDefault` to the roles the open Owner actually offers. */
@@ -283,9 +294,8 @@ export class SessionRouting {
   status(): string {
     if (!this.enabledValue) return "off";
     const mode = this.modeValue;
-    const { rolePresets } = this.saved.models;
     const edited = this.offered.some((role) => {
-      const preset = Object.hasOwn(rolePresets, role) ? rolePresets[role] : this.presetValue;
+      const preset = this.offeredPreset(role)?.preset;
       return preset !== undefined && this.edited(preset);
     });
     const label = this.followsDefault ? `${mode}/${this.presetValue}` : mode;

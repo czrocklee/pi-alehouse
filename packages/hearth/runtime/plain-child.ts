@@ -177,14 +177,15 @@ function childSource(tool: ParentTool): string | undefined {
   return scope !== "temporary" && isAbsolute(path) ? path : undefined;
 }
 
-/** Role tool names a plain child can get in this parent right now, besides the
- * communication tools every child has: the parent's active tools that a child
- * gets from Pi or from its own copy of the same extension. */
-export function plainChildTools(pi: ExtensionAPI): string[] {
+/** Sample the parent once for both the role offer and its diagnostics. */
+export function plainChildTools(pi: ExtensionAPI) {
   const active = new Set(pi.getActiveTools());
-  return pi
-    .getAllTools()
-    .flatMap((tool) => (active.has(tool.name) && childSource(tool) ? [tool.name] : []));
+  const tools = new Map<string, "supported" | "inactive" | "parent_only">();
+  for (const tool of pi.getAllTools()) {
+    if (!active.has(tool.name)) tools.set(tool.name, "inactive");
+    else tools.set(tool.name, childSource(tool) ? "supported" : "parent_only");
+  }
+  return tools;
 }
 
 /** Each role tool's source and exposure in the parent, or a refusal. */

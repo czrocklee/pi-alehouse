@@ -107,7 +107,8 @@ delegation:
       team:
         version: "1"
         slots:
-${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: unconfigured/model }`).join("\n")}
+          d1: { model: products-preview/physical, effort: "off" }
+${[2, 3, 4, 5].map((slot) => `          d${slot}: { model: unconfigured/model }`).join("\n")}
 `;
 const {
   createAgentSession,
@@ -280,7 +281,7 @@ async function reports(notify) {
     ["stats", "close|footer"],
     ["context", "close"],
     ["cost", "close"],
-    ["delegation", "on|off|<preset>|settings [--json]"],
+    ["delegation", "on|off|<preset>|--status [ROLE]|settings [--json]"],
   ]) {
     const help = await notify(`/alehouse-${name} --help`);
     assert.equal(help.split("\n")[0], `Usage: /alehouse-${name} [${actions}]`);
@@ -296,17 +297,36 @@ async function reports(notify) {
   return { delegation, footer };
 }
 
+function checkStatus(report, scoutBlockers) {
+  assert.match(report, /^Delegation · this session$/mu);
+  assert.match(report, /Session choice: On · mode: lead/u);
+  assert.match(report, /Current agent_\* tool activation is not checked\./u);
+  const rows = report
+    .split("\n")
+    .filter((line) => line.includes("startup tool check") || line.startsWith("  "));
+  assert.equal(rows.length, 4, report);
+  assert.match(rows[0], /^Roles that passed\b/u);
+  assert.equal(rows[1], "  reader: team (default)");
+  assert.match(rows[2], /^Not offered\b/u);
+  assert.equal(rows[3], `  scout: ${scoutBlockers}`);
+}
+
 const candidate = pluginDirs(plugins);
 const first = await inspectInPi(candidate, async (notify) => {
   // No Owner is open here, so there is no session choice to make.
-  const closed = await notify("/alehouse-delegation off");
-  assert.match(closed, /^Delegation is not open in this session\./u);
-  assert.match(closed, /\/alehouse-delegation settings\b/u);
+  function checkClosed(message) {
+    assert.match(message, /not open in this session/u);
+    assert.match(message, /No roles were configured at startup/u);
+    assert.match(message, /\/alehouse-delegation settings\b/u);
+    assert.match(message, /new session.*\/new in the TUI/u);
+  }
+  checkClosed(await notify("/alehouse-delegation off"));
   assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
     state: "no_roles",
     enabled: false,
     roles: [],
   });
+  checkClosed(await notify("/alehouse-delegation --status"));
   assert(!existsSync(yamlPath), "Empty settings inspection must not seed settings");
 
   // Fresh settings inspection must see user-authored settings in the same already-open Pi.
@@ -346,6 +366,8 @@ const first = await inspectInPi(candidate, async (notify) => {
   assert.equal(readFileSync(yamlPath, "utf8"), invalid);
   writeFileSync(yamlPath, yaml);
   const saved = await reports(notify);
+  checkClosed(await notify("/alehouse-delegation --status"));
+  checkClosed(await notify("/alehouse-delegation on"));
   assert.match(
     await notify("/alehouse-delegation"),
     /Delegation is not open/,
@@ -355,7 +377,10 @@ const first = await inspectInPi(candidate, async (notify) => {
 });
 // New RPC processes, same installation and saved settings. This time a configured
 // session must return the same reports with the plugin order reversed.
-assert.deepEqual(await inspectInPi(pluginDirs(plugins.toReversed()), reports), first);
+await inspectInPi(pluginDirs(plugins.toReversed()), async (notify) => {
+  assert.deepEqual(await reports(notify), first);
+  checkStatus(await notify("/alehouse-delegation --status"), "web_search (not registered)");
+});
 await inspectInPi(
   candidate,
   async (notify) => {
@@ -400,7 +425,7 @@ assert.equal(theme.fg("thinkingXhigh", "x"), "\x1b[38;5;16mx\x1b[39m");
 assert.equal(theme.fg("thinkingMax", "x"), "\x1b[38;5;17mx\x1b[39m");
 assert.equal(theme.bg("selectedBg", "x"), "\x1b[48;5;19mx\x1b[49m");
 
-// A fresh startup now admits the configured YAML. Inspect publication only.
+// A fresh startup now admits the configured YAML. Compare status with publication.
 // This parent keeps only read active, so a child can get "reader"'s tools but
 // not "scout"'s (bash, web_search): agent_spawn withholds "scout".
 const settingsManager = SettingsManager.create(cwd, agentDir);
@@ -425,6 +450,18 @@ const modelRuntime = await ModelRuntime.create({
   modelsPath: null,
   authPath: join(agentDir, "sdk-auth.json"),
 });
+let modelCalls = 0;
+function rejectModelCall() {
+  modelCalls++;
+  throw new Error("Status must not call a model");
+}
+modelRuntime.registerProvider("products-preview", {
+  api: "products-preview",
+  apiKey: "synthetic-not-a-credential",
+  baseUrl: "http://127.0.0.1:0/v1",
+  models: [{ id: "physical" }],
+  streamSimple: rejectModelCall,
+});
 const { session } = await createAgentSession({
   cwd,
   agentDir,
@@ -435,16 +472,18 @@ const { session } = await createAgentSession({
   tools: ["read", "agent_*"],
 });
 const extensionErrors = [];
+const notifications = [];
+assert.equal(typeof session.agent.streamFunction, "function");
+session.agent.streamFunction = rejectModelCall;
 try {
   await session.bindExtensions({
     mode: "rpc",
-    uiContext: { notify() {} },
+    uiContext: { notify: (message, level) => notifications.push({ message, level }) },
     onError: (error) => extensionErrors.push(error),
   });
   assert.deepEqual(extensionErrors, []);
-  const pluginTools = session
-    .getAllTools()
-    .filter(({ sourceInfo }) => sourceInfo?.source !== "builtin");
+  const allTools = session.getAllTools();
+  const pluginTools = allTools.filter(({ sourceInfo }) => sourceInfo?.source !== "builtin");
   const expected = [
     "agent_answer",
     "agent_kill",
@@ -461,6 +500,35 @@ try {
   assert.deepEqual(session.getActiveToolNames().sort(), ["read", ...expected].sort());
   const spawn = pluginTools.find(({ name }) => name === "agent_spawn");
   assert.deepEqual(spawn.parameters.properties.role.enum, ["reader"]);
+
+  const command = session.extensionRunner.getCommand("alehouse-delegation");
+  assert.equal(command?.sourceInfo.path, entries.get("steward"));
+  async function status(suffix = "") {
+    const before = notifications.length;
+    const dispositions = [];
+    await session.prompt(`/alehouse-delegation --status${suffix}`, {
+      preflightResult: (result) => dispositions.push(result),
+    });
+    assert.deepEqual(dispositions, ["handled"]);
+    assert.equal(notifications.length, before + 1);
+    assert.equal(notifications[before].level, "info");
+    return notifications[before].message;
+  }
+  const bash = allTools.some(({ name }) => name === "bash") ? "inactive" : "not registered";
+  const publication = () =>
+    JSON.stringify(session.getAllTools().map(({ name, parameters }) => ({ name, parameters })));
+  const published = publication();
+  const journal = session.sessionManager.getEntries();
+  assert.deepEqual(session.messages, []);
+  checkStatus(await status(), `bash (${bash}), web_search (not registered)`);
+  const reader = await status(" reader");
+  assert.match(reader, /^ {2}d1: "products-preview\/physical" · off → off$/mu);
+  assert.match(reader, /^ {2}d2: "unconfigured\/model" · inherit → no unique model in registry$/mu);
+  assert.deepEqual(session.getActiveToolNames().sort(), ["read", ...expected].sort());
+  assert.equal(publication(), published);
+  assert.deepEqual(session.sessionManager.getEntries(), journal);
+  assert.deepEqual(session.messages, []);
+  assert.equal(modelCalls, 0);
 } finally {
   await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   session.dispose();
