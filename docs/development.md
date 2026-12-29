@@ -176,7 +176,9 @@ Verify the packed archives and exercise them offline in an isolated consumer:
 ```
 
 - `npm run check:products -- "$previews"` installs the exact four tarballs
-  offline in two clean consumers. It checks [plugin replacement and removal](validation-evidence.md#first-setup-replacement-and-removal),
+  offline in two clean consumers. For standalone monitoring, a separate Pi host
+  loads Lantern from a third consumer with only Lantern, Joinery and YAML.
+  The gate checks [plugin replacement and removal](validation-evidence.md#first-setup-replacement-and-removal),
   public Hearth and Joinery entries, both plugin load orders in Pi RPC,
   host command collisions and an explicit Steward host Run with a real SDK
   child, a scripted model and synthetic guards.

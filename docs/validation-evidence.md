@@ -64,7 +64,18 @@ report must agree with the roles `agent_spawn` actually offers. The role
 preview must resolve a registered fixture model and flag a missing model
 without starting a model request, changing tools or appending history.
 
-The same gate separately runs an installed `@pi-alehouse/steward/host`
+Both the default and `--upgrade-from` checks install the candidate Lantern and
+Joinery archives with YAML in a separate consumer. The pinned Pi host runs
+outside that directory so its own dependencies cannot mask missing plugin
+imports. The [Lantern fixture](../scripts/checks/lantern-consumer.mjs) rejects
+nested `node_modules` in either package and exercises Stats, Context and Cost
+without Hearth or Steward. Scripted fullscreen sessions check footer clicks
+and verify that an absent or disabled footer, a repeated recipe part, malformed
+YAML or a workspace footer setting leaves Pi's footer alone. The
+[packaging test](../test/lantern/packaging/lantern-package.test.mjs) runs the
+same fixture on tarballs it builds from source.
+
+`check:products` also runs an installed `@pi-alehouse/steward/host`
 consumer. Its scripted model and synthetic guards exercise a real SDK child,
 refusals and confirmed drain, not Pi plugin delegation or any external
 permission plugin. After the runtime checks, a strict TypeScript consumer

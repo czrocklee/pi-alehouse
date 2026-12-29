@@ -24,6 +24,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkLanternInstall } from "../../test/support/lantern-install.mjs";
 import { offlineNpmOptions, previewEnvironment } from "../preview-workspace.mjs";
 import {
   assertStewardEntrypoints,
@@ -167,9 +168,9 @@ function stageDependencies(consumer, locked, pins, copied) {
       `Not a locked development dependency: ${key} (run npm ci --ignore-scripts)`,
     );
     copied.add(source);
-    // YAML was already installed from the pinned local dependency tarball.
+    // Plugin installs supply root YAML; a separate Pi host starts empty.
     const target = join(consumer, key);
-    if (target === join(consumer, "node_modules/yaml")) {
+    if (key === "node_modules/yaml" && existsSync(target)) {
       assert.equal(readJson(manifest(target)).version, version);
     } else {
       cpSync(source, target, {
@@ -349,6 +350,15 @@ function checkProducts(args) {
 
     const first = join(scratch, "first-consumer");
     if (!delegation) {
+      // Neither the other products nor Pi's own dependencies should satisfy plugin imports.
+      const standalone = join(scratch, "lantern-consumer");
+      const host = join(scratch, "lantern-host");
+      mkdirSync(standalone);
+      mkdirSync(host);
+      installPreviews(install, standalone, snapshot, digests, env, ["joinery", "lantern"]);
+      stageDependencies(host, locked, hostPins, new Set());
+      process.stdout.write(checkLanternInstall(standalone, host, env));
+
       mkdirSync(first);
       installPreviews(install, first, initial, before, env, names);
       if (upgrade)
