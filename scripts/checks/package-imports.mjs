@@ -16,16 +16,21 @@ export function moduleReferences(path, text, visit, checkLookups = false) {
     throw new Error(`Cannot parse ${path}: TS${diagnostic.code}: ${message}`);
   }
 
-  function isMetaResolve(callee) {
+  function unwrap(node) {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    return node;
+  }
+
+  function isMetaResolve(expression) {
+    const callee = unwrap(expression);
     if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee))
       return false;
-    const receiver = callee.expression;
+    const receiver = unwrap(callee.expression);
     if (!ts.isMetaProperty(receiver) || receiver.keywordToken !== ts.SyntaxKind.ImportKeyword)
       return false;
-    return ts.isPropertyAccessExpression(callee)
-      ? callee.name.text === "resolve"
-      : ts.isStringLiteralLike(callee.argumentExpression) &&
-          callee.argumentExpression.text === "resolve";
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text === "resolve";
+    const key = unwrap(callee.argumentExpression);
+    return ts.isStringLiteralLike(key) && key.text === "resolve";
   }
 
   function scan(node) {

@@ -197,26 +197,51 @@ test("check rejects declaration drift and Lantern type errors before running bui
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, "ran-tests.json"), "utf8")), []);
 });
 
+function stagingFixture(t) {
+  return copyFixture(t, [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "package.json",
+    "packages",
+    "scripts/stage-package.mjs",
+    "scripts/checks/package-imports.mjs",
+    "scripts/checks/steward-artifact.mjs",
+    "src",
+    "tsconfig.json",
+  ]);
+}
+
+function stagePackage(cwd, product) {
+  const result = spawnSync(process.execPath, ["scripts/stage-package.mjs", product, "stage"], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  return { status: result.status, output: stripVTControlCharacters(result.stderr) };
+}
+
+test("staging rewrites a shorter JSDoc specifier without corrupting the following import type", (t) => {
+  const cwd = stagingFixture(t);
+  put(
+    cwd,
+    "packages/hearth/core/index.ts",
+    String.raw`/** @import { RunStatus } from "./\x63ontracts.ts" */
+export type Probe = () => import("./owner-input.ts").InputKind;`,
+  );
+  const { status, output } = stagePackage(cwd, "hearth");
+  assert.equal(status, 0, output);
+  const declaration = readFileSync(join(cwd, "stage/lib/packages/hearth/core/index.d.ts"), "utf8");
+  assert.match(declaration, /@import .* from "\.\/contracts\.js"/u);
+  assert.match(declaration, /import\("\.\/owner-input\.js"\)\.InputKind/u);
+});
+
 for (const product of ["hearth", "joinery", "lantern", "steward"]) {
   test(`staging rejects a type error in ${product}'s entry without writing any files`, (t) => {
-    const cwd = copyFixture(t, [
-      "package.json",
-      "packages",
-      "scripts/stage-package.mjs",
-      "scripts/checks/package-imports.mjs",
-      "scripts/checks/steward-artifact.mjs",
-      "src",
-      "tsconfig.json",
-    ]);
+    const cwd = stagingFixture(t);
     const entry = `packages/${product}/index.ts`;
     injectTypeError(cwd, entry);
-    const result = spawnSync(process.execPath, ["scripts/stage-package.mjs", product, "stage"], {
-      cwd,
-      encoding: "utf8",
-    });
-    assert.ifError(result.error);
-    const output = stripVTControlCharacters(result.stderr);
-    assert.equal(result.status, 1, output);
+    const { status, output } = stagePackage(cwd, product);
+    assert.equal(status, 1, output);
     assert(
       output.split("\n").some((line) => line.includes(entry) && line.includes("TS2322")),
       output,

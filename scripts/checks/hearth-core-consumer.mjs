@@ -58,7 +58,11 @@ assert.equal(missingPeers.size, 0, "Missing dependency before loading the Hearth
 await assert.rejects(import("@pi-alehouse/hearth"), { code: "ERR_MODULE_NOT_FOUND" });
 assert(missingPeers.size > 0, "Expected a missing host peer");
 for (const specifier of missingPeers)
-  assert.match(specifier, /^(?:@earendil-works\/pi-(?:ai|coding-agent)|typebox)(?:\/|$)/u);
+  assert.match(
+    specifier,
+    /^(?:@earendil-works\/pi-(?:ai|coding-agent)|typebox)(?:\/|$)/u,
+    `Unexpected Hearth root import: ${specifier}`,
+  );
 for (const subpath of [
   "model-tools",
   "lib/packages/hearth/core/owner-controller.js",

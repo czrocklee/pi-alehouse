@@ -133,7 +133,9 @@ function rewriteSpecifiers(path, text, replacement) {
     const rewritten = replacement(reference.text, node);
     if (rewritten !== undefined) edits.push({ reference, rewritten });
   });
-  for (const { reference, rewritten } of edits.reverse()) {
+  // JSDoc precedes the declaration in source but is visited after its children.
+  edits.sort((a, b) => b.reference.getStart(source) - a.reference.getStart(source));
+  for (const { reference, rewritten } of edits) {
     text =
       text.slice(0, reference.getStart(source)) +
       JSON.stringify(rewritten) +

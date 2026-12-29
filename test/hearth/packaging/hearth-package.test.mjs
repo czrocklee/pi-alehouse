@@ -112,7 +112,8 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
     const path = join(core, file);
     const original = readFileSync(path, "utf8");
     t.after(() => writeFileSync(path, original));
-    writeFileSync(path, `${original}\n${code}\n`);
+    // A missing host peer could stop root resolution before an appended probe runs.
+    writeFileSync(path, `${code}\n${original}`);
   }
 
   for (const [label, file, code] of [
@@ -123,11 +124,16 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
       "index.js",
       '/** @import { Model } from "@earendil-works/pi-ai" */\nconst x = 1;',
     ],
-    [
-      "a lazy lookup",
+    ...[
+      "import.meta.resolve",
+      "(import.meta.resolve)",
+      "(import.meta).resolve",
+      'import.meta[(("resolve"))]',
+    ].map((lookup) => [
+      `a lazy lookup via ${lookup}`,
       "index.js",
-      'const lazy = () => import.meta.resolve("@earendil-works/pi-ai");',
-    ],
+      `const lazy = () => ${lookup}("@earendil-works/pi-ai");`,
+    ]),
   ]) {
     await t.test(`the installed audit rejects a Pi reference in ${label}`, (t) => {
       inject(t, file, code);
@@ -153,6 +159,11 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
       assert.throws(runCore, runtimeFailure);
     });
   }
+
+  await t.test("the runtime root may only be missing host peers", (t) => {
+    inject(t, "../index.js", 'import "yaml";');
+    assert.throws(runCore, /Unexpected Hearth root import: yaml/u);
+  });
 
   await t.test("core cannot reach the installed runtime by relative path", (t) => {
     inject(t, "index.js", 'await import("../index.js").catch(() => {});');
