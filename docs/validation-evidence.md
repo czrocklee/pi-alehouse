@@ -34,7 +34,7 @@ npm run check:plugin-delegation -- "$previews"
 ```
 
 Use a real temporary directory outside the checkout without a surrounding
-`node_modules`. The Lantern packaging test also checks for surrounding
+`node_modules`. The Hearth and Lantern packaging tests also check for surrounding
 `node_modules` so that missing imports cannot resolve from another project.
 The checksums in `SHA256SUMS` identify the exact bytes tested;
 they do not authenticate an untrusted publisher. Both product checks compare
@@ -49,6 +49,24 @@ Pi must discover no theme from the two plugins alone. Given the installed
 in `themes`, Pi must accept it under the CLI's theme schema and emit the expected
 foreground and background indices. This does not verify the RGB palette of a
 physical terminal.
+
+Both the default and `--upgrade-from` checks install the candidate Hearth
+archive alone with an empty npm cache and normal peer resolution. The install
+must contain no Pi, TypeBox, YAML or sibling packages. The [standalone check](../test/support/hearth-install.mjs)
+applies the stager's [import rules](../scripts/checks/package-imports.mjs) to
+installed core modules and declarations, including JSDoc imports and direct
+`import.meta.resolve` calls in functions the consumer never calls. It then
+compiles a [strict TypeScript consumer](../test/support/hearth-consumer.mts)
+of `/core` with `NodeNext` resolution. Node runs the emitted module with global
+module search disabled. It checks a completed Run and a stopped Run whose
+execution must exit before the Owner releases its lease. The package root
+must fail to load without its host peers. The [Hearth packaging test](../test/hearth/packaging/hearth-package.test.mjs)
+runs the same check on a tarball it builds from source. It injects forbidden
+imports into the temporary installation, including a relative path to the
+runtime and failures caught at startup or before process exit. The [Steward
+packaging fixture](../test/steward/packaging/steward-package.test.mjs) uses
+its four archives to check that `--upgrade-from` rejects a newly checksummed
+candidate with a lazy Pi import even when the previous Hearth archive is clean.
 
 Fresh Pi RPC processes load Steward and Lantern from their manifests in both
 orders. Direct `/alehouse-delegation settings --json` and `/alehouse-stats footer`

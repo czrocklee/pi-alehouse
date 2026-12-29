@@ -111,8 +111,8 @@ gate and product gates are offline and make no live provider calls.
 [Type gate tests](../test/repo/packaging/type-gate.test.mjs) inject errors in
 scratch copies to verify the build, package checks and staging. Staging checks
 all four products separately, following each product's entries and imports
-rather than the root file list. Hearth's packaging test compiles a strict
-consumer of `/core` without the Pi SDK. Joinery's compiles a consumer of its
+rather than the root file list. Hearth's packaging test compiles and runs a
+strict consumer of `/core` without the Pi SDK. Joinery's compiles a consumer of its
 panel APIs with Pi TUI. The [Steward packaging test](../test/steward/packaging/steward-package.test.mjs)
 checks the installed host APIs, both handoff examples and the Run badge
 producer example, then injects faults into a temporary copy of the install.
@@ -176,8 +176,9 @@ Verify the packed archives and exercise them offline in an isolated consumer:
 ```
 
 - `npm run check:products -- "$previews"` installs the exact four tarballs
-  offline in two clean consumers. For standalone monitoring, a separate Pi host
-  loads Lantern from a third consumer with only Lantern, Joinery and YAML.
+  offline in two clean consumers. Two more consumers isolate the candidate
+  packages: one installs Hearth alone and runs the [typed `/core` consumer](../test/support/hearth-consumer.mts)
+  without Pi. The other supplies only Lantern, Joinery and YAML to a separate Pi host.
   The gate checks [plugin replacement and removal](validation-evidence.md#first-setup-replacement-and-removal),
   public Hearth and Joinery entries, both plugin load orders in Pi RPC,
   host command collisions and an explicit Steward host Run with a real SDK

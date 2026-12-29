@@ -176,6 +176,8 @@ Review read and publication changes against the
 fixtures, cleanup against [shutdown](../test/hearth/unit/hearth-shutdown.test.mjs),
 and Pi binding against the
 [tool group binding tests](../test/steward/sdk/steward-tool-binding.test.mjs).
-The [packed library fixture](../test/hearth/packaging/hearth-package.test.mjs)
-checks a typed core consumer without Pi; it does not establish
+The [packaging test](../test/hearth/packaging/hearth-package.test.mjs) and
+[product gate](validation-evidence.md#npm-products) compile and run the same
+`/core` consumer without Pi, using a tarball rebuilt from source and the
+verified candidate archive respectively. Neither check establishes
 permission-guard behavior, host acceptance or release readiness.

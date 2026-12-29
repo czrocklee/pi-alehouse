@@ -1,18 +1,12 @@
 import assert from "node:assert/strict";
-import {
-  copyFileSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { createRequire } from "node:module";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { assertNoAmbientModules } from "../../../scripts/preview-workspace.mjs";
+import { checkCoreImports, checkHearthInstall } from "../../support/hearth-install.mjs";
 import {
   inside,
   packageConsumer,
@@ -20,17 +14,9 @@ import {
   packageScratch,
   run,
 } from "../../support/package-fixture.mjs";
-import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
-const packageName = "@pi-alehouse/hearth";
-const version = "0.1.0-preview.0";
 const entryStems = ["packages/hearth/index", "packages/hearth/core/index"];
-const hostPeers = {
-  "@earendil-works/pi-ai": piVersion,
-  "@earendil-works/pi-coding-agent": piVersion,
-  typebox: JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).devDependencies.typebox,
-};
 
 function inspectMembers(paths) {
   const metadata = [
@@ -57,10 +43,23 @@ function inspectMembers(paths) {
   }
 }
 
-test("the private Hearth tarball ships a Pi runtime root and a standalone typed core", (t) => {
+test("the import audit requires core files and resolves JSDoc imports to declarations", (t) => {
+  const core = packageScratch(t, "hearth-imports");
+  assert.throws(() => checkCoreImports(core), /No Hearth core modules/u);
+  writeFileSync(
+    join(core, "index.js"),
+    '/** @import { Row } from "./rows.mjs" */\nexport const id = 1;\n',
+  );
+  assert.throws(() => checkCoreImports(core), /outside its package closure/u);
+  writeFileSync(join(core, "rows.d.mts"), "export type Row = { id: number };\n");
+  checkCoreImports(core);
+});
+
+test("the private Hearth tarball ships a Pi runtime root and a standalone typed core", async (t) => {
   const tmp = realpathSync(tmpdir());
   const prefix = inside(repo, tmp) ? realpathSync("/tmp") : tmp;
   assert(!inside(repo, prefix), "consumer must be outside the checkout");
+  assertNoAmbientModules(prefix);
   const scratch = packageScratch(t, "hearth", prefix);
   const stage = join(scratch, "stage");
   const env = packageEnvironment(scratch);
@@ -77,68 +76,9 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
   const tarball = pack(stage);
   inspectMembers(run("tar", ["-tzf", tarball], scratch, env, timeout).trimEnd().split("\n"));
   rmSync(stage, { recursive: true });
-  install("--no-save", "--package-lock=false", tarball);
+  install("--omit=dev", tarball);
+  checkHearthInstall(consumer, env, timeout);
 
-  const modules = join(consumer, "node_modules");
-  const installDir = join(modules, packageName);
-  assert.equal(
-    realpathSync(installDir),
-    installDir,
-    "installed from the tarball, not a source link",
-  );
-  assert.deepEqual(
-    readdirSync(modules).filter((entry) => !entry.startsWith(".")),
-    ["@pi-alehouse"],
-  );
-  assert.deepEqual(readdirSync(join(modules, "@pi-alehouse")), ["hearth"]);
-  const manifest = JSON.parse(readFileSync(join(installDir, "package.json"), "utf8"));
-  assert.equal(manifest.name, packageName);
-  assert.equal(manifest.version, version);
-  assert.equal(manifest.type, "module");
-  assert.equal(manifest.private, true);
-  assert.deepEqual(manifest.pi, { extensions: [] });
-  for (const key of [
-    "bin",
-    "scripts",
-    "dependencies",
-    "devDependencies",
-    "optionalDependencies",
-    "bundleDependencies",
-    "bundledDependencies",
-  ])
-    assert(!Object.hasOwn(manifest, key), `unexpected manifest field: ${key}`);
-  // The runtime uses the host's Pi; npm must never install a second copy.
-  assert.deepEqual(manifest.peerDependencies, hostPeers);
-  assert.deepEqual(
-    manifest.peerDependenciesMeta,
-    Object.fromEntries(Object.keys(hostPeers).map((name) => [name, { optional: true }])),
-  );
-  assert.deepEqual(manifest.exports, {
-    ".": { types: `./lib/${entryStems[0]}.d.ts`, import: `./lib/${entryStems[0]}.js` },
-    "./core": { types: `./lib/${entryStems[1]}.d.ts`, import: `./lib/${entryStems[1]}.js` },
-  });
-
-  copyFileSync(
-    new URL("../../support/hearth-consumer.mts", import.meta.url),
-    join(consumer, "demo.mts"),
-  );
-  writeFileSync(
-    join(consumer, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        target: "ES2022",
-        module: "NodeNext",
-        strict: true,
-        noUncheckedIndexedAccess: true,
-        exactOptionalPropertyTypes: true,
-        noEmitOnError: true,
-        types: [],
-      },
-      files: ["demo.mts"],
-    }),
-  );
-  const compiler = realpathSync(join(repo, "node_modules/typescript"));
-  const ts = createRequire(import.meta.url)(compiler);
   const routingVocabulary =
     /\b(?:Difficulty|DelegationSlot|DELEGATION_SLOTS|validDifficulty|difficulty|strength|preset|preset_version|selection_digest|definition_digest|thinking_resolution|effort_source)\b/u;
   function inspectLib(directory) {
@@ -164,92 +104,70 @@ test("the private Hearth tarball ships a Pi runtime root and a standalone typed 
       }
     }
   }
-  inspectLib(join(installDir, "lib"));
-  const inputs = run(
-    process.execPath,
-    [join(compiler, "bin/tsc"), "--listFiles"],
-    consumer,
-    env,
-    timeout,
-  )
-    .trimEnd()
-    .split("\n")
-    .map((input) => realpathSync(input));
-  assert(
-    inputs.includes(join(installDir, `lib/${entryStems[1]}.d.ts`)),
-    "consumed the installed core declaration",
-  );
-  for (const input of inputs)
-    assert(
-      inside(consumer, input) || inside(join(compiler, "lib"), input),
-      `non-consumer declaration or source: ${input}`,
-    );
+  const lib = join(consumer, "node_modules/@pi-alehouse/hearth/lib");
+  inspectLib(lib);
 
-  // Refuse any non-Node resolution outside the consumer, including a package
-  // found in an ancestor node_modules directory by Node's fallback search.
-  run(
-    process.execPath,
+  const core = join(lib, "packages/hearth/core");
+  function inject(t, file, code) {
+    const path = join(core, file);
+    const original = readFileSync(path, "utf8");
+    t.after(() => writeFileSync(path, original));
+    // A missing host peer could stop root resolution before an appended probe runs.
+    writeFileSync(path, `${code}\n${original}`);
+  }
+
+  for (const [label, file, code] of [
+    ["an uncalled function", "index.js", 'const lazy = () => import("@earendil-works/pi-ai");'],
+    ["a declaration", "index.d.ts", 'export type { Model } from "@earendil-works/pi-ai";'],
     [
-      "--input-type=module",
-      "--eval",
-      `
-    import assert from "node:assert/strict";
-    import { realpathSync } from "node:fs";
-    import { registerHooks } from "node:module";
-    import { sep } from "node:path";
-    import { fileURLToPath } from "node:url";
-    const consumer = realpathSync(process.cwd()) + sep;
-    registerHooks({ resolve(specifier, context, nextResolve) {
-      const resolved = nextResolve(specifier, context);
-      if (!resolved.url.startsWith("node:")) {
-        assert(realpathSync(fileURLToPath(resolved.url)).startsWith(consumer), resolved.url);
-      }
-      return resolved;
-    }});
-    await import("./demo.mjs");
-    // The runtime root needs the host's Pi, which this consumer does not have.
-    await assert.rejects(import("${packageName}"), { code: "ERR_MODULE_NOT_FOUND" });
-    const core = await import("${packageName}/core");
-    const ledger = {
-      total: { input: 13, output: 16, cache_read: 22, cache_write: 0, cost: 0.75 },
-      partial: ["cache_write"],
-      byModel: {
-        "local/first": { input: 13, output: 16, cache_read: 22, cache_write: 0, cost: 0.75 },
-      },
-    };
-    assert.equal(core.reported(ledger, "cost"), 0.75);
-    assert.equal(core.reported(ledger, "cache_write"), undefined);
-    assert.equal(core.reported(undefined, "input"), undefined);
-    assert.deepEqual(core.boundedOutput("hello", 64), {
-      text: "hello",
-      total_chars: 5,
-      truncated: false,
-    });
-    for (const removed of [
-      "OutputBuffer",
-      "describeResult",
-      "isId",
-      "addToLedger",
-      "normalizeLedger",
-      "normalizeUsage",
-      "USAGE_COMPONENTS",
-      "DEFAULT_OWNER_LIMITS",
-      "packIndependentCommunication",
-    ]) {
-      assert.equal(core[removed], undefined, \`internal helper \${removed} must not leak from /core\`);
-    }
-    for (const subpath of [
-      "model-tools",
-      "lib/packages/hearth/core/owner-controller.js",
-      "lib/packages/hearth/runtime/session.js",
-      "core/model-tools.ts",
-    ]) {
-      await assert.rejects(import("${packageName}/" + subpath), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
-    }
-  `,
+      "a JSDoc tag",
+      "index.js",
+      '/** @import { Model } from "@earendil-works/pi-ai" */\nconst x = 1;',
     ],
-    consumer,
-    env,
-    timeout,
-  );
+    ...[
+      "import.meta.resolve",
+      "(import.meta.resolve)",
+      "(import.meta).resolve",
+      'import.meta[(("resolve"))]',
+    ].map((lookup) => [
+      `a lazy lookup via ${lookup}`,
+      "index.js",
+      `const lazy = () => ${lookup}("@earendil-works/pi-ai");`,
+    ]),
+  ]) {
+    await t.test(`the installed audit rejects a Pi reference in ${label}`, (t) => {
+      inject(t, file, code);
+      assert.throws(() => checkCoreImports(core), /imports undeclared @earendil-works\/pi-ai/u);
+    });
+  }
+
+  await t.test("the installed audit rejects malformed syntax", (t) => {
+    inject(t, "index.js", "function broken( {");
+    assert.throws(() => checkCoreImports(core), /Cannot parse .*index\.js/u);
+  });
+
+  const attempt = 'import("@earendil-works/pi-ai").catch(() => {})';
+  const runtimeFailure = /Unexpected Hearth core import: @earendil-works\/pi-ai/u;
+  const args = ["--no-global-search-paths", "hearth-core-consumer.mjs"];
+  const runCore = () => run(process.execPath, args, consumer, env, timeout);
+  for (const [when, code] of [
+    ["at load", `await ${attempt};`],
+    ["after the root check", `process.once("beforeExit", () => ${attempt});`],
+  ]) {
+    await t.test(`the runtime rejects a caught core import ${when}`, (t) => {
+      inject(t, "index.js", code);
+      assert.throws(runCore, runtimeFailure);
+    });
+  }
+
+  await t.test("the runtime root may only be missing host peers", (t) => {
+    inject(t, "../index.js", 'import "yaml";');
+    assert.throws(runCore, /Unexpected Hearth root import: yaml/u);
+  });
+
+  await t.test("core cannot reach the installed runtime by relative path", (t) => {
+    inject(t, "index.js", 'await import("../index.js").catch(() => {});');
+    assert.throws(() => checkCoreImports(core), /outside its package closure/u);
+    assert.throws(runCore, /Unexpected Hearth core import: \.\.\/index\.js/u);
+  });
 });
