@@ -18,7 +18,9 @@ import { openStewardSession, type StewardSession } from "@pi-alehouse/steward/ho
 
 // Assignment alone would also accept a zero-argument declaration.
 export const plugin: ExtensionFactory = (pi) => steward(pi);
-// @ts-expect-error The installed plugin itself must reject a missing Pi API.
+// @ts-expect-error The Pi API is required, not optional.
+steward();
+// @ts-expect-error An empty object is not a Pi API.
 steward({});
 
 export async function runWithDelegation(
