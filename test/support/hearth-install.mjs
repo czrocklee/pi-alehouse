@@ -2,68 +2,20 @@ import assert from "node:assert/strict";
 import { copyFileSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { moduleEdges } from "../../scripts/checks/package-imports.mjs";
-import { inside, run } from "./package-fixture.mjs";
-import { piVersion } from "./pi-baseline.mjs";
+import { assertHostPeers } from "./host-dependencies.mjs";
+import { checkLibraryPackage, inside, repo, run } from "./package-fixture.mjs";
 
-const repo = join(import.meta.dirname, "../..");
 const packageName = "@pi-alehouse/hearth";
-const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
-const hostPeers = {
-  "@earendil-works/pi-ai": piVersion,
-  "@earendil-works/pi-coding-agent": piVersion,
-  typebox: readJson(join(repo, "package.json")).devDependencies.typebox,
-};
-
-export function assertHearthPeers(manifest) {
-  assert.deepEqual(manifest.peerDependencies, hostPeers, "Hearth host peers");
-  assert.deepEqual(
-    manifest.peerDependenciesMeta,
-    Object.fromEntries(Object.keys(hostPeers).map((name) => [name, { optional: true }])),
-    "Hearth host peers must be optional for /core",
-  );
-}
 
 function checkPackage(consumer) {
-  const modules = join(consumer, "node_modules");
-  const installDir = join(modules, packageName);
-  assert.equal(
-    realpathSync(installDir),
-    installDir,
-    "installed from the tarball, not a source link",
-  );
-  const { packages } = readJson(join(consumer, "package-lock.json"));
-  assert.deepEqual(Object.keys(packages).sort(), ["", `node_modules/${packageName}`]);
-  assert.deepEqual(
-    readdirSync(modules).filter((entry) => !entry.startsWith(".")),
-    ["@pi-alehouse"],
-  );
-  assert.deepEqual(readdirSync(join(modules, "@pi-alehouse")), ["hearth"]);
-  for (const item of readdirSync(installDir, { recursive: true, withFileTypes: true }))
-    assert.notEqual(item.name, "node_modules", `Nested dependencies in ${item.parentPath}`);
-
-  const manifest = readJson(join(installDir, "package.json"));
-  assert.equal(manifest.name, packageName);
-  assert.equal(manifest.version, "0.1.0-preview.0");
-  assert.equal(manifest.type, "module");
-  assert.equal(manifest.private, true);
-  assert.deepEqual(manifest.pi, { extensions: [] });
-  for (const key of [
-    "bin",
-    "scripts",
-    "dependencies",
-    "devDependencies",
-    "optionalDependencies",
-    "bundleDependencies",
-    "bundledDependencies",
-  ])
-    assert(!Object.hasOwn(manifest, key), `unexpected manifest field: ${key}`);
-  assertHearthPeers(manifest);
+  const manifest = checkLibraryPackage(consumer, "hearth");
+  assertHostPeers("hearth", manifest);
   const root = "./lib/packages/hearth";
   assert.deepEqual(manifest.exports, {
     ".": { types: `${root}/index.d.ts`, import: `${root}/index.js` },
     "./core": { types: `${root}/core/index.d.ts`, import: `${root}/core/index.js` },
   });
-  return join(installDir, root, "core");
+  return join(consumer, "node_modules", packageName, root, "core");
 }
 
 // Runtime hooks only observe paths taken by the demo. Check lazy imports too.

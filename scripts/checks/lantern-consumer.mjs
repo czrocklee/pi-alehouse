@@ -30,6 +30,7 @@ for (const item of readdirSync(products, { recursive: true, withFileTypes: true 
 
 // Resolve Joinery's public format entry from the consumer before Pi can supply SDK aliases.
 await import(pathToFileURL(join(process.cwd(), "joinery-format-consumer.mjs")));
+console.log("Lantern: Joinery /format without Pi passed");
 
 const packageDir = join(products, "lantern");
 const entry = join(packageDir, "lib/packages/lantern/index.js");

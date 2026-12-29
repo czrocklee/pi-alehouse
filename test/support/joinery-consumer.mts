@@ -30,8 +30,7 @@ import type {
   StackMember,
 } from "@pi-alehouse/joinery/controls";
 
-// Node may walk up to an enclosing checkout's node_modules if TMPDIR lives
-// there. Independently check every runtime resolution, including transitives.
+// Check transitive runtime imports as well as the compiler's inputs.
 const consumer = realpathSync(process.cwd()) + sep;
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -508,6 +507,7 @@ try {
 } finally {
   tui.stop({ preserveScreen: true });
 }
+console.log("Installed Joinery: centered panels, shared docks and controls passed");
 
 // Compile-time checks only: ensure a strict consumer doesn't see an untyped
 // entry or acquire permissive signatures for these model-independent controls.

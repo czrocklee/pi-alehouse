@@ -18,16 +18,8 @@ function mutate(pairs, fixture, name, field, from, to) {
   return { ...pair, name: fixtureName, [field]: pair[field].replace(from, to) };
 }
 
-for (const [root, pairs, count] of [
-  ["src/shared", sharedPairs, 7],
-  ["packages/joinery/internal", panelPairs],
-])
-  test(`all JS bodies and separately resolved declarations agree in ${root}`, () => {
-    if (count !== undefined) assert.equal(pairs.length, count);
-    assert.deepEqual(checkLibraryPairs(pairs), []);
-  });
-
 test("shared declaration guard rejects each independent contract and JavaScript body mutation", () => {
+  assert.equal(sharedPairs.length, 7);
   const probe = (...args) => mutate(sharedPairs, ...args);
   // One compiler program loads the ambient types once. Each mutation gets its
   // own module pair; any sibling imports still see the unmodified library.
@@ -137,7 +129,13 @@ test("module discovery fails on missing or orphan declarations instead of skippi
   writeFileSync(join(directory, "example.mjs"), "export const value = 1;");
   assert.throws(() => readLibraryPairs(directory), /paired declaration/);
   writeFileSync(join(directory, "example.d.mts"), "export const value: 1;");
-  assert.deepEqual(checkLibraryPairs(readLibraryPairs(directory)), []);
+  assert.deepEqual(readLibraryPairs(directory), [
+    {
+      name: "example",
+      implementation: "export const value = 1;",
+      declaration: "export const value: 1;",
+    },
+  ]);
   writeFileSync(join(directory, "orphan.d.mts"), "export const value: 1;");
   assert.throws(() => readLibraryPairs(directory), /paired declaration/);
 });

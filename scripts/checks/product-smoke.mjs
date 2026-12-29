@@ -58,9 +58,7 @@ const entries = new Map(plugins.map((name) => [name, pluginEntry(productDir(name
 const host = join(modules, "@earendil-works/pi-coding-agent");
 const cliPath = join(host, readManifest(host).bin.pi);
 const model = "products-fixture/idle";
-const switchDir = join(process.env.HOME, "switch-agent");
-mkdirSync(switchDir);
-for (const dir of [agentDir, switchDir])
+function writeModels(dir) {
   writeFileSync(
     join(dir, "models.json"),
     JSON.stringify({
@@ -75,6 +73,8 @@ for (const dir of [agentDir, switchDir])
     }),
     { flag: "wx" },
   );
+}
+writeModels(agentDir);
 
 const yamlPath = join(agentDir, "alehouse.yaml");
 const yaml = `version: 1
@@ -118,7 +118,7 @@ const {
 } = await import("@earendil-works/pi-coding-agent");
 const cwd = process.cwd();
 
-const keptDir = join(switchDir, "fixture-package");
+const keptDir = join(process.env.HOME, "fixture-package");
 const keptEntry = join(keptDir, "index.mjs");
 
 function checkRegistrations(commands, installed, hostCommand, hostPath) {
@@ -554,8 +554,7 @@ await checkStewardHostConsumer({ cwd, agentDir, yamlPath });
 
 // Switch only package paths between fresh Pi processes. A working unrelated
 // command distinguishes removal from a profile that failed to load at all.
-const previous = process.argv[2];
-assert(isAbsolute(previous) && realpathSync(previous) !== import.meta.dirname);
+const [replacement, previous] = process.argv.slice(2);
 mkdirSync(keptDir);
 writeFileSync(
   join(keptDir, "package.json"),
@@ -569,51 +568,70 @@ writeFileSync(
   });
 }`,
 );
-writeFileSync(join(switchDir, "alehouse.yaml"), yaml, { flag: "wx" });
-const loadedRoots = [];
-async function restart(installed) {
-  const packages = new Map(installed).set("fixture", keptDir);
-  return inspectInPi(
-    packages,
-    async (notify, commands) => {
-      assert.equal(await notify("/fixture-kept"), "still here");
-      const owner = (name) => commands.find((command) => command.name === name)?.sourceInfo.baseDir;
-      const steward = owner("alehouse-delegation");
-      const lantern = owner("alehouse-stats");
-      loadedRoots.push([steward, lantern]);
-      if (steward) {
-        const saved = await notify("/alehouse-delegation settings --json");
-        assert.deepEqual(JSON.parse(saved), JSON.parse(first.delegation));
-        if (steward === productDir("steward")) {
-          checkStatus(await notify("/alehouse-delegation --status"), "web_search (not registered)");
-        } else {
-          // Only CI pins a particular earlier build. Other pairs may have identical commands.
-          const help = await notify("/alehouse-delegation --help");
-          console.log(`Before switch: ${help.split("\n")[0]}`);
+async function checkSwitch(kind, initial) {
+  assert(isAbsolute(initial) && realpathSync(initial) !== import.meta.dirname);
+  const switchDir = join(process.env.HOME, `${kind}-agent`);
+  mkdirSync(switchDir);
+  writeModels(switchDir);
+  writeFileSync(join(switchDir, "alehouse.yaml"), yaml, { flag: "wx" });
+  const loadedRoots = [];
+  async function restart(installed) {
+    const packages = new Map(installed).set("fixture", keptDir);
+    return inspectInPi(
+      packages,
+      async (notify, commands) => {
+        assert.equal(await notify("/fixture-kept"), "still here");
+        const owner = (name) =>
+          commands.find((command) => command.name === name)?.sourceInfo.baseDir;
+        const steward = owner("alehouse-delegation");
+        const lantern = owner("alehouse-stats");
+        loadedRoots.push([steward, lantern]);
+        if (steward) {
+          const saved = await notify("/alehouse-delegation settings --json");
+          assert.deepEqual(JSON.parse(saved), JSON.parse(first.delegation));
+          const beforeSwitch = steward !== productDir("steward");
+          if (beforeSwitch) {
+            // Only CI pins a particular earlier build. Other pairs may have identical commands.
+            const help = await notify("/alehouse-delegation --help");
+            console.log(`Before ${kind}: ${help.split("\n")[0]}`);
+          }
+          if (!beforeSwitch || kind === "replacement") {
+            checkStatus(
+              await notify("/alehouse-delegation --status"),
+              "web_search (not registered)",
+            );
+          }
         }
-      }
-      if (lantern) {
-        const footer = await notify("/alehouse-stats footer");
-        checkUsageReport(footer);
-        return footer;
-      }
-    },
-    { dir: switchDir },
-  );
-}
-await restart(pluginDirs(plugins, previous));
-const footer = await restart(candidate);
-assert.equal(await restart(pluginDirs(["lantern"])), footer);
-await restart(new Map());
+        if (lantern) {
+          const footer = await notify("/alehouse-stats footer");
+          checkUsageReport(footer);
+          return footer;
+        }
+      },
+      { dir: switchDir },
+    );
+  }
+  await restart(pluginDirs(plugins, initial));
+  const footer = await restart(candidate);
+  assert.equal(await restart(pluginDirs(["lantern"])), footer);
+  await restart(new Map());
 
-// Check the sequence independently of the package lists used to start Pi.
-const prior = join(previous, "node_modules/@pi-alehouse");
-assert.deepEqual(loadedRoots, [
-  [join(prior, "steward"), join(prior, "lantern")],
-  [productDir("steward"), productDir("lantern")],
-  [undefined, productDir("lantern")],
-  [undefined, undefined],
-]);
+  // Check the sequence independently of the package lists used to start Pi.
+  const prior = join(initial, "node_modules/@pi-alehouse");
+  assert.deepEqual(loadedRoots, [
+    [join(prior, "steward"), join(prior, "lantern")],
+    [productDir("steward"), productDir("lantern")],
+    [undefined, productDir("lantern")],
+    [undefined, undefined],
+  ]);
+  console.log(`Pi plugin ${kind} and removal passed`);
+}
+
+await checkSwitch("replacement", replacement);
+if (previous) {
+  assert.notEqual(realpathSync(previous), realpathSync(replacement));
+  await checkSwitch("upgrade", previous);
+}
 
 const forward = [...entries.values()];
 assert.deepEqual(delegatedOrders, [forward, forward.toReversed()], "Delegated plugin load orders");

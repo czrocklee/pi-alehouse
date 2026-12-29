@@ -1,21 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { assertNoAmbientModules } from "../../../scripts/preview-workspace.mjs";
 import { checkCoreImports, checkHearthInstall } from "../../support/hearth-install.mjs";
-import {
-  inside,
-  packageConsumer,
-  packageEnvironment,
-  packageScratch,
-  run,
-} from "../../support/package-fixture.mjs";
+import { packLibrary, packageScratch, run } from "../../support/package-fixture.mjs";
 
-const repo = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 const entryStems = ["packages/hearth/index", "packages/hearth/core/index"];
 
 function inspectMembers(paths) {
@@ -35,7 +25,10 @@ function inspectMembers(paths) {
     assert(members.has(path), `missing artifact member: ${path}`);
   for (const path of members) {
     if (metadata.includes(path)) continue;
-    assert.match(path, /^package\/lib\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts|mjs|d\.mts)$/u);
+    assert.match(
+      path,
+      /^package\/lib\/(?:packages\/hearth\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts)|src\/shared\/usage-attribution\.(?:mjs|d\.mts))$/u,
+    );
     const counterpart = /\.m?js$/u.test(path)
       ? path.replace(/\.js$/u, ".d.ts").replace(/\.mjs$/u, ".d.mts")
       : path.replace(/\.d\.ts$/u, ".js").replace(/\.d\.mts$/u, ".mjs");
@@ -56,27 +49,8 @@ test("the import audit requires core files and resolves JSDoc imports to declara
 });
 
 test("the private Hearth tarball ships a Pi runtime root and a standalone typed core", async (t) => {
-  const tmp = realpathSync(tmpdir());
-  const prefix = inside(repo, tmp) ? realpathSync("/tmp") : tmp;
-  assert(!inside(repo, prefix), "consumer must be outside the checkout");
-  assertNoAmbientModules(prefix);
-  const scratch = packageScratch(t, "hearth", prefix);
-  const stage = join(scratch, "stage");
-  const env = packageEnvironment(scratch);
-  mkdirSync(env.HOME);
-  const timeout = 120_000;
-  const { consumer, pack, install } = packageConsumer(
-    scratch,
-    env,
-    ["--no-audit", "--no-fund"],
-    timeout,
-  );
-
-  run(process.execPath, ["scripts/stage-package.mjs", "hearth", stage], repo, env, timeout);
-  const tarball = pack(stage);
-  inspectMembers(run("tar", ["-tzf", tarball], scratch, env, timeout).trimEnd().split("\n"));
-  rmSync(stage, { recursive: true });
-  install("--omit=dev", tarball);
+  const { consumer, env, timeout, members } = packLibrary(t, "hearth");
+  inspectMembers(members);
   checkHearthInstall(consumer, env, timeout);
 
   const routingVocabulary =

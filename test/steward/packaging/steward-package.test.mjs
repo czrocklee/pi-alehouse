@@ -7,16 +7,13 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,6 +23,7 @@ import {
   assertStewardTarball,
   stewardFiles,
 } from "../../../scripts/checks/steward-artifact.mjs";
+import { assertHostPeers, stageHostDependencies } from "../../support/host-dependencies.mjs";
 import {
   inside,
   offlineNpm,
@@ -224,80 +222,9 @@ function installedPreview(consumer, { preview, tarball, members }, packages) {
   return manifest;
 }
 
-// Supply real packages from the locked development install. Preserve nested
-// versions without exposing the checkout or its workspace to any fixture.
-function supplyDependencies(consumer, versions, { host = false } = {}) {
-  const repoModules = join(repo, "node_modules");
-  const locked = readJson(join(repo, "package-lock.json")).packages;
-  const seeded = new Map();
-  for (const [name, version] of Object.entries(versions)) {
-    const source = join(repoModules, name);
-    assert.equal(readJson(manifestPath(source)).version, version, name);
-    copyPackage(source);
-  }
-  return seeded;
-
-  function copyPackage(source) {
-    const path = relative(repo, source);
-    if (seeded.has(path)) return;
-    assert.equal(realpathSync(source), source, `not a physical development dependency: ${source}`);
-    assert(inside(repoModules, source), source);
-    const destination = join(consumer, path);
-    const manifest = readJson(manifestPath(source));
-    const entry = locked[path];
-    assert(entry && !entry.link, `expected a locked package: ${path}`);
-    assert.equal(manifest.version, entry.version, path);
-    seeded.set(path, entry.version);
-    assert(
-      !manifest.name.startsWith("@pi-alehouse/"),
-      "preview packages must not come from the development dependency graph",
-    );
-    assert(!existsSync(manifestPath(destination)), `duplicate destination package: ${destination}`);
-    cpSync(source, destination, {
-      recursive: true,
-      dereference: true,
-      filter: (path) => path !== join(source, "node_modules"),
-    });
-    if (!host) {
-      assert(
-        !entry.dev && !entry.peer,
-        `unexpected development or peer input to production: ${path}`,
-      );
-      for (const [name, file] of Object.entries(entry.bin ?? {})) {
-        const binDir = join(
-          consumer,
-          path.slice(0, path.lastIndexOf("node_modules/")),
-          "node_modules/.bin",
-        );
-        const target = join(destination, file);
-        assert(inside(destination, target) && existsSync(target), `${name}: ${target}`);
-        mkdirSync(binDir, { recursive: true });
-        symlinkSync(relative(binDir, target), join(binDir, name));
-      }
-    }
-    const required = Object.keys(manifest.dependencies ?? {});
-    const optional = Object.keys(manifest.optionalDependencies ?? {});
-    const peers = host ? Object.keys(manifest.peerDependencies ?? {}) : [];
-    const fromPackage = createRequire(manifestPath(source));
-    for (const name of new Set([...required, ...optional, ...peers])) {
-      const dep = fromPackage.resolve
-        .paths(name)
-        .map((searchPath) => join(searchPath, name))
-        .find((candidate) => inside(repoModules, candidate) && existsSync(manifestPath(candidate)));
-      if (dep) copyPackage(dep);
-      else
-        assert(
-          !required.includes(name) || optional.includes(name),
-          `missing ${name} for ${source}`,
-        );
-    }
-  }
-}
-
 function packageFixture(t) {
   const scratch = packageScratch(t, "steward");
   assert(!inside(repo, scratch), "the standalone test requires TMPDIR outside the checkout");
-  const host = join(scratch, "host");
   const env = {
     ...packageEnvironment(scratch),
     npm_config_offline: "true",
@@ -305,13 +232,12 @@ function packageFixture(t) {
     COREPACK_ENABLE_NETWORK: "0",
   };
   mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
-  mkdirSync(host);
-  const { consumer, pack, install } = packageConsumer(scratch, env, [
+  const { consumer, pack, packMany, install } = packageConsumer(scratch, env, [
     "--legacy-peer-deps",
     "--no-audit",
     "--no-fund",
   ]);
-  const packPreview = (preview) => {
+  const stagePreview = (preview) => {
     const stage = join(scratch, preview);
     run(
       process.execPath,
@@ -321,7 +247,10 @@ function packageFixture(t) {
       120_000,
     );
     if (preview === "steward") standaloneStewardMembers(stage);
-    const tarball = pack(stage);
+    assert.equal(readJson(manifestPath(stage)).name, nameOf(preview));
+    return stage;
+  };
+  const inspectPreview = (preview, tarball) => {
     const listing = run("tar", ["-tzf", tarball], consumer, env);
     if (preview === "steward") assertStewardTarball(listing);
     const members = listing.trimEnd().split("\n");
@@ -332,33 +261,33 @@ function packageFixture(t) {
       assert(path.startsWith("package/"), path);
       assert.doesNotMatch(path, /\/(?:node_modules|test|\.\.?|\.git)\//u);
     }
-    rmSync(stage, { recursive: true });
+    rmSync(join(scratch, preview), { recursive: true });
     return { preview, tarball, members };
   };
 
-  const root = readJson(manifestPath(repo));
-  const hostVersions = Object.fromEntries(
-    hostPackages.map((name) => [name, root.devDependencies[name]]),
-  );
-  supplyDependencies(
-    host,
-    { ...hostVersions, "@types/node": root.devDependencies["@types/node"] },
-    { host: true },
-  );
+  // Supply the one registry dependency from the locked dev install. npm itself
+  // installs the actual product tarballs, with an empty cache and no scripts.
+  const yaml = join(repo, "node_modules/yaml");
+  const entry = readJson(join(repo, "package-lock.json")).packages["node_modules/yaml"];
+  assert(!entry.dev && !entry.peer && !entry.link);
+  assert.equal(realpathSync(yaml), yaml);
+  assert.equal(entry.version, readJson(manifestPath(repo)).dependencies.yaml);
+  assert.equal(readJson(manifestPath(yaml)).name, "yaml");
+  const [yamlTarball, ...tarballs] = packMany(yaml, ...standalonePreviews.map(stagePreview));
+  const standalone = standalonePreviews.map((preview, i) => inspectPreview(preview, tarballs[i]));
   return {
     consumer,
-    host,
-    home: env.HOME,
     env,
     install,
-    packPreview,
-    hostVersions,
+    yamlEntry: entry,
+    yamlTarball,
+    standalone,
+    packLantern: () => inspectPreview("lantern", pack(stagePreview("lantern"))),
   };
 }
 
 test("the stager rejects unknown products, flags and invalid arity without creating output", (t) => {
-  const temporary = mkdtempSync(join(tmpdir(), "alehouse-stage-args-"));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  const temporary = packageScratch(t, "stage-args");
   const target = join(temporary, "stage");
   for (const args of [
     [],
@@ -383,27 +312,60 @@ test("the stager rejects unknown products, flags and invalid arity without creat
   }
 });
 
-test("installed Steward reports settings, restores the preset and supplies host types", async (t) => {
-  const { consumer, host, home, env, install, packPreview, hostVersions } = packageFixture(t);
-  const standaloneArtifacts = standalonePreviews.map(packPreview);
-  // Supply the one registry dependency from the locked dev install. npm itself
-  // installs the actual product tarballs, with an empty cache and no scripts.
-  const runtimeVersions = { yaml: readJson(manifestPath(repo)).dependencies.yaml };
-  const seeded = supplyDependencies(consumer, runtimeVersions);
-  install("--omit=dev", ...standaloneArtifacts.map(({ tarball }) => tarball));
+test("staging refuses an existing directory without merging files", (t) => {
+  const target = packageScratch(t, "occupied-stage");
+  const marker = join(target, "README.md");
+  writeFileSync(marker, "existing");
+  const result = spawnSync(
+    process.execPath,
+    [join(repo, "scripts/stage-package.mjs"), "steward", target],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /EEXIST/);
+  assert.deepEqual(readdirSync(target), ["README.md"]);
+  assert.equal(readFileSync(marker, "utf8"), "existing");
+});
+
+test("Steward preview archives", async (t) => {
+  const fixture = packageFixture(t);
+  await t.test(
+    "installed Steward reports settings, restores the preset and supplies host types",
+    (t) => checkInstalledSteward(t, fixture),
+  );
+  await checkProductGate(t, [...fixture.standalone, fixture.packLantern()]);
+});
+
+async function checkInstalledSteward(t, fixture) {
+  const { consumer, env, install, yamlEntry, yamlTarball, standalone } = fixture;
+  const home = env.HOME;
+  const host = packageScratch(t, "steward-host");
+  const { devDependencies } = readJson(manifestPath(repo));
+  const peers = [...hostPackages, "@types/node"];
+  stageHostDependencies(
+    host,
+    Object.fromEntries(peers.map((name) => [name, devDependencies[name]])),
+  );
+  install("--omit=dev", yamlTarball, ...standalone.map(({ tarball }) => tarball));
   const { packages } = readJson(join(consumer, "package-lock.json"));
   const productPaths = standalonePreviews.map((preview) => `node_modules/${nameOf(preview)}`);
   assert.deepEqual(
     Object.keys(packages).sort(),
-    ["", ...seeded.keys(), ...productPaths].sort(),
+    ["", "node_modules/yaml", ...productPaths].sort(),
     "exactly one Hearth, Joinery and Steward; no host peers or extra installs",
   );
-  for (const [path, version] of seeded) assert.equal(packages[path].version, version, path);
+  assert.equal(packages["node_modules/yaml"].version, yamlEntry.version);
+  for (const [bin, file] of Object.entries(yamlEntry.bin ?? {}))
+    assert.equal(
+      realpathSync(join(consumer, "node_modules/.bin", bin)),
+      join(consumer, "node_modules/yaml", file),
+    );
 
   const manifests = {};
-  for (const artifact of standaloneArtifacts) {
+  for (const artifact of standalone) {
     const { preview, members } = artifact;
     const manifest = installedPreview(consumer, artifact, packages);
+    assertHostPeers(preview, manifest);
     if (preview === "steward") {
       assertStewardEntrypoints(manifest);
     } else {
@@ -420,21 +382,14 @@ test("installed Steward reports settings, restores the preset and supplies host 
   }
   assert.deepEqual(manifests.hearth.pi, { extensions: [] });
   assert.equal(manifests.hearth.dependencies, undefined);
-  // Hearth's runtime shares the host's Pi; its core entry needs none of it.
-  assert.deepEqual(manifests.hearth.peerDependencies, hostVersions);
   assert.deepEqual(Object.keys(manifests.hearth.exports), [".", "./core"]);
   assert.deepEqual(manifests.joinery.pi, { extensions: [] });
   assert.equal(manifests.joinery.dependencies, undefined);
-  const tui = "@earendil-works/pi-tui";
-  const tuiVersion = readJson(manifestPath(repo)).devDependencies[tui];
-  assert.deepEqual(manifests.joinery.peerDependencies, { [tui]: tuiVersion });
   assert.deepEqual(manifests.steward.dependencies, {
     [nameOf("hearth")]: manifests.hearth.version,
     [nameOf("joinery")]: manifests.joinery.version,
-    ...runtimeVersions,
+    yaml: yamlEntry.version,
   });
-  // The supervision view renders with the host's TUI, through Joinery's controls.
-  assert.deepEqual(manifests.steward.peerDependencies, { ...hostVersions, [tui]: tuiVersion });
   assert.deepEqual(Object.keys(manifests.steward.exports), [".", "./host"]);
   // Its settings reader checks opened files through /proc/self/fd.
   assert.deepEqual(manifests.steward.os, ["linux"]);
@@ -583,15 +538,24 @@ test("installed Steward reports settings, restores the preset and supplies host 
   await checkContinue(pinnedPi, cwd, home, env);
   assert.deepEqual(readFileSync(yamlPath), yamlBytes);
   await checkInstalledTypes(t, consumer, host, env);
+}
 
-  const artifacts = [...standaloneArtifacts, packPreview("lantern")];
-  function previewSet(scratch, name, changed) {
+async function checkProductGate(t, artifacts) {
+  // Mutate a fresh extraction, never the installation used by the CLI or host checks.
+  function previewSet(scratch, name, changed, mutate) {
+    const env = packageEnvironment(scratch);
     const previews = join(scratch, name);
     mkdirSync(previews);
     for (const { preview, tarball } of artifacts) {
-      if (preview === changed)
-        offlineNpm(scratch, env)("pack", "--pack-destination", previews, join(scratch, preview));
-      else cpSync(tarball, join(previews, basename(tarball)));
+      if (preview !== changed) {
+        cpSync(tarball, join(previews, basename(tarball)));
+        continue;
+      }
+      const copy = join(scratch, preview);
+      mkdirSync(copy);
+      run("tar", ["-xzf", tarball, "--strip-components=1", "-C", copy], scratch, env);
+      mutate(copy);
+      offlineNpm(scratch, env)("pack", "--pack-destination", previews, copy);
     }
     const sums = run("sha256sum", readdirSync(previews), previews, env);
     writeFileSync(join(previews, "SHA256SUMS"), sums);
@@ -602,9 +566,9 @@ test("installed Steward reports settings, restores the preset and supplies host 
     const script = join(repo, "scripts/checks/check-products.mjs");
     const result = spawnSync(process.execPath, [script, ...args], {
       cwd: scratch,
-      env,
+      env: packageEnvironment(scratch),
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: 180_000,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -613,16 +577,16 @@ test("installed Steward reports settings, restores the preset and supplies host 
 
   await t.test("the product gate rejects stale Steward data even with fresh checksums", (t) => {
     const scratch = packageScratch(t, "stale-steward");
-    const copy = join(scratch, "steward");
-    cpSync(directory, copy, { recursive: true });
     // Change only bytes, not the inventory or the meaning of the YAML and JSON.
     const data = [
       "lib/packages/steward/defaults.yaml",
       "lib/docs/design/settings/delegation.md",
       "lib/docs/design/settings/alehouse.schema.json",
     ];
-    for (const member of data) appendFileSync(join(copy, member), "\n");
-    const stderr = rejectPreviews(scratch, previewSet(scratch, "candidate", "steward"));
+    const candidate = previewSet(scratch, "candidate", "steward", (copy) => {
+      for (const member of data) appendFileSync(join(copy, member), "\n");
+    });
+    const stderr = rejectPreviews(scratch, candidate);
     const mismatch = /^check-products: Installed Steward data differs from source: (.+)$/mu.exec(
       stderr,
     );
@@ -630,20 +594,32 @@ test("installed Steward reports settings, restores the preset and supplies host 
     assert.deepEqual(mismatch[1].split(", ").sort(), data.sort());
   });
 
-  await t.test("the paired gate rejects a lazy Pi import in the candidate core", (t) => {
-    const scratch = packageScratch(t, "candidate-hearth");
-    const previous = previewSet(scratch, "previous");
-    const copy = join(scratch, "hearth");
-    cpSync(join(consumer, "node_modules", nameOf("hearth")), copy, { recursive: true });
-    appendFileSync(
-      join(copy, "lib/packages/hearth/core/index.js"),
-      '\nconst lazy = () => import("@earendil-works/pi-ai");\n',
-    );
-    const candidate = previewSet(scratch, "candidate", "hearth");
-    const stderr = rejectPreviews(scratch, "--upgrade-from", previous, candidate);
-    assert.match(stderr, /core\/index\.js imports undeclared @earendil-works\/pi-ai/u);
-  });
-});
+  const previous = previewSet(packageScratch(t, "clean-previews"), "previous");
+  for (const [product, fault, member, injection, diagnostic] of [
+    [
+      "hearth",
+      "a lazy Pi import in the candidate core",
+      "lib/packages/hearth/core/index.js",
+      'const lazy = () => import("@earendil-works/pi-ai");',
+      /core\/index\.js imports undeclared @earendil-works\/pi-ai/u,
+    ],
+    [
+      "joinery",
+      "a broken candidate Joinery declaration with a working runtime",
+      "lib/controls.d.ts",
+      "export type Broken = MissingJoineryType;",
+      /controls\.d\.ts[^\n]*TS2304[^\n]*MissingJoineryType/u,
+    ],
+  ]) {
+    await t.test(`the paired gate rejects ${fault}`, (t) => {
+      const scratch = packageScratch(t, `candidate-${product}`);
+      const candidate = previewSet(scratch, "candidate", product, (copy) => {
+        appendFileSync(join(copy, member), `\n${injection}\n`);
+      });
+      assert.match(rejectPreviews(scratch, "--upgrade-from", previous, candidate), diagnostic);
+    });
+  }
+}
 
 async function checkOfflineSetup(pinnedPi, cwd, env, directory, yamlPath) {
   const workspacePath = join(cwd, ".pi/alehouse.yaml");
@@ -695,68 +671,75 @@ async function checkInstalledTypes(t, consumer, host, env) {
     verify(0);
   });
 
-  function reject(name, path, change, ...diagnostics) {
-    return t.test(name, (t) => {
-      const original = readFileSync(path, "utf8");
-      const changed = change(original);
-      assert.notEqual(changed, original, `No mutation in ${path}`);
-      t.after(() => writeFileSync(path, original));
-      writeFileSync(path, changed);
-      const { stderr } = verify(1);
-      for (const diagnostic of diagnostics) assert.match(stderr, diagnostic);
-    });
+  const guide = join(steward, "README.md");
+  function mutate(t, path, change) {
+    const original = readFileSync(path, "utf8");
+    const changed = change(original);
+    assert.notEqual(changed, original, `No mutation in ${path}`);
+    t.after(() => writeFileSync(path, original));
+    writeFileSync(path, changed);
   }
 
-  await reject(
-    "a second guide example cannot silently replace the handoff under test",
-    join(steward, "README.md"),
-    (guide) => `${guide}\n${guide}`,
-    /Expected one TypeScript handoff example/,
-  );
-  await reject(
-    "the Run badge producer must use Pi's session manager signature",
-    join(steward, "README.md"),
-    (guide) =>
-      guide.replace("ctx.sessionManager.getSessionId()", "ctx.sessionManager.getSessionId(1)"),
-    /run-badge\.mts[^\n]*TS2554[^\n]*Expected 0 arguments, but got 1/,
-  );
-  await reject(
-    "an adjacent declaration cannot mask a missing /host types target",
-    manifestPath(steward),
-    (source) => {
+  // These checks stop before TypeScript reports diagnostics, so exercise each alone.
+  await t.test("a second guide example cannot silently replace the handoff under test", (t) => {
+    mutate(t, guide, (text) => `${text}\n${text}`);
+    assert.match(verify(1).stderr, /Expected one TypeScript handoff example/);
+  });
+  await t.test("an adjacent declaration cannot mask a missing /host types target", (t) => {
+    mutate(t, manifestPath(steward), (source) => {
       const pkg = JSON.parse(source);
       pkg.exports["./host"].types = "./lib/missing.d.ts";
       return JSON.stringify(pkg);
-    },
-    /Did not consume installed steward \.\/host declaration: .*missing\.d\.ts/,
-  );
-  const external = join(host, "outside.d.ts");
-  writeFileSync(external, "export {};", { flag: "wx" });
-  await reject(
-    "installed declarations cannot pull in types from the consumer root",
-    hostTypes,
-    (source) => `/// <reference path="${relative(dirname(hostTypes), external)}" />\n${source}`,
-    /Unexpected compiler input: .*outside\.d\.ts/,
-  );
-  await reject(
-    "the compiler rejects broken declarations, dual bindings and tools Pi cannot register",
-    hostTypes,
-    (source) =>
-      source
-        .replace("host: HearthHost", "host: unknown")
-        .replace(/tools: readonly .+\[\];/u, "tools: readonly string[];") +
-      "\nexport type Broken = MissingType;\n",
-    /host\.d\.ts[^\n]*TS2304[^\n]*MissingType/,
-    /steward-host-consumer\.mts[^\n]*TS2322/,
-    /steward-host-consumer\.mts[^\n]*TS2345[^\n]*string/,
-  );
-  await reject(
-    "both handoff examples must accept the installed result",
-    join(steward, "lib/packages/steward/runtime/session-handoff.d.ts"),
-    (source) => source.replace("cancelled: boolean", "cancelled: string"),
-    /handoff-guide\.mts[^\n]*TS2322/,
-    /handoff-contract\.mts[^\n]*TS2322/,
-  );
+    });
+    assert.match(
+      verify(1).stderr,
+      /Did not consume installed steward \.\/host declaration: .*missing\.d\.ts/,
+    );
+  });
+  await t.test("installed declarations cannot pull in types from the consumer root", (t) => {
+    const external = join(host, "outside.d.ts");
+    writeFileSync(external, "export {};", { flag: "wx" });
+    mutate(
+      t,
+      hostTypes,
+      (source) => `/// <reference path="${relative(dirname(hostTypes), external)}" />\n${source}`,
+    );
+    assert.match(verify(1).stderr, /Unexpected compiler input: .*outside\.d\.ts/);
+  });
+
+  await t.test("a single Run badge type error fails the installed type check", (t) => {
+    mutate(t, guide, (text) =>
+      text.replace("ctx.sessionManager.getSessionId()", "ctx.sessionManager.getSessionId(1)"),
+    );
+    const { stderr } = verify(1);
+    assert.match(stderr, /run-badge\.mts[^\n]*TS2554[^\n]*Expected 0 arguments, but got 1/);
+    assert.equal(stderr.match(/error TS\d+:/g)?.length, 1, stderr);
+  });
+
+  await t.test("one compile reports each plugin, host and handoff type error", (t) => {
+    mutate(
+      t,
+      hostTypes,
+      (source) =>
+        source
+          .replace("host: HearthHost", "host: unknown")
+          .replace(/tools: readonly .+\[\];/u, "tools: readonly string[];") +
+        "\nexport type Broken = MissingType;\n",
+    );
+    mutate(t, join(steward, "lib/packages/steward/runtime/session-handoff.d.ts"), (source) =>
+      source.replace("cancelled: boolean", "cancelled: string"),
+    );
+    mutate(t, join(steward, "lib/packages/steward/index.d.ts"), (source) =>
+      source.replace("pi: ExtensionAPI", "pi: any"),
+    );
+    const { stderr } = verify(1);
+    assert.match(stderr, /steward-host-consumer\.mts[^\n]*TS2578/);
+    assert.match(stderr, /host\.d\.ts[^\n]*TS2304[^\n]*MissingType/);
+    assert.match(stderr, /steward-host-consumer\.mts[^\n]*TS2322[^\n]*false[^\n]*true/);
+    assert.match(stderr, /steward-host-consumer\.mts[^\n]*TS2345[^\n]*string/);
+    assert.match(stderr, /handoff-guide\.mts[^\n]*TS2322/);
+    assert.match(stderr, /handoff-contract\.mts[^\n]*TS2322/);
+  });
 }
 
 async function checkContinue(pinnedPi, cwd, home, env) {

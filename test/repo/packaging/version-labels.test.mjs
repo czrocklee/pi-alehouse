@@ -7,7 +7,7 @@ import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const products = ["hearth", "joinery", "lantern", "steward"];
-const { dependencies, devDependencies } = JSON.parse(
+const { dependencies, devDependencies, engines } = JSON.parse(
   readFileSync(join(repo, "package.json"), "utf8"),
 );
 /** Every shape a Pi version label takes in this repository's prose. A label
@@ -82,11 +82,13 @@ test("the host schema and transcript lexer have matching direct development pins
   }
 });
 
-test("product peers are held equal to the pinned Pi", () => {
+test("all products match the supported Node versions and pinned Pi peers", () => {
+  assert.match(engines?.node, /\S/, "root manifest must declare Node support");
   for (const product of products) {
     const manifest = JSON.parse(
       readFileSync(join(repo, "packages", product, "package.json"), "utf8"),
     );
+    assert.equal(manifest.engines?.node, engines.node, `${product} Node support`);
     for (const [name, range] of Object.entries(manifest.peerDependencies ?? {}))
       if (name.startsWith("@earendil-works/"))
         assert.equal(range, piVersion, `${product} peer ${name}`);

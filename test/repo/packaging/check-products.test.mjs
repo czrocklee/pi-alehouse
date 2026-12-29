@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { onPiLine } from "../../support/pi-jsonl.mjs";
-import { snapshotPreviews } from "../../../scripts/checks/check-products.mjs";
+import { productCheckPlan, snapshotPreviews } from "../../../scripts/checks/check-products.mjs";
 import {
   allowsStewardExternal,
   allowsStewardLocalEdge,
@@ -78,6 +78,29 @@ test("snapshots exactly the bytes verified by the current preview inventory", (t
       `sha512-${createHash("sha512").update(name).digest("base64")}`,
     );
   }
+});
+
+test("replacement installs the candidate, then an optional upgrade starts from the previous build", () => {
+  for (const args of [[], ["new"]]) {
+    assert.deepEqual(productCheckPlan(args), {
+      previews: args[0],
+      upgradeFrom: undefined,
+      delegation: false,
+      switchSources: ["candidate"],
+    });
+    assert.deepEqual(productCheckPlan(["--plugin-delegation", ...args]), {
+      previews: args[0],
+      upgradeFrom: undefined,
+      delegation: true,
+      switchSources: [],
+    });
+  }
+  assert.deepEqual(productCheckPlan(["--upgrade-from", "old", "new"]), {
+    previews: "new",
+    upgradeFrom: "old",
+    delegation: false,
+    switchSources: ["candidate", "previous"],
+  });
 });
 
 test("upgrade paths must unambiguously select two distinct verified builds", (t) => {
