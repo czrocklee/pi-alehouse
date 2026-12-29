@@ -548,11 +548,6 @@ for (const installed of [candidate, reversed]) {
   delegatedOrders.push(await checkDelegatedUsage({ cwd, agentDir, settingsManager: settings }));
   checkYamlUnchanged(agentDir);
 }
-const forward = [...entries.values()];
-assert.deepEqual(delegatedOrders, [forward, forward.toReversed()], "Delegated plugin load orders");
-console.log(
-  "Installed Steward + Lantern: released child Stats, one subagent charge and session Cost passed in both plugin orders",
-);
 
 const { checkStewardHostConsumer } = await import("./steward-host-consumer.mjs");
 await checkStewardHostConsumer({ cwd, agentDir, yamlPath });
@@ -619,3 +614,10 @@ assert.deepEqual(loadedRoots, [
   [undefined, productDir("lantern")],
   [undefined, undefined],
 ]);
+
+const forward = [...entries.values()];
+assert.deepEqual(delegatedOrders, [forward, forward.toReversed()], "Delegated plugin load orders");
+// Keep the required marker last so an early process.exit(0) cannot pass the smoke check.
+console.log(
+  "Installed Steward + Lantern: released child Stats, one subagent charge and session Cost passed in both plugin orders",
+);

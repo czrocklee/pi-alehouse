@@ -111,7 +111,7 @@ async function inspect(session, tui, editor) {
   assert.deepEqual(calls.slice(1, 3).sort(), ["agent_kill 1 0", "agent_spawn 1 0"]);
   assert.deepEqual(calls.slice(3), ["Attached sources", "read 1 0"]);
   await command("/alehouse-stats close");
-  assert.equal(tui.hasOverlay(), false, "Closing Stats must retire the overlay");
+  assert.equal(tui.hasOverlayEntries, false, "Closing Stats must retire the overlay");
 
   await command("/alehouse-cost");
   const cost = paint();
@@ -169,6 +169,10 @@ export async function checkDelegatedUsage({ cwd, agentDir, settingsManager }) {
   const theme = { fg: (_color, text) => text, bold: (text) => text };
   const errors = [];
   const widgets = new Map();
+  function checkUiReleased() {
+    assert.equal(tui.hasOverlayEntries, false, "Shutdown must release all overlays");
+    assert.equal(widgets.size, 0, "Shutdown must release all widgets");
+  }
   try {
     assert.deepEqual(extensionsResult.errors, []);
     assert.deepEqual(extensionsResult.warnings, []);
@@ -209,6 +213,7 @@ export async function checkDelegatedUsage({ cwd, agentDir, settingsManager }) {
       await inspect(session, tui, editor);
       // Let queued callbacks run while the extension context is still live.
       await tick();
+      assert.equal(tui.getFocusedComponent(), editor, "Cost must not take focus on the next tick");
       assert.deepEqual(
         session.sessionManager.getEntries(),
         journal,
@@ -217,8 +222,7 @@ export async function checkDelegatedUsage({ cwd, agentDir, settingsManager }) {
     } finally {
       await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     }
-    assert.equal(tui.hasOverlay(), false, "Shutdown must retire the Cost overlay");
-    assert.equal(widgets.size, 0, "Shutdown must release all widgets");
+    checkUiReleased();
     assert.deepEqual(session.sessionManager.getEntries(), journal, "Shutdown changed the journal");
     const { tokens, cost } = session.getSessionStats();
     assert.deepEqual(tokens, { input: 103, output: 23, cacheRead: 44, cacheWrite: 13, total: 183 });
@@ -239,6 +243,9 @@ export async function checkDelegatedUsage({ cwd, agentDir, settingsManager }) {
     session.dispose();
     tui.stop({ preserveScreen: true });
   }
+  // A queued callback must not remount a widget or overlay after teardown.
+  await tick();
+  checkUiReleased();
   assert.deepEqual(errors, []);
   return extensionsResult.extensions.map(({ resolvedPath }) => resolvedPath);
 }
