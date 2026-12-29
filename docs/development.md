@@ -114,10 +114,10 @@ all four products separately, following each product's entries and imports
 rather than the root file list. Hearth's packaging test compiles and runs a
 strict consumer of `/core` without the Pi SDK. Joinery's compiles a consumer of its
 panel APIs with Pi TUI. The [Steward packaging test](../test/steward/packaging/steward-package.test.mjs)
-checks the installed host APIs, both handoff examples and the Run badge
-producer example, then injects faults into a temporary copy of the install.
-The [standalone product gate](#standalone-product-gate) repeats the positive
-check against the exact verified archives. Lantern ships
+checks the installed plugin and host types, both handoff examples and the Run
+badge producer example, then injects faults into a temporary copy of the install.
+The [standalone product gate](#standalone-product-gate) runs the library and
+host consumers against the exact verified archives. Lantern ships
 a Pi plugin, not a TypeScript library; its installed checks exercise the
 plugin at runtime.
 
@@ -176,9 +176,10 @@ Verify the packed archives and exercise them offline in an isolated consumer:
 ```
 
 - `npm run check:products -- "$previews"` installs the exact four tarballs
-  offline in two clean consumers. Two more consumers isolate the candidate
-  packages: one installs Hearth alone and runs the [typed `/core` consumer](../test/support/hearth-consumer.mts)
-  without Pi. The other supplies only Lantern, Joinery and YAML to a separate Pi host.
+  offline in two clean consumers. Three more installations isolate the candidate
+  packages: [Hearth's `/core`](../test/support/hearth-consumer.mts) without Pi,
+  [Joinery's panel APIs](../test/support/joinery-consumer.mts) with only the TUI
+  and Node types, and Lantern with Joinery and YAML under a separate Pi host.
   The gate checks [plugin replacement and removal](validation-evidence.md#first-setup-replacement-and-removal),
   public Hearth and Joinery entries, both plugin load orders in Pi RPC,
   host command collisions and an explicit Steward host Run with a real SDK
@@ -200,8 +201,10 @@ Verify the packed archives and exercise them offline in an isolated consumer:
   [fullscreen save review](validation-evidence.md#stewards-fullscreen-save-review)
   on temporary settings files.
 
-CI also runs a [paired upgrade](validation-evidence.md#first-setup-replacement-and-removal)
-from a pinned earlier build. See [validation scope](validation-evidence.md#npm-products)
+CI runs `check:products` with [`--upgrade-from`](validation-evidence.md#first-setup-replacement-and-removal).
+This adds an upgrade from a pinned earlier build to the normal replacement
+check without repeating the candidate suite. The earlier build still runs its
+own product check. See [validation scope](validation-evidence.md#npm-products)
 for what each gate establishes.
 
 ### Tests and scope

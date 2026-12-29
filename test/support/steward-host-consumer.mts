@@ -1,5 +1,9 @@
 // Compile only, against the installed preview packages and their Pi peers.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
 import {
   createPiChildOpener,
   type ChildOpener,
@@ -9,7 +13,13 @@ import {
   type PiChildHost,
 } from "@pi-alehouse/hearth";
 import type { OwnerControllerOptions } from "@pi-alehouse/hearth/core";
+import steward from "@pi-alehouse/steward";
 import { openStewardSession, type StewardSession } from "@pi-alehouse/steward/host";
+
+// Assignment alone would also accept a zero-argument declaration.
+export const plugin: ExtensionFactory = (pi) => steward(pi);
+// @ts-expect-error The installed plugin itself must reject a missing Pi API.
+steward({});
 
 export async function runWithDelegation(
   pi: ExtensionAPI,

@@ -6,7 +6,6 @@ import {
   closeSync,
   constants,
   copyFileSync,
-  cpSync,
   existsSync,
   fstatSync,
   lstatSync,
@@ -20,12 +19,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertHearthPeers, checkHearthInstall } from "../../test/support/hearth-install.mjs";
+import { checkHearthInstall } from "../../test/support/hearth-install.mjs";
+import { assertHostPeers, stageHostDependencies } from "../../test/support/host-dependencies.mjs";
+import { checkJoineryPanels, prepareJoineryConsumer } from "../../test/support/joinery-install.mjs";
 import { checkLanternInstall } from "../../test/support/lantern-install.mjs";
+import { inside } from "../../test/support/package-fixture.mjs";
 import {
   assertNoAmbientModules,
   offlineNpmOptions,
@@ -41,7 +42,6 @@ const childTimeoutMs = 180_000;
 const version = "0.1.0-preview.0";
 const pi = "@earendil-works/pi-coding-agent";
 const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
-const inside = (parent, path) => path === parent || path.startsWith(parent + sep);
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const manifest = (path) => join(path, "package.json");
 // Both plugins use the root YAML pin; Pi's own dependencies come from the lockfile.
@@ -50,7 +50,8 @@ const yamlVersion = dependencies.yaml;
 // pi-agent-core is not a root devDependency; it is a dependency of the
 // pinned Pi, read from the committed lockfile so the script loads without
 // node_modules.
-const lockedPi = readJson(join(repo, "package-lock.json")).packages[`node_modules/${pi}`];
+const locked = readJson(join(repo, "package-lock.json")).packages;
+const lockedPi = locked[`node_modules/${pi}`];
 const agentCorePin = lockedPi?.dependencies?.["@earendil-works/pi-agent-core"];
 assert(agentCorePin, "pi-agent-core is missing from the locked Pi dependencies");
 const hostPins = {
@@ -153,69 +154,7 @@ function run(label, command, args, cwd, env) {
   return result.stdout;
 }
 
-// Copy only the requested lock-matched closure, preserving nested versions.
-// Do not copy the full development node_modules, a prior trial, or symlink
-// anything back to the checkout.
-function stageDependencies(consumer, locked, pins, copied) {
-  const modules = join(repo, "node_modules");
-  function copyPackage(source, name) {
-    if (copied.has(source)) return;
-    const { version, dependencies, optionalDependencies, peerDependencies, peerDependenciesMeta } =
-      readJson(manifest(source));
-    assert(
-      !name.startsWith("@pi-alehouse/") &&
-        !["pi-web-access", "@gotgenes/pi-permission-system"].includes(name),
-      `Unexpected host dependency: ${name}`,
-    );
-    assert.equal(realpathSync(source), source, `Not a physical development dependency: ${source}`);
-    const key = relative(repo, source);
-    assert(
-      locked[key] && !locked[key].link && locked[key].version === version,
-      `Not a locked development dependency: ${key} (run npm ci --ignore-scripts)`,
-    );
-    copied.add(source);
-    // Plugin installs supply root YAML; a separate Pi host starts empty.
-    const target = join(consumer, key);
-    if (key === "node_modules/yaml" && existsSync(target)) {
-      assert.equal(readJson(manifest(target)).version, version);
-    } else {
-      cpSync(source, target, {
-        recursive: true,
-        force: false,
-        errorOnExist: true,
-        filter(path) {
-          if (path === join(source, "node_modules")) return false;
-          assert(!lstatSync(path).isSymbolicLink(), `Unexpected dependency symlink: ${path}`);
-          return true;
-        },
-      });
-    }
-    const fromSource = createRequire(manifest(source));
-    const searchPaths = fromSource.resolve.paths("alehouse-product-dependency");
-    for (const dep of Object.keys({
-      ...dependencies,
-      ...optionalDependencies,
-      ...peerDependencies,
-    })) {
-      const installed = searchPaths
-        .map((path) => join(path, dep))
-        .find((path) => inside(modules, path) && existsSync(manifest(path)));
-      if (installed) copyPackage(installed, dep);
-      else
-        assert(
-          Object.hasOwn(optionalDependencies ?? {}, dep) || peerDependenciesMeta?.[dep]?.optional,
-          `Missing ${dep} for ${key} (run npm ci --ignore-scripts)`,
-        );
-    }
-  }
-  for (const [name, pin] of Object.entries(pins)) {
-    const source = join(modules, name);
-    assert.equal(readJson(manifest(source)).version, pin, `Pin for ${name}`);
-    copyPackage(source, name);
-  }
-}
-
-function prepareInstall(scratch, env, locked) {
+function prepareInstall(scratch, env) {
   const options = offlineNpmOptions(scratch);
   const npm = (cwd, verb, flags, ...args) =>
     run(
@@ -230,20 +169,20 @@ function prepareInstall(scratch, env, locked) {
   assert.equal(realpathSync(yaml), yaml, "YAML must be a physical development dependency");
   assert.equal(readJson(manifest(yaml)).version, yamlVersion);
   assert.equal(locked["node_modules/yaml"]?.version, yamlVersion);
-  npm(scratch, "pack", options, "--pack-destination", scratch, yaml);
-  return (consumer, hearthOnly, ...archives) => {
+  npm(scratch, "pack", options, "--json", "--pack-destination", scratch, yaml);
+  return (consumer, snapshot, selected) => {
+    const archives = selected.map((name) => join(snapshot, archiveName(name)));
     writeFileSync(manifest(consumer), '{"private":true,"type":"module"}\n', { flag: "wx" });
-    // Hearth alone gets an empty cache and normal peer resolution, not the plugins' YAML.
-    if (hearthOnly)
+    // Library-only installs get an empty cache and normal peer resolution.
+    if (!selected.some((name) => products[name].yaml))
       return npm(consumer, "install", offlineNpmOptions(consumer), "--omit=dev", ...archives);
     const yamlTarball = join(scratch, `yaml-${yamlVersion}.tgz`);
     npm(consumer, "install", options, "--legacy-peer-deps", "--omit=dev", yamlTarball, ...archives);
   };
 }
 
-function installPreviews(install, consumer, snapshot, digests, env, selected) {
-  const hearthOnly = selected.length === 1 && selected[0] === "hearth";
-  // Allow only the known preview dependency edges before npm sees the inputs.
+// Check a verified snapshot once, before any of its archives reach npm.
+function checkManifests(snapshot, selected, cwd, env, { candidate }) {
   for (const product of selected) {
     const tarball = join(snapshot, archiveName(product));
     const pkg = JSON.parse(
@@ -251,7 +190,7 @@ function installPreviews(install, consumer, snapshot, digests, env, selected) {
         `Reading ${archiveName(product)}`,
         "tar",
         ["-xOzf", tarball, "package/package.json"],
-        consumer,
+        cwd,
         env,
       ),
     );
@@ -261,11 +200,15 @@ function installPreviews(install, consumer, snapshot, digests, env, selected) {
     assert.equal(pkg.scripts, undefined, `${pkg.name} must not ship lifecycle hooks`);
     assert.deepEqual(pkg.dependencies ?? {}, products[product], `${pkg.name} dependencies`);
     if (product === "steward") assertStewardEntrypoints(pkg);
-    if (hearthOnly) assertHearthPeers(pkg);
+    if (candidate) assertHostPeers(product, pkg);
     for (const field of ["optionalDependencies", "bundleDependencies", "bundledDependencies"])
       assert.equal(pkg[field], undefined, `${pkg.name} must not declare ${field}`);
   }
-  install(consumer, hearthOnly, ...selected.map((name) => join(snapshot, archiveName(name))));
+}
+
+function installPreviews(install, consumer, { snapshot, digests }, selected) {
+  mkdirSync(consumer);
+  install(consumer, snapshot, selected);
   const installed = readJson(join(consumer, "package-lock.json")).packages;
   for (const product of names) {
     const key = `node_modules/@pi-alehouse/${product}`;
@@ -285,7 +228,7 @@ function installPreviews(install, consumer, snapshot, digests, env, selected) {
   }
 }
 
-function checkProducts(args) {
+export function productCheckPlan(args) {
   const delegation = args[0] === "--plugin-delegation";
   const upgrade = args[0] === "--upgrade-from";
   const paths = delegation || upgrade ? args.slice(1) : args;
@@ -296,6 +239,18 @@ function checkProducts(args) {
     throw new Error(
       "Usage: check-products.mjs [--plugin-delegation] [<previews>] | --upgrade-from <previous> <previews>",
     );
+  const switchSources = delegation ? [] : ["candidate"];
+  if (upgrade) switchSources.push("previous");
+  return {
+    previews: paths.at(-1),
+    upgradeFrom: upgrade ? paths[0] : undefined,
+    delegation,
+    switchSources,
+  };
+}
+
+function checkProducts(args) {
+  const { previews, upgradeFrom, delegation, switchSources } = productCheckPlan(args);
   const temp = realpathSync(tmpdir());
   assert(!inside(repo, temp), "Use TMPDIR outside the checkout");
   assertNoAmbientModules(temp);
@@ -313,10 +268,10 @@ function checkProducts(args) {
       PI_CODING_AGENT_DIR: join(base.HOME, "agent"),
       PI_OFFLINE: "1",
     };
-    for (const dir of [env.PI_CODING_AGENT_DIR, consumer, workspace, env.TMPDIR])
+    for (const dir of [env.PI_CODING_AGENT_DIR, workspace, env.TMPDIR])
       mkdirSync(dir, { recursive: true });
-    const input = paths.at(-1) ?? join(scratch, "packed");
-    if (!paths.length)
+    const input = previews ?? join(scratch, "packed");
+    if (!previews)
       run(
         "Packing previews once",
         process.execPath,
@@ -324,25 +279,27 @@ function checkProducts(args) {
         scratch,
         env,
       );
-    const snapshot = join(scratch, "verified");
-    const digests = snapshotPreviews(input, snapshot);
-    const initial = upgrade ? join(scratch, "previous") : snapshot;
-    const before = upgrade ? snapshotPreviews(paths[0], initial) : digests;
-    if (upgrade)
+    function verifiedBuild(path, snapshot) {
+      return { snapshot, digests: snapshotPreviews(path, snapshot) };
+    }
+    const candidate = verifiedBuild(input, join(scratch, "verified"));
+    const previous = upgradeFrom && verifiedBuild(upgradeFrom, join(scratch, "previous"));
+    if (previous)
       assert.notDeepEqual(
-        before,
-        digests,
+        previous.digests,
+        candidate.digests,
         "Cannot check an upgrade with identical preview archives",
       );
 
     // The earlier build has its own source inventory. Always check this build's
     // exact closure, including in paired runs, before installing either set.
-    const steward = join(snapshot, archiveName("steward"));
-    assertStewardTarball(run("Listing Steward tarball", "tar", ["-tzf", steward], consumer, env));
-    const locked = readJson(join(repo, "package-lock.json")).packages;
-    const install = prepareInstall(scratch, env, locked);
+    const steward = join(candidate.snapshot, archiveName("steward"));
+    assertStewardTarball(run("Listing Steward tarball", "tar", ["-tzf", steward], scratch, env));
     const selected = delegation ? ["hearth", "joinery", "steward"] : names;
-    installPreviews(install, consumer, snapshot, digests, env, selected);
+    checkManifests(candidate.snapshot, selected, scratch, env, { candidate: true });
+    if (previous) checkManifests(previous.snapshot, names, scratch, env, { candidate: false });
+    const install = prepareInstall(scratch, env);
+    installPreviews(install, consumer, candidate, selected);
     const mismatches = [];
     for (const [file, member] of stewardData) {
       const installed = readFileSync(join(consumer, "node_modules/@pi-alehouse/steward", member));
@@ -353,31 +310,41 @@ function checkProducts(args) {
       `Installed Steward data differs from source: ${mismatches.join(", ")}`,
     );
 
-    const first = join(scratch, "first-consumer");
     if (!delegation) {
       const hearth = join(scratch, "hearth-consumer");
-      mkdirSync(hearth);
-      installPreviews(install, hearth, snapshot, digests, env, ["hearth"]);
+      installPreviews(install, hearth, candidate, ["hearth"]);
       process.stdout.write(checkHearthInstall(hearth, env, childTimeoutMs));
+
+      const joinery = join(scratch, "joinery-consumer");
+      installPreviews(install, joinery, candidate, ["joinery"]);
+      const panels = prepareJoineryConsumer(joinery, env, childTimeoutMs);
+      process.stdout.write(panels.formatOutput);
+      process.stdout.write(checkJoineryPanels(panels));
 
       // Neither the other products nor Pi's own dependencies should satisfy plugin imports.
       const standalone = join(scratch, "lantern-consumer");
       const host = join(scratch, "lantern-host");
-      mkdirSync(standalone);
       mkdirSync(host);
-      installPreviews(install, standalone, snapshot, digests, env, ["joinery", "lantern"]);
-      stageDependencies(host, locked, hostPins, new Set());
+      installPreviews(install, standalone, candidate, ["joinery", "lantern"]);
+      stageHostDependencies(host, hostPins);
       process.stdout.write(checkLanternInstall(standalone, host, env, childTimeoutMs));
-
-      mkdirSync(first);
-      installPreviews(install, first, initial, before, env, names);
-      if (upgrade)
-        for (const [name, { sha256 }] of before) console.log(`previous: ${sha256}  ${name}`);
     }
-    const copied = new Set();
-    stageDependencies(consumer, locked, hostPins, copied);
-    for (const file of ["product-smoke.mjs", "product-offline-guard.mjs"])
-      copyFileSync(join(import.meta.dirname, file), join(consumer, file));
+
+    const builds = { candidate, previous };
+    const switchConsumers = switchSources.map((source) => {
+      const dir = join(scratch, `${source}-consumer`);
+      installPreviews(install, dir, builds[source], names);
+      return dir;
+    });
+    if (previous)
+      for (const [name, { sha256 }] of previous.digests)
+        console.log(`previous: ${sha256}  ${name}`);
+
+    const copied = stageHostDependencies(consumer, hostPins);
+    const guard = "product-offline-guard.mjs";
+    copyFileSync(join(import.meta.dirname, guard), join(consumer, guard));
+    const smoke = join(consumer, "product-smoke.mjs");
+    if (!delegation) copyFileSync(join(import.meta.dirname, "product-smoke.mjs"), smoke);
     const fixture = delegation ? "steward-plugin-consumer.mjs" : "steward-host-consumer.mjs";
     const support = [
       fixture,
@@ -390,16 +357,24 @@ function checkProducts(args) {
     const stdout = run(
       label,
       process.execPath,
-      delegation ? [join(consumer, fixture)] : [join(consumer, "product-smoke.mjs"), first],
+      [delegation ? join(consumer, fixture) : smoke, ...switchConsumers],
       workspace,
       env,
     );
-    if (!delegation)
+    if (delegation)
+      assert.match(stdout, /^Installed Steward plugin:/m, "Incomplete CLI delegation check");
+    else {
+      assert.match(stdout, /^Pi plugin replacement and removal passed$/m);
+      if (previous) assert.match(stdout, /^Pi plugin upgrade and removal passed$/m);
       assert.match(stdout, /^Installed Steward \+ Lantern:/m, "Missing delegated usage check");
-    for (const [name, { sha256 }] of digests) console.log(`${sha256}  ${name}`);
+    }
+    for (const [name, { sha256 }] of candidate.digests) console.log(`${sha256}  ${name}`);
     process.stdout.write(stdout);
     if (delegation) {
-      for (const scenario of ["runs", "save"]) {
+      for (const [scenario, marker] of [
+        ["runs", /^Installed Steward Runs:/m],
+        ["save", /^Installed Steward fullscreen saves:/m],
+      ]) {
         const script = `steward-${scenario}-consumer.mjs`;
         copyFileSync(join(import.meta.dirname, script), join(consumer, script));
         const agent = join(env.HOME, scenario, "agent");
@@ -409,29 +384,27 @@ function checkProducts(args) {
         const output = run(
           `Installed Steward ${scenario}`,
           process.execPath,
-          ["--import", join(consumer, "product-offline-guard.mjs"), join(consumer, script)],
+          ["--import", join(consumer, guard), join(consumer, script)],
           project,
           { ...env, PI_CODING_AGENT_DIR: agent },
         );
+        assert.match(output, marker, `Incomplete Steward ${scenario} check`);
         process.stdout.write(output);
       }
     } else {
-      console.log(
-        `Pi plugin ${upgrade ? "upgrade between builds" : "same-build replacement"} and removal passed`,
-      );
       // Verify the Node types pin and stage any missing compile-only inputs after runtime.
-      stageDependencies(
-        consumer,
-        locked,
-        { "@types/node": devDependencies["@types/node"] },
-        copied,
-      );
+      stageHostDependencies(consumer, { "@types/node": devDependencies["@types/node"] }, copied);
       const types = run(
         "Installed Steward host declarations",
         process.execPath,
         [join(repo, "test/support/steward-host-types.mjs")],
         consumer,
         env,
+      );
+      assert.match(
+        types,
+        /^Installed Hearth and Steward host types,/m,
+        "Incomplete host type check",
       );
       process.stdout.write(types);
     }

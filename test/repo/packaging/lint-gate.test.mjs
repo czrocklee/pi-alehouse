@@ -83,7 +83,7 @@ for (const [name, code, rule] of [
   });
 
 for (const path of [
-  "packages/hearth/core/result-text.ts",
+  "packages/lantern/index.ts",
   "packages/steward/index.ts",
   "packages/steward/host.ts",
   "src/commands/entry.ts",

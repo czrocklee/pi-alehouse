@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { assertNoAmbientModules } from "../../../scripts/preview-workspace.mjs";
+import { assertHostPeers } from "../../support/host-dependencies.mjs";
 import { checkLanternInstall } from "../../support/lantern-install.mjs";
 import {
   offlineNpm,
@@ -13,16 +14,10 @@ import {
   packageScratch,
   run,
 } from "../../support/package-fixture.mjs";
-import { piVersion } from "../../support/pi-baseline.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const lanternName = "@pi-alehouse/lantern";
 const joineryName = "@pi-alehouse/joinery";
-const hostPeers = [
-  "@earendil-works/pi-ai",
-  "@earendil-works/pi-coding-agent",
-  "@earendil-works/pi-tui",
-];
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const yamlVersion = readJson(join(repo, "package.json")).dependencies.yaml;
 
@@ -138,6 +133,9 @@ test("the Lantern and Joinery tarballs provide inspection and an optional footer
   // Inspect literal imports in the installed package. No relative edge
   // escapes the tarball, and there is no import of integrated account,
   // policy or delegation code from the host or the checkout.
+  const manifest = readJson(join(packageDir, "package.json"));
+  assertHostPeers("lantern", manifest);
+  const hostPeers = Object.keys(manifest.peerDependencies);
   const controls = `${joineryName}/controls`;
   const external = new Set([
     ...hostPeers,
@@ -163,7 +161,6 @@ test("the Lantern and Joinery tarballs provide inspection and an optional footer
 
   assert(importsControls, `installed Lantern must import ${controls}`);
 
-  const manifest = readJson(join(packageDir, "package.json"));
   const joinery = readJson(join(joineryDir, "package.json"));
   assert.equal(manifest.name, lanternName);
   assert.deepEqual(manifest.dependencies, {
@@ -181,16 +178,8 @@ test("the Lantern and Joinery tarballs provide inspection and an optional footer
     "bundledDependencies",
   ])
     assert.equal(Object.hasOwn(manifest, key), false, `unexpected manifest field ${key}`);
-  assert.deepEqual(
-    manifest.peerDependencies,
-    Object.fromEntries(hostPeers.map((name) => [name, piVersion])),
-  );
   // Its settings reader checks opened files through /proc/self/fd.
   assert.deepEqual(manifest.os, ["linux"]);
-  assert.deepEqual(
-    manifest.peerDependenciesMeta,
-    Object.fromEntries(hostPeers.map((name) => [name, { optional: true }])),
-  );
   const compiledEntry = "lib/packages/lantern/index.js";
   assert.deepEqual(manifest.pi.extensions, [`./${compiledEntry}`]);
   assert(paths.includes(`package/${compiledEntry}`), "extension entry must ship");

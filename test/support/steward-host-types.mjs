@@ -84,6 +84,7 @@ for (const file of program.getSourceFiles()) {
 for (const [product, subpath] of [
   ["hearth", "."],
   ["hearth", "./core"],
+  ["steward", "."],
   ["steward", "./host"],
 ]) {
   const dir = join(products, product);
