@@ -107,11 +107,7 @@ function formatCapacity(layers: SettingsLayers, capacity: DelegationCapacity): s
 }
 
 /** Format parsed YAML layers into a read-only ASCII settings report. */
-function formatDelegationSettingsReport({
-  admitted,
-  lines,
-  userPath,
-}: ReportInput): SettingsReport {
+function formatDelegationSettingsReport({ admitted, lines }: ReportInput): SettingsReport {
   let hasError = false;
   const invalid = (section: string, path: string, error: unknown) => {
     hasError = true;
@@ -187,7 +183,6 @@ function formatDelegationSettingsReport({
   lines.push(
     ...usage.lines,
     "Steward snapshots alehouse.yaml when it opens each session's Owner; edits apply to the next session.",
-    `Edit ${quoted(userPath, 512)} to change saved user settings; this report does not write it.`,
   );
   return { message: lines.join("\n"), level: hasError || usage.hasError ? "error" : "info" };
 }
@@ -197,13 +192,23 @@ export function readDelegationSettingsReport(
   ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
 ): SettingsReport {
   const agentDir = resolve(getAgentDir());
-  return readSettingsReport({
+  const { message, level } = readSettingsReport({
     title: "Delegation settings",
     ctx,
-    userPath: resolve(agentDir, "alehouse.yaml"),
     read: (projectTrusted) => readSettingsFiles({ agentDir, cwd: ctx.cwd, projectTrusted }),
     format: formatDelegationSettingsReport,
     unreadable:
       "Cannot inspect delegation in alehouse.yaml. Check the file, its location and the delegation settings.",
   });
+  const docs = resolve(import.meta.dirname, "../../../docs/design/settings");
+  return {
+    level,
+    message: [
+      message,
+      "",
+      `Configuration guide: ${quoted(resolve(docs, "delegation.md"), Infinity)}`,
+      `JSON Schema: ${quoted(resolve(docs, "alehouse.schema.json"), Infinity)}`,
+      `User settings: ${quoted(resolve(agentDir, "alehouse.yaml"), Infinity)}`,
+    ].join("\n"),
+  };
 }

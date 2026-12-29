@@ -25,7 +25,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { offlineNpmOptions, previewEnvironment } from "../preview-workspace.mjs";
-import { assertStewardEntrypoints, assertStewardTarball } from "./steward-artifact.mjs";
+import {
+  assertStewardEntrypoints,
+  assertStewardTarball,
+  stewardData,
+} from "./steward-artifact.mjs";
 
 const version = "0.1.0-preview.0";
 const pi = "@earendil-works/pi-coding-agent";
@@ -333,6 +337,16 @@ function checkProducts(args) {
     const install = prepareInstall(scratch, env, locked);
     const selected = delegation ? ["hearth", "joinery", "steward"] : names;
     installPreviews(install, consumer, snapshot, digests, env, selected);
+    const mismatches = [];
+    for (const [file, member] of stewardData) {
+      const installed = readFileSync(join(consumer, "node_modules/@pi-alehouse/steward", member));
+      if (!installed.equals(readFileSync(join(repo, file)))) mismatches.push(member);
+    }
+    assert(
+      !mismatches.length,
+      `Installed Steward data differs from source: ${mismatches.join(", ")}`,
+    );
+
     const first = join(scratch, "first-consumer");
     if (!delegation) {
       mkdirSync(first);

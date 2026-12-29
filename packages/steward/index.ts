@@ -24,10 +24,10 @@ import { cantTurnOff } from "./ui/delegation-layout.ts";
 const ALEHOUSE_PLUGINS = ["@pi-alehouse/steward", "@pi-alehouse/lantern"];
 
 const delegationUsage = (command: string) =>
-  `Usage: ${command} [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings inspects saved alehouse.yaml values (--json prints machine-readable status).`;
+  `Usage: ${command} [on|off|<preset>|settings [--json]]\nWithout an argument, open the Delegation panel (fullscreen) or show the current choice. on shows the agent_* tools; off hides them and is refused while work is unfinished. A preset name routes new Agents of roles without a role preset through that preset. In the fullscreen panel, G reviews a user save and W reviews a trusted workspace save. settings shows saved values and paths to the configuration guide and schema (--json prints machine-readable status).`;
 
 const settingsUsage = (command: string) =>
-  `Usage: ${command} settings [--json]\nInspect saved delegation settings in alehouse.yaml without starting work or checking live permissions. --json prints machine-readable status JSON.`;
+  `Usage: ${command} settings [--json]\nInspect saved delegation settings and locate the configuration guide, JSON Schema and user alehouse.yaml. --json prints only the saved delegation status, not live readiness.`;
 
 const rolePresetsOnly =
   "Every role in this session uses its own role preset; the default changes no route.";
@@ -219,7 +219,7 @@ export default function steward(pi: ExtensionAPI): void {
   });
   alehouseCommands(pi).registerCommand("alehouse-delegation", {
     description:
-      "Steward: control delegation (panel, on/off, preset) or inspect saved settings (settings [--json])",
+      "Steward: control delegation (panel, on/off, preset) or inspect settings and locate the guide",
     getArgumentCompletions: (prefix) => {
       if (/^settings\s+/u.test(prefix)) {
         const rest = prefix.replace(/^settings\s+/u, "");
@@ -272,7 +272,7 @@ export default function steward(pi: ExtensionAPI): void {
         notify(
           ctx,
           unavailable ??
-            `Delegation is not open in this session. To inspect saved settings, run ${command} settings.`,
+            `Delegation is not open in this session. Run ${command} settings to inspect saved settings and find the configuration guide.`,
           unavailable ? "warning" : "info",
         );
         return;

@@ -7,6 +7,7 @@
 | I want to…                                                       | Read                                                              |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Install the four private local preview tarballs in Pi            | [Product direction and local installation](products.md)           |
+| Configure delegation in Steward                                  | [Configuration guide](design/settings/delegation.md)              |
 | Configure the one-row footer in `alehouse.yaml`                  | [One-row footer recipe and fitting](joinery-footer.md)            |
 | Understand what persists when I reuse, stop or release an Agent  | [Agents, tasks and sessions](orchestration.md)                    |
 | Choose models, thinking effort, roles and Owner capacity         | [Routing, presets, roles and capacity](routing.md)                |
@@ -17,7 +18,7 @@
 
 ## Delegate a task
 
-In Steward, first [define a role and route](routing.md) and start a new Pi session. `/alehouse-delegation settings` reports the saved settings, not which roles this session can use. If delegation is Off, run `/alehouse-delegation on`. See the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
+In Steward, first [define a role and route](design/settings/delegation.md) and start a new Pi session. `/alehouse-delegation settings` reports the saved settings, not which roles this session can use. If delegation is Off, run `/alehouse-delegation on`. See the [parent tools quickstart](parent-tools-quickstart.md) for worked examples. For exact fields, budgets, pending questions and result paging, use the [tool contract](tool-contract.md). See [parent–Agent message ordering](interaction-ordering.md) for when a queued update blocks an instruction. [Runtime feedback](runtime-feedback.md) explains optional host-originated feedback (`source: "host"`).
 
 ## Product design
 
@@ -36,9 +37,9 @@ Edit `alehouse.yaml` directly, or use Steward's [fullscreen save review](interfa
 
 [Product scope](products.md) describes the four local previews—Hearth, Steward, Lantern and Joinery—how to pack and install them offline, and what belongs in a site deployment instead. [Architecture](architecture.md) maps each responsibility to its source. [Development](development.md) covers builds, tests and preview packaging. Use [performance](performance.md) for cache boundaries and offline benchmarks, and [validation scope](validation-evidence.md) to choose the right check. Consult [third-party integrations](third-party-integrations.md) for upstream boundaries and [README image provenance](assets/README.md) when reviewing the screenshots.
 
-## Settings design notes (source only)
+## Settings reference
 
-These notes live in `docs/design/settings/` in the source checkout:
+Steward ships the [configuration guide](design/settings/delegation.md) and [schema](design/settings/alehouse.schema.json). Run `/alehouse-delegation settings` to find both files locally. The source checkout also contains these notes:
 
 - [`docs/design/settings/README.md`](design/settings/README.md) covers the `alehouse.yaml` format and trusted workspace overlay. It points to the [annotated example](design/settings/alehouse.example.yaml), [offline editor schema](design/settings/alehouse.schema.json) and overlay tests.
 - [`docs/design/settings/panel-ownership.md`](design/settings/panel-ownership.md) covers the division of settings responsibilities across Steward and Lantern, including [the gated writer](design/settings/README.md#gated-writer-source).

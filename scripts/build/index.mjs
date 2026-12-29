@@ -9,8 +9,9 @@ import {
   renameSync,
   rmSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stewardData } from "../checks/steward-artifact.mjs";
 
 if (process.argv.length > 2) {
   console.error("Usage: node scripts/build/index.mjs");
@@ -55,12 +56,11 @@ try {
   copyCheckedLeaves("src/shared", compiled);
   // Keep Joinery's JS leaves and checked declarations next to its compiled controls.
   copyCheckedLeaves("packages/joinery/internal", compiled);
-  // Steward's settings reader loads its packaged defaults beside its modules.
-  copyFileSync(
-    join(packageRoot, "packages/steward/defaults.yaml"),
-    join(compiled, "packages/steward/defaults.yaml"),
-    constants.COPYFILE_EXCL,
-  );
+  for (const [file] of stewardData) {
+    const destination = join(compiled, file);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(join(packageRoot, file), destination, constants.COPYFILE_EXCL);
+  }
   const dist = join(packageRoot, "dist");
   if (lstatSync(dist, { throwIfNoEntry: false })) {
     renameSync(dist, join(scratch, "previous-dist"));

@@ -83,8 +83,9 @@ gate and product gates are offline and make no live provider calls.
 
 - `npm run build` compiles Hearth, Joinery, Steward, the shared command entry
   and settings TypeScript with the root `tsconfig.json`. It copies the shared
-  and Joinery `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml` into `dist/`
-  for local test execution. There is no `generated/` directory or dependency
+  and Joinery `.mjs`/`.d.mts` pairs and Steward's `defaults.yaml`,
+  [configuration guide](design/settings/delegation.md) and [schema](design/settings/alehouse.schema.json)
+  into `dist/` for local test execution. There is no `generated/` directory or dependency
   patching.
 - `npm run lint` checks typed TypeScript, `.mjs` helpers, `scripts/**/*.mjs`
   and tests with zero warnings allowed and no autofix. The repository unit

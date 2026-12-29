@@ -1,6 +1,6 @@
 # One Alehouse settings file
 
-Edit `<Pi agent directory>/alehouse.yaml` (normally `~/.pi/agent/alehouse.yaml`, or under `PI_CODING_AGENT_DIR`). `version: 1` is a complete minimal file. For a [footer only](../../../examples/alehouse.yaml), add `ui.footer`. For [delegation](../../routing.md), start with the [annotated user example](alehouse.example.yaml): replace the example model IDs and check the effort choices against your Pi registry. Every role needs a preset, even when delegation starts Off.
+Edit `<Pi agent directory>/alehouse.yaml` (normally `~/.pi/agent/alehouse.yaml`, or under `PI_CODING_AGENT_DIR`). `version: 1` is a complete minimal file. For a [footer only](../../../examples/alehouse.yaml), add `ui.footer`. For delegation, run `/alehouse-delegation settings` in Pi to locate the installed [configuration guide](delegation.md), [JSON Schema](alehouse.schema.json) and user file. For more [routing options](../../routing.md), see the [annotated user example](alehouse.example.yaml). Replace example model IDs and check effort choices against your Pi registry. Every role needs a preset, even when delegation starts Off.
 
 **Check the [workspace overlay](#workspace-overlay) before relying on user defaults.** Pi 1.10.0 can report a directory trusted without prompting. Its `.pi/alehouse.yaml` can turn delegation on or replace a preset, even one selected by a user-only role preset. Use `pi --no-approve` to withhold workspace settings for a session.
 
@@ -137,7 +137,7 @@ From the repository root:
 node --test test/settings/unit/settings-design-*.test.mjs
 ```
 
-The document and role fixtures check whole documents against the offline schema, including both user examples. The overlay fixture instead uses the production YAML decoder and settings projections with an injected text reader, agent directory, cwd and trust decision. If the two lexical paths coincide, the fixture refuses both before reading, even without workspace trust. It does not resolve filesystem aliases, discover project trust, test filesystem protections, or load or save an installation's settings.
+The document and role fixtures check whole documents against the offline schema, including both user examples. The [guide fixture](../../../test/settings/unit/settings-design-delegation-guide.test.mjs) also checks the template with Steward's settings readers before and after replacing the placeholders. The overlay fixture instead uses the production YAML decoder and settings projections with an injected text reader, agent directory, cwd and trust decision. If the two lexical paths coincide, the fixture refuses both before reading, even without workspace trust. It does not resolve filesystem aliases, discover project trust, test filesystem protections, or load or save an installation's settings.
 
 ### Reading the source text
 

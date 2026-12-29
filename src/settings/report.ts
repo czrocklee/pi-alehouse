@@ -7,7 +7,6 @@ export type SettingsReport = { message: string; level: "info" | "error" };
 export interface ReportInput {
   admitted: SettingsLayers;
   projectTrusted: boolean;
-  userPath: string;
   lines: string[];
 }
 
@@ -96,13 +95,13 @@ function projectTrust(ctx: { isProjectTrusted(): unknown }): boolean | undefined
 export function readSettingsReport(options: {
   title: string;
   ctx: { isProjectTrusted(): unknown };
-  userPath: string;
   read: (projectTrusted: boolean) => Parameters<typeof parseSettingsLayers>[0];
   format: (input: ReportInput) => SettingsReport;
   /** Shown when the failure has no YAML position. */
   unreadable: string;
+  userPathOnError?: string;
 }): SettingsReport {
-  const { ctx, title, userPath } = options;
+  const { ctx, title } = options;
   const projectTrusted = projectTrust(ctx);
   if (projectTrusted === undefined) {
     return {
@@ -121,7 +120,6 @@ export function readSettingsReport(options: {
     return options.format({
       admitted,
       projectTrusted,
-      userPath,
       lines: [
         `${title} | version 1 YAML file values, not live state`,
         `User YAML: ${admitted.user ? "present" : "absent"}; Workspace YAML: ${workspace}`,
@@ -131,13 +129,12 @@ export function readSettingsReport(options: {
     const at =
       error instanceof Error &&
       /^(user|workspace) settings at line \d+, column \d+(?=:)/.exec(error.message);
+    const message = at
+      ? `Invalid alehouse.yaml: ${at[0]}. This inspection does not change the running session.`
+      : options.unreadable;
+    const path = options.userPathOnError;
     return {
-      message: [
-        at
-          ? `Invalid alehouse.yaml: ${at[0]}. This inspection does not change the running session.`
-          : options.unreadable,
-        `User settings file ${quoted(userPath, 512)}.`,
-      ].join("\n"),
+      message: path ? `${message}\nUser settings file ${quoted(path, 512)}.` : message,
       level: "error",
     };
   }

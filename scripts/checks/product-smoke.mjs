@@ -299,10 +299,9 @@ async function reports(notify) {
 const candidate = pluginDirs(plugins);
 const first = await inspectInPi(candidate, async (notify) => {
   // No Owner is open here, so there is no session choice to make.
-  assert.equal(
-    await notify("/alehouse-delegation off"),
-    "Delegation is not open in this session. To inspect saved settings, run /alehouse-delegation settings.",
-  );
+  const closed = await notify("/alehouse-delegation off");
+  assert.match(closed, /^Delegation is not open in this session\./u);
+  assert.match(closed, /\/alehouse-delegation settings\b/u);
   assert.deepEqual(JSON.parse(await notify("/alehouse-delegation settings --json")), {
     state: "no_roles",
     enabled: false,
@@ -325,6 +324,18 @@ const first = await inspectInPi(candidate, async (notify) => {
   assert.match(textReport, /^Delegation settings \|/u);
   assert.match(textReport, /enabled: false \(user\)/u);
   assert.match(textReport, /roles: reader, scout \(user-only\)/u);
+  const docs = join(productDir("steward"), "lib/docs/design/settings");
+  const locations = [
+    ...textReport.matchAll(/^(Configuration guide|JSON Schema|User settings): (.+)$/gmu),
+  ];
+  assert.deepEqual(
+    locations.map(([, label, path]) => [label, JSON.parse(path)]),
+    [
+      ["Configuration guide", join(docs, "delegation.md")],
+      ["JSON Schema", join(docs, "alehouse.schema.json")],
+      ["User settings", yamlPath],
+    ],
+  );
   checkUsageReport(textReport);
   assert.equal(readFileSync(yamlPath, "utf8"), off);
   const invalid = yaml.replace("defaultPreset: team", "defaultPreset: missing");

@@ -240,7 +240,7 @@ export class PanelCoordinator {
     const delegation = this.delegation;
     if (!host || !delegation || !this.options.ready()) {
       notice(
-        `Delegation is not open in this session. If Pi's picker lists Steward's Delegation command, select it and add "settings" to inspect the saved configuration.`,
+        `Delegation is not open in this session. If Pi's picker lists Steward's Delegation command, add "settings" to inspect saved settings and find the configuration guide.`,
       );
       return false;
     }

@@ -195,10 +195,10 @@ coordinate separate Pi processes. The host
 binds required guards in each child, registers and activates the returned
 parent tools and owns teardown. The explicit host entry does not write YAML.
 
-`node scripts/stage-package.mjs steward <new-dir>` stages only the plugin
-and explicit host closures, plus the packaged mode defaults
-(`lib/packages/steward/defaults.yaml`) their settings reader loads. The tarball
-contains no CLI, role catalogue or permission implementation. It pins `@pi-alehouse/hearth`, `@pi-alehouse/joinery`
+`node scripts/stage-package.mjs steward <new-dir>` stages the plugin and
+explicit host closures, the packaged modes (`lib/packages/steward/defaults.yaml`)
+and the offline configuration guide and schema (`lib/docs/design/settings/`).
+The tarball contains no CLI, role catalogue or permission implementation. It pins `@pi-alehouse/hearth`, `@pi-alehouse/joinery`
 and `yaml@2.9.1`, with no `@gotgenes/pi-permission-system` or `pi-web-access`
 dependency.
 The host supplies Pi and TypeBox. See
@@ -321,8 +321,10 @@ invoke `@pi-alehouse/steward/host` on your behalf. Start `pi` without
 native command picker to discover the [direct commands](commands.md). With both
 plugins and no name conflicts, look for `/alehouse-context`, `/alehouse-cost`,
 `/alehouse-delegation` and `/alehouse-stats`. `/alehouse-delegation settings --json`
-can report `no_roles` on a successful installation; [configure roles and routes](routing.md)
-before trying to delegate.
+can report `no_roles` on a successful installation. Run
+`/alehouse-delegation settings` to locate your user `alehouse.yaml` and
+Steward's installed [configuration guide](design/settings/delegation.md)
+and [JSON Schema](design/settings/alehouse.schema.json).
 
 For an authorized one-off local trial, use a separate scratch cwd, HOME, XDG
 state and `PI_CODING_AGENT_DIR`, and load one installed plugin directly without

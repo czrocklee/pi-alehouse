@@ -13,6 +13,8 @@ Pi Alehouse is a Linux repository of four private `0.1.0-preview.0` packages for
 
 ## Delegate and supervise work
 
+Steward ships an offline [configuration guide](docs/design/settings/delegation.md) with a minimal role and model preset, plus a [JSON Schema](docs/design/settings/alehouse.schema.json). Run `/alehouse-delegation settings` in Pi to locate both files and your user `alehouse.yaml`.
+
 In Steward, the parent model assigns a reasoning difficulty from 1 to 5 rather than naming a model. You define roles in user `alehouse.yaml` and map difficulties `d1`–`d5` to physical host models and thinking effort in a five-slot preset. Delegation defaults to **Off**. Once at least one role is available, use `/alehouse-delegation on` or the fullscreen Delegation panel to enable it for this session. Set `delegation.enabled: true` for future sessions. Agents already admitted keep their role, model and effort across follow-up tasks. See [routing and presets](docs/routing.md) and the [parent tools quickstart](docs/parent-tools-quickstart.md).
 
 Use Steward's Subagents widget and Agents panel to inspect Agents, tasks, transcripts and retained results. In Lantern, **`/alehouse-stats`** measures activity in the main session and any attached sources. **`/alehouse-context`** estimates what occupies the main session's context. **`/alehouse-cost`** groups usage recorded in Pi's session journal by model, including child usage already recorded there. None requires replacing Pi's footer. See the [panel guide](docs/interface.md) and [Agents, tasks and sessions](docs/orchestration.md).

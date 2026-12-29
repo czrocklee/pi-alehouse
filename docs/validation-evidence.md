@@ -35,7 +35,10 @@ npm run check:plugin-delegation -- "$previews"
 
 Use a real temporary directory outside the checkout without a surrounding
 `node_modules`. The checksums in `SHA256SUMS` identify the exact bytes tested;
-they do not authenticate an untrusted publisher.
+they do not authenticate an untrusted publisher. Both product checks compare
+Steward's installed `defaults.yaml`, configuration guide and JSON Schema
+byte for byte with the candidate checkout. This comparison applies only to
+the candidate, not the earlier build in an upgrade check.
 
 `npm run check:products -- "$previews"` installs those exact bytes offline and
 checks the public Hearth and Joinery entries, including Joinery's `/format`.

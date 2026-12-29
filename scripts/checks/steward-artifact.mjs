@@ -446,10 +446,14 @@ const externals = new Map([
 export function allowsStewardExternal(importer, specifier) {
   return externals.get(moduleStem(importer))?.includes(specifier) ?? false;
 }
-/** Data the settings reader loads beside its modules, staged from source as is. */
-export const stewardData = Object.freeze([
-  [`packages/steward/defaults.yaml`, `${steward}/defaults.yaml`],
-]);
+/** Keep the same module-relative locations in source, dist and the installed package. */
+export const stewardData = Object.freeze(
+  [
+    "packages/steward/defaults.yaml",
+    "docs/design/settings/delegation.md",
+    "docs/design/settings/alehouse.schema.json",
+  ].map((file) => [file, `lib/${file}`]),
+);
 export const stewardFiles = Object.freeze(
   [
     "LICENSE",

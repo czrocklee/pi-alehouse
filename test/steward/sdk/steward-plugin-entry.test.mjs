@@ -1159,6 +1159,10 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.match(emptyReport, /mode: lead \(default\)/u);
     assert.match(emptyReport, /modes: manual, lead, supervisor \(default\)/u);
     assert.match(emptyReport, /roles: none \(user-only\)/u);
+    const paths = emptyReport.split("\n").slice(-3);
+    assert.match(paths[0], /^Configuration guide: ".*\/delegation\.md"$/u);
+    assert.match(paths[1], /^JSON Schema: ".*\/alehouse\.schema\.json"$/u);
+    assert.equal(JSON.parse(/^User settings: (.+)$/u.exec(paths[2])[1]), userYaml);
     assert.match(emptyReport, /ui\.beerMugs: false \(default; arrows\)/u);
 
     // Rich valid user YAML: report names source layers without dumping role instructions.
@@ -1187,6 +1191,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const [parseErr] = await command("/alehouse-delegation settings");
     assert.match(parseErr, /^Invalid alehouse\.yaml: user settings at line \d+, column \d+\./u);
     assert(!parseErr.includes(secret));
+    assert.deepEqual(parseErr.split("\n").slice(1).filter(Boolean), paths);
+    assert.equal(await readFile(userYaml, "utf8"), `version: 1\ndelegation: [${secret}\n`);
 
     // Invalid validator value: fixed field + reason, never echo input values.
     await writeFile(userYaml, `version: 1\ndelegation:\n  mode: ${secret}\n`);
@@ -1196,6 +1202,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       /delegation: invalid \(user settings: delegation\.mode: invalid or reserved mode name\)/u,
     );
     assert(!fieldErr.includes(secret));
+    assert.deepEqual(fieldErr.split("\n").slice(-3), paths);
 
     // A user's modes: names and source, never their guideline text.
     await writeFile(

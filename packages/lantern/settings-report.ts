@@ -33,12 +33,10 @@ function footerSideRows(side: "left" | "right", parts: readonly string[]): strin
 }
 
 /** Format parsed YAML layers for `/alehouse-stats footer` (read-only ASCII report). */
-function formatLanternSettingsReport({
-  admitted,
-  lines,
-  projectTrusted,
-  userPath,
-}: ReportInput): SettingsReport {
+function formatLanternSettingsReport(
+  { admitted, lines, projectTrusted }: ReportInput,
+  userPath: string,
+): SettingsReport {
   let hasError = false;
 
   lines.push("ui.footer (user-only):");
@@ -89,12 +87,13 @@ export function readLanternSettingsReport(
   ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
 ): SettingsReport {
   const agentDir = resolve(getAgentDir());
+  const userPath = resolve(agentDir, "alehouse.yaml");
   return readSettingsReport({
     title: "Lantern settings",
     ctx,
-    userPath: resolve(agentDir, "alehouse.yaml"),
+    userPathOnError: userPath,
     read: (projectTrusted) => readSettingsFiles({ agentDir, cwd: ctx.cwd, projectTrusted }),
-    format: formatLanternSettingsReport,
+    format: (input) => formatLanternSettingsReport(input, userPath),
     unreadable:
       "Cannot inspect footer settings in alehouse.yaml. Check the file, its location and the ui settings.",
   });
