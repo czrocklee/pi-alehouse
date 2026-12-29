@@ -23,20 +23,53 @@ jobs:
     name: Pi / prebuilt npm products
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: candidate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Pin #22, before #23 added Steward's --status.
+          ref: d26eaae306d1251273f52bc46fa3a5eef3fa6b30
+          path: previous
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
+          cache-dependency-path: |
+            candidate/package-lock.json
+            previous/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: node scripts/pack-previews.mjs "$RUNNER_TEMP/previews"
-      - name: Verify the archives used by both product checks
+      - name: Pack the candidate once
+        run: |
+          git rev-parse HEAD
+          node scripts/pack-previews.mjs "$RUNNER_TEMP/previews"
+      - name: Verify the candidate archives shared by all checks
         run: cd "$RUNNER_TEMP/previews" && sha256sum -c SHA256SUMS
       - run: npm run check:products -- "$RUNNER_TEMP/previews"
       - run: npm run check:plugin-delegation -- "$RUNNER_TEMP/previews"
+      - name: Verify the previous build with its own packer and product check
+        working-directory: previous
+        run: |
+          git rev-parse HEAD
+          npm ci --ignore-scripts --prefer-offline --no-audit
+          node scripts/pack-previews.mjs "$RUNNER_TEMP/previous"
+          (cd "$RUNNER_TEMP/previous" && sha256sum -c SHA256SUMS)
+          npm run check:products -- "$RUNNER_TEMP/previous"
+      - name: Upgrade from Steward without --status to the candidate
+        shell: bash
+        run: |
+          npm run check:products -- --upgrade-from "$RUNNER_TEMP/previous" "$RUNNER_TEMP/previews" \
+            | tee "$RUNNER_TEMP/upgrade.log"
+          grep -Fxq 'Before switch: Usage: /alehouse-delegation [on|off|<preset>|settings [--json]]' "$RUNNER_TEMP/upgrade.log" || {
+            echo '::error::Pi did not report the expected pre-status Steward help before the switch.'
+            exit 1
+          }
 
   portable:
     name: Linux / Node ${{ matrix.node }} (portable source gate)

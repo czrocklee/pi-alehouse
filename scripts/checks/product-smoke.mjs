@@ -573,6 +573,13 @@ async function restart(installed) {
       if (steward) {
         const saved = await notify("/alehouse-delegation settings --json");
         assert.deepEqual(JSON.parse(saved), JSON.parse(first.delegation));
+        if (steward === productDir("steward")) {
+          checkStatus(await notify("/alehouse-delegation --status"), "web_search (not registered)");
+        } else {
+          // Only CI pins a particular earlier build. Other pairs may have identical commands.
+          const help = await notify("/alehouse-delegation --help");
+          console.log(`Before switch: ${help.split("\n")[0]}`);
+        }
       }
       if (lantern) {
         const footer = await notify("/alehouse-stats footer");

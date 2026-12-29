@@ -195,8 +195,9 @@ Verify the packed archives and exercise them offline in an isolated consumer:
   [fullscreen save review](validation-evidence.md#stewards-fullscreen-save-review)
   on temporary settings files.
 
-See [validation scope](validation-evidence.md#npm-products) for what
-each gate establishes.
+CI also runs a [paired upgrade](validation-evidence.md#first-setup-replacement-and-removal)
+from a pinned earlier build. See [validation scope](validation-evidence.md#npm-products)
+for what each gate establishes.
 
 ### Tests and scope
 

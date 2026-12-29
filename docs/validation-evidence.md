@@ -146,6 +146,16 @@ archives can differ only in documentation. This is not a settings migration,
 an in-place npm update, a theme switch or a test of physical file deletion.
 The [Runs trial](design/runs.md#validation-and-next-decisions) is separate.
 
+The [CI product job](../.github/workflows/check.yml) uses the same candidate
+archives for replacement, plugin delegation and the paired upgrade. Before
+upgrading, CI verifies [#22](https://github.com/czrocklee/pi-alehouse/pull/22)
+with its own product check. Pi must show #22's `/alehouse-delegation --help`
+usage before the switch and report the expected roles through `--status` afterward. Checking
+both behaviors catches a candidate installed twice under different paths.
+Only CI requires that specific earlier usage line. When changing the pinned
+revision, choose a compatible build with an observable difference and update
+the check for it.
+
 ## Owner transitions and supervision
 
 The [Owner fixture](../test/hearth/unit/owner-transitions.test.mjs) interleaves
