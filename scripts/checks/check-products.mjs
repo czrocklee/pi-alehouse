@@ -24,13 +24,19 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { offlineNpmOptions, previewEnvironment } from "../preview-workspace.mjs";
+import { checkLanternInstall } from "../../test/support/lantern-install.mjs";
+import {
+  assertNoAmbientModules,
+  offlineNpmOptions,
+  previewEnvironment,
+} from "../preview-workspace.mjs";
 import {
   assertStewardEntrypoints,
   assertStewardTarball,
   stewardData,
 } from "./steward-artifact.mjs";
 
+const childTimeoutMs = 180_000;
 const version = "0.1.0-preview.0";
 const pi = "@earendil-works/pi-coding-agent";
 const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
@@ -137,7 +143,7 @@ export function snapshotPreviews(raw, snapshot) {
 }
 
 function run(label, command, args, cwd, env) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 180_000 });
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: childTimeoutMs });
   if (result.status !== 0 || result.error)
     throw new Error(
       `${label} failed (${result.error?.message ?? result.signal ?? result.status})\n${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd(),
@@ -167,9 +173,9 @@ function stageDependencies(consumer, locked, pins, copied) {
       `Not a locked development dependency: ${key} (run npm ci --ignore-scripts)`,
     );
     copied.add(source);
-    // YAML was already installed from the pinned local dependency tarball.
+    // Plugin installs supply root YAML; a separate Pi host starts empty.
     const target = join(consumer, key);
-    if (target === join(consumer, "node_modules/yaml")) {
+    if (key === "node_modules/yaml" && existsSync(target)) {
       assert.equal(readJson(manifest(target)).version, version);
     } else {
       cpSync(source, target, {
@@ -285,14 +291,7 @@ function checkProducts(args) {
     );
   const temp = realpathSync(tmpdir());
   assert(!inside(repo, temp), "Use TMPDIR outside the checkout");
-  // Node would search these ancestors if a local dependency were missing.
-  for (let dir = temp; ; dir = dirname(dir)) {
-    assert(
-      !lstatSync(join(dir, "node_modules"), { throwIfNoEntry: false }),
-      `Use a TMPDIR without ambient ancestor node_modules: ${dir}`,
-    );
-    if (dirname(dir) === dir) break;
-  }
+  assertNoAmbientModules(temp);
   const scratch = mkdtempSync(join(temp, "alehouse-products-"));
   try {
     const base = previewEnvironment(scratch);
@@ -349,6 +348,15 @@ function checkProducts(args) {
 
     const first = join(scratch, "first-consumer");
     if (!delegation) {
+      // Neither the other products nor Pi's own dependencies should satisfy plugin imports.
+      const standalone = join(scratch, "lantern-consumer");
+      const host = join(scratch, "lantern-host");
+      mkdirSync(standalone);
+      mkdirSync(host);
+      installPreviews(install, standalone, snapshot, digests, env, ["joinery", "lantern"]);
+      stageDependencies(host, locked, hostPins, new Set());
+      process.stdout.write(checkLanternInstall(standalone, host, env, childTimeoutMs));
+
       mkdirSync(first);
       installPreviews(install, first, initial, before, env, names);
       if (upgrade)

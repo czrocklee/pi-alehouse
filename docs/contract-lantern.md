@@ -91,7 +91,8 @@ Reloading the same session does not clear this restriction.
 ## Review and verification
 
 Review the [plugin entry](../packages/lantern/index.ts) and [source handshake](../src/shared/stats-protocol.d.mts).
-See the [packed plugin fixture](../test/lantern/packaging/lantern-package.test.mjs),
+See the [packaging test](../test/lantern/packaging/lantern-package.test.mjs),
+[installed plugin SDK scenarios](../scripts/checks/lantern-consumer.mjs),
 [main/source Stats tests](../test/lantern/unit/lantern-stats.test.mjs),
 [footer and monitor host tests](../test/lantern/sdk/lantern-monitor-host.test.mjs),
 [compaction hook order and checkpoint attribution](../test/lantern/sdk/compaction-progress.test.mjs),
