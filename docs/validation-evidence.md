@@ -129,6 +129,11 @@ leave user YAML and unrelated Pi settings unchanged and workspace YAML absent.
 
 By default `check:products` installs the **same verified archives twice**.
 This checks replacing the consumer directory, not upgrading between builds.
+Both the default check and `--upgrade-from` log the first line of
+`/alehouse-delegation --help` before the switch. After the switch, the
+candidate's `/alehouse-delegation --status` must report which roles passed
+the startup tool check and why the others were not offered.
+
 For a paired check, use two trusted preview sets. First run the earlier build's
 own `check:products` on its archives: only that revision knows its exact Steward
 file inventory. Then, from the candidate checkout, run:
@@ -140,21 +145,25 @@ npm run check:products -- --upgrade-from "$previous" "$previews"
 Both arguments are preview directories, not checkouts. The gate verifies both
 checksum lists before installing, rejects identical archive sets and always
 checks the candidate's exact Steward inventory. The earlier build must have
-the same preview version, package dependencies, Steward entries and compatible
-commands and reports. Record both revisions and archive hashes: different
-archives can differ only in documentation. This is not a settings migration,
-an in-place npm update, a theme switch or a test of physical file deletion.
+the same preview version, package dependencies and Steward entries. Both
+builds must accept the shared YAML fixture and have compatible commands and
+reports. Record both revisions and archive hashes. A documentation change
+alone can produce different hashes. This is not a settings migration, an
+in-place npm update, a theme switch or a test of physical file deletion.
 The [Runs trial](design/runs.md#validation-and-next-decisions) is separate.
 
 The [CI product job](../.github/workflows/check.yml) uses the same candidate
 archives for replacement, plugin delegation and the paired upgrade. Before
 upgrading, CI verifies [#22](https://github.com/czrocklee/pi-alehouse/pull/22)
-with its own product check. Pi must show #22's `/alehouse-delegation --help`
-usage before the switch and report the expected roles through `--status` afterward. Checking
-both behaviors catches a candidate installed twice under different paths.
-Only CI requires that specific earlier usage line. When changing the pinned
-revision, choose a compatible build with an observable difference and update
-the check for it.
+with its own product check. Only CI requires #22's exact help line before the
+switch. This catches two installations of the candidate under different paths.
+
+When changing the pin, choose a compatible earlier build with an observable
+difference and update the CI assertion that distinguishes it. If an intentional
+change such as a preview version bump leaves no compatible earlier build,
+explain the gap in that PR and suspend only the paired upgrade and its
+earlier-build setup. Keep both candidate checks running and restore the pair
+as soon as a compatible earlier build is available.
 
 ## Owner transitions and supervision
 
