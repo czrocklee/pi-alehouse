@@ -44,13 +44,34 @@ const expected = {
 `,
   W: `${base}ui: { borderLabels: true }\n`,
 };
-fs.mkdirSync(dirname(paths.W));
-for (const [key, path] of Object.entries(paths))
-  fs.writeFileSync(path, expected[key], { flag: "wx" });
+const stamps = {};
+function fileStamp(path) {
+  const { dev, ino, mtimeNs, ctimeNs } = fs.lstatSync(path, { bigint: true });
+  return { dev, ino, mtimeNs, ctimeNs };
+}
 
-function checkFiles() {
+// An ordinary rewrite of identical bytes must stand out even on a coarse clock.
+function armNoWriteCheck(key) {
+  fs.utimesSync(paths[key], 0, 0);
+  stamps[key] = fileStamp(paths[key]);
+  assert.equal(stamps[key].mtimeNs, 0n, paths[key]);
+}
+
+fs.mkdirSync(dirname(paths.W));
+for (const [key, path] of Object.entries(paths)) {
+  fs.writeFileSync(path, expected[key], { flag: "wx" });
+  armNoWriteCheck(key);
+}
+
+function checkFiles(saved) {
   for (const [key, path] of Object.entries(paths)) {
     assert.equal(fs.readFileSync(path, "utf8"), expected[key], path);
+    const current = fileStamp(path);
+    if (key === saved) {
+      // An in-place save may change this file's timestamps, not its identity.
+      assert.equal(current.dev, stamps[key].dev, path);
+      assert.equal(current.ino, stamps[key].ino, path);
+    } else assert.deepEqual(current, stamps[key], path);
     assert.deepEqual(
       fs.readdirSync(dirname(path)).filter((file) => file.startsWith("alehouse.yaml")),
       ["alehouse.yaml"],
@@ -105,6 +126,7 @@ function fullscreen() {
 
 sdk.initTheme("dark", false);
 async function withSession(projectTrusted, run) {
+  const resizeListeners = process.stdout.listenerCount("resize");
   const provider = controlledProvider(ai);
   const modelRuntime = await sdk.ModelRuntime.create({
     credentials: new ai.InMemoryCredentialStore(),
@@ -178,6 +200,7 @@ async function withSession(projectTrusted, run) {
       tui.stop({ preserveScreen: true });
     }
   }
+  assert.equal(process.stdout.listenerCount("resize"), resizeListeners, "leaked resize listener");
   assert.deepEqual(errors, []);
   assert.deepEqual(notices, []);
   assert.deepEqual(provider.requests, []);
@@ -202,7 +225,7 @@ async function editRouting({ status, open, paint }, mode, model) {
   checkFiles();
 }
 
-async function coverDestination({ tui, paint }, key) {
+async function coverDestination({ tui, paint }, key, sameTurn) {
   const row = tui.getScreenLines().findIndex((line) => line.includes(shown[key]));
   const cover = tui.showOverlay(
     { render: () => ["Covered"], invalidate() {} },
@@ -211,17 +234,15 @@ async function coverDestination({ tui, paint }, key) {
   tui.renderNow();
   const covered = stripTerminalSequences(tui.getScreenLines()[row]);
   assert(covered.includes("Covered") && !covered.includes(shown[key]), covered);
-  // Let the covered frame settle. Enter during any pending paint would also be refused.
-  await tick();
+  // Remove the cover either before or after Steward checks the committed frame.
+  if (!sameTurn) await tick();
   cover.hide();
-  await paint();
+  await paint(); // Enter during a pending paint would be refused even without the cover.
 }
 
 async function checkSave(key, mode, model) {
   await withSession(true, async (host) => {
     const { paint, terminal, notice, settingsManager } = host;
-    // Until the first external edit, even a rewrite of identical bytes must be detectable.
-    for (const path of Object.values(paths)) fs.utimesSync(path, 0, 0);
     await editRouting(host, mode, model);
 
     const override = "Workspace settings still decide: mode, default preset, wide.";
@@ -249,11 +270,12 @@ async function checkSave(key, mode, model) {
       checkFiles();
     }
     const review = () => checkReview(key, /Tab choose Save · Enter\/Esc cancel/);
+    const selected = /Tab back · Enter save · Esc cancel/;
     const unseen = /whole review was not on screen/i;
     const interrupted = /interrupted.*press G or W/i;
     async function selectSave() {
       await review();
-      await checkReview("\t", /Tab back · Enter save · Esc cancel/);
+      await checkReview("\t", selected);
     }
     async function cancel(...keys) {
       assert.doesNotMatch(await paint(...keys), /Save delegation settings/);
@@ -267,6 +289,12 @@ async function checkSave(key, mode, model) {
     await review();
     await cancel("\r");
     await selectSave();
+    // Kitty repeats of Tab and Enter must neither change the selection nor confirm it.
+    for (const repeat of ["\x1b[9;1:2u", "\x1b[13;1:2u"]) {
+      const frame = await paint(repeat);
+      checkFiles();
+      assert.match(frame, selected);
+    }
     await cancel("\x1b");
     await review();
     await refuse(unseen, "\t", "\r"); // No selected frame yet.
@@ -286,9 +314,11 @@ async function checkSave(key, mode, model) {
     terminal.columns = width;
     await paint();
 
-    await selectSave();
-    await coverDestination(host, key);
-    await refuse(unseen, "\r");
+    for (const sameTurn of [true, false]) {
+      await selectSave();
+      await coverDestination(host, key, sameTurn);
+      await refuse(unseen, "\r");
+    }
 
     await selectSave();
     const answer = host.runner.getUIContext().select("Interrupt review", ["Dismiss"]);
@@ -299,19 +329,33 @@ async function checkSave(key, mode, model) {
     // The selector returns focus to the editor. Reopen the dock for keyboard input.
     assert.doesNotMatch(await host.toggle(), /Delegation/);
     await host.open();
-    for (const path of Object.values(paths)) assert.equal(fs.statSync(path).mtimeMs, 0, path);
+    checkFiles();
 
-    const edit = "# external edit\n";
+    const stale = /settings files changed.*review it again/i;
     for (const [layer, path] of Object.entries(paths)) {
+      // Change only the comment's case, keeping inode, byte length and mtime fixed.
       await selectSave();
-      fs.appendFileSync(path, edit);
-      expected[layer] += edit;
-      await refuse(/settings files changed.*review it again/i, "\r");
+      const edited = expected[layer].replace(/# [Oo]ff/, (text) =>
+        text === "# Off" ? "# off" : "# Off",
+      );
+      assert.notEqual(edited, expected[layer]);
+      fs.writeFileSync(path, edited);
+      expected[layer] = edited;
+      armNoWriteCheck(layer);
+      await refuse(stale, "\r");
+
+      await selectSave();
+      const append = "# external edit\n";
+      fs.appendFileSync(path, append);
+      expected[layer] += append;
+      armNoWriteCheck(layer);
+      await refuse(stale, "\r");
     }
     await selectSave();
     const replacement = `${paths[key]}.new`;
     fs.writeFileSync(replacement, expected[key], { flag: "wx" });
     fs.renameSync(replacement, paths[key]);
+    armNoWriteCheck(key);
     await refuse(/is not the file you reviewed.*review it again/i, "\r");
     if (key === "W") {
       await selectSave();
@@ -329,7 +373,8 @@ async function checkSave(key, mode, model) {
       .replace("mode: lead", `mode: ${mode}`)
       .replace("defaultPreset: team", "defaultPreset: wide")
       .replace("fixture/original, effort: inherit", `${model}, effort: off`);
-    checkFiles();
+    checkFiles(key);
+    armNoWriteCheck(key);
   });
 }
 
