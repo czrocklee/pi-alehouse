@@ -182,7 +182,9 @@ Verify the packed archives and exercise them offline in an isolated consumer:
   The gate checks [plugin replacement and removal](validation-evidence.md#first-setup-replacement-and-removal),
   public Hearth and Joinery entries, both plugin load orders in Pi RPC,
   host command collisions and an explicit Steward host Run with a real SDK
-  child, a scripted model and synthetic guards.
+  child, a scripted model and synthetic guards. In each plugin load order,
+  a separate scripted Run checks Lantern's Stats and Cost panels against the
+  parent journal after Steward releases the Agent.
   It also compiles a [strict host consumer](../test/support/steward-host-consumer.mts)
   and the guide and contract examples of Steward's session handoff. It compiles
   the packaged guide's [Run badge example](../packages/steward/README.md#report-a-run-badge)

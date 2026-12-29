@@ -11,7 +11,7 @@ operating boundaries.
 | ------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Repository gate                 | `npm run check`                                               | Lint, Prettier check, offline `dist/` build, package/helper declaration checks, and all `unit`, `sdk`, `packaging`.                                      | Behavior of packed tarballs in an external consumer without running product gates.              |
 | Focused product or layer suites | `npm run test:<product>` / `test:{unit,sdk,packaging}`        | Targeted verification of one package (`hearth`, `steward`, `lantern`, `joinery`, `settings`, `repo`) or lane.                                            | Cross-package regressions outside the selected glob.                                            |
-| Installed preview gate          | `npm run check:products -- "$previews"`                       | Checksum-verified offline install of all four `.tgz` archives, public library imports, Pi plugin smoke and an explicit host Run with synthetic guards.   | An installed plugin Run, upstream permission policy, human approval, or real provider calls.    |
+| Installed preview gate          | `npm run check:products -- "$previews"`                       | Verified offline install of all four archives, public library imports, Stats and Cost after plugin delegation, and a host Run with synthetic guards.     | CLI delegation, upstream permission policy, human approval, or real provider calls.             |
 | Pi delegation gate              | `npm run check:plugin-delegation -- "$previews"`              | Installed Pi CLI Run with native `read` and release; scripted SDK checks of retained Runs and fullscreen saves.                                          | Guarded child execution, custom tools, physical terminals or `@pi-alehouse/steward/host` usage. |
 | Steward packaging fixture       | `node --test test/steward/packaging/steward-package.test.mjs` | Installed entrypoint and package boundaries, read-only settings inspection, preset restoration with `pi -c` and reset to the YAML default with `--fork`. | A Run through either Steward entry, upstream permission policy, or human approval.              |
 
@@ -83,6 +83,22 @@ startup role check after saved settings change. In a fresh SDK session, the
 report must agree with the roles `agent_spawn` actually offers. The role
 preview must resolve a registered fixture model and flag a missing model
 without starting a model request, changing tools or appending history.
+
+Both the default and `--upgrade-from` checks run the candidate Steward and
+Lantern plugins in both load orders, with a [fresh SDK session](../test/support/delegated-usage-consumer.mjs)
+for each. A scripted parent spawns a reader, waits for its successful Run
+and releases the Agent. The reader must receive the fixture text from Pi's
+native `read`. After release, fullscreen Stats must show an idle session
+with no open source, active Run or warning and still separate main and
+source requests, tools, output and reported cost.
+Stats names the configured child model. The parent journal must have one
+`subagent` charge for the model that answered, including cache reads and writes.
+The two providers report the same model ID. Cost must keep their charges
+separate and show their sum without counting Stats observations again.
+Cost leaves focus in the editor. Shutdown must release all overlays and
+widgets. Inspection and shutdown must leave the journal unchanged, make no
+further model requests and preserve Pi's session totals. Neither Run may
+change saved settings. The prices are synthetic.
 
 Both the default and `--upgrade-from` checks install the candidate Lantern and
 Joinery archives with YAML in a separate consumer. The pinned Pi host sits

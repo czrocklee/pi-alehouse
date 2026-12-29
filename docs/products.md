@@ -434,9 +434,10 @@ inspection and validation scope.
 The [standalone product gate](development.md#standalone-product-gate)
 (`npm run check:products -- "$previews"`) tests the exact four supplied archives
 in an offline consumer. Its plugin discovery and saved status checks do not
-establish child binding or release readiness. The gate separately exercises a
-real SDK child through the explicit Steward host entry with a scripted model
-and synthetic guards.
+establish child binding or release readiness. With both plugin load orders,
+the gate checks [Stats and Cost after a scripted plugin Run](validation-evidence.md#npm-products).
+It separately exercises a real SDK child through the explicit Steward host
+entry with a scripted model and synthetic guards.
 `npm run check:plugin-delegation -- "$previews"` checks an installed Run
 through the Pi CLI. It also uses scripted Pi SDK sessions to inspect retained
 Runs and [save delegation settings](validation-evidence.md#stewards-fullscreen-save-review)

@@ -58,6 +58,8 @@ export function controlledProvider(ai) {
         stream.push({ type: "start", partial: output });
         try {
           const response = await respond(request);
+          if (response.usage !== undefined) output.usage = response.usage;
+          if (response.responseModel !== undefined) output.responseModel = response.responseModel;
           output.content = response.tools
             ? [
                 ...(response.text === undefined ? [] : [{ type: "text", text: response.text }]),
