@@ -156,14 +156,18 @@ function checkRegistrations(commands, installed, hostCommand, hostPath) {
   }
 }
 
-async function inspectInPi(installed, inspect, { hostCommand, dir = agentDir } = {}) {
-  const settingsPath = join(dir, "settings.json");
-  const settings = {
+function pluginSettings(installed) {
+  return {
     packages: [...installed.values()],
     extensions: ["-builtin:mcp", "-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
     defaultProjectTrust: "never",
     cacheWarming: "off",
   };
+}
+
+async function inspectInPi(installed, inspect, { hostCommand, dir = agentDir } = {}) {
+  const settingsPath = join(dir, "settings.json");
+  const settings = pluginSettings(installed);
   writeFileSync(settingsPath, JSON.stringify(settings));
   const args = ["--offline", "--no-session", "--no-skills", "--no-mcp", "--no-approve"];
   let hostPath;
@@ -234,17 +238,17 @@ async function inspectInPi(installed, inspect, { hostCommand, dir = agentDir } =
   }
   assert.equal(rpc.getStderr().trim(), "", "Pi must not report startup or runtime diagnostics");
   assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")), settings);
+  checkYamlUnchanged(dir);
+  return result;
+}
+
+function checkYamlUnchanged(dir) {
   assert.equal(
     lstatSync(join(cwd, ".pi/alehouse.yaml"), { throwIfNoEntry: false }),
     undefined,
-    "Inspection must not create workspace YAML",
+    "Unexpected workspace YAML",
   );
-  assert.equal(
-    readFileSync(join(dir, "alehouse.yaml"), "utf8"),
-    yaml,
-    "Inspection must leave YAML untouched",
-  );
-  return result;
+  assert.equal(readFileSync(join(dir, "alehouse.yaml"), "utf8"), yaml, "User YAML changed");
 }
 
 function checkUsageReport(report) {
@@ -375,7 +379,8 @@ const first = await inspectInPi(candidate, async (notify) => {
 });
 // New RPC processes, same installation and saved settings. This time a configured
 // session must return the same reports with the plugin order reversed.
-await inspectInPi(pluginDirs(plugins.toReversed()), async (notify) => {
+const reversed = pluginDirs(plugins.toReversed());
+await inspectInPi(reversed, async (notify) => {
   assert.deepEqual(await reports(notify), first);
   checkStatus(await notify("/alehouse-delegation --status"), "web_search (not registered)");
 });
@@ -533,8 +538,16 @@ try {
 }
 assert.deepEqual(extensionErrors, [], "No extension errors during shutdown");
 console.log(
-  "Installed libraries and Pi manifests passed; both plugin orders, command collisions and configured parent tool publication (no Run in this check)",
+  "Installed libraries and Pi manifests passed; both plugin orders, command collisions and configured parent tool publication (no Run during inspection)",
 );
+
+const { checkDelegatedUsage } = await import("./delegated-usage-consumer.mjs");
+const delegatedOrders = [];
+for (const installed of [candidate, reversed]) {
+  const settings = SettingsManager.inMemory(pluginSettings(installed), { projectTrusted: false });
+  delegatedOrders.push(await checkDelegatedUsage({ cwd, agentDir, settingsManager: settings }));
+  checkYamlUnchanged(agentDir);
+}
 
 const { checkStewardHostConsumer } = await import("./steward-host-consumer.mjs");
 await checkStewardHostConsumer({ cwd, agentDir, yamlPath });
@@ -601,3 +614,10 @@ assert.deepEqual(loadedRoots, [
   [undefined, productDir("lantern")],
   [undefined, undefined],
 ]);
+
+const forward = [...entries.values()];
+assert.deepEqual(delegatedOrders, [forward, forward.toReversed()], "Delegated plugin load orders");
+// Keep the required marker last so an early process.exit(0) cannot pass the smoke check.
+console.log(
+  "Installed Steward + Lantern: released child Stats, one subagent charge and session Cost passed in both plugin orders",
+);

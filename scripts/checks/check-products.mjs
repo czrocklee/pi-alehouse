@@ -379,8 +379,11 @@ function checkProducts(args) {
     for (const file of ["product-smoke.mjs", "product-offline-guard.mjs"])
       copyFileSync(join(import.meta.dirname, file), join(consumer, file));
     const fixture = delegation ? "steward-plugin-consumer.mjs" : "steward-host-consumer.mjs";
-    const support = [fixture, "controlled-provider.mjs"];
-    if (delegation) support.push("pi-jsonl.mjs");
+    const support = [
+      fixture,
+      "controlled-provider.mjs",
+      delegation ? "pi-jsonl.mjs" : "delegated-usage-consumer.mjs",
+    ];
     for (const file of support)
       copyFileSync(join(repo, "test/support", file), join(consumer, file));
     const label = delegation ? "Steward plugin delegation" : "Installed Pi product smoke";
@@ -391,6 +394,8 @@ function checkProducts(args) {
       workspace,
       env,
     );
+    if (!delegation)
+      assert.match(stdout, /^Installed Steward \+ Lantern:/m, "Missing delegated usage check");
     for (const [name, { sha256 }] of digests) console.log(`${sha256}  ${name}`);
     process.stdout.write(stdout);
     if (delegation) {
