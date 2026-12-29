@@ -118,6 +118,10 @@ function reportCarried(ctx: ExtensionContext, routing: SessionRouting, dropped: 
   else notify(ctx, `Kept the previous session's delegation choices: ${routing.status()}.`, "info");
 }
 
+type ClosedDelegation =
+  | { issue: "no_routes"; roles: StartupRoles }
+  | { issue: Exclude<DelegationStartupIssue, "no_routes">; roles?: never };
+
 interface LiveDelegation {
   readonly roles: StartupRoles;
   readonly routing: SessionRouting;
@@ -129,7 +133,7 @@ export default function steward(pi: ExtensionAPI): void {
   // Another extension's /clear can start a new session that keeps this one's choices.
   sessionHandoff();
   // A fresh settings report must not change why this session stayed closed.
-  let closed: { issue: DelegationStartupIssue; roles?: StartupRoles } | undefined;
+  let closed: ClosedDelegation | undefined;
   const supervision = new StewardSupervision(pi, () => closed?.issue);
   /** This plugin lifetime's open Owner and its session routing. */
   let current: LiveDelegation | undefined;
@@ -256,9 +260,10 @@ export default function steward(pi: ExtensionAPI): void {
       }
       if (/^--status\s+/u.test(prefix)) {
         const rest = prefix.replace(/^--status\s+/u, "");
-        return (current?.roles.names ?? closed?.roles?.names ?? [])
-          .filter((name) => name.startsWith(rest))
-          .map((name) => ({ value: `--status ${name}`, label: `--status ${name}` }));
+        const roles = current?.roles.names ?? closed?.roles?.names ?? [];
+        return [...roles, "--help"]
+          .filter((arg) => arg.startsWith(rest))
+          .map((arg) => ({ value: `--status ${arg}`, label: `--status ${arg}` }));
       }
       if (/\s/u.test(prefix)) return null;
       const choices = ["settings", "--status"];

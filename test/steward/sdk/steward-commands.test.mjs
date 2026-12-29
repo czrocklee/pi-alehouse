@@ -115,6 +115,10 @@ test("Steward skips settings lookup for help, invalid flags and a closed session
     assert.match(closed, /\/new\b/u);
   }
   const runner = session.extensionRunner;
+  const command = runner.getCommand("alehouse-delegation");
+  assert.deepEqual(command.getArgumentCompletions("--status "), [
+    { value: "--status --help", label: "--status --help" },
+  ]);
   await runner.getShortcuts({}).get("alt+s").handler(runner.createContext());
   assert.match(notices.shift(), /No roles were configured at startup/u);
   assert.deepEqual(notices, []);

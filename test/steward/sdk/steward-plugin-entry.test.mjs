@@ -455,7 +455,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     checkNoRoutesNotice(f.notices.shift());
     const complete = completions(f.parent);
     assert.deepEqual(complete(""), ["settings", "--status"]);
-    assert.deepEqual(complete("--status "), ["--status fixture"]);
+    assert.deepEqual(complete("--status "), ["--status fixture", "--status --help"]);
     assert.deepEqual(complete("--status x"), []);
     const expected = { state: "configured", enabled: true, roles: ["fixture"], preset: "team" };
     assert.deepEqual(await f.status(), expected);
@@ -1223,8 +1223,13 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       const { parent } = await fixture(t, { yaml: withHelper(tool) });
       const complete = completions(parent);
       assert.deepEqual(complete(""), ["settings", "--status", "on", "off", ...presets]);
-      assert.deepEqual(complete("--status "), ["--status fixture", "--status helper"]);
+      assert.deepEqual(complete("--status "), [
+        "--status fixture",
+        "--status helper",
+        "--status --help",
+      ]);
       assert.deepEqual(complete("--status h"), ["--status helper"]);
+      assert.deepEqual(complete("--status --h"), ["--status --help"]);
       assert.deepEqual(
         complete("w"),
         presets.filter((name) => name.startsWith("w")),
