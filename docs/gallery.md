@@ -2,63 +2,75 @@
 
 # Pi Alehouse gallery
 
-**Five Agents investigate one keypress.** Why does **2** sometimes land in your draft and sometimes open a tab?
+**The parent rates the thinking.** Your preset picks the model.
 
-With the Cost panel open, you run `/alehouse-stats`. There’s no room for Stats until you make the terminal taller. What happens if you type **2** before you resize?
+Pi Alehouse adds two plugins to Pi, a coding agent for your terminal. With **Steward**, the session you talk to, the **parent**, can hand tasks to other Agents. It rates the thinking each new Agent needs, from **d1** to **d5**, and never names a model. A preset you write picks the model and effort for each rating. **Lantern** shows what the session is doing and what it costs.
 
-**[Explore the interactive gallery ↗](https://czrocklee.github.io/pi-alehouse/)** to switch routes, fold a tool call or browse the Stats and Context tabs.
+**Here’s an example.** An online shop charged some customers twice for one order. You ask the parent to find out why and plan a fix. It sends out five Agents and gives each one a name.
 
-Follow the investigation below, or jump to [the question](#gallery-view-ask), [the earlier result](#gallery-view-result), [slot editing](#gallery-view-slot) or [Lantern](#gallery-view-stats). Select any image for a closer look.
+| Agent and first task              | Rating | Your preset picks     |
+| --------------------------------- | ------ | --------------------- |
+| **pine** · List every charge call | d1     | gpt-6-luna, medium    |
+| **ash** · Map the checkout flow   | d2     | gpt-6.1-terra, medium |
+| **elm** · Audit refund code       | d3     | gpt-6.3-astra, medium |
+| **oak** · Trace the extra charge  | d4     | gpt-6.3-astra, high   |
+| **birch** · Rule out other causes | d5     | gpt-6.3-astra, xhigh  |
+
+Listing every call takes a while but not much thought. Proving that nothing else can charge a customer twice takes the most.
+
+**[Explore the interactive gallery ↗](https://czrocklee.github.io/pi-alehouse/)** to see the model for each rating, fold a tool call or browse the Stats and Context tabs.
+
+Follow the investigation below, or jump to [the question](#gallery-view-ask), [the earlier result](#gallery-view-result), [slot editing](#gallery-view-slot) or [Lantern](#gallery-view-stats).
 
 _These views use the real fullscreen UI with scripted tasks, messages and usage. The models shown are examples, not defaults._
 
-[Image sources](assets/README.md) · [Install the previews](products.md#pack-and-install-locally) · [Panel guide](interface.md)
+[Image sources](assets/README.md) · [Install the previews](user/install.md) · [Panel guide](user/follow-agents.md)
 
 <a name="gallery-view-delegation"></a>
 
 [![Lead mode with gpt-medium selected. The diagram highlights oak’s route, d4. Model and effort by slot: d5: gpt-6.3-astra, xhigh; d4: gpt-6.3-astra, high; d3: gpt-6.3-astra, medium; d2: gpt-6.1-terra, medium; d1: gpt-6-luna, medium.](assets/gallery/delegation.svg)](assets/gallery/delegation.svg)
 
-The parent rates this review **d4**. It never names a model. Your preset does: with **gpt-medium**, oak gets **gpt-6.3-astra** with **high** effort. [Delegation](interface.md#delegation-panel) starts Off. You supply the roles and presets.
+The parent rated **oak**’s first task, “Trace the extra charge”, a **d4**. In the **gpt-medium** preset, that means **gpt-6.3-astra** with **high** effort. **oak** keeps both for later tasks. [Delegation](user/follow-agents.md#delegation-panel) starts Off, and you supply the presets and [roles](user/delegate.md#agent-roles).
 
 <a name="gallery-view-subagents"></a>
 
-[<picture><source media="(max-width: 670px)" srcset="assets/gallery/subagents-narrow.svg">![Expanded Subagents: oak (reviewer/d4) is reading packages/lantern/monitor-dock.ts. elm needs an answer, birch is queued, pine is searching and ash has finished.](assets/gallery/subagents.svg)</picture>](assets/gallery/subagents.svg)
+[<picture><source media="(max-width: 670px)" srcset="assets/gallery/subagents-narrow.svg">![Expanded Subagents: oak (reviewer/d4) is reading src/payments/retry.ts. elm needs an answer, birch is queued, pine is searching and ash has finished.](assets/gallery/subagents.svg)</picture>](assets/gallery/subagents.svg)
 
-Expand [Subagents](interface.md#subagents-widget). **elm** needs an answer and **birch** is waiting for **pine** to finish. Under **oak**, you can see which file it’s reading.
+Expand [Subagents](user/follow-agents.md#subagents-widget). **oak** has found the cause and moved on to “Plan the fix”. The line below it shows which file it’s reading. **elm** needs an answer, and **birch** is waiting for **pine** to finish.
 
 <a name="gallery-view-detail"></a>
 
-[![oak (reviewer/d4), task #2: Trace the first key. You ask: “I typed 2 before resizing. Does the next key still go to my draft?” oak updates the parent: “Yes. Typing cancels the pending focus request, so your draft keeps the 2 and the next key.”](assets/gallery/detail.svg)](assets/gallery/detail.svg)
+[![oak (reviewer/d4), task #2: Plan the fix. You ask: “What if someone buys the same thing twice?” oak updates the parent: “That still works. Each new payment gets its own key. Only retries of the same payment share one.”](assets/gallery/detail.svg)](assets/gallery/detail.svg)
 
-[Read the conversation](interface.md#agent-detail-and-transcript), expand a tool call, or [send a message](interface.md#send-a-message-to-a-running-task) while the Agent works.
+[Read the conversation](user/follow-agents.md#agent-detail-and-transcript), expand a tool call, or [send a message](user/follow-agents.md#send-a-message-to-a-running-task) while the Agent works.
 
 <a name="gallery-view-draft"></a>
 
-## Ask a follow-up
+## Send a message
 
-[![Unsent message to oak #2: “Can you show me where typing cancels that request?” Enter sends and Esc discards.](assets/gallery/draft.svg)](assets/gallery/draft.svg)
+[![Unsent message to oak #2: “Is there a test that waits longer than the timeout?” Enter sends and Esc discards.](assets/gallery/draft.svg)](assets/gallery/draft.svg)
 
-Press **M** to [steer a running task](interface.md#send-a-message-to-a-running-task). **Enter** submits the message to **oak #2**, but the Agent may still be busy in a tool. **Esc** discards the draft here. Switching Agents also discards unsent text.
+Press **M** to write a message that [steers the running task](user/follow-agents.md#send-a-message-to-a-running-task). The Agent may be busy in a tool and see it later. Switching Agents discards unsent text.
 
 <a name="gallery-view-ask"></a>
 
 ## Read the question before answering
 
-[![elm asks the parent: Should the resize test also cover clicks on the health indicator?](assets/gallery/ask.svg)](assets/gallery/ask.svg)
+[![elm asks the parent: Refunds can repeat too. Should the fix cover them?](assets/gallery/ask.svg)](assets/gallery/ask.svg)
 
-Switch to **elm**. The Stats command asks for keyboard focus, but clicking the footer’s health indicator doesn’t. The parent answers this question with [`agent_answer`](tool-contract.md#run-send-and-explicit-answer), not **M**. The receipt only says the question was recorded.
+Switch to **elm**. It found the same bug in refunds and asks whether the fix should cover them. Only the parent can answer it, with [`agent_answer`](reference/parent-tools.md#run-send-and-explicit-answer); a message you send with **M** doesn’t. “Question recorded” doesn’t mean it’s been answered.
 
 <a name="gallery-view-queue"></a>
 
-## See what’s holding up the review
+## See what a task is waiting for
 
 [![Info for birch, reviewer at d5: waiting for pine #1. No turns have run yet.](assets/gallery/queue.svg)](assets/gallery/queue.svg)
 
-Select **birch** and press **I** for Info. The **depends** row shows why the review hasn’t started: the parent scheduled it [after](tool-contract.md#after-and-handoff) **pine #1**.
+Select **birch** and press **I** for Info. **birch** has to show that nothing else can charge twice, even when two requests overlap. That takes the full list of charge calls, so the parent scheduled it [after](reference/parent-tools.md#after-and-handoff) **pine #1**. See the **depends** row.
 
 <a name="gallery-view-info"></a>
 
-## Check the route
+## Check the model and cost
 
 [![Info for oak #2, including the admitted slot, model, effort and active tool.](assets/gallery/info.svg)](assets/gallery/info.svg)
 
@@ -68,18 +80,17 @@ Switch back to **oak**. Press **I** to toggle Info without losing your place in 
 
 ## Find the earlier task
 
-[![Runs lists both tasks for oak: “Find the focus test” and “Trace the first key”.](assets/gallery/runs.svg)](assets/gallery/runs.svg)
+[![Runs lists both tasks for oak: “Trace the extra charge” and “Plan the fix”.](assets/gallery/runs.svg)](assets/gallery/runs.svg)
 
-Press **R** to open [Runs](interface.md#runs). Five Agents, six tasks. **oak** took on two of them: **Find the focus test** and **Trace the first key**.
+Press **R** to open [Runs](user/follow-agents.md#runs). Five Agents, six tasks: **oak** took two of them.
 
 <a name="gallery-view-result"></a>
 
 ## Revisit the first result
 
-[![The retained result for oak #1, “Find the focus test”, with steps to reproduce both outcomes.](assets/gallery/result.svg)](assets/gallery/result.svg)
+[![The retained result for oak #1, “Trace the extra charge”, explains how a slow bank leads to a second charge.](assets/gallery/result.svg)](assets/gallery/result.svg)
 
-Select **oak #1** and press **Enter** to read the result. The numbered tabs show this Agent’s tasks. Retained results survive release in this session, not a restart of Pi.
-The editor keeps **2** if you type it while Stats is waiting for room. If you wait until Stats has focus, **2** opens Models.
+You can still read a result after the parent releases the Agent, but not after you restart Pi.
 
 <a name="gallery-view-slot"></a>
 
@@ -95,7 +106,7 @@ In Delegation, press **E** to edit slots. Changing the model or effort affects n
 
 [![Save review for a change from Lead to Supervisor. Enter cancels by default.](assets/gallery/review.svg)](assets/gallery/review.svg)
 
-Here we changed the mode from **Lead** to **Supervisor**. **G** opens a [separate review](interface.md#save-startup-defaults) for user settings. **W** targets a trusted workspace. Neither saves On/Off. This example cancels without writing.
+A [mode](user/delegate.md#delegation-mode) guides how the parent divides the work. Here we changed it from **Lead** to **Supervisor**, for this session only. To keep a change, **G** opens a [separate review](user/follow-agents.md#save-startup-defaults) for your user settings and **W** for a trusted workspace. Neither saves On/Off.
 
 <a name="gallery-view-stats"></a>
 
@@ -103,9 +114,9 @@ Here we changed the mode from **Lead** to **Supervisor**. **G** opens a [separat
 
 ### Who made the calls?
 
-[![Stats, Models tab: requests and response timings for the main session and attached sources.](assets/gallery/stats.svg)](assets/gallery/stats.svg)
+[![Stats, Models tab: requests and response timings for the main session and the Agents.](assets/gallery/stats.svg)](assets/gallery/stats.svg)
 
-Later in the session, **oak** and **pine** have finished the tool calls shown in Subagents. Run `/alehouse-stats` and wait for Stats to take keyboard focus. Press **2** to open Models and compare the main session’s requests with those from attached sources. A source can report the model it requested, even if a different one answered.
+**Lantern**, the other plugin, shows what the session is doing. Later on, run `/alehouse-stats` and press **2** to open Models. **Main** is the session you talk to, and **Attached sources** are the Agents.
 
 <a name="gallery-view-tools"></a>
 
@@ -113,7 +124,7 @@ Later in the session, **oak** and **pine** have finished the tool calls shown in
 
 [![Stats, Tools tab: the parent spawned five Agents and reused one. Attached sources called tell_parent and ask_parent once each.](assets/gallery/tools.svg)](assets/gallery/tools.svg)
 
-Press **3** in Stats. The parent called `agent_spawn` five times and `agent_run` once. **Attached sources** groups calls by tool. In this example, **oak** used `tell_parent` for an update and **elm** used `ask_parent` for a question.
+Press **3** in Stats. The parent called `agent_spawn` five times, and `agent_run` once to give **oak** its second task. The Agents’ calls are added up by tool: **oak** used `tell_parent` for an update and **elm** used `ask_parent` for a question.
 
 <a name="gallery-view-context"></a>
 
@@ -121,15 +132,15 @@ Press **3** in Stats. The parent called `agent_spawn` five times and `agent_run`
 
 [![Context composition bar and estimated contributions from tool results, instructions and messages.](assets/gallery/context.svg)](assets/gallery/context.svg)
 
-Open `/alehouse-context` to inspect the main session. Select a source and press **Enter** to learn what the estimate includes.
+Run `/alehouse-context` to inspect the main session. Select a row and press **Enter** to learn what its estimate includes.
 
 <a name="gallery-view-cost"></a>
 
-### Which model answered?
+### What did each model cost?
 
 [![Cost groups tokens, cache hits and estimated cost by answering model.](assets/gallery/cost.svg)](assets/gallery/cost.svg)
 
-`/alehouse-cost` groups usage recorded in Pi’s journal by the model that answered. If the main session and an Agent use the same model, their usage appears in one row. **CHR** is the share of input read from cache.
+`/alehouse-cost` adds up the usage Pi recorded for this session, with one row per model. If the main session and an Agent use the same model, they share a row. **CHR** is the share of input read from cache.
 
 <a name="gallery-view-footer"></a>
 
@@ -137,6 +148,6 @@ Open `/alehouse-context` to inspect the main session. Select a source and press 
 
 [![One-row footer with the parent model, context, cache hits, cost, lead/gpt-medium and session health.](assets/gallery/footer.svg)](assets/gallery/footer.svg)
 
-With a [custom footer](joinery-footer.md), click context, cost or health in fullscreen Pi to open a panel without taking the keyboard away from the editor.
+With a [custom footer](reference/footer.md), click context, cost or the health mark on the right in fullscreen Pi to open a panel without taking the keyboard away from the editor.
 
 [Back to Pi Alehouse](../README.md) · [Refresh the gallery](assets/README.md#regenerate-the-gallery)

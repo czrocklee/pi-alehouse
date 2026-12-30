@@ -1,12 +1,11 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { format, resolveConfig } from "prettier";
 import { isolateFixtureAgentDir } from "../checks/ui-fixture.mjs";
-import { exhibit, pages } from "./exhibit.mjs";
+import { exhibit, page } from "./exhibit.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const directory = "docs/assets/gallery";
-const start = "<!-- gallery:start -->";
-const end = "<!-- gallery:end -->";
 
 function read(path) {
   const file = join(root, path);
@@ -20,7 +19,6 @@ function read(path) {
 async function render() {
   // Isolate before loading Pi, including transitive imports from the UI fixtures.
   isolateFixtureAgentDir("pi-alehouse");
-  delete process.env.NO_COLOR;
   process.env.FORCE_COLOR = "2";
   const { setCapabilities } = await import("@earendil-works/pi-tui");
   setCapabilities({ trueColor: false, hyperlinks: false, images: null });
@@ -44,21 +42,9 @@ async function render() {
   const frames = { ...steward, ...(await agentScenes(theme, agents)), ...lantern };
   const exhibition = exhibit(agents, { ...labels, ...detailKeys, ...controls });
   const { scenes } = exhibition;
-  const { readme, gallery } = pages(exhibition);
-  const original = read("README.md") ?? "";
-  const a = original.indexOf(start),
-    b = original.indexOf(end);
-  if (
-    a < 0 ||
-    b < a + start.length ||
-    a !== original.lastIndexOf(start) ||
-    b !== original.lastIndexOf(end)
-  )
-    throw new Error("Expected one gallery:start / gallery:end pair in README.md");
-  const files = new Map([
-    ["README.md", original.slice(0, a + start.length) + `\n\n${readme}\n\n` + original.slice(b)],
-    ["docs/gallery.md", gallery],
-  ]);
+  const options = await resolveConfig(join(root, "docs/gallery.md"));
+  const markdown = await format(page(exhibition), { ...options, parser: "markdown" });
+  const files = new Map([["docs/gallery.md", markdown]]);
   const images = {};
   for (const [id, scene] of Object.entries(scenes)) {
     if (!Array.isArray(frames[id])) throw new Error(`Missing rendered Gallery frame: ${id}`);
@@ -77,16 +63,9 @@ async function main(args) {
   const usage = "Usage: node scripts/gallery/index.mjs [--check | --pages <commit-sha>]";
   if (hosted) {
     if (args.length !== 2 || !/^[a-f0-9]{40}$/.test(revision)) throw new Error(usage);
-  } else if (args.length > 1 || (args.length && !["--check", "--help"].includes(option))) {
+  } else if (args.length > 1 || (args.length && option !== "--check")) {
     throw new Error(usage);
   }
-  if (option === "--help")
-    return console.log(
-      `${usage}
-By default, update the Markdown, SVGs and local preview.
---check compares tracked outputs without writing files.
---pages checks them and prints HTML. Use node directly to avoid npm's banner.`,
-    );
   const check = option === "--check" || hosted;
   for (const dir of ["docs", "docs/assets", directory, ...(check ? [] : ["artifacts"])]) {
     const stat = lstatSync(join(root, dir), { throwIfNoEntry: false });

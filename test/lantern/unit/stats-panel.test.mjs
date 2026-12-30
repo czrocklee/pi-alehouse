@@ -1,4 +1,4 @@
-// The Stats panel against docs/panel-style.md: edges, tabs, notes and marks.
+// The Stats panel against docs/development/panel-style.md: edges, tabs, notes and marks.
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";

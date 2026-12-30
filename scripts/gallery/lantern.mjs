@@ -14,7 +14,7 @@ function usage(input, cacheRead, output, total) {
   return { input, cacheRead, cacheWrite: 0, output, cost: { total } };
 }
 
-async function activity({ lead, waiting, busy, done }) {
+async function activity({ lead, waiting, queued, busy, done }) {
   const { SessionStats } = await lantern("session-stats");
   const { SourceStats } = await lantern("source-stats");
   const { usageReader } = await lantern("session-usage");
@@ -36,7 +36,7 @@ async function activity({ lead, waiting, busy, done }) {
     for (let i = 0; i < requests; i++) {
       sink.requestStart(model, provider);
       now += ttft;
-      sink.delta("text_delta", "Focus");
+      sink.delta("text_delta", "Payment");
       now += duration - ttft;
       const call = calls[i];
       const stopReason = call ? "toolUse" : "stop";
@@ -82,7 +82,7 @@ async function activity({ lead, waiting, busy, done }) {
     ["read", 18],
     ["read", 32],
   ]);
-  source(lead, 550, 7000, [
+  source(lead, 550, 8000, [
     ["grep", 32],
     ["read", 12],
     null,
@@ -90,18 +90,33 @@ async function activity({ lead, waiting, busy, done }) {
     ["tell_parent", 3],
     ["read", 24],
   ]);
-  source(waiting, 600, 6000, [
+  source(waiting, 600, 7000, [
     ["grep", 42],
     ["read", 22],
     ["ask_parent", 4],
   ]);
-  source(done, 390, 5000, [["read", 18]]);
-  source(busy, 340, 3000, [
+  source(done, 390, 7000, [["read", 18]]);
+  source(busy, 340, 9000, [
     ["grep", 28],
     ["read", 14],
     ["grep", 26],
     ["read", 18],
   ]);
+  // By now the busy Agent has finished, so the queued one has had its turn.
+  source(
+    {
+      ...queued,
+      usage: { input: 5200, cache_read: 42_800, output: 2400 },
+      agent_cost: { amount: 0.12 },
+    },
+    640,
+    9000,
+    [
+      ["read", 20],
+      ["grep", 30],
+      ["read", 16],
+    ],
+  );
   return {
     stats: { ...main.snapshot(), sources: sources.snapshot() },
     bill: usageReader()({ manager: { getEntries: () => entries } }),
@@ -110,22 +125,22 @@ async function activity({ lead, waiting, busy, done }) {
 
 async function composition() {
   const { collectContextSnapshot } = await lantern("context-stats");
-  const path = "packages/lantern/monitor-dock.ts";
+  const path = scenario.activeFile;
   const tokens = 32_000;
   const { contextWindow } = model;
   const messages = [
-    { role: "compactionSummary", summary: "Keyboard focus after a resize. ".repeat(150) },
+    { role: "compactionSummary", summary: "Second charges after timeouts. ".repeat(150) },
     {
       role: "assistant",
-      content: [{ type: "toolCall", id: "dock", name: "read", arguments: { path } }],
+      content: [{ type: "toolCall", id: "retry", name: "read", arguments: { path } }],
     },
     {
       role: "toolResult",
-      toolCallId: "dock",
+      toolCallId: "retry",
       toolName: "read",
-      content: [{ type: "text", text: "dock ".repeat(7400) }],
+      content: [{ type: "text", text: "retry ".repeat(6200) }],
     },
-    { role: "assistant", content: [{ type: "text", text: "Check focus. ".repeat(300) }] },
+    { role: "assistant", content: [{ type: "text", text: "Check retry. ".repeat(300) }] },
   ];
   const entries = messages.map((message, id) => ({
     sourceEntry: { id: String(id) },
@@ -177,46 +192,41 @@ export async function lanternScenes(theme, agents, delegationStatus) {
     availableRows: host.place.available,
     requestRender() {},
   });
-  try {
-    // Keep the preview at one height across tabs; the standalone plates fit each table.
-    const tabs = { stats: panelTabs(dashboard, width), context: panelTabs(inspector, width) };
-    host.tui.terminal.rows = 14;
-    dashboard.handleInput(statsKeys.modelsKey);
-    const models = dashboard.render(width);
-    host.tui.terminal.rows = 18;
-    dashboard.handleInput(statsKeys.statsToolsKey);
-    const tools = dashboard.render(width);
-    const footer = paintFooter(
-      {
-        theme,
-        width: 114,
-        cwd: scenario.project,
-        branch: scenario.branch,
-        model,
-        thinkingLevel: scenario.parentEffort,
-        context: context.usage,
-        totals: bill.total,
-        statuses: [
-          [DELEGATION_INDICATOR, delegationStatus],
-          [HEALTH_INDICATOR, healthLabel(theme, stats.health, false)],
-        ],
-      },
-      {
-        left: ["location", "model", "context"],
-        right: ["cost", `status:${DELEGATION_INDICATOR}`, "health"],
-      },
-    );
-    return {
-      controls: { ...statsKeys, modelsTab: selectedTab(models), statsToolsTab: selectedTab(tools) },
-      tabs,
-      stats: models,
-      tools,
-      context: tabs.context[0].lines,
-      cost: createCostFramePainter().paint(costTable(bill, bill.rows.length), theme, width),
-      footer: [footer.row],
-    };
-  } finally {
-    dashboard.dispose();
-    inspector.dispose();
-  }
+  // Keep the preview at one height across tabs; the standalone plates fit each table.
+  const tabs = { stats: panelTabs(dashboard, width), context: panelTabs(inspector, width) };
+  host.tui.terminal.rows = 14;
+  dashboard.handleInput(statsKeys.modelsKey);
+  const models = dashboard.render(width);
+  host.tui.terminal.rows = 18;
+  dashboard.handleInput(statsKeys.statsToolsKey);
+  const tools = dashboard.render(width);
+  const footer = paintFooter(
+    {
+      theme,
+      width: 114,
+      cwd: scenario.project,
+      branch: scenario.branch,
+      model,
+      thinkingLevel: scenario.parentEffort,
+      context: context.usage,
+      totals: bill.total,
+      statuses: [
+        [DELEGATION_INDICATOR, delegationStatus],
+        [HEALTH_INDICATOR, healthLabel(theme, stats.health, false)],
+      ],
+    },
+    {
+      left: ["location", "model", "context"],
+      right: ["cost", `status:${DELEGATION_INDICATOR}`, "health"],
+    },
+  );
+  return {
+    controls: { ...statsKeys, modelsTab: selectedTab(models), statsToolsTab: selectedTab(tools) },
+    tabs,
+    stats: models,
+    tools,
+    context: tabs.context[0].lines,
+    cost: createCostFramePainter().paint(costTable(bill, bill.rows.length), theme, width),
+    footer: [footer.row],
+  };
 }

@@ -2,9 +2,8 @@
 
 Pi Alehouse is © 2026 Yang Li and MIT licensed; see [LICENSE](LICENSE). This
 root notice records the runtime `yaml@2.9.1` notice, the pinned host SDK peer
-notices and reproduced MIT texts for the four products in this repository; see
-[docs/third-party-integrations.md](https://github.com/czrocklee/pi-alehouse/blob/main/docs/third-party-integrations.md) for
-integration boundaries. Dependencies remain subject to their own licenses;
+notices and reproduced MIT texts for the four products in this repository.
+Dependencies remain subject to their own licenses;
 inspect the lockfile and redistributed package licenses before distribution.
 
 ## yaml 2.9.1

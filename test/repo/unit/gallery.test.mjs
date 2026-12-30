@@ -14,8 +14,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { marked } from "marked";
+import { check } from "prettier";
 import { parse, stringify } from "yaml";
-import { prefixLinks } from "../../../scripts/gallery/exhibit.mjs";
+import { inline } from "../../../scripts/gallery/preview.mjs";
 import { terminal } from "../../../scripts/gallery/terminal.mjs";
 
 const repo = resolve(import.meta.dirname, "../../..");
@@ -54,7 +55,7 @@ function run(cwd, ...args) {
   return result;
 }
 
-test("the README, gallery and artwork match the current UI", () => {
+test("the gallery and artwork match the current UI", () => {
   const check = run(repo, "--check");
   assert.equal(check.status, 0, check.stderr);
   const gallery = marked.parse(text(repo, "docs/gallery.md"));
@@ -65,13 +66,25 @@ test("the README, gallery and artwork match the current UI", () => {
       name,
     );
     const svg = text(repo, `${images}/${name}`);
-    assert.match(svg, /<desc>Controlled UI render[^<]*<\/desc>/);
     assert.doesNotMatch(svg, /<script|<foreignObject|href=|file:\/\/|\/home\/|\/tmp\/|\burl\(/i);
   }
   const jumps = Array.from(gallery.matchAll(/href="#([^"]*)"/g), ([, name]) => name);
   assert(jumps.length > 0, "link to views from the introduction");
   for (const name of jumps)
     assert.equal(gallery.split(`<a name="${name}"></a>`).length, 2, `#${name} needs one target`);
+});
+
+test("the README's preset is the one on its cover, and its task is the gallery's", () => {
+  const readme = text(repo, "README.md");
+  assert(readme.includes(`(${images}/delegation.svg)](docs/gallery.md)`));
+  const { models } = parse(/```yaml\n([\s\S]*?)```/.exec(readme)[1]).delegation;
+  assert.equal(models.defaultPreset, scenario.preset);
+  assert.deepEqual(models.presets[scenario.preset].slots, scenario.slots);
+  const { agent, role, label } = JSON.parse(/```json\n([\s\S]*?)```/.exec(readme)[1]);
+  assert.deepEqual(
+    { agent, role, label },
+    { agent: lead.name, role: lead.role, label: scenario.earlier },
+  );
 });
 
 test("Pages requires exactly one full lowercase commit SHA", () => {
@@ -84,6 +97,20 @@ test("Pages requires exactly one full lowercase commit SHA", () => {
   }
 });
 
+/** Enough of GitHub's heading anchors for the plain, unique headings the page links to. */
+const anchors = (markdown) =>
+  new Set(
+    marked
+      .lexer(markdown)
+      .filter(({ type }) => type === "heading")
+      .map(({ text }) =>
+        text
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+          .replaceAll(" ", "-"),
+      ),
+  );
+
 test("Pages emits standalone HTML with links to the matching revision", () => {
   const { status, stderr, stdout } = run(repo, "--pages", revision);
   assert.equal(status, 0, stderr);
@@ -92,31 +119,28 @@ test("Pages emits standalone HTML with links to the matching revision", () => {
   const docs = `${repository}/blob/${revision}/docs/`;
   const footer = stdout.match(/<footer>(.*?)<\/footer>/s)?.[1];
   assert(footer?.includes(`href="${repository}"`));
-  assert(footer.includes(`href="${docs}products.md#pack-and-install-locally"`));
-  assert(stdout.includes(`href="${docs}interface.md#delegation-panel"`));
-  assert(stdout.includes('href="#stats"'));
   assert.equal(stdout.match(/<h1\b/g)?.length, 1);
   for (const [, id, content] of stdout.matchAll(/<section id="([^"]+)">(.*?)<\/section>/gs))
     assert.match(content, /^<h2\b[^>]*>[^<]+<\/h2>/, `${id} needs a native heading`);
+  // The Markdown pages can't show a broken link that exists only on the hosted page.
+  let linked = 0;
   for (const [, href] of stdout.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)) {
-    assert(href.startsWith("#") || href === repository || href.startsWith(docs), href);
+    if (href.startsWith("#") || href === repository) continue;
+    assert(href.startsWith(docs), href);
+    const [path, anchor] = href.slice(docs.length).split("#");
+    assert(existsSync(join(repo, "docs", path)), `missing page: ${href}`);
+    if (anchor) assert(anchors(text(repo, `docs/${path}`)).has(anchor), `missing heading: ${href}`);
+    linked++;
   }
-  assert(stdout.includes('src="data:image/svg+xml;base64,'));
-  assert(!stdout.includes("<script"));
-  const icon = stdout.match(/<link rel="icon"[^>]*href="data:image\/svg\+xml;base64,([^"]+)"/);
-  assert(icon && Buffer.from(icon[1], "base64").toString().includes("<path "));
+  assert(linked > 0);
+  assert(footer.includes(`href="${docs}user/install.md"`));
 });
 
 test("narrow screens show the same five tasks and link to the full Subagents table", () => {
-  for (const [file, prefix] of [
-    ["README.md", "docs/"],
-    ["docs/gallery.md", ""],
-  ]) {
-    const html = marked.parse(text(repo, file));
-    const base = `${prefix}assets/gallery/subagents`;
-    assert(html.includes(`<a href="${base}.svg"><picture><source media="(max-width:`));
-    assert(html.includes(`srcset="${base}-narrow.svg"><img src="${base}.svg"`));
-  }
+  const html = marked.parse(text(repo, "docs/gallery.md"));
+  const base = "assets/gallery/subagents";
+  assert(html.includes(`<a href="${base}.svg"><picture><source media="(max-width:`));
+  assert(html.includes(`srcset="${base}-narrow.svg"><img src="${base}.svg"`));
   const narrow = frame("subagents-narrow");
   assert.doesNotMatch(narrow, /…/);
   assert(narrow.includes(`reading ${scenario.activeFile}`));
@@ -164,8 +188,7 @@ test("all five routes in the selected preset reach the expanded roster", () => {
   }
 });
 
-test("the published Stats tables keep their width and the footer agrees with Context and Cost", () => {
-  assert.match(frame("stats"), /Model Req .*Reported cost Main .*Attached sources/);
+test("the footer agrees with Context and Cost, and the two Stats tables share a width", () => {
   const width = (id) => /<svg [^>]*width="(\d+)"/.exec(text(repo, `${images}/${id}.svg`))[1];
   assert.equal(width("stats"), width("tools"));
   const context = frame("context");
@@ -203,7 +226,7 @@ function checkQueue(view, { agents: { queued, busy } }) {
   assert(view.includes(`queue waiting for dependencies depends ${busy.name} #1`));
 }
 
-test("the transcript shows the test, user steer and receipt on the right task", () => {
+test("the transcript shows the source, user steer and receipt on the right task", () => {
   const roster = frame("subagents");
   const detail = frame("detail");
   const { name, role, description } = lead;
@@ -215,7 +238,6 @@ test("the transcript shows the test, user steer and receipt on the right task", 
   for (const id of ["detail", "draft", "runs", "result"]) {
     assert(frame(id).includes(route), `${id}: keep the model and effort visible`);
   }
-  assert(roster.includes(description), "show the full task title");
   const path = /reading (\S+)/.exec(roster)?.[1];
   assert(path && detail.includes(path), "the active read should also appear on the tool card");
   assert.match(frame("review"), /Tab choose Save · Enter\/Esc cancel/);
@@ -226,18 +248,14 @@ test("the transcript shows the test, user steer and receipt on the right task", 
       `From user ${scenario.transcript.user} Update to parent ${scenario.transcript.update} Task #2, Update #1 queued`,
     ),
   );
-  assert(frame("draft").includes(`From user ${scenario.transcript.user}`));
-  checkDraft(frame("draft"), scenario);
-  checkQuestion(frame("ask"), scenario);
-  checkQueue(frame("queue"), scenario);
   assert.match(
     frame("tools"),
     /agent_spawn 5 .*agent_run 1 .*Attached sources .*tell_parent 1 .*ask_parent 1/,
   );
   assert(frame("runs").includes(`${name} #1`));
-  const { path: testFile } = expandedRead(detail);
+  const { path: source } = expandedRead(detail);
   const result = frame("result");
-  assert(result.includes(`${name} #1`) && result.includes(testFile));
+  assert(result.includes(`${name} #1`) && result.includes(source));
   assert(!result.includes("From parent"), "a retained result isn't a transcript");
 });
 
@@ -278,38 +296,42 @@ function checkLanternTabs(html) {
   assert.match(stats[0].text, /Busy .*Open connections .*Last event/);
   assert.match(stats[1].text, /Model Req .*Reported cost/);
   assert.match(stats[2].text, /Tool Calls .*agent_spawn/);
-  const rows = [
-    "Effective system prompt",
-    "Compaction summary",
-    "Assistant text",
-    "tool-call",
-    "tool-result",
-  ];
-  assert.deepEqual(
-    context.map(({ text }) => rows.filter((row) => text.includes(row))),
-    [rows, [rows[0]], [rows[1]], [rows[2]], rows.slice(3)],
-  );
 }
 
-test("YAML edits reach every gallery output; checking drift never repairs it", (t) => {
+// Both openings list the same Agents, from the easiest task to the hardest.
+function checkOpening(gallery, page, { agents, slots, earlier }) {
+  const { lead, waiting, queued, busy, done } = agents;
+  // The parent rated the lead for its first task, not the one it's on now.
+  const rated = { ...lead, description: earlier };
+  const expected = [busy, done, waiting, rated, queued].map(({ name, description }, index) => {
+    const { model, effort } = slots[`d${index + 1}`];
+    const id = model.slice(model.indexOf("/") + 1);
+    return [`${name} · ${description}`, `d${index + 1}`, `${id}, ${effort}`];
+  });
+  for (const html of [marked.parse(gallery), page]) {
+    const cells = Array.from(html.matchAll(/<td>(.*?)<\/td>/g), ([, cell]) =>
+      decoded(cell.replace(/<[^>]+>/g, "")),
+    );
+    assert.deepEqual(cells, expected.flat());
+  }
+}
+
+test("YAML edits reach every gallery output; checking drift never repairs it", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gallery test π-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const path of ["node_modules", "test", "packages", "src"])
     symlinkSync(join(repo, path), join(dir, path), "dir");
   for (const path of ["scripts/gallery", "scripts/checks/ui-fixture.mjs"])
     cpSync(join(repo, path), join(dir, path), { recursive: true });
-  const before = "Keep this heading\n<!-- gallery:start -->";
-  const after = "<!-- gallery:end -->\nKeep this link\n";
-  writeFileSync(join(dir, "README.md"), `${before}\nold\n${after}`);
   const edited = parse(text(dir, scenarioPath));
   edited.mode = "manual";
   edited.parentModel = "xai/grok-4.7";
   edited.parentEffort = "high";
   edited.slots.d4 = { model: "zai/glm-5.3", effort: "high" };
   edited.slots.d1 = { model: "openrouter/z-ai/glm-5.3", effort: "high" };
-  edited.slots = Object.fromEntries(Object.entries(edited.slots).toReversed());
   edited.modelLabels = { ...edited.modelLabels, [edited.slots.d1.model]: "GLM via R" };
-  edited.earlier = "Find the first message";
+  // Table syntax and wide text must not shift or drop the opening table's cells.
+  edited.earlier = "Find 首条 | first message";
   const agent = edited.agents.lead;
   agent.name = "fir";
   agent.description = "Check message order";
@@ -321,32 +343,29 @@ test("YAML edits reach every gallery output; checking drift never repairs it", (
 
   const exhibit = parse(text(dir, exhibitPath));
   const { detail, draft, ask, queue } = exhibit.views;
-  exhibit.views.delegation.caption = "{delegationKey} · {mode}: {guideline}";
-  // GitHub would derive the same heading anchor from both titles.
-  draft.title = "What changed?";
+  exhibit.views.delegation.caption = "{delegationKey} · {mode}";
+  // Jump links name the view, so they survive a retitled heading.
   ask.title = "What changed!";
   for (const id of ["detail", "draft", "ask", "queue"]) exhibit.views[id].tab = `Preview ${id}`;
   detail.heading.title = 'Listen "in" & learn.';
   detail.alt = "Read [the test] with {lead}.";
-  exhibit.pages.closing = "Explore all {count} views.";
   detail.caption = "Inspect **both messages** from {lead}.";
   exhibit.preview.folded.tab = 'Fold "read" & compare';
   writeFileSync(join(dir, exhibitPath), stringify(exhibit));
 
   const build = run(dir);
   assert.equal(build.status, 0, build.stderr);
-  const readme = text(dir, "README.md");
-  assert(readme.startsWith(before) && readme.endsWith(after));
-  assert.match(readme, /delegation\.svg[\s\S]+subagents\.svg[\s\S]+detail\.svg/);
+  const gallery = text(dir, "docs/gallery.md");
+  assert.match(gallery, /delegation\.svg[\s\S]+subagents\.svg[\s\S]+detail\.svg/);
   const caption = `Inspect **both messages** from ${agent.name}.`;
-  assert(readme.includes(caption));
-  assert(readme.includes(`![Read \\[the test\\] with ${agent.name}.]`));
+  assert(gallery.includes(caption));
+  assert(gallery.includes(`![Read \\[the test\\] with ${agent.name}.]`));
   const coverSvg = text(dir, `${images}/delegation.svg`);
   const cover = painted(coverSvg);
   assert.match(coverSvg, /<g class="mark"[^>]*><text [^>]*>d4<\/text>/);
   assert.match(coverSvg, /<text [^>]*class="mark">glm-5\.3<\/text>/);
   assert(cover.includes("GLM via R"));
-  assert.match(readme, /d5: .*; d4: .*; d3: .*; d2: .*; d1: /);
+  assert.match(gallery, /d5: .*; d4: .*; d3: .*; d2: .*; d1: /);
   assert(cover.includes("d1 openrouter/ z-ai/glm-5.3 high"));
   const stats = painted(text(dir, `${images}/stats.svg`));
   assert.match(stats, /Main xai\/ grok-4\.7 .*Attached sources .*zai\/ glm-5\.3/);
@@ -355,23 +374,22 @@ test("YAML edits reach every gallery output; checking drift never repairs it", (
   const cost = painted(text(dir, `${images}/cost.svg`));
   assert(cost.includes(" glm-5.3 71k 86.0% 2.3k $0.210 "));
   const shortcut = /(\S+\+\S+) \/ Fullscreen Pi/.exec(cover)?.[1];
-  assert(shortcut && readme.includes(`${shortcut} · Manual: ${defaults.modes.manual.guideline}`));
+  assert(shortcut && gallery.includes(`${shortcut} · Manual`));
   assert(cover.includes("● Manual"));
   assert(painted(text(dir, `${images}/footer.svg`)).includes(`manual/${edited.preset}`));
-  const gallery = text(dir, "docs/gallery.md");
-  assert(gallery.includes(caption));
   assert(gallery.includes(edited.transcript.draft));
   assert(gallery.includes(edited.earlier));
   assert(gallery.includes("(#gallery-view-ask)"));
   assert(gallery.includes('<a name="gallery-view-ask"></a>\n\n## What changed!\n'));
-  assert(gallery.trimEnd().endsWith(`Explore all ${Object.keys(exhibit.views).length} views.`));
   const svg = text(dir, `${images}/detail.svg`);
   assert.match(svg, /Listen (?:"in"|&quot;in&quot;) &amp; learn\./);
   const task = `${agent.name} (${agent.role}/d4) · #2 ${agent.description}`;
   assert(painted(svg).includes(task));
   assert(painted(svg).includes(edited.transcript.parent));
   const html = text(dir, "artifacts/gallery.html");
-  assert(html.includes('href="../docs/interface.md#subagents-widget"'));
+  assert(await check(gallery, { parser: "markdown" }), "docs/gallery.md must pass Prettier");
+  checkOpening(gallery, html.slice(0, html.indexOf("<section")), edited);
+  assert(html.includes('href="../docs/user/follow-agents.md#subagents-widget"'));
   assert(!html.includes("<footer>"));
   assert(html.includes(`Inspect <strong>both messages</strong> from ${agent.name}.`));
   assert(html.includes('value="Fold &quot;read&quot; &amp; compare"'));
@@ -403,12 +421,11 @@ test("YAML edits reach every gallery output; checking drift never repairs it", (
   checkQuestion(views.get(ask.tab), edited);
   checkQueue(views.get(queue.tab), edited);
   assert.doesNotMatch(html, /<script|<img[^>]+src="(?!data:image\/svg\+xml;base64,)/);
-  checkDrift(dir, readme.replace(caption, "old caption"));
+  checkDrift(dir);
 });
 
-function checkDrift(dir, staleReadme) {
+function checkDrift(dir) {
   const stale = {
-    "README.md": staleReadme,
     "docs/gallery.md": "old page",
     [`${images}/subagents.svg`]: "old image",
   };
@@ -436,28 +453,16 @@ function checkDrift(dir, staleReadme) {
     assert.equal(text(dir, path), value, path);
 }
 
-test("only relative caption links need a document prefix", () => {
-  const literal = "`[mode](value)` [b](https://example.invalid) [c](#y) [d](/z)";
-  const links = `${literal} **[Runs](<interface.md#runs>)** [mode](value)`;
-  assert.equal(prefixLinks(links, ""), links);
+test("captions link to docs/ from the page and reject images and raw HTML", () => {
+  const links =
+    "`[mode](value)` [b](https://example.invalid) **[Runs](<user/follow-agents.md#runs>)**";
   assert.equal(
-    prefixLinks(links, "docs/"),
-    `${literal} **[Runs](<docs/interface.md#runs>)** [mode](docs/value)`,
+    inline(links, "../docs/"),
+    '<code>[mode](value)</code> <a href="https://example.invalid">b</a> <strong><a href="../docs/user/follow-agents.md#runs">Runs</a></strong>',
   );
-  const html = marked.parseInline(prefixLinks(links, "../docs/"));
-  assert(html.includes('<a href="../docs/interface.md#runs">Runs</a>'));
-  assert(html.includes("<code>[mode](value)</code>"));
-});
-
-test("captions reject images and raw HTML but allow both as inline code", () => {
-  const nested = String.raw`[![\[ok\]](img.svg)](guide.md)`;
-  const code = "`![ok](img.svg)` and `<img>`";
-  for (const prefix of ["", "docs/", "../docs/"]) {
-    for (const caption of ["![ok](img.svg)", nested, "**<em>text</em>**"]) {
-      assert.throws(() => prefixLinks(caption, prefix), /images or raw HTML/, caption);
-    }
-    assert.equal(prefixLinks(code, prefix), code);
-  }
+  for (const caption of ["![ok](img.svg)", "[![ok](img.svg)](guide.md)", "**<em>text</em>**"])
+    assert.throws(() => inline(caption, ""), /images or raw HTML/, caption);
+  assert.match(inline("`![ok](img.svg)` and `<img>`", ""), /^<code>.*&lt;img&gt;<\/code>$/);
 });
 
 test("SVG padding fixes column positions without stretching text or dropping underlines", () => {

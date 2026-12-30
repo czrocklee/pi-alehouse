@@ -5,6 +5,12 @@ import { terminal, xml } from "./terminal.mjs";
 
 const credit = "Current UI · scripted session";
 
+// The posters and the web page share these. Panels keep their own terminal palette.
+export const light = { paper: "#f6f2e8", ink: "#163c35", mark: "#a83f20" };
+export const dark = { paper: "#102c29", ink: "#f6f1e4", mark: "#f2a33a" };
+const classes = ({ paper, ink, mark }) =>
+  `.paper{fill:${paper}}.ink{fill:${ink}}.mark{fill:${mark}}.stroke{stroke:${ink}}.ring{stroke:${mark}}`;
+
 // A beer mug with a pi cut out of the glass. The tile keeps the foam light on any page.
 const icon = `<rect width="64" height="64" rx="14" fill="#163c35"/>
 <g transform="translate(3.5 4.6) scale(.9)">
@@ -43,8 +49,8 @@ function diagram(selected) {
     return `<g class="${active ? "mark" : "ink"}" opacity="${active ? 1 : 0.7}"><text y="${y + 6}">${xml(slot)}</text><circle cx="45" cy="${y}" r="5"/><path d="M45 ${y}H72 C125 ${y} 115 ${end} 164 ${end}H197" class="${active ? "ring" : "stroke"}" fill="none" stroke-width="${active ? 4 : 2}"/></g>`;
   });
   // Routes into the same model overlap. Paint the selected line last without moving its label.
-  const activeIndex = slotRows.findIndex(([slot]) => slot === selected);
-  if (activeIndex >= 0) paths.push(...paths.splice(activeIndex, 1));
+  const chosen = slotRows.findIndex(([slot]) => slot === selected);
+  paths.push(...paths.splice(chosen, 1));
   return `<g class="mono" font-size="19" transform="translate(1050 163)">${paths.join("")}${ends.map((end) => end.body).join("")}</g>`;
 }
 
@@ -67,9 +73,9 @@ ${diagram(selected)}
     width: 1440,
     height,
     body: `<style>
-.paper{fill:#f6f2e8}.ink{fill:#163c35}.mark{fill:#a83f20}.stroke{stroke:#163c35}.ring{stroke:#a83f20}
+${classes(light)}
 .mono{font-family:DM Mono,DejaVu Sans Mono,monospace}.sans{font-family:Inter,Arial,sans-serif}
-@media(prefers-color-scheme:dark){.paper{fill:#102c29}.ink{fill:#f6f1e4}.mark{fill:#f2a33a}.stroke{stroke:#f6f1e4}.ring{stroke:#f2a33a}}
+@media(prefers-color-scheme:dark){${classes(dark)}}
 </style>
 <rect class="paper" width="1440" height="${height}"/>
 <g class="ink" font-family="Georgia,Liberation Serif,serif">

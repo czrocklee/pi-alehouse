@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { getSupportedThinkingLevels, isModelType } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { sliceByColumn } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { panelHost } from "../../test/support/panel-host.mjs";
-import { format, modelId, scenario } from "./exhibit.mjs";
+import { modelId, scenario } from "./exhibit.mjs";
 
 const load = createJiti(import.meta.url, { fsCache: false }).import;
 const { SessionRouting } = await load("../../packages/steward/runtime/session-routing.ts");
@@ -15,18 +15,12 @@ const { DelegationPanel } = await load("../../packages/steward/ui/delegation-pan
 const { MODELS } = await import(
   new URL("./models.generated.js", import.meta.resolve("@earendil-works/pi-ai"))
 );
-const { agents: cast, preset, slots } = scenario;
-const presetNames = scenario.presets.map((label) => format(label, { preset }));
-assert(presetNames.includes(preset), "The selected Gallery preset is missing from the list");
+const { agents: cast, preset, presets, slots } = scenario;
 
 function resolveModel(ref, effort) {
-  const slash = ref.indexOf("/");
-  const entry = MODELS[ref.slice(0, slash)]?.[modelId(ref)];
+  const entry = MODELS[ref.split("/", 1)[0]]?.[modelId(ref)];
   assert(
-    slash > 0 &&
-      entry?.id &&
-      isModelType(entry, "chat") &&
-      getSupportedThinkingLevels(entry).includes(effort),
+    entry && getSupportedThinkingLevels(entry).includes(effort),
     `Check the Gallery model and effort: ${ref} (${effort})`,
   );
   return entry;
@@ -115,13 +109,13 @@ export const agents = {
   busy: agent(cast.busy, 1, "running", {
     turns: 3,
     tokens: 14600,
-    usage: { input: 1200, cache_read: 66800, output: 400 },
+    usage: { input: 1200, cache_read: 66800, output: 1900 },
     cost: 0.01,
     seconds: 41,
     turn_elapsed_ms: 5400,
     active_tools: [
       { name: "grep", detail: scenario.search },
-      { name: "read", detail: "packages/joinery/internal/dock.mjs" },
+      { name: "read", detail: scenario.searchFile },
     ],
   }),
   done: agent(cast.done, 2, "completed", {
@@ -158,7 +152,7 @@ function delegation(theme) {
         rolePresets: {},
         // Only the highlighted preset is inspected. The other rows are labels, not routes.
         presets: Object.fromEntries(
-          presetNames.map((name) => [name, name === preset ? { slots } : {}]),
+          presets.map((name) => [name, name === preset ? { slots } : {}]),
         ),
       },
     },
@@ -166,14 +160,12 @@ function delegation(theme) {
   );
   const initialMode = routing.mode;
   const delegationStatus = routing.status();
-  const guideline = routing.guideline();
   const modeLabel = (name) => name[0].toUpperCase() + name.slice(1);
   const controls = new DelegationPanel({ routing }, () => assert.fail("Hints cannot save"));
-  let dispose;
+  // panelHost registers cleanup with a test context. This process just exits.
   const host = panelHost(
-    { after: (fn) => (dispose = fn) },
+    { after() {} },
     {
-      manualPaint: true,
       routing,
       models: () => catalogue,
       save: {
@@ -194,51 +186,43 @@ function delegation(theme) {
       .slice(row, row + height)
       .map((line) => sliceByColumn(line, col, width, true));
   }
-  try {
-    host.ctx.ui.theme = theme;
-    host.terminal.columns = 84;
-    assert(host.panels.openDelegation(host.ctx));
-    const delegation = frame();
-    const editKey = controls.hints().find(({ label }) => label === "edit")?.key;
-    assert(editKey, "Missing Delegation edit hint");
-    host.input(editKey);
-    frame();
-    const picks = {};
-    for (const id of Object.keys(slots)) {
-      host.input(id.slice(1));
-      picks[id] = frame();
-    }
-    const leadSlot = `d${agents.lead.difficulty}`;
-    host.input("\t");
-    frame();
-    host.input(routing.modes.at(-1) === initialMode ? "\x1b[D" : "\x1b[C");
-    frame();
-    const save = controls.hints().find((hint) => hint.also);
-    assert(save?.key && save.also?.key, "Missing Delegation save hints");
-    host.input(save.key);
-    const review = frame();
-    host.input("\x1b");
-    return {
-      delegation,
-      slot: picks[leadSlot],
-      review,
-      picks,
-      labels: {
-        slot: leadSlot,
-        agentsKey: shortcut(host.shortcuts, "Agents"),
-        delegationKey: shortcut(host.shortcuts, "Delegation"),
-        editKey,
-        saveUserKey: save.key,
-        saveWorkspaceKey: save.also.key,
-        mode: modeLabel(initialMode),
-        reviewMode: modeLabel(routing.mode),
-        delegationStatus,
-        guideline,
-      },
-    };
-  } finally {
-    dispose();
+  host.ctx.ui.theme = theme;
+  host.terminal.columns = 84;
+  assert(host.panels.openDelegation(host.ctx));
+  const delegation = frame();
+  const editKey = controls.hints().find(({ label }) => label === "edit")?.key;
+  assert(editKey, "Missing Delegation edit hint");
+  host.input(editKey);
+  const picks = {};
+  for (const id of Object.keys(slots)) {
+    host.input(id.slice(1));
+    picks[id] = frame();
   }
+  const leadSlot = `d${agents.lead.difficulty}`;
+  host.input("\t");
+  host.input(routing.modes.at(-1) === initialMode ? "\x1b[D" : "\x1b[C");
+  const save = controls.hints().find((hint) => hint.also);
+  assert(save?.key && save.also?.key, "Missing Delegation save hints");
+  host.input(save.key);
+  const review = frame();
+  host.input("\x1b");
+  return {
+    delegation,
+    slot: picks[leadSlot],
+    review,
+    picks,
+    labels: {
+      slot: leadSlot,
+      agentsKey: shortcut(host.shortcuts, "Agents"),
+      delegationKey: shortcut(host.shortcuts, "Delegation"),
+      editKey,
+      saveUserKey: save.key,
+      saveWorkspaceKey: save.also.key,
+      mode: modeLabel(initialMode),
+      reviewMode: modeLabel(routing.mode),
+      delegationStatus,
+    },
+  };
 }
 
 function roster(theme, width) {

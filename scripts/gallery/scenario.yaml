@@ -1,14 +1,14 @@
 # Public Gallery scenario, not Pi settings. Run npm run gallery after editing.
-project: pi-alehouse
+project: shop
 branch: main
 parentModel: openai-codex/gpt-6.3-astra
 parentEffort: xhigh
 
 # Omit mode to follow Steward's packaged default. To show another mode, uncomment:
 # mode: manual
-# Only the selected preset needs routes. Keep {preset} in its place in the list.
+# Only the selected preset needs routes. It must also appear in the list.
 preset: gpt-medium
-presets: [vibe-pro, gpt-high, "{preset}", gpt-low, grok-mix, glm-mix]
+presets: [vibe-pro, gpt-high, gpt-medium, gpt-low, grok-mix, glm-mix]
 slots:
   d1: { model: openai-codex/gpt-6-luna, effort: medium }
   d2: { model: openai-codex/gpt-6.1-terra, effort: medium }
@@ -23,29 +23,47 @@ modelLabels:
   openai-codex/gpt-6-luna: Luna
 
 agents:
-  lead: { name: oak, role: reviewer, description: Trace the first key }
-  waiting: { name: elm, role: reviewer, description: Check resize }
-  queued: { name: birch, role: reviewer, description: Audit focus handoff }
-  busy: { name: pine, role: scout, description: Find input handlers }
-  done: { name: ash, role: scout, description: Map the dock layout }
-activeFile: packages/lantern/monitor-dock.ts
-search: focus
+  lead: { name: oak, role: reviewer, description: Plan the fix }
+  waiting: { name: elm, role: reviewer, description: Audit refund code }
+  queued: { name: birch, role: reviewer, description: Rule out other causes }
+  busy: { name: pine, role: scout, description: List every charge call }
+  done: { name: ash, role: scout, description: Map the checkout flow }
+activeFile: src/payments/retry.ts
+search: charge
+searchFile: src/orders/renew.ts
 
+# The lead's second task. The others already know the cause that its first one found.
 transcript:
-  parent: Why doesn’t Stats take focus if I type before resizing?
-  user: I typed 2 before resizing. Does the next key still go to my draft?
-  update: Yes. Typing cancels the pending focus request, so your draft keeps the 2 and the next key.
-  draft: Can you show me where typing cancels that request?
-  followUp: Check the resize case. Is opening Stats always a request for the keyboard?
-  finding: The **command** requests focus. Clicking the **health indicator** pins Stats without it.
-  question: Should the resize test also cover clicks on the health indicator?
+  parent: "Every retry gets a new key. Plan a fix: could we make the key once, before the first try?"
+  user: What if someone buys the same thing twice?
+  update: That still works. Each new payment gets its own key. Only retries of the same payment share one.
+  draft: Is there a test that waits longer than the timeout?
+  followUp: Retries can charge a customer twice. Can a customer get the same refund twice too?
+  finding: Yes. Refunds also make a **new key for every try**, so a slow reply can send a second one.
+  question: Refunds can repeat too. Should the fix cover them?
 
-# The lead Agent's first task, revisited in Runs.
-earlier: Find the focus test
+# Made-up source files that the transcripts read.
+files:
+  checkout:
+    path: src/payments/checkout.ts
+    line: 24
+    text: |-
+      export function pay(order: Order) {
+        return retry(() => bank.charge(order.total, { key: randomUUID() }));
+      }
+  refund:
+    path: src/payments/refund.ts
+    line: 18
+    text: |-
+      export function refund(order: Order) {
+        return retry(() => bank.refund(order.paymentId, { key: randomUUID() }));
+      }
+
+# The lead's first task, which the parent rated, and its result. Runs opens it again.
+earlier: Trace the extra charge
 result: |-
-  Related focus tests are in {testPath}.
+  The second charge comes from a retry:
 
-  Pin Cost and shrink the terminal until only Cost fits.
-    1. Run /alehouse-stats. Enlarge the window, wait for focus, then press 2 for Models.
-    2. Press Esc to close Stats. Shrink the window and run /alehouse-stats again.
-    3. Type 2 before enlarging the window. The editor keeps the digit and focus.
+    1. The bank takes more than 10 seconds, so checkout stops waiting.
+    2. Checkout tries again. src/payments/checkout.ts makes a new key for every try.
+    3. The bank takes a new key for a new payment and charges again.

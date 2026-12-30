@@ -39,9 +39,9 @@ test("approval overflow survives closing every known span before binding and sta
 
 test("the compatibility index names every literal versioned pi-alehouse channel in source", () => {
   const root = join(import.meta.dirname, "../../..");
-  const guide = readFileSync(join(root, "docs/development.md"), "utf8");
+  const guide = readFileSync(join(root, "docs/reference/protocols.md"), "utf8");
   const index = guide.split("\n## Compatibility index\n")[1]?.split("\n## ")[0];
-  assert(index, "missing compatibility index in docs/development.md");
+  assert(index, "missing compatibility index in docs/reference/protocols.md");
   const names = new Set();
   for (const top of ["packages", "src"])
     for (const file of readdirSync(join(root, top), { recursive: true, encoding: "utf8" }))

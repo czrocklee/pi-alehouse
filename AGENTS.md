@@ -1,8 +1,8 @@
 # Pi Alehouse contributor guidance
 
-Read the [product contracts](docs/contracts.md) and the affected product pages
-before changing ownership or dependencies. Read `docs/development.md`,
-`docs/security.md` and `docs/limitations.md` before changing contracts.
+Read the [product contracts](docs/system/README.md) and the affected product pages
+before changing ownership or dependencies. Read `docs/development/README.md`,
+`docs/system/security.md` and `docs/user/limits.md` before changing contracts.
 
 ## Build
 
@@ -23,8 +23,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
   tarballs separately with `node scripts/pack-previews.mjs "$previews"`,
   `npm run check:products -- "$previews"`, and
   `npm run check:plugin-delegation -- "$previews"`.
-- Run `npm run gallery:check` after UI or Gallery changes or rebases that
-  shift quoted lines. If stale, run `npm run gallery` and [review the diff](docs/assets/README.md).
+- Run `npm run gallery:check` after UI or Gallery changes. If stale, run `npm run gallery` and [review the diff](docs/assets/README.md).
   Include Markdown and SVG updates, never `artifacts/gallery.html`.
 - Never run real-model, network, human-approval or publishing workflows
   without explicit authorization. Inherited baselines, fixture exit codes and
@@ -93,13 +92,13 @@ before changing ownership or dependencies. Read `docs/development.md`,
   model tools in `packages/hearth/{runtime,tools}`, and preset routing in
   Steward; UI is projection only. Steward imports Hearth only through its root
   and `/core` entries.
-- Use the terms in the [glossary](docs/glossary.md): one word per concept, in
+- Use the terms in the [glossary](docs/development/glossary.md): one word per concept, in
   code, comments, tests, docs and model- or user-facing text.
 - Use **Hearth**, **Steward**, **Lantern** and **Joinery** for product names
   and matching `packages/<name>/` directories. Use “core” and “orchestration” to describe
-  responsibilities, not as alternate product names. Keep plain panel labels
-  (Agents, Delegation, Cost).
-- Register each [command](docs/commands.md) once as `/alehouse-NAME` in
+  responsibilities, not as alternate product names; user-facing text says
+  “delegation”. Keep plain panel labels (Agents, Delegation, Cost).
+- Register each [command](docs/reference/commands.md) once as `/alehouse-NAME` in
   its owning plugin. Use Pi's command picker for discovery. Do not register
   `/alehouse`, bare aliases or a dispatcher. Skip registration if Pi lists a
   prompt template with the exact unsuffixed command name at session start.
@@ -111,7 +110,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
 - Communication tool names, `pi-alehouse:*` record names, lifecycle event names and
   `Symbol.for` keys may be renamed or removed only before the first release,
   and the commit must say so. From the first release they are frozen. Follow
-  the naming in the [compatibility index](docs/development.md#compatibility-index).
+  the naming in the [compatibility index](docs/reference/protocols.md#compatibility-index).
 - Keep on-disk settings paths stable. The footer is user-only `ui.footer`;
   reject it in trusted workspace YAML.
   Lantern applies `ui.borderLabels` to Joinery's shared panel appearance at
@@ -164,7 +163,7 @@ before changing ownership or dependencies. Read `docs/development.md`,
   The explicit host entry and Lantern do not write. Users can edit
   `alehouse.yaml` directly. No watcher or live apply.
 - Parent tools are a model-facing API with no caller compatibility
-  burden: design them for the model (`docs/tool-contract.md`).
+  burden: design them for the model (`docs/reference/parent-tools.md`).
 
 ## Security
 

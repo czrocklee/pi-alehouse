@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createReadToolDefinition, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
-import { format, scenario } from "./exhibit.mjs";
+import { scenario } from "./exhibit.mjs";
 
 const load = createJiti(import.meta.url, { fsCache: false }).import;
 const { AgentsPanel } = await load("../../packages/steward/ui/agents-panel.ts");
@@ -15,24 +14,10 @@ const { createCommunicationTools } = await load(
 export const detailKeys = { toolsKey: "T", messageKey: "M", infoKey: "I", runsKey: "R" };
 const cwd = `/work/${scenario.project}`;
 const identity = { owner_id: "gallery", generation: "1" };
-const testPath = "test/lantern/sdk/lantern-monitor-host.test.mjs";
-const focusExcerpt = `/** Context and Stats pin passively from the footer. Only a command requests the keyboard. */
-export function createInspectorDock<T extends { view: InspectorView }>(options: {
-  ctx: ExtensionContext;`;
-const testExcerpt = `        f.text();
-        await tick();
-        assert.ok(upper.bounds?.height);
-        const owner = scenario === "typing" ? lower : upper;
-        assert.equal(renderer.getFocusedComponent(), owner.component);`;
+const { files } = scenario;
 
-// Keep line numbers current without copying any unreviewed lines into the artwork.
-function quotedRead(path, text) {
-  const source = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-  const at = `\n${source}\n`.indexOf(`\n${text}\n`);
-  assert(at >= 0, `Review the focus example against ${path}`);
-  const offset = source.slice(0, at).split("\n").length;
-  const limit = text.split("\n").length;
-  return card("read", { path, offset, limit }, text);
+function quotedRead({ path, line, text }) {
+  return card("read", { path, offset: line, limit: text.split("\n").length }, text);
 }
 
 function card(name, args, text) {
@@ -105,14 +90,11 @@ function runs(lead, entries) {
     run_id: `${lead.name}-1`,
     description: scenario.earlier,
     status: "completed",
-    turns: 3,
     elapsed_ms: 17000,
-    turn_elapsed_ms: undefined,
-    active_tools: [],
     runtime: { activity: "generating", context: { ...lead.runtime.context, tokens: 11500 } },
     ...lead.earlier,
   }).input.view;
-  const result = format(scenario.result, { testPath });
+  const { result } = scenario;
   const [current, ...peers] = entries.map(({ input }) => input.view);
   const history = [first, ...peers, current].map((run) => ({
     ...run,
@@ -151,7 +133,7 @@ export async function agentScenes(theme, { lead, waiting, queued, busy, done }) 
     theme,
     dialogue.parent,
     [
-      ...quotedRead(testPath, testExcerpt),
+      ...quotedRead(files.checkout),
       steer,
       ...(await communication(lead, "tell_parent", { message: dialogue.update })),
       ...card("read", { path: lead.active_tools[0].detail }),
@@ -159,7 +141,7 @@ export async function agentScenes(theme, { lead, waiting, queued, busy, done }) 
     steer,
   );
   const question = transcript(tui, theme, dialogue.followUp, [
-    ...quotedRead("packages/lantern/monitor-dock.ts", focusExcerpt),
+    ...quotedRead(files.refund),
     { role: "assistant", content: [{ type: "text", text: dialogue.finding }] },
     ...(await communication(waiting, "ask_parent", { question: waiting.questionText })),
   ]);
@@ -192,18 +174,15 @@ export async function agentScenes(theme, { lead, waiting, queued, busy, done }) 
     panel.activate(waiting.agent_id);
     const ask = panel.render(104);
     panel.activate(queued.agent_id);
-    panel.render(116);
     panel.handleInput(detailKeys.infoKey);
     const queue = panel.render(116);
     panel.activate(lead.agent_id);
-    panel.render(116);
     panel.handleInput(detailKeys.infoKey);
     const info = panel.render(116);
     panel.handleInput(detailKeys.runsKey);
     tui.terminal.rows = 15;
     const runs = panel.render(104);
     panel.handleInput("\x1b[F");
-    panel.render(104);
     panel.handleInput("\r");
     const result = panel.render(104);
     return { detail, folded, draft, ask, queue, info, runs, result };

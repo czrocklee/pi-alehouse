@@ -195,7 +195,7 @@ export const run = (agent, rest = {}) => ({
 
 export const quickstartFlows = [
   ...readFileSync(
-    new URL("../../docs/parent-tools-quickstart.md", import.meta.url),
+    new URL("../../docs/reference/parent-tool-examples.md", import.meta.url),
     "utf8",
   ).matchAll(/```json\n([\s\S]*?)\n```/g),
 ].map((match) => JSON.parse(match[1]));

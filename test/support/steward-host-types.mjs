@@ -39,7 +39,7 @@ function addExample(path, name, label, key, extra = "") {
 }
 for (const [name, path] of [
   ["guide", guide],
-  ["contract", join(import.meta.dirname, "../../docs/contract-steward.md")],
+  ["contract", join(import.meta.dirname, "../../docs/reference/protocols.md")],
 ]) {
   addExample(
     path,

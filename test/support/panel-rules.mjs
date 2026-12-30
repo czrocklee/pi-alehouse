@@ -1,4 +1,4 @@
-// What docs/panel-style.md asks of every framed panel, checked on painted rows.
+// What docs/development/panel-style.md asks of every framed panel, checked on painted rows.
 import assert from "node:assert/strict";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
