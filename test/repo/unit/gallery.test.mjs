@@ -80,10 +80,12 @@ test("the README's preset is the one on its cover, and its task is the gallery's
   const { models } = parse(/```yaml\n([\s\S]*?)```/.exec(readme)[1]).delegation;
   assert.equal(models.defaultPreset, scenario.preset);
   assert.deepEqual(models.presets[scenario.preset].slots, scenario.slots);
-  const { agent, role, label } = JSON.parse(/```json\n([\s\S]*?)```/.exec(readme)[1]);
+  const { agent, role, reasoning_difficulty, label } = JSON.parse(
+    /```json\n([\s\S]*?)```/.exec(readme)[1],
+  );
   assert.deepEqual(
-    { agent, role, label },
-    { agent: lead.name, role: lead.role, label: scenario.earlier },
+    { agent, role, reasoning_difficulty, label },
+    { agent: lead.name, role: lead.role, reasoning_difficulty: 4, label: scenario.earlier },
   );
 });
 
@@ -332,6 +334,7 @@ test("YAML edits reach every gallery output; checking drift never repairs it", a
   edited.modelLabels = { ...edited.modelLabels, [edited.slots.d1.model]: "GLM via R" };
   // Table syntax and wide text must not shift or drop the opening table's cells.
   edited.earlier = "Find 首条 | first message";
+  edited.agents.done.description = "A\\|B";
   const agent = edited.agents.lead;
   agent.name = "fir";
   agent.description = "Check message order";

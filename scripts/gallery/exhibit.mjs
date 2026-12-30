@@ -51,9 +51,12 @@ function castTable({ lead, ...others }) {
     ]);
   rows.unshift(["Agent and first task", "Rating", "Your preset picks"]);
   rows.splice(1, 0, ["---", "---", "---"]);
-  // A task name may hold a pipe, which would start another cell.
+  // A task name may hold a pipe (or an escaped pipe), which would start another cell.
   return rows
-    .map((row) => `| ${row.map((cell) => cell.replaceAll("|", "\\|")).join(" | ")} |`)
+    .map(
+      (row) =>
+        `| ${row.map((cell) => cell.replace(/(\\*)\|/g, (_, s) => s.repeat(2) + "\\|")).join(" | ")} |`,
+    )
     .join("\n");
 }
 
