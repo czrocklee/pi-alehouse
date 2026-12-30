@@ -1,0 +1,219 @@
+# Gallery titles and captions. Edit scenario.yaml for the Agents and their conversation.
+# Keep the keys and {placeholders}. Caption links are relative to docs/.
+# Use inline Markdown for formatting and links, not images or raw HTML.
+# The three posters use title for the serif line and emphasis for its copper italic ending.
+# {mode}, {guideline} and {delegationStatus} come from the same routing as the panel.
+views:
+  delegation:
+    heading:
+      label: 01 STEWARD / DELEGATION
+      title: Five slots.
+      emphasis: "{models}."
+      action: "{delegationKey} / Fullscreen Pi"
+    tab: Preset
+    alt: >-
+      {mode} mode with {preset} selected. The diagram highlights {lead}’s route, {slot}.
+      Model and effort by slot: {routes}.
+    caption: >-
+      Follow **{lead}** through the **{preset}** preset. The parent picks **{slot}** for a code review,
+      so {lead} gets **{model}** with **{effort}** effort. [Delegation](interface.md#delegation-panel)
+      starts Off. You supply the roles and presets.
+
+  subagents:
+    heading:
+      label: 02 STEWARD / SUBAGENTS
+      title: Who’s working?
+      emphasis: Who’s waiting?
+      action: Above the editor
+    alt: >-
+      Expanded Subagents: {lead} ({route}) is reading {file}. {waiting} needs an answer,
+      {queued} is queued, {busy} is searching and {done} has finished.
+    caption: >-
+      Expand [Subagents](interface.md#subagents-widget). **{waiting}** needs an answer and **{queued}** is waiting
+      for **{busy}** to finish. Under **{lead}**, you can see which file it’s reading.
+
+  detail:
+    heading:
+      label: 03 STEWARD / AGENT DETAIL
+      title: Follow along.
+      emphasis: Step in.
+      action: "{agentsKey} / Agents"
+    tab: "{lead} · Transcript"
+    alt: >-
+      {lead} ({route}), task #{task}: {description}. You ask: “{user}”
+      {lead} updates the parent: “{update}”
+    caption: >-
+      [Read the conversation](interface.md#agent-detail-and-transcript), expand a tool call,
+      or [send a message](interface.md#send-a-message-to-a-running-task) while the Agent works.
+
+  draft:
+    group: detail
+    tab: "{messageKey} · Draft"
+    title: Ask a follow-up
+    alt: >-
+      Unsent message to {lead} #{task}: “{draft}” Enter sends and Esc discards.
+    caption: >-
+      Press **{messageKey}** to [steer a running task](interface.md#send-a-message-to-a-running-task).
+      **Enter** submits the message to **{lead} #{task}**, but the Agent may still be busy in a tool.
+      **Esc** discards the draft here. Switching Agents also discards unsent text.
+
+  ask:
+    group: detail
+    tab: "? {waiting}"
+    title: Read the question before answering
+    alt: "{waiting} asks the parent: {question}"
+    caption: >-
+      Switch to **{waiting}**. The Stats command asks for keyboard focus, but clicking the footer’s health indicator doesn’t.
+      The parent answers this question with [`agent_answer`](tool-contract.md#run-send-and-explicit-answer),
+      not **{messageKey}**. The receipt only says the question was recorded.
+
+  queue:
+    group: detail
+    tab: "{queued} · Queued"
+    title: See what’s holding up the review
+    alt: >-
+      Info for {queued}, {queuedRole} at {queuedSlot}: waiting for {busy} #{busyTask}. No turns have run yet.
+    caption: >-
+      Select **{queued}** and press **{infoKey}** for Info. The **depends** row shows why the review hasn’t started:
+      the parent scheduled it [after](tool-contract.md#after-and-handoff) **{busy} #{busyTask}**.
+
+  info:
+    title: Check the route
+    alt: >-
+      Info for {lead} #{task}, including the admitted slot, model, effort and active tool.
+    caption: >-
+      Switch back to **{lead}**. Press **{infoKey}** to toggle Info without losing your place in the transcript.
+      The percentage after **↑** shows how much of the input came from cache.
+      The cost in parentheses is the Agent’s total across tasks.
+
+  runs:
+    title: Find the earlier task
+    tab: "{runsKey} · Runs"
+    alt: >-
+      Runs lists both tasks for {lead}: “{earlier}” and “{description}”.
+    caption: >-
+      Press **{runsKey}** to open [Runs](interface.md#runs). Five Agents, six tasks.
+      **{lead}** took on two of them: **{earlier}** and **{description}**.
+
+  result:
+    group: runs
+    tab: "Enter · {lead} #1"
+    title: Revisit the first result
+    alt: >-
+      The retained result for {lead} #1, “{earlier}”, with steps to reproduce both outcomes.
+    caption: >-
+      Select **{lead} #1** and press **Enter** to read the result. The numbered tabs show this Agent’s tasks.
+      Retained results survive release in this session, not a restart of Pi.
+
+      The editor keeps **{modelsKey}** if you type it while Stats is waiting for room.
+      If you wait until Stats has focus, **{modelsKey}** opens {modelsTab}.
+
+  slot:
+    title: Adjust the next Agent
+    alt: The {slot} slot selected in the Delegation panel, with effort controls visible.
+    caption: >-
+      In Delegation, press **{editKey}** to edit slots. Changing the model or effort affects new
+      Agents, not the ones already on your roster.
+
+  review:
+    title: Review before saving
+    alt: Save review for a change from {mode} to {reviewMode}. Enter cancels by default.
+    caption: >-
+      Here we changed the mode from **{mode}** to **{reviewMode}**.
+      **{saveUserKey}** opens a [separate review](interface.md#save-startup-defaults) for user settings.
+      **{saveWorkspaceKey}** targets a trusted workspace. Neither saves On/Off. This example cancels without writing.
+
+  stats:
+    section: Lantern
+    title: Who made the calls?
+    alt: "Stats, {modelsTab} tab: requests and response timings for the main session and attached sources."
+    caption: >-
+      Later in the session, **{lead}** and **{busy}** have finished the tool calls shown in Subagents.
+      Run `/alehouse-stats` and wait for Stats to take keyboard focus.
+      Press **{modelsKey}** to open {modelsTab} and compare the main session’s requests with those from attached sources.
+      A source can report the model it requested, even if a different one answered.
+
+  tools:
+    group: stats
+    title: Separate the parent’s work from the Agents’ work
+    alt: >-
+      Stats, {statsToolsTab} tab: the parent spawned five Agents and reused one.
+      Attached sources called tell_parent and ask_parent once each.
+    caption: >-
+      Press **{statsToolsKey}** in Stats. The parent called `agent_spawn` five times and `agent_run` once.
+      **Attached sources** groups calls by tool. In this example, **{lead}** used `tell_parent` for an update
+      and **{waiting}** used `ask_parent` for a question.
+
+  context:
+    title: What’s filling the context window?
+    alt: Context composition bar and estimated contributions from tool results, instructions and messages.
+    caption: >-
+      Open `/alehouse-context` to inspect the main session. Select a source and press **Enter**
+      to learn what the estimate includes.
+
+  cost:
+    title: Which model answered?
+    alt: Cost groups tokens, cache hits and estimated cost by answering model.
+    caption: >-
+      `/alehouse-cost` groups usage recorded in Pi’s journal by the model that answered. If the main session
+      and an Agent use the same model, their usage appears in one row. **CHR** is the share of input read from cache.
+
+  footer:
+    title: Keep typing
+    alt: One-row footer with the parent model, context, cache hits, cost, {delegationStatus} and session health.
+    caption: >-
+      With a [custom footer](joinery-footer.md), click context, cost or health in fullscreen Pi
+      to open a panel without taking the keyboard away from the editor.
+
+# Shared artwork. The cover has room for two lines under the headline.
+artwork:
+  brand: Pi Alehouse
+  line1: The parent model rates the task from 1 to 5. Your preset picks
+  line2: the model and thinking effort for each new Agent.
+  models: [One model, Two models, Three models, Four models, Five models]
+
+# Markdown around the figures. The four jump links follow the corresponding view titles.
+pages:
+  note: These views use the real fullscreen UI with scripted tasks, messages and usage. The models shown are examples, not defaults.
+  readme: |-
+    **[See all {count} views →](docs/gallery.md)** · Steer a task, inspect a question, revisit a result and compare model and tool usage.
+
+    [How the gallery is made](docs/assets/README.md)
+  introduction: |-
+    # Pi Alehouse gallery
+
+    **Five Agents investigate one keypress.** Why does **{modelsKey}** sometimes land in your draft and sometimes open a tab?
+
+    With the Cost panel open, you run `/alehouse-stats`. There’s no room for Stats until you make the terminal taller. What happens if you type **{modelsKey}** before you resize?
+
+    **[Explore the interactive gallery ↗](https://czrocklee.github.io/pi-alehouse/)** to switch routes, fold a tool call or browse the Stats and Context tabs.
+
+    Follow the investigation below, or jump to [the question](#{ask}), [the earlier result](#{result}), [slot editing](#{slot}) or [Lantern](#{stats}). Select any image for a closer look.
+
+    _{note}_
+
+    [Image sources](assets/README.md) · [Install the previews](products.md#pack-and-install-locally) · [Panel guide](interface.md)
+  closing: >-
+    [Back to Pi Alehouse](../README.md) · [Refresh the gallery](assets/README.md#regenerate-the-gallery)
+
+preview:
+  overview:
+    alt: "Stats, {tab} tab: session timing, current activity and the last main request."
+    caption: >-
+      This `/alehouse-stats` snapshot comes later, after the tool calls shown in Subagents.
+      No requests or tools are running now.
+      The main session and attached sources can work at the same time, so their busy times can overlap.
+  category:
+    alt: "Context filtered to {tab}. The usage bar still shows the whole context window."
+    caption: >-
+      The **{tab}** tab filters the list. Each row’s share is still measured against the full context, not just this category.
+  slot:
+    alt: "{label}: {model}, {effort} effort."
+    caption: >-
+      **{preset} · {label}** routes new Agents to `{model}` with **{effort}** effort.
+  folded:
+    tab: "{toolsKey} · Fold read"
+    alt: The completed read is folded. The active read is still open.
+    caption: >-
+      **{toolsKey}** folds successful tool results. Running and failed calls stay open.
+      The user’s message and the Agent’s update stay in the transcript.

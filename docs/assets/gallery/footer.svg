@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1408" height="66" viewBox="0 0 1408 66" role="img" aria-labelledby="title">
+<title id="title">One-row footer with the parent model, context, cache hits, cost, lead/gpt-medium and session health.</title>
+<desc>Controlled UI render. The tasks, messages and usage figures are illustrative.</desc>
+<rect width="1408" height="66" rx="14" fill="#2d2d2d"/>
+<g transform="translate(20 20)" font-family="DM Mono, DejaVu Sans Mono, Consolas, monospace" font-size="20" xml:space="preserve">
+<g transform="translate(0 0)"><text x="0" y="20" fill="#bed6ff" textLength="132">pi-alehouse</text><text x="144" y="20" fill="#a5c261" textLength="72">(main)</text><text x="228" y="20" fill="#cccccc" textLength="12">·</text><text x="252" y="20" fill="#bed6ff" textLength="228">gpt-6.3-astra/xhigh</text><text x="492" y="20" fill="#cccccc" textLength="12">·</text><text x="516" y="20" fill="#a5c261" textLength="96">32k/272k</text><rect x="624" width="12" height="26" fill="#a5c261"/><path d="M636 3h60M638 7h58M636 11h60M638 15h58M636 19h60M638 23h58" stroke="#a5c261" stroke-width="2" stroke-dasharray="2 2"/><text x="708" y="20" fill="#a5c261" textLength="36">12%</text><text x="804" y="20" fill="#bed6ff" textLength="12">↑</text><text x="816" y="20" fill="#cccccc" textLength="48">711k</text><text x="876" y="20" fill="#ffc66d" textLength="84">(94.5%)</text><text x="972" y="20" fill="#bed6ff" textLength="12">↓</text><text x="984" y="20" fill="#cccccc" textLength="36">14k</text><text x="1032" y="20" fill="#cccccc" textLength="72">$0.620</text><text x="1116" y="20" fill="#cccccc" textLength="228">· lead/gpt-medium ·</text><text x="1356" y="20" fill="#b4b7b4" textLength="12">○</text></g>
+</g>
+</svg>

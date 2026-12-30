@@ -17,6 +17,8 @@
   },
   "scripts": {
     "build": "node scripts/build/index.mjs",
+    "gallery": "node scripts/gallery/index.mjs",
+    "gallery:check": "node scripts/gallery/index.mjs --check",
     "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit && npm run typecheck:packages",
     "typecheck:packages": "node scripts/checks/check-pi-types.mjs",
     "lint": "eslint --max-warnings 0 packages/hearth packages/steward packages/lantern packages/joinery \"scripts/**/*.mjs\" src/commands src/settings src/shared test/hearth test/steward test/lantern test/joinery test/settings test/repo test/support",

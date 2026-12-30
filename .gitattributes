@@ -1,0 +1,6 @@
+# The gallery compares generated files and reviewed source excerpts byte for byte.
+/README.md text eol=lf
+/docs/gallery.md text eol=lf
+/docs/assets/gallery/*.svg text eol=lf
+/packages/lantern/monitor-dock.ts text eol=lf
+/test/lantern/sdk/lantern-monitor-host.test.mjs text eol=lf

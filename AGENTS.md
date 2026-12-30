@@ -23,6 +23,9 @@ before changing ownership or dependencies. Read `docs/development.md`,
   tarballs separately with `node scripts/pack-previews.mjs "$previews"`,
   `npm run check:products -- "$previews"`, and
   `npm run check:plugin-delegation -- "$previews"`.
+- Run `npm run gallery:check` after UI or Gallery changes or rebases that
+  shift quoted lines. If stale, run `npm run gallery` and [review the diff](docs/assets/README.md).
+  Include Markdown and SVG updates, never `artifacts/gallery.html`.
 - Never run real-model, network, human-approval or publishing workflows
   without explicit authorization. Inherited baselines, fixture exit codes and
   local observations are not release acceptance.

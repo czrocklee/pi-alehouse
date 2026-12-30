@@ -87,6 +87,7 @@ gate and product gates are offline and make no live provider calls.
   [configuration guide](design/settings/delegation.md) and [schema](design/settings/alehouse.schema.json)
   into `dist/` for local test execution. There is no `generated/` directory or dependency
   patching.
+- `npm run gallery:check` compares the checked-in images and Markdown without writing them. The repository tests run this check too. If a UI change or a shift in quoted line numbers makes the images stale, run `npm run gallery` to [regenerate and review the gallery](assets/README.md#regenerate-the-gallery). No build is needed.
 - `npm run lint` checks typed TypeScript, `.mjs` helpers, `scripts/**/*.mjs`
   and tests with zero warnings allowed and no autofix. The repository unit
   suite also runs `node --check` on every `.mjs` file under `scripts/`

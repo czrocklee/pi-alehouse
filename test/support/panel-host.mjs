@@ -250,6 +250,7 @@ export function panelHost(t, options = {}) {
     bus,
     mode,
     panels,
+    shortcuts,
     ctx,
     notices,
     noticeLevels,
