@@ -22,8 +22,8 @@ On a push to `main`, the [Pages workflow](../../.github/workflows/pages.yml) che
 Hosted links open the documentation at the published commit. The local preview links to files in your checkout. To inspect the hosted version without deploying, open the file printed by these commands:
 
 ```sh
-page=$(mktemp --suffix=.html)
-node scripts/gallery/index.mjs --pages "$(git rev-parse HEAD)" > "$page" && echo "$page"
+dir=$(mktemp -d)
+node scripts/gallery/index.mjs --pages "$(git rev-parse HEAD)" > "$dir/index.html" && echo "$dir/index.html"
 ```
 
 ## Edit the gallery
@@ -37,7 +37,7 @@ Use `{earlier}` for the first task and the `transcript` field names, such as `{d
 
 Keep shared controls in placeholders. For example, `Open Delegation with **{delegationKey}**. {guideline}` uses the shortcut registered by Steward and the selected mode's actual work guideline. The generator also reads the Agents shortcut and Delegation hints. For panel-local actions such as folding a read, the captions use the same keys the script sends to the panel. The UI supplies its own labels and communication receipts.
 
-Run `npm run gallery` after editing. Check long headlines and prompts in the preview. The [gallery scripts](../../scripts/gallery/) keep the reviewed source excerpts and Context samples separate from the dialogue and turn styled rows into SVG with an Espresso palette. The viewer may substitute a different serif or monospace face.
+Run `npm run gallery` after editing. Check long headlines and prompts in the preview. The [gallery scripts](../../scripts/gallery/) keep the reviewed source excerpts and Context samples separate from the dialogue and turn styled rows into SVG. Panels use the Base16 Espresso palette on light pages and One Light on dark ones. The viewer may substitute a different serif or monospace face.
 
 ## Image sources
 

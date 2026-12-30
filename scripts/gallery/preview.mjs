@@ -65,10 +65,11 @@ export function preview(exhibition, images, frames, revision) {
                 `<label class="choice"><input type="radio" name="${id}" value="${attribute(tab)}"${index ? "" : " checked"}>${xml(tab)}</label>${art}`,
             )
             .join("")}</div>`;
-    const title = scene.section ? `${scene.section}: ${scene.title}` : scene.title;
-    sections.push(
-      `<section id="${id}">${title ? `<h2>${xml(title)}</h2>` : ""}${content}</section>`,
-    );
+    // The posters paint their headline in the SVG, so give screen readers the same words.
+    const title = scene.heading
+      ? `<h2 class="visually-hidden">${xml(`${scene.heading.title} ${scene.heading.emphasis}`)}</h2>`
+      : `<h2>${xml(scene.section ? `${scene.section}: ${scene.title}` : scene.title)}</h2>`;
+    sections.push(`<section id="${id}">${title}${content}</section>`);
   }
   const footer = revision
     ? `<footer><a href="${repository}">Pi Alehouse on GitHub ↗</a> · <a href="${docs}products.md#pack-and-install-locally">Install the previews</a></footer>`
@@ -81,7 +82,7 @@ export function preview(exhibition, images, frames, revision) {
 <title>Pi Alehouse · Gallery</title>
 <style>
 :root{color-scheme:light;--paper:#f6f2e8;--ink:#163c35;--mark:#a83f20;--mono:"DM Mono","DejaVu Sans Mono",ui-monospace,monospace;background:var(--paper);color:var(--ink)}
-:root:has(#dark:checked){color-scheme:dark;--paper:#102c29;--ink:#f6f1e4;--mark:#ffad73}
+:root:has(#dark:checked){color-scheme:dark;--paper:#102c29;--ink:#f6f1e4;--mark:#f2a33a}
 body{max-width:1120px;margin:auto;font:18px/1.6 Inter,system-ui,sans-serif;container-type:inline-size}
 header,nav,.switch{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 header{justify-content:space-between;padding:20px 4% 0}
@@ -91,22 +92,23 @@ a{color:var(--mark);text-underline-offset:3px}
 code{font:.9em var(--mono);padding:.08em .3em;border-radius:4px;background:color-mix(in srgb,var(--ink) 8%,transparent);overflow-wrap:anywhere}
 label{position:relative}label:has(:focus-visible){outline:2px solid var(--mark);outline-offset:1px}
 input{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .choice{display:inline-block;padding:6px 12px;font:16px var(--mono);cursor:pointer;border-radius:5px}
 .choice:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}.choice:has(input:checked){color:var(--paper);background:var(--ink)}
 section{padding-bottom:30px;scroll-margin-top:8px}section+section{border-top:1px solid color-mix(in srgb,var(--ink) 22%,transparent)}
 figure{margin:0;width:100%;min-width:0}figcaption,h2{margin:0 4%}
 main>p{margin:1em 4% 0;font-size:.9em}
 h2{font:normal 40px Georgia,serif;letter-spacing:-1px;margin-block:34px 22px}
-.switch{padding:18px 4% 0}h2+.switch{padding-top:0}
+.switch{padding:18px 4% 0}h2:not(.visually-hidden)+.switch{padding-top:0}
 .switch figure{display:none;order:1;flex:0 0 100cqi;margin-inline:-4cqi}
 .choice:has(input:checked)+figure{display:block}
 .art{display:block;overflow:auto;cursor:zoom-in}.art:has(input:checked){cursor:zoom-out}.art:has(input:checked) img{min-width:1400px}
-img{display:block;width:100%}section:has(h2) .art{margin:10px 4% 20px}
+img{display:block;width:100%}section:has(h2:not(.visually-hidden)) .art{margin:10px 4% 20px}
 .art img+img{display:none}
 @media ${narrowScreen}{
 .art:not(:has(:checked)) img:has(+img){display:none}.art:not(:has(:checked)) img+img{display:block}
 body{font-size:16px}nav{font-size:13px;gap:10px}.choice{font-size:13px;padding:7px}.switch{justify-content:center}h2{font-size:32px}.art{margin-bottom:12px}}
 </style></head><body>
 <header><nav aria-label="Gallery"><a href="#delegation">Routing</a><a href="#subagents">Roster</a><a href="#detail">Transcript</a><a href="#stats">Lantern</a></nav><label class="choice"><input type="checkbox" id="dark">Dark</label></header>
-<main><p>${xml(exhibition.note)}</p>${sections.join("\n")}</main>${footer}</body></html>\n`;
+<main><h1 class="visually-hidden">Pi Alehouse gallery</h1><p>${xml(exhibition.note)}</p>${sections.join("\n")}</main>${footer}</body></html>\n`;
 }

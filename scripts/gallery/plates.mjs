@@ -5,12 +5,14 @@ import { terminal, xml } from "./terminal.mjs";
 
 const credit = "Current UI · scripted session";
 
-const hopPath =
-  "M24 6Q24 0 30 0M24 7C11 7 2 19 3 32Q14 31 24 19Q34 31 45 32C46 19 37 7 24 7Z M8 32Q9 39 13 45Q18 43 24 36Q30 43 35 45Q39 39 40 32M15 45Q18 50 24 54Q30 50 33 45M24 22V35";
-const hop = `<path transform="translate(62 37) scale(.94)" class="stroke" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" fill="none" d="${hopPath}"/>`;
+// A beer mug with a pi cut out of the glass. The tile keeps the foam light on any page.
+const icon = `<rect width="64" height="64" rx="14" fill="#163c35"/>
+<g transform="translate(3.5 4.6) scale(.9)">
+<path fill="#f2a33a" fill-rule="evenodd" d="M10 20H46V28H49A9 9 0 0 1 58 37V41A9 9 0 0 1 49 50H46V52A5 5 0 0 1 41 57H15A5 5 0 0 1 10 52ZM46 32.5V45.5H49A4.5 4.5 0 0 0 53.5 41V37A4.5 4.5 0 0 0 49 32.5ZM18 28.5A2.75 2.75 0 0 0 18 34H20V48.5A2.75 2.75 0 0 0 25.5 48.5V34H30.5V45C30.5 49 33 51.25 37 51.25A2.5 2.5 0 0 0 37 46.25Q36 46.25 36 45V34H38A2.75 2.75 0 0 0 38 28.5Z"/>
+<path fill="#f6f2e8" d="M13 24A7 7 0 0 1 11.5 10.5A9 9 0 0 1 26.5 7.5A9 9 0 0 1 41 9.5A7.3 7.3 0 0 1 44 24Z"/>
+</g>`;
 export const favicon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-<rect width="64" height="64" rx="14" fill="#163c35"/>
-<path transform="translate(8 5)" stroke="#f6f2e8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" d="${hopPath}"/>
+${icon}
 </svg>`;
 
 function diagram(selected) {
@@ -54,7 +56,7 @@ function poster(frame, { label, title, emphasis, action }, selected) {
   const [, index, section] = /^(\d{2})\s+(.+)$/.exec(label) ?? [];
   assert(index && section, `Expected a two-digit index and section in poster label: ${label}`);
   const masthead = cover
-    ? `${hop}
+    ? `<svg x="60" y="36" width="54" height="54" viewBox="0 0 64 64">${icon}</svg>
 <text x="126" y="80" font-size="48" font-weight="bold" letter-spacing="-2">${xml(artwork.brand)}</text>
 <path d="M60 118H1380" class="stroke" stroke-width="2"/>
 ${diagram(selected)}
@@ -67,7 +69,7 @@ ${diagram(selected)}
     body: `<style>
 .paper{fill:#f6f2e8}.ink{fill:#163c35}.mark{fill:#a83f20}.stroke{stroke:#163c35}.ring{stroke:#a83f20}
 .mono{font-family:DM Mono,DejaVu Sans Mono,monospace}.sans{font-family:Inter,Arial,sans-serif}
-@media(prefers-color-scheme:dark){.paper{fill:#102c29}.ink{fill:#f6f1e4}.mark{fill:#ffad73}.stroke{stroke:#f6f1e4}.ring{stroke:#ffad73}}
+@media(prefers-color-scheme:dark){.paper{fill:#102c29}.ink{fill:#f6f1e4}.mark{fill:#f2a33a}.stroke{stroke:#f6f1e4}.ring{stroke:#f2a33a}}
 </style>
 <rect class="paper" width="1440" height="${height}"/>
 <g class="ink" font-family="Georgia,Liberation Serif,serif">

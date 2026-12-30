@@ -68,6 +68,10 @@ test("the README, gallery and artwork match the current UI", () => {
     assert.match(svg, /<desc>Controlled UI render[^<]*<\/desc>/);
     assert.doesNotMatch(svg, /<script|<foreignObject|href=|file:\/\/|\/home\/|\/tmp\/|\burl\(/i);
   }
+  const jumps = Array.from(gallery.matchAll(/href="#([^"]*)"/g), ([, name]) => name);
+  assert(jumps.length > 0, "link to views from the introduction");
+  for (const name of jumps)
+    assert.equal(gallery.split(`<a name="${name}"></a>`).length, 2, `#${name} needs one target`);
 });
 
 test("Pages requires exactly one full lowercase commit SHA", () => {
@@ -91,6 +95,9 @@ test("Pages emits standalone HTML with links to the matching revision", () => {
   assert(footer.includes(`href="${docs}products.md#pack-and-install-locally"`));
   assert(stdout.includes(`href="${docs}interface.md#delegation-panel"`));
   assert(stdout.includes('href="#stats"'));
+  assert.equal(stdout.match(/<h1\b/g)?.length, 1);
+  for (const [, id, content] of stdout.matchAll(/<section id="([^"]+)">(.*?)<\/section>/gs))
+    assert.match(content, /^<h2\b[^>]*>[^<]+<\/h2>/, `${id} needs a native heading`);
   for (const [, href] of stdout.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)) {
     assert(href.startsWith("#") || href === repository || href.startsWith(docs), href);
   }
@@ -315,7 +322,9 @@ test("YAML edits reach every gallery output; checking drift never repairs it", (
   const exhibit = parse(text(dir, exhibitPath));
   const { detail, draft, ask, queue } = exhibit.views;
   exhibit.views.delegation.caption = "{delegationKey} · {mode}: {guideline}";
-  ask.title = "Who needs a reply?";
+  // GitHub would derive the same heading anchor from both titles.
+  draft.title = "What changed?";
+  ask.title = "What changed!";
   for (const id of ["detail", "draft", "ask", "queue"]) exhibit.views[id].tab = `Preview ${id}`;
   detail.heading.title = 'Listen "in" & learn.';
   detail.alt = "Read [the test] with {lead}.";
@@ -353,7 +362,8 @@ test("YAML edits reach every gallery output; checking drift never repairs it", (
   assert(gallery.includes(caption));
   assert(gallery.includes(edited.transcript.draft));
   assert(gallery.includes(edited.earlier));
-  assert(gallery.includes("(#who-needs-a-reply)"));
+  assert(gallery.includes("(#gallery-view-ask)"));
+  assert(gallery.includes('<a name="gallery-view-ask"></a>\n\n## What changed!\n'));
   assert(gallery.trimEnd().endsWith(`Explore all ${Object.keys(exhibit.views).length} views.`));
   const svg = text(dir, `${images}/detail.svg`);
   assert.match(svg, /Listen (?:"in"|&quot;in&quot;) &amp; learn\./);
@@ -416,6 +426,14 @@ function checkDrift(dir, staleReadme) {
     }
     assert(!existsSync(join(dir, "artifacts/gallery.html")));
   }
+  // An update must refuse someone else's page before it writes any of the stale files.
+  const page = "artifacts/gallery.html";
+  writeFileSync(join(dir, page), "my own page");
+  const update = run(dir);
+  assert.equal(update.status, 1);
+  assert.match(update.stderr, /Refusing to replace unrelated artifacts\/gallery\.html/);
+  for (const [path, value] of Object.entries({ ...stale, [page]: "my own page" }))
+    assert.equal(text(dir, path), value, path);
 }
 
 test("only relative caption links need a document prefix", () => {
@@ -458,6 +476,12 @@ test("SVG padding fixes column positions without stretching text or dropping und
 test("gallery SVG preserves cell offsets and rejects untrusted terminal controls", () => {
   const { body } = terminal(["<&>\x1b[38;5;6mOK\x1b[39m"]);
   assert.match(body, /&lt;&amp;&gt;<\/text><text x="36"[^>]*>OK<\/text>/);
+  const shaded = terminal(["\x1b[48;5;0m \x1b[38;5;21mhi\x1b[39m ─█\x1b[49m"]).body;
+  assert.match(shaded, /<rect x="0" width="12" height="26" fill="#2d2d2d"/, "paint color 0");
+  const dark = /@media\(prefers-color-scheme:dark\)\{(.*?\})\}/.exec(shaded)[1];
+  const used = Array.from(shaded.matchAll(/ (fill|stroke)="#\w+" class="(\w+)"/g));
+  assert.deepEqual([...new Set(used.map(([, , name]) => name))].sort(), ["f0", "f21", "f7", "s7"]);
+  for (const [, property, name] of used) assert(dark.includes(`.${name}{${property}:#`), name);
   assert.throws(
     () => terminal(["\x1b]8;;https://example.invalid\x07title\x1b]8;;\x07"]),
     /Unexpected terminal escape/,

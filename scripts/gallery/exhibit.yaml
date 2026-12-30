@@ -15,8 +15,8 @@ views:
       {mode} mode with {preset} selected. The diagram highlights {lead}’s route, {slot}.
       Model and effort by slot: {routes}.
     caption: >-
-      Follow **{lead}** through the **{preset}** preset. The parent picks **{slot}** for a code review,
-      so {lead} gets **{model}** with **{effort}** effort. [Delegation](interface.md#delegation-panel)
+      The parent rates this review **{slot}**. It never names a model. Your preset does: with **{preset}**,
+      {lead} gets **{model}** with **{effort}** effort. [Delegation](interface.md#delegation-panel)
       starts Off. You supply the roles and presets.
 
   subagents:
@@ -172,7 +172,7 @@ artwork:
   line2: the model and thinking effort for each new Agent.
   models: [One model, Two models, Three models, Four models, Five models]
 
-# Markdown around the figures. The four jump links follow the corresponding view titles.
+# Markdown around the figures. Link to a view as #gallery-view-ID, using its key under views.
 pages:
   note: These views use the real fullscreen UI with scripted tasks, messages and usage. The models shown are examples, not defaults.
   readme: |-
@@ -188,7 +188,7 @@ pages:
 
     **[Explore the interactive gallery ↗](https://czrocklee.github.io/pi-alehouse/)** to switch routes, fold a tool call or browse the Stats and Context tabs.
 
-    Follow the investigation below, or jump to [the question](#{ask}), [the earlier result](#{result}), [slot editing](#{slot}) or [Lantern](#{stats}). Select any image for a closer look.
+    Follow the investigation below, or jump to [the question](#gallery-view-ask), [the earlier result](#gallery-view-result), [slot editing](#gallery-view-slot) or [Lantern](#gallery-view-stats). Select any image for a closer look.
 
     _{note}_
 
