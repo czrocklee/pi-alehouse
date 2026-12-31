@@ -138,6 +138,24 @@ async function panel(t, mode, ownerId) {
   };
 }
 
+test("Agent Detail explains why a queued task has not started", async (t) => {
+  const h = await panel(t, "regular");
+  const first = await h.start("agent_spawn", create({ agent: "oak" }));
+  await first.finish("Initial findings");
+  await h.start("agent_run", run("oak"));
+  await h.start("agent_spawn", create({ agent: "pine" }));
+  await h.call("agent_spawn", create({ agent: "elm" }));
+  await h.call("agent_spawn", create({ agent: "ash", after: ["oak"] }));
+
+  h.open();
+  h.key(right);
+  assert.match(h.key(right), /Waiting for provider capacity · fixture/);
+  assert.match(h.key(right), /Waiting for oak #2/);
+  assert.match(h.key("i"), /depends\s+oak #2/);
+  assert.match(h.key(esc), /Waiting for oak #2/);
+  await h.close();
+});
+
 test("fullscreen Runs: newest admissions first, same-Agent arrows and click to read a past task", async (t) => {
   const h = await panel(t, "fullscreen");
   const first = await h.start("agent_spawn", create({ agent: "oak", label: "Diagnose" }));

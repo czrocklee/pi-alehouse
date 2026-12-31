@@ -110,6 +110,61 @@ function click(pane, rows, text, clickCount = 1) {
   for (const type of ["press", "release", "click"]) pane.handleMouse({ ...at, type, clickCount });
 }
 
+test("a narrow empty transcript wraps the wait reason and clears it when work starts", (t) => {
+  const roster = [agent("elm", { status: "queued", queued_for: "capacity" })];
+  const { pane } = mount(t, { roster, lines: 0 });
+  const rows = plain(pane.render(32));
+  assert.match(rows.join("\n"), /Waiting for provider[\s\S]*capacity · anthropic/);
+  roster[0] = agent("elm");
+  assert.doesNotMatch(plain(pane.render(32)).join("\n"), /Waiting for/);
+});
+
+test("one narrow transcript row distinguishes capacity from a blocking task", (t) => {
+  const roster = [agent("elm", { status: "queued", queued_for: "capacity" })];
+  const { pane } = mount(t, { roster, frame: false, rows: 6, lines: 0 });
+  const widths = [12, 20, 21, 22, 28];
+  for (const width of widths) assert.match(plain(pane.render(width))[1], /capacity/i);
+  roster[0] = agent("elm", {
+    status: "queued",
+    queued_for: "dependencies",
+    dependencyLabels: ["provider #2"],
+  });
+  for (const width of widths) assert.match(plain(pane.render(width))[1], /provider #2/);
+});
+
+test("two narrow transcript rows never cut the capacity reason in half", (t) => {
+  const roster = [agent("elm", { status: "queued", queued_for: "capacity" })];
+  const { pane } = mount(t, { roster, frame: false, rows: 8, lines: 0 });
+  for (const width of [12, 14, 16, 17])
+    assert.match(plain(pane.render(width)).slice(1, 3).join("\n"), /capacity/i, `width ${width}`);
+});
+
+test("a long list of dependencies starts with the wait reason, not the last name", (t) => {
+  const dependencyLabels = ["oak", "ash", "pine", "fir"].map(
+    (name) => `${name.padEnd(24, "a")} #1`,
+  );
+  const roster = [agent("elm", { status: "queued", queued_for: "dependencies", dependencyLabels })];
+  const { pane } = mount(t, { roster, rows: 8, lines: 0 });
+  const text = plain(pane.render(40)).join("\n");
+  assert.match(text, /Waiting for oak/);
+  assert.match(text, /pine.*…/, "the last visible wait row signals omitted dependencies");
+
+  const tall = mount(t, { roster, rows: 30, lines: 0 });
+  assert.ok(plain(tall.pane.render(40)).join("\n").includes(dependencyLabels.at(-1)));
+});
+
+test("a queued follow-up keeps the Agent's transcript and Stop control", (t) => {
+  const roster = [agent("elm", { status: "queued", queued_for: "capacity" })];
+  const { pane, stops } = mount(t, { roster, lines: 1 });
+  const text = plain(pane.render(96)).join("\n");
+  assert.match(text, /line 0/);
+  assert.doesNotMatch(text, /Waiting for provider capacity/);
+  pane.handleInput("s");
+  pane.render(96);
+  pane.handleInput("\x13");
+  assert.deepEqual(stops, [roster[0].input.view.run_id]);
+});
+
 test("every key Agent Detail shows can be clicked, in every layer", (t) => {
   t.after(() => applyPanelAppearance({ borderLabels: true }));
   const seen = new Set();

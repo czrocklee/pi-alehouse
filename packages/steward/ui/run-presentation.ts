@@ -13,6 +13,34 @@ export const sameRun = (target: RunIdentity, view: RunIdentity | undefined): boo
 
 export const active = (run: Pick<RunView, "status">): boolean => !terminal(run.status);
 
+export function dependencyLabel(id: string, run?: Pick<RunView, "name" | "task">): string {
+  return run ? `${singleLineText(run.name)} #${run.task}` : singleLineText(id);
+}
+
+export function queueWait(
+  view: RunView,
+  dependencies?: readonly string[],
+  room?: { width: number; height: number },
+): string | undefined {
+  if (view.status !== "queued") return;
+  const lead = "Waiting for ";
+  const limit = room && (room.height === 1 || room.width < lead.length) ? room.width : Infinity;
+  if (view.queued_for === "capacity") {
+    // `provider` is also a valid Agent name. Keep the distinguishing word visible,
+    // with a column to spare for the ellipsis when the provider's name is cut.
+    const cause = "provider capacity";
+    const reason = lead + cause;
+    if (limit <= reason.length || (room?.height === 2 && room.width <= cause.length))
+      return "Capacity";
+    return `${reason} · ${singleLineText(view.spec.provider)}`;
+  }
+  if (view.queued_for === "dependencies") {
+    const blockers = dependencies?.join(", ") || "dependencies";
+    const reason = lead + blockers;
+    return limit < reason.length ? blockers : reason;
+  }
+}
+
 export const runElapsed = (run: Pick<RunView, "elapsed_ms" | "status">): string =>
   formatElapsed(run.elapsed_ms, terminal(run.status));
 

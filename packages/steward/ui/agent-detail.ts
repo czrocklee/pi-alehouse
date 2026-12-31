@@ -24,7 +24,7 @@ import {
   type ChromeHit,
   type DetailBands,
 } from "./agent-detail-layout.ts";
-import { sameRun } from "./run-presentation.ts";
+import { queueWait, sameRun } from "./run-presentation.ts";
 import { plainText, wrapPlainText as wrapText } from "./text.ts";
 import {
   detailMenuActions,
@@ -965,7 +965,7 @@ export class AgentDetailView {
     const source = this.info ? undefined : this.options.transcript(entry.agent_id);
     source?.setToolsExpanded?.(this.toolsExpanded);
     const info = this.info
-      ? renderDetailInfo(entry.input, th, contentWidth, (text, width) => this.wrapInfo(text, width))
+      ? renderDetailInfo(entry.input, th, contentWidth, (text, width) => this.wrap(text, width))
       : undefined;
     if (info) {
       const retained = this.retainedResultRows(view, contentWidth);
@@ -983,10 +983,17 @@ export class AgentDetailView {
     const current = () =>
       size.isCurrent() && this.selectedAgentId === entry.agent_id && this.info === !!info;
     if (!current()) return;
-    const total = Math.max(1, rows?.lineCount ?? 0);
     // Transcript and retained-result reads can synchronously cancel the draft.
     const composeRows = this.compose ? trayRows : 0;
     const nextBands = composeRows ? { ...bands, composeRows } : bands;
+    // A wait can grow the panel, but never becomes scrollable transcript history.
+    const room = size.height - bands.fixedHeight - composeRows;
+    let waitLines: string[] | undefined;
+    if (!info && !rows?.lineCount && room > 0) {
+      const wait = queueWait(view, view.dependencyLabels, { width: contentWidth, height: room });
+      if (wait) waitLines = room === 1 ? [wait] : this.wrap(wait, contentWidth);
+    }
+    const total = waitLines ? Math.min(room, waitLines.length) : Math.max(1, rows?.lineCount ?? 0);
     let offset = this.scrollOffset;
     if (!info && this.pendingToolAnchor) {
       const pending = this.pendingToolAnchor;
@@ -1010,7 +1017,7 @@ export class AgentDetailView {
     // re-engage following instead of scrolling.
     const start = this.followTail ? maxScroll : Math.min(offset, maxScroll);
     const anchor = !info && !this.followTail ? rows?.anchorAt?.(start) : undefined;
-    const window = this.window(rows, contentWidth, start, viewportHeight);
+    const window = this.window(rows, contentWidth, start, viewportHeight, waitLines);
     if (!current()) return;
     const inputAvailable = fits && reachable;
     const canCompose =
@@ -1182,7 +1189,7 @@ export class AgentDetailView {
     this.retainedResult = undefined;
   }
 
-  private wrapInfo(text: string, width: number): string[] {
+  private wrap(text: string, width: number): string[] {
     const cached = this.wrapped.get(text);
     this.wrapped.delete(text);
     const rows = cached?.width === width ? cached.rows : wrapText(text, width);
@@ -1370,14 +1377,18 @@ export class AgentDetailView {
     width: number,
     start: number,
     height: number,
+    wait?: readonly string[],
   ): string[] {
-    const out = (
-      rows?.slice(start, height) ?? [
-        this.options.theme.fg("muted", "The transcript is unavailable."),
-      ]
-    )
-      .slice(0, height)
-      .map((row) => truncateToWidth(row, width, "…"));
+    const lines = (wait ?? rows?.slice(start, height) ?? ["The transcript is unavailable."]).slice(
+      0,
+      height,
+    );
+    if (wait && height && wait.length > height)
+      lines[height - 1] = wait.slice(height - 1).join(" ");
+    const out = lines.map((row) => {
+      const line = truncateToWidth(row, width, "…");
+      return wait || !rows ? this.options.theme.fg("muted", line) : line;
+    });
     while (out.length < height) out.push("");
     return out;
   }
