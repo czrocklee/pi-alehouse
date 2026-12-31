@@ -84,6 +84,7 @@ export class DelegationPanel {
   constructor(
     private readonly source: DelegationPanelSource,
     private readonly requestSave?: (scope: "user" | "workspace") => void,
+    private readonly blocked: () => boolean = () => false,
   ) {
     const { preset, presets } = source.routing;
     this.row = preset === undefined ? 0 : Math.max(0, presets.indexOf(preset));
@@ -210,13 +211,13 @@ export class DelegationPanel {
   }
 
   /** Actions for the bottom edge, checked again when clicked. */
-  hints(blocked: () => boolean = () => false): readonly PanelHint[] {
+  hints(): readonly PanelHint[] {
     const { focus } = this;
     const preset = this.shown();
     const action =
       (data: string, stillCurrent?: () => boolean) =>
       (paintedBodyRows: number): void => {
-        if (blocked() || focus !== this.focus || (stillCurrent && !stillCurrent())) return;
+        if (this.blocked() || focus !== this.focus || (stillCurrent && !stillCurrent())) return;
         this.handleInput(data, paintedBodyRows);
       };
     // Joinery compares painted targets. The selection can also change before repaint.
@@ -476,7 +477,7 @@ export class DelegationPanel {
     if (stop === this.current()) return;
     if (stop === OFF) return this.turnOff();
     this.routing.setMode(stop);
-    this.routing.setEnabled(true);
+    if (!this.blocked()) this.routing.setEnabled(true);
   }
 
   /** `O`: Off, or on again in the mode it had. */
@@ -487,6 +488,7 @@ export class DelegationPanel {
 
   private turnOff(): void {
     const unfinished = this.source.unfinished();
+    if (this.blocked()) return;
     if (unfinished) {
       this.note = cantTurnOff(unfinished);
       return;
@@ -521,8 +523,11 @@ export class DelegationPanel {
 
   private stepEffort(preset: string, delta: -1 | 1): void {
     const { routing } = this;
-    const cell = routing.slot(preset, this.slot());
-    routing.setEffort(preset, this.slot(), step(this.efforts(cell.model), cell.effort, delta));
+    const slot = this.slot();
+    const cell = routing.slot(preset, slot);
+    const effort = step(this.efforts(cell.model), cell.effort, delta);
+    if (this.blocked() || preset !== this.shown() || slot !== this.slot()) return;
+    routing.setEffort(preset, slot, effort);
     this.note = this.inheritanceWarning(preset);
   }
 
@@ -584,12 +589,14 @@ export class DelegationPanel {
     const ref = this.modelRef;
     if (preset === undefined || ref === undefined) return;
     if (!this.requireVisible(paintKey.model(preset, this.slot(), ref), paintedBodyRows)) return;
+    const slot = this.slot();
     const choice = this.matches().find((model) => model.ref === ref);
+    if (this.blocked() || preset !== this.shown() || slot !== this.slot() || ref !== this.modelRef)
+      return;
     if (!choice) {
       this.note = { text: "The selected model is no longer available in Pi.", tone: "warning" };
       return;
     }
-    const slot = this.slot();
     routing.setModel(preset, slot, choice.ref);
     const { effort } = routing.slot(preset, slot);
     if (effort !== "inherit" && !choice.levels.includes(effort)) {

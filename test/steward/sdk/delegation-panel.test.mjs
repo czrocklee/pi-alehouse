@@ -57,7 +57,10 @@ for (const borderLabels of [true, false])
           assertPanelRules(rows, { width, borderLabels, focused, where });
           assert.match(rows.join("\n"), /Delegation/u, where);
         }
-        if (!focused) f.tui.setFocus(panel);
+        if (!focused) {
+          assert.equal(f.panels.requestDelegation("command"), undefined);
+          assert.equal(f.focus(), panel, "the command refocused the same pin");
+        }
       }
     }
   });

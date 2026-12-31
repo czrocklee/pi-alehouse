@@ -182,15 +182,16 @@ async function observeInPi(
   const statuses = new Map();
   const noop = () => {};
   const component = (...lines) => ({ render: () => lines, invalidate: noop });
+  const columns = 120;
+  const draft = "Fixture editor".padEnd(columns - 4, " ") + "tail";
   // Joinery distinguishes Pi's editor from a focused dialog by getText and setText.
   const editor = {
-    ...component("Fixture editor"),
+    ...component(draft),
     handleInput: noop,
     getText: () => "",
     setText: noop,
   };
   const builtinFooter = component("Built-in fixture footer");
-  const columns = 120;
   let tui;
   let footerSlot;
   let paint;
@@ -453,12 +454,15 @@ async function observeInPi(
       assert.match(contextScreen, /\bContext\b/iu);
       if (fromSettings) assertPanelLabel(contextScreen, /\bContext\b/u);
       await command("alehouse-cost");
-      assert.match(paint(), /[─│] {1,2}Usage · estimated cost /u);
-      assert.match(paint(), /Model +↑ +CHR +↓ +Cost/u);
-      assert.match(paint(), /\bfixture-model\b[^\n]*\$0\.125\b/u);
+      const pinned = paint();
+      assert.match(pinned, /[─│] {1,2}Usage · estimated cost /u);
+      assert(pinned.includes(draft), "the shared column must not cover the editor");
+      assert.match(pinned, /Model +↑ +CHR +↓ +Cost/u);
+      assert.match(pinned, /\bfixture-model\b[^\n]*\$0\.125\b/u);
       await command("alehouse-cost", "close");
-      assert.doesNotMatch(paint(), /[─│] {1,2}Usage · estimated cost /u);
-      assert.match(paint(), /\bContext\b/iu, "closing Cost leaves Context open");
+      const closed = paint();
+      assert.doesNotMatch(closed, /[─│] {1,2}Usage · estimated cost /u);
+      assert.match(closed, /\bContext\b/iu, "closing Cost leaves Context open");
       await command("alehouse-cost");
       await runner.emit({ type: "session_shutdown", reason: "quit" });
       assert.equal(widgets.size, 0, "session shutdown releases the widget host");

@@ -60,6 +60,9 @@ started without it. An Agent's extensions can't change its model.
 - **Another extension's editor or fullscreen layout can confuse panels.** They may step aside
   as if for a dialog, or the first key after a resize can go to the wrong view. Wait until you
   see the panel you want, then type.
+- **Close another extension's editor before you open or click a panel.** Alehouse can mistake it
+  for Pi's own editor, and then the panel takes your next key. In Delegation, `O` switches
+  delegation on or off.
 - **Inline images block a save review.** Scroll Kitty or iTerm2 images out of view, then
   press `G` or `W` again. The terminal must also report focus changes to Pi.
 

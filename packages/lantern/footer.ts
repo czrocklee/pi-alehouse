@@ -5,8 +5,9 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { isViewportTUI, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { applyPanelAppearance } from "../joinery/controls.ts";
+import { applyPanelAppearance, dialogHasKeyboard } from "../joinery/controls.ts";
 import { bindBottomFooter } from "./footer-bottom.ts";
+import { monitorPointerAllowed } from "./monitor-dock.ts";
 import { fullscreenViewportCovered } from "./compaction-animation.ts";
 import type { registerMonitoring } from "./monitoring.ts";
 import { readLanternSettings, type FooterRecipe, type UsageThresholds } from "./settings.ts";
@@ -24,6 +25,7 @@ import {
  * change cannot be detected here. */
 function createFooterPointer(
   tui: TUI,
+  dialogRevision: () => number,
   healthRevision: () => number | undefined,
   activate: (hit: FooterHit | undefined) => boolean,
 ) {
@@ -40,7 +42,9 @@ function createFooterPointer(
   const hitAt = (hits: FooterHit[], x: number) =>
     hits.find((hit) => x >= hit.x && x < hit.x + hit.width);
   const revision = (hit?: FooterHit) =>
-    hit?.key === HEALTH_INDICATOR ? healthRevision() : undefined;
+    (hit?.key && hit.key !== HEALTH_INDICATOR) || dialogHasKeyboard(tui)
+      ? undefined
+      : (hit?.key ? healthRevision : dialogRevision)();
   const sameHit = (a: FooterHit | undefined, b: FooterHit | undefined) =>
     a?.x === b?.x && a?.width === b?.width && a?.key === b?.key && a?.context === b?.context;
   let painted: (ReturnType<typeof environment> & { width: number; hits: FooterHit[] }) | undefined;
@@ -99,7 +103,11 @@ function createFooterPointer(
         press = null;
         if (current && button === "left") {
           const hit = hitAt(current.hits, x);
-          press = { x, screenX, screenY, hit, revision: revision(hit), released: false };
+          const start = revision(hit);
+          // Check the press as well as activation. A popup can disappear between
+          // them; don't run its visibility predicate from paint().
+          if (start !== undefined && !monitorPointerAllowed(tui)) return;
+          press = { x, screenX, screenY, hit, revision: start, released: false };
         }
         return undefined;
       }
@@ -212,7 +220,8 @@ export function registerFooter(
   pi: ExtensionAPI,
   currentSession: ReturnType<typeof registerMonitoring>,
   settings: () => Presentation | undefined,
-  healthRevision: () => number | undefined = () => 0,
+  dialogRevision: () => number = () => 0,
+  healthRevision: () => number | undefined = dialogRevision,
 ): void {
   let retireFooter: ((restoreBuiltIn?: boolean) => void) | undefined;
   let displaced = false;
@@ -243,7 +252,7 @@ export function registerFooter(
       let unsubscribe: (() => void) | undefined;
       let detachContext: (() => void) | undefined;
       const bottom = bindBottomFooter(tui);
-      const pointer = createFooterPointer(tui, healthRevision, (hit) => {
+      const pointer = createFooterPointer(tui, dialogRevision, healthRevision, (hit) => {
         if (hit?.context) {
           session.toggleContext();
           return true;

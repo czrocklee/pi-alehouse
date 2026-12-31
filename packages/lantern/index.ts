@@ -9,14 +9,16 @@ import { readLanternSettingsReport } from "./settings-report.ts";
 export default function lanternExtension(pi: ExtensionAPI): void {
   registerLanternSettings(pi, (settings) => {
     const commands = alehouseCommands(pi);
-    const healthRevision = registerStats(
+    const { dialogRevision, healthRevision } = registerStats(
       pi,
       (ctx) => {
         const { message, level } = readLanternSettingsReport(ctx);
         ctx.ui.notify(message, level);
       },
       commands,
+      () => monitors()?.interrupt(),
     );
-    registerFooter(pi, registerMonitoring(pi, commands, settings), settings, healthRevision);
+    const monitors = registerMonitoring(pi, commands, settings, dialogRevision);
+    registerFooter(pi, monitors, settings, dialogRevision, healthRevision);
   });
 }

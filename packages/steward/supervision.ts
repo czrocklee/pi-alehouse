@@ -238,10 +238,9 @@ export class StewardSupervision {
     );
   }
 
-  /** Open the Delegation panel for this Owner. False if it cannot open here,
-   * for example outside fullscreen. */
-  openDelegation(ctx: Pick<ExtensionContext, "ui">): boolean {
-    return this.panels.openDelegation(ctx, true);
+  /** A refused command includes the reason in its session summary. */
+  openDelegation(): string | undefined {
+    return this.panels.requestDelegation("command")?.message;
   }
 
   /** Retire the UI before the Owner shuts down, while the host UI is current. */

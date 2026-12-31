@@ -4,15 +4,24 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
+import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import {
+  Container,
+  Editor,
+  KeybindingsManager,
+  StdinBuffer,
+  TUI_KEYBINDINGS,
   encodeITerm2,
   encodeKitty,
+  getKeybindings,
+  setKeybindings,
   sliceByColumn,
   stripTerminalSequences,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { closeApproval, showApproval } from "../../support/approval-ui.mjs";
+import { plainTheme, runningDetailView } from "../../support/detail-fixture.mjs";
 import { panelHost as fixture } from "../../support/panel-host.mjs";
 
 const jiti = createJiti(import.meta.url, { fsCache: false });
@@ -46,6 +55,262 @@ test("the Delegation panel docks at the bottom right, in sections, over the mode
   f.input("\x1bs");
   assert.equal(f.shows("╭─ Delegation "), false);
   assert.equal(f.panels.openDelegation(f.ctx), true, "and it opens again");
+});
+
+async function chatPanel(t) {
+  const { createChatViewport } = await import(
+    new URL(
+      "modes/interactive/chat-viewport.js",
+      import.meta.resolve("@earendil-works/pi-coding-agent"),
+    ).href
+  );
+  const f = fixture(t, { manualPaint: true });
+  f.terminal.rows = 10;
+  const { root } = createChatViewport({
+    document: new Container(),
+    pendingMessages: new Container(),
+    status: new Container(),
+    editor: f.mode.editorContainer,
+    footer: new Container(),
+  });
+  f.tui.setLayoutRoot(root);
+  return f;
+}
+
+const command = (f) => assert.equal(f.panels.requestDelegation("command"), undefined);
+
+for (const trigger of ["command", "Alt+S"]) {
+  test(`Delegation takes focus after Pi clears the completion menu (${trigger})`, async (t) => {
+    const f = await chatPanel(t);
+    f.mode.editor.render = () => Array(8).fill("completion");
+    assert(f.shows("completion"));
+    f.mode.editor.render = () => [""];
+    if (trigger === "command") command(f);
+    else f.toggleDelegation();
+    assert.ok(f.focus() === f.overlays[0].component);
+    f.input("\x1b[C"); // The first key may precede Pi's next scheduled paint.
+    assert(f.shows("● Supervisor"));
+    assert.deepEqual(f.notices, []);
+  });
+}
+
+test("paste then Alt+S leaves the first key in the editor until an explicit retry", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  // Pi dispatches the whole input batch before the scheduled repaint.
+  t.mock.method(performance, "now", () => 100);
+  f.mode.editor.render = () => Array(8).fill("draft");
+  f.toggleDelegation();
+  f.input("z");
+  assert.deepEqual(f.editorInputs, ["z"]);
+  const pinned = f.paint();
+  assert.equal(f.tui.renderedOverlayLayouts.length, 0);
+  assert.match(pinned[0], /Delegation: retry for focus/u);
+  assert.match(f.notices.pop(), /Delegation.*pinned.*keyboard/u);
+  command(f);
+  assert.match(f.notices.pop(), /Delegation.*pinned.*keyboard/u);
+  assert.equal(f.paint().filter((line) => line.includes("Delegation:")).length, 1);
+  f.terminal.rows = 25;
+  assert(f.shows("╭─ Delegation"));
+  await tick();
+  assert.ok(f.focus() === f.mode.editor, "a reveal alone cannot take the keyboard");
+  command(f);
+  assert.equal(f.overlays.length, 1);
+  assert.ok(f.focus() === f.overlays[0].component);
+  assert.deepEqual(f.notices, []);
+});
+
+for (const [placement, trigger] of [
+  ["root", "open"],
+  ["root", "retry"],
+  ["nested", "open"],
+  ["nested", "retry"],
+  ["nested", "Alt+S"],
+]) {
+  test(`a capturing popup's ${placement} Editor keeps its key on Delegation ${trigger}`, async (t) => {
+    const f = fixture(t, { manualPaint: true, lag: 4 });
+    f.paint();
+    const pinned = trigger === "retry";
+    if (pinned) {
+      f.terminal.rows = 3;
+      f.paint();
+      f.toggleDelegation();
+      f.terminal.rows = 24;
+      assert(f.shows("● Lead"));
+      assert.ok(f.focus() === f.mode.editor);
+    }
+    const editor = new Editor(f.tui, { borderColor: (text) => text, selectList: {} });
+    editor.setText("typing ");
+    let close;
+    const dialog = f.ctx.ui.custom(
+      (_tui, _theme, _keys, done) => {
+        close = done;
+        if (placement === "root") return editor;
+        const container = new Container();
+        container.addChild(editor);
+        return container;
+      },
+      {
+        overlay: true,
+        overlayOptions: { width: 50 },
+        onHandle() {
+          if (placement === "nested") f.tui.setFocus(editor);
+        },
+      },
+    );
+    await Promise.resolve(); // Native focus already moved, before ui_prompt_start.
+    try {
+      assert.ok(f.focus() === editor);
+      let refusal;
+      if (trigger === "Alt+S") {
+        f.toggleDelegation();
+        refusal = f.notices.at(-1);
+      } else refusal = f.panels.requestDelegation("command")?.message;
+      f.input("o");
+      assert.equal(editor.getText(), "typing o");
+      assert.ok(f.focus() === editor);
+      assert(f.shows("typing o"));
+      assert.match(refusal, /keyboard/u);
+    } finally {
+      close();
+      await dialog;
+    }
+    await tick();
+    assert.equal(f.tui.overlayStack.length, Number(pinned));
+    if (pinned) assert(f.shows("● Lead"));
+  });
+}
+
+test("clicking Delegation cannot turn it on or steal a nested popup's next key", (t) => {
+  const f = fixture(t, { manualPaint: true });
+  f.paint();
+  f.toggleDelegation();
+  f.input("o");
+  assert(f.shows("● Off"));
+  const field = new Editor(f.tui, { borderColor: (text) => text, selectList: {} });
+  const container = new Container();
+  container.addChild(field);
+  const popup = f.tui.showOverlay(container, { anchor: "top-left", width: 20 });
+  t.after(() => popup.hide());
+  f.tui.setFocus(field);
+  f.click(f.at("○ Lead"));
+  assert(f.shows("● Off"));
+  f.click(f.at("╭─ Delegation"));
+  f.input("o");
+  assert.equal(field.getText(), "o");
+  assert(f.shows("● Off"));
+});
+
+test("the shortcut refuses a failing keyboard probe without disclosing the error", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  t.mock.method(
+    f.tui,
+    "getFocusedComponent",
+    () => {
+      throw new Error("PRIVATE-FOCUS");
+    },
+    { times: 1 },
+  );
+  f.toggleDelegation();
+  assert.deepEqual(f.notices, ["Could not refresh the Delegation panel. Try again."]);
+  assert.equal(f.tui.hasOverlayEntries, false);
+});
+
+test("a late rejection from a synchronous custom paint never replays focus", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  const original = f.tui.renderNow.bind(f.tui);
+  const late = Promise.withResolvers();
+  t.mock.method(
+    f.tui,
+    "renderNow",
+    () => {
+      original();
+      return late.promise;
+    },
+    { times: 1 },
+  );
+  f.toggleDelegation();
+  assert.ok(f.focus() === f.overlays[0].component);
+  f.input("\x1b");
+  late.reject(new Error("late repaint failure"));
+  await tick();
+  assert.ok(f.focus() === f.mode.editor);
+  assert.equal(f.tui.hasOverlayEntries, false);
+});
+
+test("Alt+S explains when a popup takes the keyboard during repaint", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  let popup;
+  t.mock.method(
+    f.tui,
+    "renderNow",
+    () => {
+      popup = f.tui.showOverlay({ invalidate() {}, render: () => ["New popup"] });
+    },
+    { times: 1 },
+  );
+  f.toggleDelegation();
+  assert.ok(popup?.isFocused());
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0], /keyboard.*try again/iu);
+  popup.hide();
+  assert.equal(f.tui.hasOverlayEntries, false);
+});
+
+test("a failed command repaint leaves the Delegation summary available", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  t.mock.method(f.tui, "renderNow", () => {
+    throw new Error("failed repaint");
+  });
+  assert.match(
+    f.panels.requestDelegation("command")?.message,
+    /Could not refresh the Delegation panel/u,
+  );
+  assert.equal(f.overlays.length, 0);
+  assert.deepEqual(f.notices, []);
+});
+
+test("a failed repaint after shutdown cannot report through the old command", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  t.mock.method(f.tui, "renderNow", () => {
+    f.panels.dispose();
+    throw new Error("failed repaint");
+  });
+  command(f);
+  assert.equal(f.overlays.length, 0);
+  assert.deepEqual(f.notices, []);
+});
+
+test("a nested Delegation command handles the original open without mounting twice", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  let nested;
+  t.mock.method(
+    f.tui,
+    "renderNow",
+    () => {
+      nested = { count: f.overlays.length, refusal: f.panels.requestDelegation("command") };
+    },
+    { times: 1 },
+  );
+  command(f);
+  assert.deepEqual(nested, { count: 0, refusal: undefined });
+  assert.equal(f.overlays.length, 1);
+  assert.ok(f.focus() === f.overlays[0].component);
+});
+
+test("a foreground approval during the command repaint blocks Delegation", async (t) => {
+  const f = await chatPanel(t);
+  f.paint();
+  t.mock.method(f.tui, "renderNow", () => showApproval(f.bus, "hold"));
+  assert.equal(f.panels.requestDelegation("command")?.message, "Answer the open dialog first.");
+  assert.equal(f.overlays.length, 0);
+  closeApproval(f.bus, "hold");
 });
 
 test("the docked Delegation panel takes Pi's mouse drags and clicks", (t) => {
@@ -113,6 +378,20 @@ for (const exit of ["Esc", "Alt+S", "✕", "Esc close"])
     assert.equal(f.focus(), f.mode.editor);
     assert(!f.panels.openDelegation(f.ctx), "dismissing the panel does not end the approval");
   });
+
+test("the Alt+S callback can close during a reported hold but not through a popup", (t) => {
+  const f = fixture(t);
+  f.toggleDelegation();
+  showApproval(f.bus, "pending");
+  const popup = f.tui.showOverlay({ render: () => ["Question"], invalidate() {} });
+  f.toggleDelegation();
+  assert(popup.isFocused());
+  popup.hide();
+  assert(f.shows("Delegation ·"));
+  f.toggleDelegation();
+  assert(!f.shows("Delegation ·"));
+  assert(!f.panels.openDelegation(f.ctx));
+});
 
 test("a noncapturing Pi prompt can outlive the Delegation dock it interrupted", async (t) => {
   const f = fixture(t, { manualPaint: true });
@@ -258,9 +537,14 @@ test("a Pi dialog takes the Delegation panel's place, and the panel returns when
   f.input("\x1b");
   assert.equal(await answer, false);
   await tick();
-  assert(f.shows("mode · edit"), "the panel comes back by itself");
-  f.input("\x1b"); // Escape reaches the panel again and closes it.
-  assert.equal(f.shows("mode · edit"), false);
+  assert(f.shows("● Lead"), "the pin comes back without the keyboard");
+  f.input("o");
+  assert.deepEqual(f.editorInputs, ["o"]);
+  assert(!f.shows("mode · edit"));
+  command(f);
+  assert(f.shows("mode · edit"));
+  f.input("\x1b");
+  assert(!f.shows("Delegation ·"));
 });
 
 test("a Pi dialog takes the Delegation panel's place at once, even while Pi has not reported it", async (t) => {
@@ -293,9 +577,11 @@ test("an approval dialog that opened before Steward bound its session still hold
   const f = fixture(t, { earlyApprovals: ["early"] });
   assert.equal(f.panels.openDelegation(f.ctx), false);
   assert.match(f.notices.at(-1), /Answer the open dialog first/);
+  f.notices.length = 0;
   f.openAgentsPanel();
   await tick();
   assert.equal(f.agentsPanelOpen(), false, "the Agents panel waits for the dialog");
+  assert.deepEqual(f.notices, ["Answer the open dialog first."]);
   closeApproval(f.bus, "early");
   await tick();
   assert.equal(f.panels.openDelegation(f.ctx), true);
@@ -338,6 +624,55 @@ test("Agents panel callbacks cannot open over a focused Pi confirm before its pr
   await shortcut;
 });
 
+for (const open of [false, true]) {
+  const state = open ? "open" : "closed";
+  test(`a popup's child blocks Agents callbacks with the panel ${state}`, async (t) => {
+    const f = fixture(t, { peer: true });
+    const pane = open && f.openAgentsPanel();
+    if (open) {
+      assert(f.shows("fixture-agent"));
+      f.input("m");
+      f.input("unsent draft");
+      assert(f.shows("unsent draft"));
+    }
+    const cross = open && f.at("✕");
+    const keys = [];
+    const field = {
+      render: () => ["Popup"],
+      invalidate() {},
+      handleInput: (data) => keys.push(data),
+    };
+    const container = new Container();
+    container.addChild(field);
+    const popup = f.tui.showOverlay(container, { anchor: "top-left", width: 10 });
+    f.tui.setFocus(field);
+    const shortcut = f.openAgentsPanel();
+    f.clickRow("fixture-peer");
+    if (open) f.click(cross);
+    f.input("x");
+    assert.deepEqual(keys, ["x"]);
+    assert.equal(f.tui.overlayStack.length, open ? 2 : 1);
+    assert(!f.shows("unsent draft"));
+    await tick();
+    assert.equal(f.tui.overlayStack.length, 1);
+    assert.equal(f.focus(), field);
+    popup.focus();
+    popup.hide();
+    assert.equal(f.focus(), f.mode.editor);
+    if (open) {
+      await pane;
+      const resumed = f.openAgentsPanel();
+      assert(f.shows("fixture-agent (worker/d3)"));
+      assert(f.shows("unsent draft"));
+      assert.deepEqual(f.sent, []);
+      f.input("\x1b");
+      f.input("\x1b");
+      await resumed;
+    }
+    await shortcut;
+  });
+}
+
 test("Delegation open requests cannot open over a focused Pi confirm before its prompt report", async (t) => {
   const f = fixture(t, { lag: 10_000 });
   const answer = f.confirm();
@@ -346,6 +681,9 @@ test("Delegation open requests cannot open over a focused Pi confirm before its 
   const screen = f.paint();
   assert(screen.some((line) => line.includes("Allow fixture?")));
 
+  const paint = t.mock.method(f.tui, "renderNow").mock;
+  assert.equal(f.panels.requestDelegation("command")?.message, "Answer the open dialog first.");
+  assert.equal(paint.callCount(), 0, "a blocked command must not force a repaint");
   assert.equal(f.panels.openDelegation(f.ctx), false, "the direct open is refused");
   f.toggleDelegation(); // The registered shortcut callback, not terminal input.
   assert.deepEqual(f.notices, ["Answer the open dialog first.", "Answer the open dialog first."]);
@@ -382,15 +720,15 @@ test("neither panel opens over a pending Pi dialog; the Agents panel opens once 
   await opened;
   await tick();
   assert.equal(f.agentsPanelOpen(), false);
-  assert.equal(f.panels.openDelegation(f.ctx, true), true);
+  command(f);
 });
 
-test("the Agents panel steps aside for a Pi dialog and returns with the Agent Detail draft", async (t) => {
-  const f = fixture(t);
+test("Alt+A resumes the interrupted Agent, not the first row, without sending an unseen draft", async (t) => {
+  const f = fixture(t, { manualPaint: true, peer: true });
   const opened = f.openAgentsPanel();
-  await tick();
-  const pane = f.focus();
-  assert(f.shows("fixture-agent"));
+  f.paint();
+  f.input("\t");
+  assert(f.shows("fixture-peer (worker/d3)"));
   f.input("m");
   f.input("unsent draft");
   assert(f.shows("unsent draft"));
@@ -398,25 +736,31 @@ test("the Agents panel steps aside for a Pi dialog and returns with the Agent De
   // Pi reports this dialog: the floating Agents panel holds no prompt span.
   const answer = f.confirm();
   await tick();
-  assert.equal(f.pane().isHidden(), false, "the pane stays mounted");
+  assert.equal(f.tui.hasOverlayEntries, false, "even without a paint the old pane is gone");
+  await opened;
+  assert.match(f.notices.at(-1), /draft.*Alt\+A/i);
   assert.equal(f.shows("unsent draft"), false, "the pane and its draft step aside");
   assert(f.shows("Allow fixture?"));
-  assert.notEqual(f.focus(), pane, "the dialog has the keyboard");
   f.input("\x1b");
   assert.equal(await answer, false, "Esc answered the dialog, not the pane");
   await tick();
-  assert(f.shows("unsent draft"), "the pane comes back in place");
-  await tick();
-  assert.equal(f.focus(), pane, "with the keyboard");
-  assert.deepEqual(f.sent, [], "nothing was sent");
-
-  f.input("\x1b"); // Leave message mode.
-  f.input("\x1b"); // Close the pane.
-  await opened;
-  assert.equal(f.agentsPanelOpen(), false);
+  assert(!f.shows("unsent draft"));
+  assert.equal(f.focus(), f.mode.editor);
+  const resumed = f.openAgentsPanel();
+  f.input("\r");
+  assert.deepEqual(f.sent, [], "no Enter against the old paint");
+  assert(f.shows("fixture-peer (worker/d3)"));
+  assert(f.shows("unsent draft"));
+  f.input("\r");
+  assert.deepEqual(f.sent, [["run-fixture-peer", "unsent draft"]]);
+  f.paint();
+  f.input("\x1b");
+  await resumed;
+  f.input("x");
+  assert.deepEqual(f.editorInputs, ["x"]);
 });
 
-test("back-to-back Pi dialogs: the second keeps the keyboard, and the Agents panel returns after it", async (t) => {
+test("back-to-back Pi dialogs: the second keeps the keyboard until an explicit reopen", async (t) => {
   // Other extensions' span handlers run first, so Pi reports the first
   // dialog's end after the extension has already shown the second.
   const f = fixture(t, { lag: 4 });
@@ -441,13 +785,15 @@ test("back-to-back Pi dialogs: the second keeps the keyboard, and the Agents pan
   f.input("\x1b");
   assert.deepEqual(await answers, [false, false], "Esc answered the second dialog");
   await tick();
+  assert.equal(f.focus(), f.mode.editor);
+  assert(!f.shows("unsent draft"));
+  await opened;
+  f.clickRow();
   assert(f.shows("unsent draft"));
-  await tick();
-  assert.equal(f.focus(), pane, "the pane takes the keyboard back from the editor");
   assert.deepEqual(f.sent, []);
   f.input("\x1b");
   f.input("\x1b");
-  await opened;
+  assert.equal(f.agentsPanelOpen(), false);
 });
 
 test("a click on the old ✕ before Pi paints a dialog cannot discard the Agent's draft", async (t) => {
@@ -469,12 +815,14 @@ test("a click on the old ✕ before Pi paints a dialog cannot discard the Agent'
   f.input("\x1b");
   assert.equal(await answer, false);
   await tick();
+  assert.equal(f.tui.hasOverlayEntries, false);
+  await opened;
+  const resumed = f.openAgentsPanel();
   assert(f.shows("unsent draft"));
-  await tick();
-  assert.equal(f.focus(), pane);
+  assert.notEqual(f.focus(), pane);
   assert.deepEqual(f.at("✕"), close);
   f.click(close);
-  await opened;
+  await resumed;
   assert.equal(f.agentsPanelOpen(), false);
 });
 
@@ -500,16 +848,478 @@ for (const timing of ["before", "after"])
     f.input("\x1b");
     assert.equal(await answer, false);
     await tick();
-    assert(f.shows("unsent draft"), "the same pane comes back with its draft");
-    await tick();
-    assert.equal(f.focus(), pane);
+    assert.equal(f.focus(), f.mode.editor);
+    await opened;
+    const resumed = f.openAgentsPanel();
+    assert(f.shows("unsent draft"), "the interrupted Agent still has its draft");
     f.clickRow("fixture-peer");
     await tick();
     assert(f.shows("fixture-peer (worker/d3)"));
     assert.equal(f.shows("unsent draft"), false);
     f.input("\x1b");
-    await opened;
+    await resumed;
   });
+
+// Use Pi's native unreported dialogs with independently controlled live Run identities.
+async function supervision(t) {
+  const f = fixture(t, { manualPaint: true });
+  f.panels.dispose();
+  const { PanelCoordinator } = await jiti.import(
+    "../../../packages/steward/ui/panel-coordinator.ts",
+  );
+  const runs = [runningDetailView("oak"), runningDetailView("elm")];
+  const stopped = [];
+  let open;
+  let clickAgent;
+  const panels = new PanelCoordinator({
+    pi: {
+      events: f.bus,
+      registerShortcut(key, spec) {
+        if (key === "alt+a") open = spec.handler;
+      },
+    },
+    widget: {
+      onOpen(handler) {
+        clickAgent = handler;
+      },
+      wake() {},
+      agents: () =>
+        runs.map((view) => ({
+          agent_id: view.agent_id,
+          view,
+          live: { active_tools: [], tool_uses: 0, preview: "" },
+          entries: () => undefined,
+          inFlight: () => undefined,
+        })),
+    },
+    ready: () => true,
+    stopRun(id) {
+      stopped.push(id);
+      return { result: "stop_requested", already_stopping: false };
+    },
+    steerRun(id, message) {
+      f.sent.push([id, message]);
+      return { accepted: true };
+    },
+  });
+  panels.attachHost(f.ctx, f.bus, {
+    reader: {
+      identity: runs[0],
+      listRuns: () => runs,
+      view: (id) => runs.find((run) => run.run_id === id),
+    },
+  });
+  t.after(() => panels.dispose());
+  open();
+  f.paint();
+  return { ...f, open, runs, stopped, clickAgent: (id) => clickAgent(id) };
+}
+
+for (const action of ["send", "stop"]) {
+  for (const change of ["replace editor", "Esc before repaint", "abort between paints"]) {
+    test(`a native input interrupts Agents ${action}: ${change}`, async (t) => {
+      const f = await supervision(t);
+      const key = action === "send" ? "\r" : "\x13";
+      f.input(action === "send" ? "m" : "s");
+      if (action === "send") f.input("pending message");
+      assert(f.shows(action === "send" ? "pending message" : "Ctrl+S stop"));
+      const abort = new AbortController();
+      if (change === "replace editor") {
+        const theme = { borderColor: (text) => text, selectList: {} };
+        f.mode.defaultEditor = new Editor(f.tui, theme);
+        f.mode.setCustomEditorComponent(() => new Editor(f.tui, theme));
+      }
+      const input = f.mode.showExtensionInput("Type here", undefined, { signal: abort.signal });
+      if (change === "abort between paints") abort.abort();
+      else {
+        assert(f.shows("Type here"));
+        if (change === "Esc before repaint") f.input("\x1b");
+      }
+      f.input(key);
+      assert.deepEqual(f.sent, []);
+      assert.deepEqual(f.stopped, []);
+      if (change === "replace editor") {
+        if (action === "send") assert.equal(await input, "", "Enter reached the native input");
+        else abort.abort();
+      } else assert.deepEqual(f.editorInputs, [key], "the original key reached the editor");
+      await input;
+      await tick();
+      assert.equal(f.tui.hasOverlayEntries, false);
+      assert.equal(f.focus(), f.mode.editor);
+      f.open();
+      assert.equal(f.shows("pending message"), action === "send");
+      if (action === "stop") {
+        assert.doesNotMatch(f.notices.at(-1), /draft/i);
+        f.input(key);
+        assert.deepEqual(f.stopped, []);
+        f.input("s");
+        assert(f.shows("Ctrl+S stop"));
+        f.input(key);
+        assert.deepEqual(f.stopped, ["run-oak"]);
+      }
+    });
+  }
+}
+
+for (const change of [{ run_id: "next" }, { generation: "other" }, { status: "completed" }]) {
+  test(`a paused draft cannot resume after changing ${Object.keys(change)[0]}`, async (t) => {
+    const f = await supervision(t);
+    f.input("m");
+    f.input("pending message");
+    assert(f.shows("pending message"));
+    const input = f.mode.showExtensionInput("Type here");
+    assert(f.shows("Type here"));
+    f.input("\x1b");
+    await input;
+    await tick();
+    Object.assign(f.runs[0], change);
+    f.open();
+    assert(f.shows("oak (worker/d3)"));
+    assert(!f.shows("pending message"));
+    f.input("\r");
+    assert.deepEqual(f.sent, []);
+  });
+}
+
+test("resuming Agents keeps the selected Runs row", async (t) => {
+  const f = await supervision(t);
+  f.input("r");
+  assert(f.shows("oak #1"));
+  f.input("\x1b[A");
+  const selected = f.paint().find((line) => line.includes("elm #1"));
+  assert.match(selected, /▸/u);
+  const input = f.mode.showExtensionInput("Type here");
+  assert(f.shows("Type here"));
+  f.input("\x1b");
+  await input;
+  await tick();
+  assert.equal(f.tui.hasOverlayEntries, false);
+  f.open();
+  assert(f.shows(selected));
+});
+
+async function interrupt(f) {
+  const input = f.mode.showExtensionInput("Type here");
+  f.paint();
+  f.input("\x1b");
+  await input;
+  await tick();
+}
+
+test("clicking an Agent after an interruption opens that Agent, not the Runs left behind", async (t) => {
+  const f = await supervision(t);
+  f.input("r");
+  f.paint();
+  f.input("\x1b[A");
+  assert(f.shows("elm #1"));
+  await interrupt(f);
+  f.clickAgent("oak");
+  await tick();
+  assert(f.shows("oak (worker/d3)"));
+  assert(!f.shows("elm #1"));
+});
+
+test("a failed reopen keeps the paused draft for the next Alt+A", async (t) => {
+  const f = await supervision(t);
+  f.input("m");
+  f.input("unsent draft");
+  await interrupt(f);
+  t.mock.method(f.tui, "showOverlay", () => assert.fail("no overlay"), { times: 1 });
+  await f.open();
+  assert.match(f.notices.at(-1), /could not open/);
+  f.open();
+  assert(f.shows("unsent draft"));
+  f.input("\r");
+  assert.deepEqual(f.sent, [["run-oak", "unsent draft"]]);
+});
+
+test("a message that was sent never returns as a draft, even if its notice opens a popup", async (t) => {
+  const f = await supervision(t);
+  f.input("m");
+  f.input("send once");
+  f.paint();
+  const { notify } = f.ctx.ui;
+  t.mock.method(f.ctx.ui, "notify", (message, level) => {
+    notify(message, level);
+    if (/Message queued/.test(message))
+      f.tui.showOverlay({ render: () => ["Popup"], invalidate() {} }).hide();
+  });
+  f.input("\r");
+  await tick();
+  assert.equal(f.notices.at(-1), "Agents paused. Press Alt+A to continue.");
+  f.open();
+  assert(!f.shows("send once"));
+  f.input("\r");
+  assert.deepEqual(f.sent, [["run-oak", "send once"]]);
+});
+
+test("a forced redraw cannot submit chat still covered by an interrupted Agents panel", async (t) => {
+  const f = await chatPanel(t);
+  f.terminal.rows = 16;
+  f.openAgentsPanel();
+  assert(f.shows("fixture-agent"));
+  f.input("\x1b[102;6u"); // Ctrl+Shift+F
+  f.input("\x1b");
+  Object.getPrototypeOf(f.tui).requestRender.call(f.tui, true); // Clears Pi's layout, not the screen.
+  f.input("\r");
+  assert.deepEqual(f.editorInputs, []);
+});
+
+test("an unmounted Agents frame cannot send Enter to a still unseen input", async (t) => {
+  const f = fixture(t, { manualPaint: true });
+  const opened = f.openAgentsPanel();
+  assert(f.shows("fixture-agent"));
+  const input = f.mode.showExtensionInput("Type here");
+  await tick();
+  assert.equal(f.tui.hasOverlayEntries, false);
+  await opened;
+  assert(
+    f.tui.getScreenLines().some((line) => line.includes("Type here")),
+    "closing Agents reveals the input before the next key",
+  );
+  f.input("\r");
+  assert.equal(await input, "");
+});
+
+test("a return to the opening editor pauses Agents even without a native blocker", async (t) => {
+  const f = fixture(t, { manualPaint: true, peer: true });
+  const opened = f.openAgentsPanel();
+  f.paint();
+  f.input("m");
+  f.input("not sent");
+  assert(f.shows("not sent"));
+  f.tui.setFocus(f.mode.editor);
+  f.input("\r");
+  assert.deepEqual(f.editorInputs, ["\r"]);
+  assert.deepEqual(f.sent, []);
+  await tick();
+  assert.equal(f.tui.hasOverlayEntries, false);
+  await opened;
+  f.clickRow("fixture-peer");
+  assert(f.shows("fixture-peer (worker/d3)"));
+  assert(!f.shows("not sent"));
+  f.input("\t");
+  assert(f.shows("fixture-agent (worker/d3)"));
+  assert(!f.shows("not sent"), "changing the target discarded the paused draft");
+});
+
+for (const timing of ["before", "after"]) {
+  test(`a stale overlay cannot send a draft on Enter ${timing} Agents teardown`, async (t) => {
+    const f = fixture(t, { manualPaint: true });
+    const opened = f.openAgentsPanel();
+    f.paint();
+    f.input("m");
+    f.input("unsent draft");
+    assert(f.shows("unsent draft"));
+    const old = f.tui.showOverlay(
+      { render: () => ["Temporary"], invalidate() {} },
+      { nonCapturing: true },
+    );
+    f.tui.setFocus(f.mode.editor);
+    old.focus();
+    old.hide(); // Pi recorded the pane as this overlay's preFocus.
+    if (timing === "after") await tick();
+    f.paint();
+    f.input("\r");
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.editorInputs, ["\r"]);
+    await opened;
+    assert.equal(f.tui.hasOverlayEntries, false);
+    const resumed = f.openAgentsPanel();
+    assert(f.shows("unsent draft"));
+    f.input("\x1b");
+    f.input("\x1b");
+    await resumed;
+  });
+}
+
+for (const [action, key] of [
+  ["submit", "\x1b[13u"],
+  ["queue a follow-up from", "\x1b[13;3u"],
+]) {
+  test(`leaving search in one input batch cannot ${action} chat still covered by Agents`, async (t) => {
+    const f = await chatPanel(t);
+    f.terminal.rows = 16;
+    const original = getKeybindings();
+    const bindings = new KeybindingsManager({
+      ...TUI_KEYBINDINGS,
+      "app.message.followUp": { defaultKeys: "alt+enter" },
+    });
+    t.after(() => setKeybindings(original));
+    setKeybindings(bindings);
+    const chat = new CustomEditor(f.tui, { borderColor: (text) => text, selectList: {} }, bindings);
+    const submitted = [];
+    chat.onSubmit = (text) => submitted.push(text);
+    chat.onAction("app.message.followUp", () => submitted.push(chat.getText().trim()));
+    chat.setText("                 chat draft\n\n\n");
+    f.mode.editorContainer.clear();
+    f.mode.editorContainer.addChild(chat);
+    f.tui.setFocus(chat);
+    assert(f.shows("chat draft"));
+    const opened = f.openAgentsPanel();
+    f.paint();
+    f.input("m");
+    f.input("agent draft");
+    const frame = f.paint().join("\n");
+    assert.match(frame, /agent draft/);
+    assert.doesNotMatch(frame, /chat draft/);
+    const stdin = new StdinBuffer();
+    t.after(() => stdin.destroy());
+    const keys = [];
+    stdin.on("data", (data) => {
+      keys.push(data);
+      f.input(data);
+    });
+    stdin.process("\x1b[102;6u\x1b[27u" + key); // Ctrl+Shift+F, Esc, then the submit key
+    assert.equal(keys.length, 3);
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(f.sent, []);
+    await opened;
+    assert.deepEqual(submitted, []);
+    assert(
+      f.tui.getScreenLines().some((line) => stripTerminalSequences(line).includes("chat draft")),
+      "closing Agents reveals the draft before the next key",
+    );
+    f.input(key);
+    assert.deepEqual(submitted, ["chat draft"]);
+    assert.deepEqual(f.sent, []);
+  });
+}
+
+for (const interruption of ["dormant popup", "popup closing on focus", "native search"]) {
+  test(`Agents cannot reclaim Enter after a chat click: ${interruption}`, async (t) => {
+    const f = await chatPanel(t);
+    f.terminal.rows = 30;
+    const chat = new Editor(f.tui, { borderColor: (text) => text, selectList: {} });
+    const submitted = [];
+    chat.onSubmit = (text) => submitted.push(text);
+    chat.setText("chat draft");
+    f.mode.editorContainer.clear();
+    f.mode.editorContainer.addChild(chat);
+    f.tui.setFocus(chat);
+    f.paint();
+    const opened = f.openAgentsPanel();
+    f.paint();
+    f.input("m");
+    f.input("agent draft");
+    assert(f.shows("agent draft"));
+    if (interruption === "native search") {
+      const search = "\x1b[102;6u"; // Ctrl+Shift+F
+      f.input(search);
+      assert(f.shows("Find in transcript"));
+      await tick();
+      assert.notEqual(f.focus(), chat);
+      f.click(f.at("chat draft"));
+      assert.equal(f.focus(), chat);
+      await tick();
+      f.input("\x1b[98;1:3u"); // Pi can restore search before filtering a Kitty release.
+      f.input(search);
+      assert(!f.shows("Find in transcript"));
+    } else {
+      const passive = interruption === "popup closing on focus";
+      let visible = passive;
+      const popup = f.tui.showOverlay(
+        {
+          render: () => ["Temporary"],
+          invalidate() {},
+          set focused(value) {
+            if (passive && value) popup.hide();
+          },
+        },
+        { nonCapturing: passive, visible: () => visible },
+      );
+      assert(f.pane().isFocused());
+      // Ctrl+click reaches the editor; a plain backdrop click dismisses Agents.
+      const point = f.at("chat draft");
+      f.mouse(point, "M", 16);
+      f.mouse(point, "m", 16);
+      assert.equal(f.focus(), chat);
+      visible = true;
+      popup.focus();
+      if (!passive) {
+        assert(popup.isFocused());
+        popup.hide();
+      }
+      f.paint();
+    }
+    f.input("\r");
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(submitted, ["chat draft"]);
+    await tick();
+    assert.equal(f.tui.hasOverlayEntries, false);
+    await opened;
+    f.openAgentsPanel();
+    assert(f.shows("agent draft"));
+    f.input("\r");
+    assert.deepEqual(f.sent, [["run-fixture-agent", "agent draft"]]);
+  });
+}
+
+test("a transient capturing popup pauses Agents and cancels Stop", async (t) => {
+  const f = await supervision(t);
+  const pane = f.focus();
+  f.input("s");
+  assert(f.shows("Ctrl+S stop"));
+  const popup = f.tui.showOverlay({ render: () => ["Other"], invalidate() {} });
+  assert(popup.isFocused());
+  popup.hide();
+  f.input("\x13");
+  assert.deepEqual(f.editorInputs, ["\x13"]);
+  await tick();
+  assert.equal(f.focus(), f.mode.editor);
+  assert.equal(f.tui.hasOverlayEntries, false);
+  f.open();
+  assert.notEqual(f.focus(), pane);
+  assert(f.shows("oak (worker/d3)"));
+  assert(!f.shows("Ctrl+S stop"));
+  f.input("\x13");
+  assert.deepEqual(f.stopped, []);
+  f.input("s");
+  assert(f.shows("Ctrl+S stop"));
+  f.input("\x13");
+  assert.deepEqual(f.stopped, ["run-oak"]);
+});
+
+for (const interruption of ["repeated focus", "Delegation"]) {
+  test(`An approval report keeps Agents active but ${interruption} pauses it`, async (t) => {
+    const f = fixture(t, { manualPaint: true });
+    const opened = f.openAgentsPanel();
+    const pane = f.focus();
+    f.paint();
+    f.input("m");
+    f.input("unsent ");
+    showApproval(f.bus, "hold");
+    closeApproval(f.bus, "hold");
+    await tick();
+    assert.equal(f.focus(), pane);
+    f.input("draft");
+    assert(f.shows("unsent draft"));
+    if (interruption === "repeated focus") f.tui.setFocus(pane);
+    else {
+      assert(f.panels.openDelegation(f.ctx));
+      assert.notEqual(f.focus(), pane);
+      await tick();
+      f.input("\x1bs");
+    }
+    f.input("\r");
+    assert.deepEqual(f.sent, []);
+    await tick();
+    assert.equal(f.tui.hasOverlayEntries, false);
+    // The paused draft was still on screen, so its Enter isn't chat's either.
+    if (interruption === "repeated focus") {
+      assert.deepEqual(f.editorInputs, []);
+      f.input("\r");
+    }
+    assert.deepEqual(f.editorInputs, ["\r"]);
+    await opened;
+    const resumed = f.openAgentsPanel();
+    assert.notEqual(f.focus(), pane);
+    assert(f.shows("unsent draft"));
+    f.input("\x1b");
+    f.input("\x1b");
+    await resumed;
+  });
+}
 
 test("a pane mount that throws after Pi inserted it leaves no overlay or focus behind", async (t) => {
   const f = fixture(t);
@@ -549,8 +1359,18 @@ async function saveReviewFixture(t) {
   const { openDelegationSaveReview } = await jiti.import(
     "../../../packages/steward/ui/delegation-save-review.ts",
   );
+  const { openDockedPanel } = await jiti.import("../../../packages/joinery/index.ts");
   const f = fixture(t, { manualPaint: true, lag: 10_000 });
-  f.paint(); // A known editor frame, before the review gets the keyboard.
+  const dock = openDockedPanel(f.tui, plainTheme, {
+    title: "Parent",
+    restoreAfterInterruption: false,
+    renderBody: () => ["Parent body"],
+    handleInput() {},
+  });
+  t.after(() => dock.close());
+  f.paint(); // A known frame, before the review gets the keyboard.
+  const parent = f.focus();
+  assert.equal(parent, f.overlays.pop().component);
   const accepts = [];
   const cancels = [];
   const dispose = openDelegationSaveReview(
@@ -559,6 +1379,7 @@ async function saveReviewFixture(t) {
     () => accepts.push(SAVE_REVIEW),
     (reason) => cancels.push(reason),
     () => false,
+    parent,
   );
   assert.equal(typeof dispose, "function", "a mounted review has a teardown");
   t.after(dispose);
@@ -566,7 +1387,7 @@ async function saveReviewFixture(t) {
   const review = f.overlays[0];
   assert.equal(f.focus(), review.component, "the review captures the keyboard");
   assert.equal(review.handle.getBounds(), undefined, "Pi has not laid out the review yet");
-  return { ...f, review, accepts, cancels };
+  return { ...f, review, parent, accepts, cancels };
 }
 
 // Do not call the component's render() directly: its output could exist before
@@ -611,6 +1432,17 @@ function dockedSaveFixture(t, { firstTranscriptRow, plan = () => SAVE_REVIEW } =
   });
   return { ...f, saved };
 }
+
+test("the Delegation toggle cannot dismiss a save review via its underlying dock", async (t) => {
+  const f = startDockedReview(dockedSaveFixture(t), "g");
+  await selectPaintedSave(f);
+  f.toggleDelegation();
+  assert.equal(f.focus(), f.review.component);
+  assert(f.shows("Save delegation settings"));
+  f.input("\x1b");
+  assert(f.shows("Delegation ·"));
+  assert.deepEqual(f.saved, []);
+});
 
 test("Delegation save review fits both choices at 42 columns and refuses a narrower screen", async (t) => {
   const f = dockedSaveFixture(t);
@@ -722,7 +1554,7 @@ test("Delegation save review accepts once only after the selected footer is pain
   await tick();
   assert.deepEqual(f.accepts, [SAVE_REVIEW]);
   assert.deepEqual(f.cancels, []);
-  assert.equal(f.focus(), f.mode.editor, "accept restores the editor");
+  assert.equal(f.focus(), f.parent, "accept returns the keyboard to its dock");
   assert.equal(f.review.handle.getBounds(), undefined, "the accepted review is gone");
 });
 
@@ -734,7 +1566,7 @@ test("Delegation save review Escape cancels a painted Save selection", async (t)
   await tick();
   assert.deepEqual(f.accepts, []);
   assert.equal(f.cancels.length, 1);
-  assert.equal(f.focus(), f.mode.editor);
+  assert.equal(f.focus(), f.parent);
 });
 
 function coverReview(t, f, bounds) {

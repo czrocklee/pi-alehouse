@@ -42,6 +42,7 @@ function inspectMembers(paths) {
       "internal/click-targets",
       "internal/panel-chrome-surface",
       "internal/panel-parts",
+      "internal/pi-keyboard",
     ].flatMap((name) => [`package/lib/${name}.js`, `package/lib/${name}.d.ts`]),
     ...checkedInternals.map((name) => `package/lib/internal/${name}`),
   ];

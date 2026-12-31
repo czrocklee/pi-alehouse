@@ -133,7 +133,8 @@ async function fixture(t, labels, { transcriptRows = 0, agentView = {} } = {}) {
     },
   });
   panels.attachHost({ mode: "tui", ui, sessionManager: parentSession }, bus);
-  const done = shortcuts.get("alt+a").handler();
+  const open = shortcuts.get("alt+a").handler;
+  let done = open();
   t.after(async () => {
     panels.dispose();
     await done;
@@ -146,10 +147,22 @@ async function fixture(t, labels, { transcriptRows = 0, agentView = {} } = {}) {
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(shown.length, 1);
   assert.equal(host.extensionOverlays.size, 0, "not through ui.custom");
-  const [handle] = shown;
+  let [handle] = shown;
+  let mounts = 1;
+  const resume = async () => {
+    await done;
+    assert.equal(tui.hasOverlayEntries, false, "the interrupted pane unmounted");
+    assert.equal(tui.getFocusedComponent(), root);
+    done = open();
+    await new Promise((resolve) => setImmediate(resolve));
+    mounts++;
+    assert.equal(shown.length, mounts);
+    assert.notEqual(shown.at(-1), handle);
+    handle = shown.at(-1);
+  };
   const paint = () => {
     tui.doRender();
-    assert.deepEqual(shown, [handle], "resize keeps the same mount");
+    assert.equal(shown.length, mounts, "resize keeps the same mount");
     assert.equal(handle.isHidden(), false);
     const box = handle.getBounds();
     assert.ok(box?.height, "the Agents frame was painted");
@@ -174,7 +187,11 @@ async function fixture(t, labels, { transcriptRows = 0, agentView = {} } = {}) {
   return {
     bus,
     terminal,
-    handle,
+    get handle() {
+      return handle;
+    },
+    root,
+    resume,
     tui,
     input,
     paint,
@@ -215,9 +232,12 @@ for (const labels of [true, false]) {
     );
     assert(!h.handle.isFocused());
     other.hide();
+    await h.resume();
     assert(h.handle.isFocused());
+    assert.deepEqual(target(h.paint(), "✕"), cross);
     h.pointer("release", cross);
     target(h.paint(), draft);
+    assert.deepEqual(h.sent, []);
   });
 
   for (const destination of ["backdrop", "✕"])
@@ -499,21 +519,21 @@ test("Agents corner drag resizes in place, preserves the draft, and cannot outli
   const nextCorner = bottomRight(grown);
   h.pointer("press", nextCorner);
   // The approval dialog takes the editor's place and the keyboard.
-  const home = h.tui.getFocusedComponent();
   const dialog = { render: () => ["Allow?"], invalidate() {}, handleInput() {} };
   showApproval(h.bus, "resize-fixture");
   h.tui.setFocus(dialog);
   h.tui.doRender();
-  assert.equal(h.handle.isHidden(), false, "the pane stays mounted");
-  assert.equal(h.handle.getBounds(), undefined, "and steps aside for the dialog");
+  assert.equal(h.handle.getBounds(), undefined, "the pane steps aside for the dialog");
   closeApproval(h.bus, "resize-fixture");
-  h.tui.setFocus(home);
-  h.paint();
+  h.tui.setFocus(h.root);
+  await h.resume();
+  const reopened = h.paint();
+  target(reopened, draft);
   const later = { x: nextCorner.x - 3, y: nextCorner.y - 3 };
   h.pointer("drag", later);
   h.pointer("release", later);
   const restored = h.paint();
-  assert.deepEqual(restored.box, grown.box, "a drag from before the yield cannot resume");
+  assert.deepEqual(restored.box, reopened.box, "a drag from before the yield cannot resume");
   target(restored, draft);
   assert.deepEqual(h.stopped, []);
   assert.deepEqual(h.sent, []);

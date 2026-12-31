@@ -46,9 +46,9 @@ panel.close();
 ```
 
 Use `openDockedPanel(tui, theme, options)` instead to join the bottom-right
-column above the footer. In Pi's fullscreen chat, the column follows the footer
-rows in each frame: Pi's built-in location and model rows, any status row, or the
-space used by a replacement footer. An empty footer takes no rows. If Joinery
+column. In Pi's fullscreen chat, the column sits above the whole input area: widgets,
+editor and footer. It follows their painted height, so docks move up as a draft
+grows. If Joinery
 can't verify the current chat frame (for example, another plugin takes over
 its measurement hook), the dock waits off screen. Hosts with a different
 layout keep a one-row bottom inset. Docks on the same renderer share a width
@@ -72,7 +72,15 @@ it closes, the previous panel regains focus with its stable frame unless a cente
 panel opened during the dialog takes focus. If you type before a dock returns, the
 current recipient keeps the key and the dock returns passively. Joinery recognizes
 Pi's editor by `getText` and `setText`; any other focused component in the layout
-counts as a dialog.
+counts as a dialog. An inline `ctx.ui.custom` editor that has both looks like chat, so
+panels stay and keys reach it before its first paint, as they do in Pi without Joinery. If
+you show one, block panel input while it's open.
+
+To keep a dock from taking the keyboard back, set `restoreAfterInterruption: false`. After a
+click in the editor, a dialog or a popup such as Pi's search, the dock then stays on
+screen without the keyboard until the user clicks its title or one of its controls, or
+you call `panel.focus()`. Don't use `tui.setFocus(view)`, which counts as another interruption.
+Closing a dock opened from this one still returns the keyboard directly.
 
 If your host announces a dialog without moving Pi focus, call
 `panel.setInputBlocked(true)` before showing it, even if another dialog is
@@ -270,8 +278,43 @@ the hit as well. `mountOverlay(tui, view, options)` shows your component as Pi's
 `options.nonCapturing` is set; its handle's `hide` ends that. If `showOverlay` throws
 after insertion, Joinery removes only an overlay it can identify on the original
 renderer, returns the focus it took and rethrows. It never pops the renderer stack.
+You can mount a view again once you've called `hide` on its last handle, even while that
+call is taking its focus. Don't keep two mounts of the same view open at once. Joinery starts
+guarding a view when `mountOverlay` returns, so don't move focus or open another overlay
+the first time `focused` turns `true`.
 `dialogHasKeyboard(tui)` reports whether a dialog in the editor's place has the
 keyboard now, for example to say why a panel opened then isn't shown yet.
+
+Before you open a panel or take focus, `readPanelKeyboard(tui)` tells you who has the
+keyboard: the focused component as `owner`, and what it is as `kind`.
+
+- `"editor"`: Pi's editor, or [one that looks like it](#focus-and-controls).
+- `"other"`: a dock, another non-capturing overlay or nothing.
+- `"inline"`: a dialog in the editor's place.
+- `"popup"`: a capturing overlay, or a control in its `Container`, `Box` or `MouseRegion`.
+- `"unknown"`: Joinery can't tell. Leave the keyboard alone, as you would if the call throws.
+
+It goes by focus, not by what is painted on top. A structural host without Pi's
+`getFocusedComponent` can't report focus: `kind` is `"other"` and `owner` is `undefined`,
+not `null`, so your panel can still open there.
+
+Pi can give the keyboard back to an overlay after an interruption. To prevent that for a
+custom view, call `interruptPanelFocus(tui, view)` first thing in its `focused` setter
+when the value is `false`. It neither moves focus nor closes the view, so cancel your own
+pending actions too: `focused` can turn `true` again without the user asking. While a
+view from `mountOverlay` still covers Pi's editor, Joinery drops submit and follow-up
+keys until you call `handle.focus()` while the view is visible. If you close it first, they
+stay dropped for every recipient, even a popup opened meanwhile, until Pi has written a
+frame without that view.
+
+`beginDockChild(tui, child)` lets a view opened from a `restoreAfterInterruption: false` dock
+give the keyboard back to it. Call it right before `mountOverlay`. It returns `undefined`
+if no such dock has the keyboard. Otherwise pass the child's `focused` changes to
+`handoff.focusChanged(value)` and close once with `handoff.close(handle)`, not
+`handle.hide()`. If mounting throws, call `handoff.close()`. The child must take the
+keyboard while mounting, and the handoff ends if anything else takes it. `close` returns
+whether the dock got the keyboard back, not whether the user saw or confirmed anything.
+
 `watchTerminalFocusLoss(tui, onLoss)` observes terminal focus loss reported to
 fullscreen Pi, not changes between components. It returns `undefined` if unsupported.
 Check `current()` before relying on the observer and call `dispose()` on teardown.
@@ -297,22 +340,26 @@ For a passive dock that can take focus on request, use
 and the layout you would pass to `stackedOverlayOptions`. Joinery sets
 `nonCapturing: true` and mounts the overlay. The handle exposes only `hide`,
 `focus`, `isFocused`, `isHidden`, `getBounds` and `onFocusChange`, not Pi's
-`setHidden` or `unfocus`. Forward changes in the `view.focused` setter to
-`handle.onFocusChange(focused)`. Call `handle.hide()` before `member.leave()`.
+`setHidden` or `unfocus`. Forward changes first thing in the `view.focused` setter to
+`handle.onFocusChange(focused)`. With `restoreAfterInterruption: false` in `layout`, check
+`handle.isFocused()` before handling a key: Pi can set `view.focused` on a dock that is
+still interrupted. Call `handle.hide()` before `member.leave()`.
 
 - For an immediate request, call `handle.focus()`. If earlier docks haven't
   painted at the current width and height, wait until your dock is visible.
 - For a request that may need to wait, save `const request = member.captureRevealFocus()`
   when the user asks, before mounting a new dock. On reveal, if the request
   still stands, call `request(handle)` once, not `handle.focus()`. This checks
-  that focus hasn't moved elsewhere. Cancel the request on intervening input
+  that focus hasn't moved elsewhere. It also does nothing if an overlay was shown and
+  closed since you saved the request, even a passive one: losing the request is better
+  than taking the user's next key. Cancel the request on intervening input
   or teardown. Cancel pending requests and held gestures when notified of a
   dialog, even if it ends between paints.
 
 If the focused dock closes or loses room, Joinery returns the keyboard to
 whoever it displaced, if still available. That can be another panel, not
 just the editor. The first key while the dock is out of room goes there,
-not to the invisible dock. A dialog in between doesn't end this handoff.
+not to the invisible dock. By default, a dialog in between doesn't end this handoff.
 Closing a passive dock leaves focus alone.
 
 In a custom fullscreen layout, this first-key guarantee depends on Pi 1.10.0's
@@ -532,7 +579,7 @@ even if two views use the same callback. Native Pi controls are unaffected.
 ## Limits
 
 Only the package root, `./controls` and `./format` are public imports; don't import internal
-files. Pi provides the runtime. The private renderer hooks behind footer measurement,
+files. Pi provides the runtime. The private renderer hooks behind input area measurement,
 selection, backdrop handling and overlay recovery aren't a public API, and Joinery doesn't
 overwrite hooks another extension takes over. Use matching Joinery builds when several
 plugins share a renderer: older previews don't understand the current selection cleanup

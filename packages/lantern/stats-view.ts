@@ -2,7 +2,6 @@ import type { TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi
 import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 import {
   createClickTargets,
-  dialogHasKeyboard,
   fitKeyHints,
   fitPanelEdge,
   fitTabs,
@@ -19,6 +18,7 @@ import {
   dockPlacement,
   escapeHint,
   inspectorFrame,
+  monitorPointerAllowed,
   panelSize as size,
 } from "./monitor-dock.ts";
 import {
@@ -118,7 +118,7 @@ export class StatsView {
   }
 
   handleInput(data: string): void {
-    if (this.disposed) return;
+    if (this.disposed || (this.onFocusChange && !this.options.isFocused())) return;
     this.targets.cancel();
     if (matchesKey(data, "escape")) return this.back();
     for (const tab of VIEWS) if (matchesKey(data, `${tab + 1}` as "1")) return this.select(tab);
@@ -140,7 +140,7 @@ export class StatsView {
     const { tui, place } = this.options;
     const bounds = place.paintBounds();
     const blocked =
-      dialogHasKeyboard(tui) ||
+      !monitorPointerAllowed(tui, this) ||
       this.painted?.placement !== dockPlacement(tui, bounds.bottom) ||
       event.width !== this.painted.width ||
       this.painted.height > bounds.room;

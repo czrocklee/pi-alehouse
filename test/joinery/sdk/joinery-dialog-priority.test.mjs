@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Container, stripTerminalSequences, TuiAltScreen } from "@earendil-works/pi-tui";
+import { Box, Container, stripTerminalSequences, TuiAltScreen } from "@earendil-works/pi-tui";
 import { openCenteredPanel, openDockedPanel } from "../../../packages/joinery/index.ts";
 import {
   joinDock,
@@ -212,6 +212,100 @@ for (const [previous, open, bothNew] of [
     }
   });
 }
+
+for (const editable of [true, false]) {
+  const child = editable ? "editor" : "control";
+  test(`a centered panel revealed behind a popup leaves its ${child} focused`, async (t) => {
+    const f = fixture(t);
+    const dismiss = f.dialog();
+    const { keys } = centered(t, f);
+    assert.doesNotMatch(f.paint(), /Panel body/);
+    dismiss();
+    const field = {
+      ...(editable ? f.editor : {}),
+      render: () => ["Popup"],
+      invalidate() {},
+      handleInput: (data) => f.keys.push(["popup", data]),
+    };
+    const container = new Container();
+    container.addChild(field);
+    const popup = f.tui.showOverlay(container, { anchor: "top-left", width: 10 });
+    t.after(() => popup.hide());
+    f.tui.setFocus(field);
+    assert.match(f.paint(), /Panel body/);
+    await tick();
+    f.key("x");
+    assert.deepEqual(f.keys, [["popup", "x"]]);
+    assert.deepEqual(keys, []);
+  });
+}
+
+for (const open of [openDockedPanel, openCenteredPanel]) {
+  test(`${open.name} ignores a hidden popup's old reference to the returning editor`, async (t) => {
+    const f = fixture(t);
+    const history = new Container();
+    history.addChild(f.editor);
+    const hidden = f.tui.showOverlay(history, { nonCapturing: true, visible: () => false });
+    t.after(() => hidden.hide());
+    const { keys } = panelWithKeys(t, f, open, "Panel", 30);
+    const panel = f.tui.getFocusedComponent();
+    f.paint();
+    const dismiss = f.dialog();
+    f.paint();
+    dismiss();
+    f.paint();
+    await tick();
+    assert.ok(f.tui.getFocusedComponent() === panel);
+    f.key("x");
+    assert.deepEqual(keys, ["x"]);
+  });
+}
+
+test("a delayed request cannot take the same editor away from its new capture", (t) => {
+  const f = fixture(t);
+  const member = joinDock(f.tui);
+  const restore = member.captureRevealFocus();
+  const pin = f.tui.showOverlay(
+    { render: () => ["Waiting"], invalidate() {} },
+    { nonCapturing: true },
+  );
+  const box = new Box();
+  box.addChild(f.editor);
+  // Let the popup become visible without Pi first focusing its root.
+  let visible = false;
+  const popup = f.tui.showOverlay(box, { visible: () => visible });
+  t.after(() => {
+    popup.hide();
+    pin.hide();
+    member.leave();
+  });
+  visible = true;
+  f.paint();
+  restore(pin);
+  assert.ok(f.tui.getFocusedComponent() === f.editor);
+  f.key("x");
+  assert.deepEqual(f.keys, [["editor", "x"]]);
+});
+
+test("a pending centered return cannot override an explicit unfocus target", async (t) => {
+  const f = fixture(t);
+  const view = {
+    render: () => ["Panel"],
+    invalidate() {},
+    handleInput: (key) => f.keys.push(["panel", key]),
+  };
+  const panel = mountOverlay(f.tui, view);
+  t.after(() => panel.hide());
+  f.paint();
+  const dismiss = f.dialog();
+  f.paint();
+  panel.unfocus({ target: f.editor });
+  dismiss();
+  f.paint();
+  await tick();
+  f.key("x");
+  assert.deepEqual(f.keys, [["editor", "x"]]);
+});
 
 test("closing a dialog-held panel focused by a body click returns the next key to the editor", async (t) => {
   const f = fixture(t);

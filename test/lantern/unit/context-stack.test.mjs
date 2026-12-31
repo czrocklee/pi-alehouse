@@ -172,6 +172,33 @@ test("a growing, refocused Lantern Context pin preserves the factory dock in its
   assert.deepEqual(h.editorInputs, []);
 });
 
+test("a popup opened while Context checks its click target cancels the close", (t) => {
+  let interrupt;
+  const h = fixture(t, 60, {
+    readContext() {
+      interrupt?.();
+      return snapshot;
+    },
+  });
+  const pin = h.context();
+  h.paint();
+  const rows = h.tui.getScreenLines().map(plain);
+  const y = rows.findIndex((line) => line.includes("✕"));
+  assert.ok(y >= 0);
+  const x = rows[y].indexOf("✕");
+  const mouse = `\x1b[<0;${x + 1};${y + 1}`;
+  h.tui.handleTerminalInput(`${mouse}M`);
+  let popup;
+  interrupt = () => {
+    interrupt = undefined;
+    popup = h.tui.showOverlay({ render: () => ["Dialog"], invalidate() {} });
+  };
+  t.after(() => popup?.hide());
+  h.tui.handleTerminalInput(`${mouse}m`);
+  assert.ok(popup?.isFocused());
+  assert.ok(h.tui.overlayStack.includes(pin), "the interrupted close must not unpin Context");
+});
+
 test("input with no room for the focused Context pin retires its later restore", (t) => {
   const h = fixture(t);
   h.context();
@@ -340,7 +367,9 @@ test("Context pinned under a dialog shows once it is answered, and steps aside f
     assert.equal(host.extensionDialogs.length, 0);
     assert.equal(tui.hasOverlay(), true, "Context returns once the last dialog is answered");
     assert.equal(tui.overlayStack.at(-1).component, pin, "the same pinned view returns");
-    assert.equal(tui.getFocusedComponent(), pin, "with the keyboard it had before the dialogs");
+    assert.ok(tui.getFocusedComponent() === editor, "Context returns without taking focus");
+    await context();
+    assert.equal(tui.getFocusedComponent(), pin, "a fresh command takes the keyboard");
     assert.deepEqual(errors, []);
   } finally {
     firstAbort.abort();

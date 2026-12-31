@@ -834,6 +834,12 @@ if (process.argv[2] !== "--worker") {
       // Only its confirmed-idle settlement should retire the orphaned observation.
       currentUsage = { tokens: 357421, contextWindow: 500000, percent: 71.4842 };
       await emit("message_start", { message: mainResponse() });
+      assert.equal(focused, editor, "the dialog left the pin passive");
+      paintPanel(contextPanel);
+      contextPanel.component.handleInput("n");
+      assert.doesNotMatch(paintPanel(contextPanel), /replay: observed/);
+      await commands.get("alehouse-context").handler("", ctx);
+      assert.equal(focused, contextPanel.component);
       paintPanel(contextPanel);
       contextPanel.component.handleInput("n"); // inspect the panel's replay attribution
       assert.match(paintPanel(contextPanel), /replay: observed/);
@@ -864,6 +870,8 @@ if (process.argv[2] !== "--worker") {
       );
       assertNoProgress(settledFooter + settledPanel);
       contextPanel.component.handleInput("\x1b"); // leave the note, keep the context panel pinned
+      contextPanel.handle.unfocus();
+      assert.equal(focused, editor);
       await emit("session_compact", reportedSummary()); // late, no reliable start remains
       await emit("session_before_compact", previousSummary);
       assert.doesNotMatch(

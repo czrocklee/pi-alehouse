@@ -250,11 +250,43 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.match(notice, /Delegation panel is unavailable/u);
     assert.doesNotMatch(notice, /not open|\/new\b/u);
     assert(parent.getActiveToolNames().includes("agent_spawn"));
+    await parent.prompt("/alehouse-delegation", { preflightResult: () => {} });
+    const [summary] = notify.mock.calls[2].arguments;
+    assert.match(summary, /Session choice: On/u);
+    assert.match(summary, /Delegation panel is unavailable/u);
+    assert.doesNotMatch(summary, /Use fullscreen/u);
     await parent.prompt("/alehouse-delegation off", { preflightResult: () => {} });
-    assert.match(notify.mock.calls[2].arguments[0], /Delegation is off/);
+    assert.match(notify.mock.calls[3].arguments[0], /Delegation is off/);
     late.reject(new Error("UI closed"));
     await nextTurn();
     assert(!parent.getActiveToolNames().some((name) => name.startsWith("agent_")));
+  });
+
+  test("a popup interrupting the fullscreen command leaves one actionable summary", async (t) => {
+    const popup = {};
+    let focus = { getText() {}, setText() {} };
+    const tui = {
+      mode: "fullscreen",
+      getFocusedComponent: () => focus,
+      getScreenLines: () => ["editor"],
+      overlayStack: [],
+      renderNow() {
+        this.overlayStack.push({ component: popup });
+        focus = popup;
+      },
+      requestRender() {},
+    };
+    const { parent, notices } = await fixture(t, {
+      setWidget(key, factory) {
+        if (key === "alehouse-panel-host") factory?.(tui);
+      },
+    });
+    await parent.prompt("/alehouse-delegation", { preflightResult: () => {} });
+    assert.ok(focus === popup);
+    const summary = onlyNotice(notices);
+    assert.match(summary, /Session choice: On/u);
+    assert.match(summary, /keyboard.*try again/iu);
+    assert.doesNotMatch(summary, /Use fullscreen/u);
   });
 
   test("a custom UI can reject a routing repaint after delegation changes", async (t) => {

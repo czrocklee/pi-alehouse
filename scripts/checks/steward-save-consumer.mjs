@@ -96,7 +96,14 @@ function fullscreen() {
     hideCursor() {},
   };
   const tui = new TuiAltScreen(terminal, false);
-  const editor = { render: () => [">"], invalidate() {}, getText: () => "", setText() {} };
+  const editorKeys = [];
+  const editor = {
+    render: () => [">"],
+    invalidate() {},
+    getText: () => "",
+    setText() {},
+    handleInput: (data) => editorKeys.push(data),
+  };
   function mount(component) {
     tui.setLayoutRoot(component);
     tui.setFocus(component);
@@ -121,7 +128,15 @@ function fullscreen() {
     await tick(); // Steward verifies the composed screen after Pi's terminal write.
     return tui.getScreenLines().map(stripTerminalSequences).join("\n");
   }
-  return { tui, terminal, select, paint, input, written: () => stripTerminalSequences(output) };
+  return {
+    tui,
+    terminal,
+    select,
+    paint,
+    input,
+    editorKeys,
+    written: () => stripTerminalSequences(output),
+  };
 }
 
 sdk.initTheme("dark", false);
@@ -308,8 +323,14 @@ async function checkSave(key, mode, model) {
     const width = terminal.columns;
     terminal.columns--;
     await refuse(/terminal resized/i, "\r");
+    // No current frame proves the dock fits when the resized review closes.
+    // The editor receives the first key. Request the dock again at 41 columns.
+    await paint(key);
+    assert.deepEqual(host.editorKeys, [key]);
+    checkFiles();
+    assert.doesNotMatch(await host.toggle(), /Delegation/);
     terminal.columns = 41;
-    await paint();
+    await host.open();
     await refuse(unseen, key);
     terminal.columns = width;
     await paint();

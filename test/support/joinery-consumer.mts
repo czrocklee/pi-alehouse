@@ -42,7 +42,7 @@ registerHooks({
     return result;
   },
 });
-const { stripTerminalSequences, TuiAltScreen, TuiMainScreen, visibleWidth } =
+const { Box, Container, stripTerminalSequences, TuiAltScreen, TuiMainScreen, visibleWidth } =
   await import("@earendil-works/pi-tui");
 const { openCenteredPanel, openDockedPanel } = await import("@pi-alehouse/joinery");
 const controls = await import("@pi-alehouse/joinery/controls");
@@ -259,6 +259,35 @@ try {
   input("\x1b[I");
   assert.equal(losses, 1);
   assert.deepEqual(rootInput, []);
+
+  const field = { ...root, render: () => ["Field"] };
+  const standalone = tui.showOverlay(field, { nonCapturing: true });
+  standalone.focus();
+  assert.deepEqual(controls.readPanelKeyboard(tui), { kind: "other", owner: field });
+  standalone.hide();
+
+  // Even a raised passive mirror cannot transfer a visible capture's field.
+  const box = new Box();
+  box.addChild(field);
+  const container = new Container();
+  container.addChild(box);
+  const capture = tui.showOverlay(container);
+  let visible = true;
+  const pin = tui.showOverlay(field, { nonCapturing: true, visible: () => visible });
+  pin.focus();
+  assert.deepEqual(controls.readPanelKeyboard(tui), { kind: "unknown", owner: field });
+  visible = false;
+  assert.deepEqual(controls.readPanelKeyboard(tui), { kind: "popup", owner: field });
+  visible = true;
+  capture.focus();
+  tui.setFocus(field);
+  assert.equal(controls.readPanelKeyboard(tui).kind, "popup");
+  pin.hide();
+  capture.hide();
+  assert.deepEqual(controls.readPanelKeyboard(tui), { kind: "editor", owner: root });
+  tui.setFocus(field);
+  assert.deepEqual(controls.readPanelKeyboard(tui), { kind: "unknown", owner: field });
+  tui.setFocus(root);
 
   const inlaidLabels: PanelAppearance = { borderLabels: true };
   applyPanelAppearance(inlaidLabels);
@@ -477,11 +506,19 @@ try {
     },
     invalidate: noop,
   };
-  custom = controls.mountPassiveDock(tui, view, member, { width: 30 });
+  custom = controls.mountPassiveDock(tui, view, member, {
+    width: 30,
+    restoreAfterInterruption: false,
+  });
   assert.equal("setHidden" in custom, false);
   assert.equal("unfocus" in custom, false);
   paint();
   assert.equal(tui.getFocusedComponent(), root);
+  custom.focus();
+  assert.ok(custom.isFocused());
+  tui.setFocus(root);
+  input("w");
+  assert.deepEqual(rootInput, ["q", "w"], "the custom dock gave the keyboard back");
   const popup = tui.showOverlay(
     { render: () => ["Popup"], invalidate: noop },
     { nonCapturing: true, width: 15 },
@@ -504,6 +541,68 @@ try {
   assert.deepEqual(errors, [], "panel teardown does not wait for the close callback");
   await setImmediate();
   assert.deepEqual(errors, [closeFailure], "a late close failure still reaches the plugin");
+
+  const slot = new Container();
+  tui.setLayoutRoot(slot);
+  function show(component: Component) {
+    slot.clear();
+    slot.addChild(component);
+    tui.setFocus(component);
+  }
+  show(root);
+  const dialog = { render: () => ["Continue?"], invalidate: noop };
+  for (const restore of [true, false]) {
+    const keys: string[] = [];
+    const dock = openDockedPanel(tui, theme, {
+      title: "Policy",
+      ...(restore ? {} : { restoreAfterInterruption: false }),
+      renderBody: () => ["Dock body"],
+      handleInput(data) {
+        keys.push(data);
+      },
+    });
+    assert.ok(currentHandle().isFocused());
+    paint();
+    show(dialog);
+    assert.deepEqual(controls.readPanelKeyboard(tui), { kind: "inline", owner: dialog });
+    assert.doesNotMatch(paint().join("\n"), /Dock body/u);
+    show(root);
+    assert.match(paint().join("\n"), /Dock body/u);
+    await setImmediate();
+    assert.equal(currentHandle().isFocused(), restore);
+    const before: number = rootInput.length;
+    input("x");
+    assert.deepEqual(rootInput.slice(before), restore ? [] : ["x"]);
+    dock.focus();
+    input("y");
+    assert.deepEqual(keys, restore ? ["x", "y"] : ["y"]);
+    const parent = tui.getFocusedComponent();
+    assert.ok(parent);
+    if (!restore) {
+      let handoff: ReturnType<typeof controls.beginDockChild>;
+      const child = {
+        ...dialog,
+        set focused(value: boolean) {
+          handoff?.focusChanged(value);
+        },
+      };
+      handoff = controls.beginDockChild(tui, child);
+      assert.ok(handoff);
+      const handle = controls.mountOverlay(tui, child);
+      assert.ok(handle.isFocused());
+      assert.ok(handoff.close(handle));
+      await setImmediate();
+      assert.equal(tui.getFocusedComponent(), parent);
+    }
+    const popup = tui.showOverlay(dialog);
+    assert.ok(popup.isFocused());
+    popup.hide();
+    input("z");
+    assert.equal(tui.getFocusedComponent(), restore ? parent : root);
+    assert.equal(keys.at(-1), restore ? "z" : "y");
+    if (!restore) assert.equal(rootInput.at(-1), "z");
+    dock.close();
+  }
 } finally {
   tui.stop({ preserveScreen: true });
 }

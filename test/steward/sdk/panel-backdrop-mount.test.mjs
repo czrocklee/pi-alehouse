@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { createEventBus, initTheme, InteractiveMode } from "@earendil-works/pi-coding-agent";
-import { TuiAltScreen, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Container, TuiAltScreen, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { detailView, plainTheme } from "../../support/detail-fixture.mjs";
 import { parentSession, showApproval, closeApproval } from "../../support/approval-ui.mjs";
@@ -32,7 +32,8 @@ function fixture(t) {
   const opened = [],
     settled = [],
     notices = [],
-    rootClicks = [];
+    rootClicks = [],
+    rootKeys = [];
   const tui = new TuiAltScreen(terminal, false, undefined, {
     copyOnSelect: false,
     openUrl: (value) => opened.push(value),
@@ -67,10 +68,13 @@ function fixture(t) {
     },
     invalidate() {},
     // Stands in for Pi's editor, which has the keyboard by default.
+    handleInput: (key) => rootKeys.push(key),
     getText: () => "",
     setText() {},
   };
-  tui.setLayoutRoot(root);
+  const slot = new Container();
+  slot.addChild(root);
+  tui.setLayoutRoot(slot);
   tui.setFocus(root);
   tui.beforeTerminalStart();
   t.after(() => {
@@ -124,7 +128,6 @@ function fixture(t) {
     assert.ok(search && search !== panel && search !== root, "search took focus from the panel");
     input("\x1b"); // Esc closes native search, not the panel.
     assert.equal(searchPainted(), false, "Esc closed native search");
-    assert.equal(tui.getFocusedComponent(), panel, "Esc restored focus to the same panel");
   };
   const visibleHandle = () => {
     assert.equal(shown.size, 1, "exactly one overlay is mounted");
@@ -133,7 +136,7 @@ function fixture(t) {
     assert.ok(handle.isFocused() && handle.getBounds(), "overlay is focused and painted");
     return handle;
   };
-  const assertDismissedLink = () => {
+  const assertDismissedLink = (paused) => {
     assert.equal(tui.hasOverlay(), false, "the owner removed the overlay");
     assert.deepEqual(opened, [], "dismissal did not activate the underlying link");
     // A watcher on a dead handle could still leak even if the link works again.
@@ -141,7 +144,8 @@ function fixture(t) {
     paint();
     click();
     assert.deepEqual(opened, [url], "the same visible link receives a new native click");
-    assert.deepEqual(notices, []);
+    if (paused) assert.match(notices[0][0], /draft.*Alt\+A/i);
+    assert.equal(notices.length, Number(paused));
   };
   /** A dialog takes the editor's place and the keyboard, as Pi shows an ask. */
   const dialog = () => {
@@ -161,9 +165,11 @@ function fixture(t) {
     opened,
     settled,
     rootClicks,
+    rootKeys,
     visibleHandle,
     assertDismissedLink,
     nativeMouse: () => tui.dispatchMouseToOverlay === nativeDispatch,
+    rootFocused: () => tui.getFocusedComponent() === root,
   };
 }
 
@@ -216,16 +222,17 @@ function mountAgentsPanel(t, f) {
 for (const [scenario, sequence] of [
   ["direct", "no permission prompt"],
   ["hidden", "click while hidden"],
-  ["interrupted", "press before hide, release after restore"],
-  ["search", "press before native search, release after Esc"],
+  ["interrupted", "press before pause, release after reopen"],
+  ["search", "press before native search, release after reopening Agents"],
 ]) {
   test(`Agents panel real onHandle: ${sequence} keeps the draft until a fresh backdrop click`, async (t) => {
     const f = fixture(t);
     const { open, sent, stopped } = mountAgentsPanel(t, f);
-    const done = open();
-    await tick(); // A real SDK turn, including onHandle after the factory.
+    let done = open();
+    await tick();
     f.paint();
-    const handle = f.visibleHandle();
+    let handle = f.visibleHandle();
+    const paused = scenario !== "direct";
     f.input("m");
     f.input(draft);
     const draftPainted = () => f.paint().some((line) => line.includes(draft));
@@ -238,38 +245,49 @@ for (const [scenario, sequence] of [
     }
     if (scenario === "search") {
       f.crossNativeSearch();
-    } else if (scenario !== "direct") {
+    } else if (paused) {
       showApproval(f.bus, "fixture-ask");
       const answered = f.dialog();
       assert.equal(draftPainted(), false, "the draft is out of the way during the ask");
-      assert.equal(handle.isHidden(), false, "the pane stays mounted, stepped aside");
+      assert.equal(handle.isHidden(), false, "the pane has not been removed inside setFocus");
       assert.equal(handle.isFocused(), false);
       if (scenario === "hidden") {
         f.click(rootControl);
         assert.deepEqual(f.rootClicks, [rootControl], "a click during the ask is routed natively");
       }
-      assert.equal(f.settled.length, 0, "yield does not complete the custom request");
+      assert.equal(f.settled.length, 0);
       closeApproval(f.bus, "fixture-ask");
       answered();
+    }
+    if (paused) {
+      await tick();
+      assert.equal(f.settled.length, 1, "the interrupted panel was unmounted");
+      await done;
+      assert.ok(f.rootFocused(), "ending the interruption returned the keyboard to the editor");
+      assert.ok(f.nativeMouse(), "the old backdrop was unwatched");
+      done = open();
       assert.ok(draftPainted(), "the draft returned with the same Run");
-      await tick(); // The pane takes its keyboard back with the frame that shows it.
-      assert.equal(f.visibleHandle(), handle, "the Agents panel was restored in place");
+      handle = f.visibleHandle();
     }
     if (interrupted) {
       f.release();
       await tick(); // Let any owner settlement propagate before a fresh click.
       assert.deepEqual(f.opened, [], "the stale release did not activate the link underneath");
-      assert.equal(f.settled.length, 0, "an interrupted gesture cannot close on release");
+      assert.equal(
+        f.settled.length,
+        Number(paused),
+        "an interrupted gesture cannot close on release",
+      );
       assert.ok(draftPainted(), "the trailing release did not drop the draft");
       assert.equal(f.visibleHandle(), handle, "the same Agents panel stays open");
     }
 
     f.press();
-    assert.equal(f.settled.length, 0, "a fresh press alone does not dismiss");
+    assert.equal(f.settled.length, Number(paused), "a fresh press alone does not dismiss");
     f.release();
-    assert.equal(f.settled.length, 1, "a fresh backdrop click settles exactly once");
+    assert.equal(f.settled.length, Number(paused) + 1, "a fresh click settles exactly once");
     await done;
-    f.assertDismissedLink();
+    f.assertDismissedLink(paused);
     assert.deepEqual(sent, [], "dismissing does not send the draft");
     assert.deepEqual(stopped, [], "dismissing does not request Stop");
 
@@ -308,6 +326,10 @@ for (const crossSearch of [false, true]) {
     assert.ok(statsPainted(), "Stats was painted");
     if (crossSearch) {
       f.crossNativeSearch();
+      f.input("z");
+      assert.deepEqual(f.rootKeys, ["z"]);
+      await tick();
+      assert.ok(f.rootFocused(), "Stats left the keyboard with the editor");
       assert.ok(statsPainted(), "Stats stayed pinned after search");
     }
     assert.ok(f.nativeMouse(), "Stats did not install a backdrop watcher");

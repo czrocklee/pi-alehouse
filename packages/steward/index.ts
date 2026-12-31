@@ -45,7 +45,7 @@ const rolePresetsOnly =
   "Every role in this session uses its own role preset; the default changes no route.";
 
 /** The Delegation panel's choices as text, where the panel cannot open. */
-function delegationSummary(routing: SessionRouting, command: string): string {
+function delegationSummary(routing: SessionRouting, command: string, hint: string): string {
   const named = (name: string) => `${name}${routing.edited(name) ? "*" : ""}`;
   const { preset, followsDefault } = routing;
   const choices = followsDefault ? "on, off or a preset name" : "on or off";
@@ -57,7 +57,7 @@ function delegationSummary(routing: SessionRouting, command: string): string {
     `presets: ${routing.presets.map(named).join(", ")}`,
     ...(!followsDefault ? [rolePresetsOnly] : []),
     "",
-    `Change it with ${command} ${choices}. Use fullscreen Pi to see the full panel.`,
+    `Change it with ${command} ${choices}. ${hint}`,
   ].join("\n");
 }
 
@@ -332,8 +332,10 @@ export default function steward(pi: ExtensionAPI): void {
         return;
       }
       if (tokens.length === 0) {
-        if (ctx.hasUI && supervision.openDelegation(ctx)) return;
-        notify(ctx, delegationSummary(live.routing, command), "info");
+        const hint = ctx.hasUI
+          ? supervision.openDelegation()
+          : "Use fullscreen Pi to see the full panel.";
+        if (hint) notify(ctx, delegationSummary(live.routing, command, hint), "info");
         return;
       }
       if (tokens.length > 1) {

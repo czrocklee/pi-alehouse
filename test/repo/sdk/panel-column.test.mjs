@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import { Container, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { createJiti } from "jiti";
 import { applyPanelAppearance, panelAppearance } from "../../../packages/joinery/controls.ts";
 import {
@@ -17,6 +17,12 @@ import { costBill } from "../../support/cost-bill.mjs";
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false });
 const { createMonitorPanels } = await jiti.import("../../../packages/lantern/monitor-panels.ts");
 const { registerStats } = await jiti.import("../../../packages/lantern/stats.ts");
+const { createChatViewport } = await import(
+  new URL(
+    "modes/interactive/chat-viewport.js",
+    import.meta.resolve("@earendil-works/pi-coding-agent"),
+  ).href
+);
 const label = "界e\u0301🍺";
 const long = label.repeat(20);
 const source = { rawTokens: 300, tokens: 300, count: 1 };
@@ -221,6 +227,119 @@ async function checkStatsColumn(t, borderLabels, order) {
   assert.match(restored.screen.join("\n"), /Model +Req/u);
 }
 
+async function narrowDock(t, name) {
+  const f = column(t, true);
+  if (name === "Cost") f.usage.splice(1);
+  else {
+    attachStats(t, f);
+    Object.assign(f.terminal, { columns: 57, rows: 22 });
+    const { root } = createChatViewport({
+      document: new Container(),
+      pendingMessages: new Container(),
+      status: new Container(),
+      editor: f.mode.editorContainer,
+      footer: { render: () => ["location", "model"], invalidate() {} },
+    });
+    f.tui.setLayoutRoot(root);
+  }
+  f.open(name);
+  const { boxes } = await f.settle();
+  const before = boxes[name];
+  assert(before.width < Math.min(84, f.terminal.columns), "Delegation must widen the column");
+  if (name === "Stats") assert(before.row < 3, "no room for Delegation before Stats shrinks");
+  assert.ok(f.focus() === f.mode.editor);
+  return { f, before };
+}
+
+for (const name of ["Cost", "Stats"]) {
+  for (const trigger of ["Alt+S", "command"]) {
+    test(`Delegation takes the first key when ${trigger} widens ${name}`, async (t) => {
+      const { f, before } = await narrowDock(t, name);
+      if (trigger === "Alt+S") f.toggleDelegation();
+      else assert.equal(f.panels.requestDelegation("command"), undefined);
+      assert.equal(f.overlays.length, 2);
+      const [lower, delegation] = f.overlays;
+      assert.ok(f.focus() === delegation.component, "Delegation takes focus before the next paint");
+      f.input("\x1b[C");
+      const screen = f.paint().join("\n");
+      const after = lower.handle.getBounds();
+      assert(after?.width > before.width);
+      assert.equal(delegation.handle.getBounds()?.width, after.width);
+      if (name === "Stats") assert(after.height < before.height);
+      else assert.equal(after.height, before.height);
+      assert.match(screen, /● Supervisor/u);
+      assert.doesNotMatch(screen, /Delegation: .*retry/u);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(f.editorInputs, []);
+      f.input("\x1b");
+      assert.ok(f.focus() === f.mode.editor);
+    });
+  }
+}
+
+test("a nested Delegation command during column reflow shares the opening pin", async (t) => {
+  const { f } = await narrowDock(t, "Cost");
+  const paint = f.tui.renderNow.bind(f.tui);
+  let nested = false;
+  t.mock.method(f.tui, "renderNow", () => {
+    if (!nested && f.tui.overlayStack.length === 2) {
+      nested = true;
+      assert.equal(f.panels.requestDelegation("command"), undefined);
+    }
+    paint();
+  });
+  assert.equal(f.panels.requestDelegation("command"), undefined);
+  assert(nested);
+  assert.equal(f.overlays.length, 2);
+  assert.ok(f.focus() === f.overlays[1].component);
+});
+
+for (const interruption of ["popup", "paint error", "focus error", "shutdown"]) {
+  test(`a ${interruption} while widening Cost interrupts the Delegation open`, async (t) => {
+    const { f, before } = await narrowDock(t, "Cost");
+    const paint = f.tui.renderNow.bind(f.tui);
+    let popup;
+    t.mock.method(f.tui, "renderNow", () => {
+      if (f.tui.overlayStack.length === 2) {
+        if (interruption === "focus error") {
+          paint();
+          t.mock.method(
+            f.tui,
+            "getFocusedComponent",
+            () => {
+              throw new Error("fixture focus");
+            },
+            { times: 1 },
+          );
+          return;
+        }
+        if (interruption === "shutdown") f.panels.dispose();
+        if (interruption !== "popup") throw new Error("fixture paint");
+        popup = f.tui.showOverlay({ invalidate() {}, render: () => ["New popup"] });
+      }
+      paint();
+    });
+    f.toggleDelegation();
+    if (interruption === "popup") {
+      assert.ok(popup?.isFocused());
+      popup.hide();
+    }
+    if (interruption === "shutdown") assert.deepEqual(f.notices, []);
+    else {
+      assert.equal(f.notices.length, 1);
+      assert.match(
+        f.notices[0],
+        interruption === "popup" ? /keyboard.*try again/iu : /Could not refresh.*Delegation/iu,
+      );
+      assert.doesNotMatch(f.notices[0], /fixture (paint|focus)/u);
+    }
+    assert.equal(f.tui.overlayStack.length, 1);
+    assert.ok(f.tui.overlayStack[0].component === f.components.get("Cost"));
+    assert.ok(f.focus() === f.mode.editor);
+    assert.deepEqual((await f.settle()).boxes, { Cost: before });
+  });
+}
+
 for (const borderLabels of [true, false]) {
   const appearance = borderLabels ? "Inlaid" : "Inset";
   for (const first of names) {
@@ -276,7 +395,7 @@ for (const borderLabels of [true, false]) {
     ["Delegation", "\x1b[C", /● Supervisor/],
     ["Context", "n", /│ Notes +│/],
   ]) {
-    test(`${appearance}: all three panels return together with focus on ${owner}`, async (t) => {
+    test(`${appearance}: the whole column returns without refocusing ${owner}`, async (t) => {
       const f = column(t, borderLabels);
       names.forEach(f.open);
       await f.settle();
@@ -289,6 +408,13 @@ for (const borderLabels of [true, false]) {
       await f.interrupt();
       const after = await f.settle(before.boxes);
       assert.deepEqual(after.boxes, before.boxes);
+      assert(f.focus() === f.mode.editor, "Dismissing the dialog must leave the editor focused");
+      f.input(key);
+      assert.deepEqual(f.editorInputs, [key]);
+      assert.doesNotMatch(f.paint().join("\n"), expected);
+
+      if (owner === "Context") f.monitors.inspectContext(true);
+      else assert.equal(f.panels.requestDelegation("command"), undefined);
       assert.equal(f.focus(), f.components.get(owner));
       f.input(key);
       const { screen, boxes } = await f.settle();
@@ -374,7 +500,9 @@ test("a resize and a shorter Cost table during a dialog release stale reservatio
   const after = await f.settle();
   assert.equal(stacked(after, names, f.terminal), 62);
   assert(after.boxes.Cost.height < before.boxes.Cost.height);
-  assert.equal(f.focus(), f.components.get("Context"));
+  assert(f.focus() === f.mode.editor, "Regaining room must not restore Context's keyboard");
+  f.input("n");
+  assert.deepEqual(f.editorInputs, ["n"]);
 });
 
 for (const name of names) {

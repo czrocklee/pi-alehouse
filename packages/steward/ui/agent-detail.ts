@@ -121,6 +121,8 @@ const composeText = (text: string): string =>
 /** A queued Run can be stopped, but only a running one can take a message. */
 const steerable = (view: HearthRunView): boolean =>
   view.status === "running" && !view.execution_exited && !view.stop_reason;
+export const canResumeDraft = (draft: DetailDraft, view: HearthRunView | undefined): boolean =>
+  !!view && sameRun(draft.target, view) && steerable(view);
 const stoppable = (view: HearthRunView): boolean =>
   (view.status === "queued" || view.status === "running") &&
   !view.execution_exited &&

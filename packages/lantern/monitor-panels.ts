@@ -1,7 +1,6 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { TuiMouseEvent, TUI } from "@earendil-works/pi-tui";
 import {
-  dialogHasKeyboard,
   onPanelAppearanceChange,
   panelChrome,
   createPanelCloseControl,
@@ -31,6 +30,7 @@ import {
   createInspectorDock,
   createPinnedDockSlot,
   dockPlacement,
+  monitorPointerAllowed,
   runCleanups,
 } from "./monitor-dock.ts";
 
@@ -47,6 +47,7 @@ export function createMonitorPanels(options: {
   contextSnapshot: () => ContextSnapshot;
   compaction: () => string | undefined;
   compactionPainted?: () => void;
+  interactionRevision?: () => number;
   isCurrent: () => boolean;
 }) {
   const { ctx, tui, theme, usage, contextSnapshot, thresholds } = options;
@@ -55,8 +56,10 @@ export function createMonitorPanels(options: {
 
   const placement = (place: StackMember) => dockPlacement(tui, place.paintBounds().bottom);
   // Pi can deliver a captured release before layout hides the pin for a dialog.
+  const revision = options.interactionRevision ?? (() => 0);
+  const pointerAllowed = () => monitorPointerAllowed(tui) && isCurrent();
   const pointerCurrent = (place: StackMember, painted: string | undefined) =>
-    !dialogHasKeyboard(tui) && painted === placement(place);
+    pointerAllowed() && painted === placement(place);
   const costMinRows = (): number => {
     const place = costSlot.current?.member;
     if (!isCurrent() || !place) return 0;
@@ -72,6 +75,7 @@ export function createMonitorPanels(options: {
   };
   let costVisible: (() => boolean) | undefined;
   const costSlot = createPinnedDockSlot<ReturnType<typeof createCost>>(tui, isCurrent, {
+    interactionRevision: revision,
     mount(place, view) {
       const layout = stackedOverlayOptions(place, {
         // Size as if Cost had the whole viewport. Siblings may change height
@@ -157,6 +161,7 @@ export function createMonitorPanels(options: {
           suppressClick = false;
         }
         const stale = !pointerCurrent(place, paintedPlacement);
+        if (!current()) return;
         if (stale) resetPointer();
         // Eligibility is a flag, not a gate: the control still observes the event
         // so it can cancel an in-progress gesture the panel would reject.
@@ -178,10 +183,20 @@ export function createMonitorPanels(options: {
     selection = createPanelTextSelection({ host: tui, component });
     return component;
   }
-  const showCost = () => {
-    if (!isCurrent() || costSlot.current || tui.mode !== "fullscreen") return;
-    costSlot.pin(createCost);
-    costSlot.mount();
+  const showCost = (report?: (note: string) => void) => {
+    if (!isCurrent() || tui.mode !== "fullscreen") return;
+    costSlot.request(report, (inline, verify) => {
+      costSlot.pin(createCost);
+      costSlot.mount();
+      const visible = costVisible?.();
+      if (!verify()) return;
+      if (inline)
+        return report?.("The panel is pinned and shows once the open dialog is answered.");
+      if (visible === false)
+        report?.(
+          "The panel is pinned but needs more free rows. Close another panel or enlarge the terminal.",
+        );
+    });
   };
   const reportContext = (note: string) => {
     if (ctx.hasUI) ctx.ui.notify(contextSummary(contextSnapshot(), note, thresholds), "info");
@@ -192,6 +207,8 @@ export function createMonitorPanels(options: {
     tui,
     isCurrent,
     minRows: contextMinRows,
+    interactionRevision: revision,
+    pinDuringDialog: true,
     report: reportContext,
     create(place, close, isFocused) {
       let paintedPlacement: string | undefined;
@@ -244,8 +261,8 @@ export function createMonitorPanels(options: {
   return {
     inspectContext(focus: boolean) {
       if (!isCurrent()) return;
-      if (tui.mode === "fullscreen") contextSlot.show(focus);
-      else reportContext(SEE_PANEL);
+      if (tui.mode !== "fullscreen") return reportContext(SEE_PANEL);
+      contextSlot.show(focus);
     },
     closeContext() {
       if (isCurrent()) contextSlot.hide();
@@ -255,17 +272,10 @@ export function createMonitorPanels(options: {
     },
     inspectCost() {
       if (!isCurrent() || !ctx.hasUI) return;
-      let note = SEE_PANEL;
-      if (tui.mode === "fullscreen") {
-        showCost(); // Idempotent and non-capturing, including when already pinned.
-        if (dialogHasKeyboard(tui))
-          note = "The panel is pinned and shows once the open dialog is answered.";
-        else if (costVisible?.() === false)
-          note =
-            "The panel is pinned but needs more free rows. Close another panel or enlarge the terminal.";
-        else return;
-      }
-      ctx.ui.notify(costSummary(usage(), note, thresholds), "info");
+      const report = (note: string) =>
+        ctx.ui.notify(costSummary(usage(), note, thresholds), "info");
+      if (tui.mode !== "fullscreen") return report(SEE_PANEL);
+      showCost(report);
     },
     hasMountedContext: () => !!contextSlot.current?.handle,
     showsCompaction() {
@@ -283,14 +293,19 @@ export function createMonitorPanels(options: {
     // A footer click is a press: while a dialog has the keyboard it neither
     // pins a panel nor unpins one stepped aside.
     toggleContext() {
-      if (dialogHasKeyboard(tui)) return;
-      if (contextSlot.current) contextSlot.hide();
-      else contextSlot.show(false);
+      const pin = contextSlot.current;
+      if (!pin) contextSlot.show(false);
+      else if (pointerAllowed() && contextSlot.current === pin) contextSlot.hide();
     },
     toggleCost() {
-      if (dialogHasKeyboard(tui)) return;
-      if (costSlot.current) costSlot.hide();
-      else showCost();
+      const pin = costSlot.current;
+      if (!pin) showCost();
+      else if (pointerAllowed() && costSlot.current === pin) costSlot.hide();
+    },
+    interrupt() {
+      contextSlot.cancelFocus();
+      contextSlot.current?.state.view.resetPointer();
+      costSlot.current?.state.resetPointer();
     },
     hostChanged: retirePins,
     dispose,

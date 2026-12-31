@@ -42,6 +42,11 @@
   for an answer. Only turning delegation on restores the group; choosing a
   preset does not. A session whose settings start Off opens in that state, with
   the group hidden until the user turns it on.
+- After an interruption in fullscreen, keys go to the editor, where a letter is text, not to a
+  panel, where it can be a command. Delegation stays on screen without the keyboard until the
+  user asks for it again. Agents leaves the screen. Reopening it keeps the Agent or Runs view
+  but never an armed Stop, and an unsent message only for the same Run while that Run can
+  still take it.
 
 ## Session inspection
 

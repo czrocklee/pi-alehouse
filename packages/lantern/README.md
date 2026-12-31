@@ -18,7 +18,7 @@ In fullscreen, Stats, Context and Cost can stay pinned together in the bottom-ri
 
 Use `✕` to close a panel. `/alehouse-stats close`, `/alehouse-context close` and `/alehouse-cost close` work even when the panel is hidden and do nothing if it is absent. `--help` and invalid arguments show usage without changing the panel.
 
-While a dialog has the keyboard, footer clicks do nothing, `/alehouse-stats` prints a summary, and Context and Cost appear after the dialog. Stats also ignores `health` clicks during a Pi prompt or foreground approval. See [panels](https://github.com/czrocklee/pi-alehouse/blob/main/docs/user/panels.md#while-a-dialog-is-open).
+While a dialog has the keyboard, footer clicks do nothing, `/alehouse-stats` prints a summary, and Context and Cost appear after the dialog. Stats also ignores `health` clicks during a Pi prompt or foreground approval. Stats and Context don't take the keyboard back after an interruption; run the command again. See [where your keys go](https://github.com/czrocklee/pi-alehouse/blob/main/docs/user/panels.md#where-your-keys-go).
 
 At first, Lantern observes only the main session. A compatible in-process producer, such as Steward, can attach a source to that session. Stats then shows source observations alongside the main session. Disconnecting leaves measurements in that session's totals; a new Pi session starts a fresh window. Source timings can overlap and don't measure main-session wall time.
 

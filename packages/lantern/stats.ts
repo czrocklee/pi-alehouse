@@ -14,8 +14,7 @@ import {
 } from "../../src/shared/overlay-protocol.mjs";
 import { STATS_SOURCE_ATTACH } from "../../src/shared/stats-protocol.mjs";
 import { approvalLedger, observeSdkPrompts } from "../../src/shared/ui-prompt-observer.mjs";
-import { dialogHasKeyboard } from "../joinery/controls.ts";
-import { bestEffort, createInspectorDock } from "./monitor-dock.ts";
+import { bestEffort, createInspectorDock, monitorPointerAllowed } from "./monitor-dock.ts";
 import {
   bindStatsEvents,
   SessionStats,
@@ -55,7 +54,8 @@ export function registerStats(
   pi: ExtensionAPI,
   showFooterHelp?: (context: ExtensionCommandContext) => void,
   commands: Pick<ExtensionAPI, "registerCommand"> = pi,
-): () => number | undefined {
+  onDialog?: () => void,
+): { dialogRevision: () => number; healthRevision: () => number | undefined } {
   let ctx: ExtensionContext | undefined;
   let stats: SessionStats | undefined;
   let sources: SourceStats | undefined;
@@ -67,7 +67,8 @@ export function registerStats(
   // binds still refuses an open and counts toward its approval wait.
   const promptWatch = observeSdkPrompts(pi);
   const canInteract = (session: SessionStats) => !promptWatch.held && session.health !== "waiting";
-  let healthRevision = 0;
+  const canFocus = (session: SessionStats) => !session.approvalTrackingLost && canInteract(session);
+  let interactionRevision = 0;
   const openApprovals = approvalLedger(pi.events);
   const lifetime = [promptWatch.dispose, openApprovals.dispose];
   let live = true;
@@ -139,11 +140,13 @@ export function registerStats(
    * aside (Joinery). */
   const toggle = (requested = false): void => {
     if (!ctx || !stats || !ctx.hasUI) return;
-    // Native inline dialogs take focus before the SDK prompt notification.
-    const dialogFocused = tui && dialogHasKeyboard(tui);
     const held = !canInteract(stats);
     if (!requested && held) return;
-    if (dock?.current && !dialogFocused && (!requested || dock.isFocused())) return dock.hide();
+    if (dock?.current && (!requested || dock.isFocused())) {
+      const pinned = dock.current;
+      if (tui && monitorPointerAllowed(tui) && dock?.current === pinned) dock.hide();
+      return;
+    }
     if (stats.approvalTrackingLost) {
       if (requested)
         summary(
@@ -153,7 +156,7 @@ export function registerStats(
         );
       return;
     }
-    if (dialogFocused || held) {
+    if (held) {
       if (requested) summary(ctx, stats, "Answer the open dialog to see the full panel.");
       return;
     }
@@ -185,9 +188,10 @@ export function registerStats(
     const current = (): boolean => stats === observed;
     // A dialog can open and close between paints, before Joinery sees it.
     const dialogOpened = () => {
-      healthRevision++;
+      interactionRevision++;
       const panel = dock?.current;
       bestEffort(
+        onDialog,
         dock?.cancelFocus,
         () => panel?.state.view.resetPointer(),
         () => panel?.member.requestRender(),
@@ -269,7 +273,7 @@ export function registerStats(
           tui: host,
           isCurrent: (): boolean => current() && dock === attached,
           minRows: statsMinRows,
-          canFocus: () => !observed.approvalTrackingLost && canInteract(observed),
+          interactionRevision: () => (canFocus(observed) ? interactionRevision : undefined),
           report: (note) => summary(context, observed, note),
           create: (place, close, isFocused) => ({
             view: new StatsView({
@@ -357,7 +361,10 @@ export function registerStats(
     dispose();
     throw error;
   }
-  // A footer press must start and end in the same uninterrupted interval.
-  return () =>
-    stats && canInteract(stats) && !(tui && dialogHasKeyboard(tui)) ? healthRevision : undefined;
+  // Both change when a dialog opens. Only `health`, which opens Stats, also waits
+  // for it to settle: a reported approval might never close.
+  return {
+    dialogRevision: () => interactionRevision,
+    healthRevision: () => (stats && canInteract(stats) ? interactionRevision : undefined),
+  };
 }
