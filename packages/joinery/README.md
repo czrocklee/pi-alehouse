@@ -1,22 +1,23 @@
 # Alehouse Joinery
 
-Layout, decoration and interaction controls for Pi terminal UIs. Give Joinery a fullscreen Pi TUI, its theme and
-some text; it supplies the frame, keyboard and mouse controls, and focus
-handoff. For a complete plugin, see `examples/joinery-panel.ts` in the source
-checkout. No launcher, Agent, model, footer or permission service is required.
-This is a **private local preview**, not a published package or a Pi extension.
-Use `@pi-alehouse/joinery` as a library dependency of your own plugin, not as
-something users must enable separately. The tested host peer is Pi TUI 1.10.0.
+Layout, decoration and interaction controls for Pi terminal UIs. Give Joinery a
+fullscreen Pi TUI, its theme and some text; it supplies the frame, keyboard and mouse
+controls, and focus handoff. For a complete plugin, see `examples/joinery-panel.ts`
+in the source checkout. No launcher, Agent, model, footer or permission service is
+required. This is a **private local preview**, not a published package or a Pi
+extension. Use `@pi-alehouse/joinery` as a library dependency of your own plugin, not
+as something users must enable separately. The tested host peer is Pi TUI 1.10.0.
 
 ## Optional Pi theme
 
 If your terminal uses the extended Base16 palette, you can use
-[alehouse-base16-terminal.json](themes/alehouse-base16-terminal.json) for the whole Pi interface.
-The theme expects terminal indices 16–21 to hold `base09`, `base0F`, `base01`,
-`base02`, `base04` and `base06`, respectively. It does not configure the terminal.
-For light terminals, use a [personal copy with `"appearance": "light"`](https://github.com/czrocklee/pi-alehouse/blob/main/docs/products.md#optional-pi-theme-alehouse-base16-terminal)
-instead of the packaged file. The same guide explains why HTML exports can be
-hard to read even on a compatible terminal.
+[alehouse-base16-terminal.json](themes/alehouse-base16-terminal.json) for the whole
+Pi interface. The theme expects terminal indices 16–21 to hold `base09`, `base0F`,
+`base01`, `base02`, `base04` and `base06`, respectively. It doesn't configure the
+terminal. For light terminals, use a [personal copy with `"appearance":
+"light"`](https://github.com/czrocklee/pi-alehouse/blob/main/docs/user/install.md#optional-pi-theme-alehouse-base16-terminal)
+instead of the packaged file. The same guide explains why HTML exports can be hard to
+read even on a compatible terminal.
 
 **Unmodified theme:** Unless Pi already lists `alehouse-base16-terminal`, add the
 absolute path to this package's `themes/alehouse-base16-terminal.json` to the
@@ -28,7 +29,7 @@ Importing Joinery neither loads nor selects it.
 
 The factories use your live renderer and throw outside fullscreen mode. Use a summary in
 regular/RPC mode. The host owns approvals and session lifetime: don't open a panel
-over a pending approval dialog Joinery cannot see, such as one queued behind another
+over a pending approval dialog Joinery can't see, such as one queued behind another
 dialog or shown as an overlay. Close the handle before replacing the UI or ending
 its session.
 
@@ -48,7 +49,7 @@ Use `openDockedPanel(tui, theme, options)` instead to join the bottom-right
 column above the footer. In Pi's fullscreen chat, the column follows the footer
 rows in each frame: Pi's built-in location and model rows, any status row, or the
 space used by a replacement footer. An empty footer takes no rows. If Joinery
-cannot verify the current chat frame (for example, another plugin takes over
+can't verify the current chat frame (for example, another plugin takes over
 its measurement hook), the dock waits off screen. Hosts with a different
 layout keep a one-row bottom inset. Docks on the same renderer share a width
 and stack in opening order, whether you use the renderer directly or Pi's
@@ -63,16 +64,15 @@ fully at the current terminal size and column width, it opens without focus
 and stays passive on reveal. Pi can restore a previously focused dock on the
 next key if no input displaced it while hidden. Click the title or call
 `panel.focus()` to take focus explicitly. A dock covered by another dock
-cannot take focus.
+can't take focus.
 
-When a dialog replaces the editor, panels step aside and cancel gestures.
-Pi focuses the dialog before painting it. Joinery drops keys while panels still
-cover it. Once it closes, the previous panel regains focus with its stable
-frame unless a centered panel opened during the dialog takes focus. If you type
-before a dock returns, the current recipient keeps the key and the dock
-returns passively.
-Joinery recognizes Pi's editor by `getText` and `setText`; any other focused
-component in the layout counts as a dialog.
+When a dialog replaces the editor, panels step aside and cancel gestures. Pi focuses
+the dialog before painting it. Joinery drops keys while panels still cover it. Once
+it closes, the previous panel regains focus with its stable frame unless a centered
+panel opened during the dialog takes focus. If you type before a dock returns, the
+current recipient keeps the key and the dock returns passively. Joinery recognizes
+Pi's editor by `getText` and `setText`; any other focused component in the layout
+counts as a dialog.
 
 If your host announces a dialog without moving Pi focus, call
 `panel.setInputBlocked(true)` before showing it, even if another dialog is
@@ -83,45 +83,45 @@ input. For a panel the user must always be able to dismiss, set
 `allowCloseWhileBlocked: true` in its options. This keeps only `✕`, `Esc close`
 and the optional `closeKey` active, not `back`, the backdrop or body actions.
 A Pi dialog still takes priority. Call `panel.setInputBlocked(false)` after the
-last dialog closes. This does not take focus or replay input.
+last dialog closes. This doesn't take focus or replay input.
 
 Pi can intercept keys before they reach a panel. For keys it delivers:
 
-- **Both panels:** Escape closes the panel, or leaves your [`back`](#keys-on-the-bottom-edge)
+- **Both panels:** `Esc` closes the panel, or leaves your [`back`](#keys-on-the-bottom-edge)
   layer first. Set an extra `closeKey` (a Pi `KeyId`, such as `"alt+s"`) to close
-  the whole panel. Choose an unreserved key: Escape and centered resize controls
+  the whole panel. Choose an unreserved key: `Esc` and centered resize controls
   take priority. Other keys go to `handleInput`.
 - **Centered:** `F2` enters resize mode if the controls fit; otherwise it is unreserved.
 - **While resizing:** arrows or `hjkl` resize, `z` toggles zoom, Enter keeps
-  the change, and Escape or `F2` undoes it. Letters work in either case.
+  the change, and `Esc` or `F2` undoes it. Letters work in either case.
   No keys reach `handleInput`. The title shows the resize keys; you can also
   click the zoom, keep and undo hints.
 
-The panel name stays in bold `accent` even without the keyboard. A dock without
-the keyboard has quiet corners and no key hints. An
-[attention label](#keys-on-the-bottom-edge) can still appear for a click.
+The panel name stays in bold `accent` even without the keyboard. A dock without the
+keyboard has quiet corners and no key hints. An [attention
+label](#keys-on-the-bottom-edge) can still appear for a click.
 
-Without `handleInput`, unreserved keys do not pass through to the editor or a dialog.
-Click `✕` to close either panel. A plain left click on the empty backdrop also
-closes a focused centered panel; dragging or clicking another overlay does not.
-Docks do not close on backdrop clicks. On a centered panel, click `□` / `▣` to
-maximize or restore, or drag a bare edge or corner to resize. Resize controls
-need at least 30 frame cells and a usable height. Below 9 actual columns, a visible panel shows only
-its clipped title: no body or `✕`. You can still click a dock's title to
-focus it and use Escape to close. A maximized panel stays maximized across a
-smaller terminal; enlarge the terminal to restore it, or close and reopen for
-automatic sizing. Body text selection uses the host's native selection and
-copy behavior, bounded to the panel body. A drag starting on a compact title,
-including a modified left drag, cannot start selection. A selection started
-outside the panel still follows Pi's normal behavior.
+Without `handleInput`, unreserved keys don't pass through to the editor or a dialog.
+Click `✕` to close either panel. A plain left click on the empty backdrop also closes
+a focused centered panel; dragging or clicking another overlay doesn't. Docks don't
+close on backdrop clicks. On a centered panel, click `□` / `▣` to maximize or
+restore, or drag a bare edge or corner to resize. Resize controls need at least 30
+frame cells and a usable height. Below 9 actual columns, a visible panel shows only
+its clipped title: no body or `✕`. You can still click a dock's title to focus it and
+use `Esc` to close. A maximized panel stays maximized across a smaller terminal;
+enlarge the terminal to restore it, or close and reopen for automatic sizing. Body
+text selection uses the host's native selection and copy behavior, bounded to the
+panel body. A drag starting on a compact title, including a modified left drag, can't
+start selection. A selection started outside the panel still follows Pi's normal
+behavior.
 
-`renderBody(width, maxRows, focused)` receives **inner** dimensions in terminal cells.
-`focused` is a styling cue, not a way to check who has the keyboard. Dim the cursor
-when it is false: on a dock without the keyboard or a panel with input blocked.
-Centered panels otherwise paint as focused. Return one row per line, synchronously;
-`async renderBody` is not supported.
-A row is a plain string, an array of strings and spans to paint in order, or
-`{ divider: true }` for a rule joined to both sides of the frame:
+`renderBody(width, maxRows, focused)` receives **inner** dimensions in terminal
+cells. `focused` is a styling cue, not a way to check who has the keyboard. Dim the
+cursor when it is false: on a dock without the keyboard or a panel with input
+blocked. Centered panels otherwise paint as focused. Return one row per line,
+synchronously; `async renderBody` isn't supported. A row is a plain string, an array
+of strings and spans to paint in order, or `{ divider: true }` for a rule joined to
+both sides of the frame:
 
 ```ts
 renderBody: () => [
@@ -141,10 +141,10 @@ Your callback owns pagination, scrolling and body styles. For Alehouse tables,
 set `color: "dim", bold: true` on column headers. Use plain bold section
 headings and keep amounts and other core figures neutral.
 
-`width` sets the preferred width in columns.
-A blank title displays `Panel` in framed and compact layouts. Pass an optional
-`scope` separately: `title: "Builds", scope: "this branch"` shows `Builds · this branch`
-with the suffix in `dim`. Joinery drops the whole suffix before clipping the name.
+`width` sets the preferred width in columns. A blank title displays `Panel` in framed
+and compact layouts. Pass an optional `scope` separately: `title: "Builds", scope:
+"this branch"` shows `Builds · this branch` with the suffix in `dim`. Joinery drops
+the whole suffix before clipping the name.
 
 ### Keys on the bottom edge
 
@@ -161,10 +161,10 @@ back: () => (reading ? () => (reading = false) : undefined),
 ```
 
 - A click on a hint calls its `action(paintedBodyRows)`, focuses a dock and repaints.
-  Hints do not bind keys: handle the same key in `handleInput`. The press and the
+  Hints don't bind keys: handle the same key in `handleInput`. The press and the
   click must land in the same cell on the same key and label, with no intervening
   key input or dialog. When the same hint can act on different items, give it a
-  `target` string, such as the ID of the slot to reset. A repeat cannot reset a
+  `target` string, such as the ID of the slot to reset. A repeat can't reset a
   different slot. The `action` is the one that was pressed, so check that what
   it names is still there.
 - Without the keyboard a dock shows only hints with `attention`, as click targets.
@@ -172,8 +172,8 @@ back: () => (reading ? () => (reading = false) : undefined),
   another, return `{ name: page.id, run: leavePage }` instead. Keep the name stable
   through repaints and change it when the layer changes. Both forms show `Esc back`;
   return `undefined` for `Esc close`.
-- Escape and its click leave the layer shown. If it changed on its own, neither
-  acts on the replacement. After a successful Escape, another press can leave the
+- `Esc` and its click leave the layer shown. If it changed on its own, neither
+  acts on the replacement. After a successful `Esc`, another press can leave the
   next layer without waiting for a repaint.
 - Omit `footer` to show hints. A string replaces all bottom hints, including `Esc`,
   without changing key handling. The text stays visible without the keyboard.
@@ -182,29 +182,28 @@ back: () => (reading ? () => (reading = false) : undefined),
 
 Optional `handleInput(data, paintedBodyRows)` receives unreserved keys and the
 number of body rows that fit in the last paint. Blank rows added by resizing
-do not count and cannot be selected. A title-only panel or a layout awaiting
+don't count and can't be selected. A title-only panel or a layout awaiting
 repaint after resize or reflow reports zero rows. If `renderBody` fails or
 returns a malformed row, Joinery calls `onError` and shows a status with zero
 body rows until close.
 
-`onClose` runs once after teardown. Joinery does not wait for `handleInput` or
+`onClose` runs once after teardown. Joinery doesn't wait for `handleInput` or
 `onClose`. Throws and rejected promises go to the optional `onError(error)`,
 even after close. Failures of `onError` itself are ignored. Call
 `tui.requestRender()` when async work changes data in a still-open panel.
 
-Optional `handlePointer(event, paintedBodyRows)` makes body cells clickable.
-The row count is the same as for `handleInput`, or zero on cancellation.
-A press or wheel over a painted body cell reports
-`{ type, button, row, column, shift, alt, ctrl, wheelDelta? }`. Both `row` and
-`column` start at 0 inside the body. Dividers count as rows, including for hits.
-Return `true` synchronously to claim the press or wheel event. A claimed
-press receives the rest of its gesture wherever the pointer goes: each `drag`,
-the `release`, and a `click` if the pointer did not move. It starts no text
-selection and focuses a dock. Drag and release coordinates can be negative or
-past the last row or column. Chrome, gutters and unpainted rows are not body cells.
-A thrown error goes to `onError`. An unclaimed press or wheel event, including
-one whose handler threw, falls back to Pi (e.g. selection or scrolling).
-Returning `false` later does not give back a claimed gesture.
+Optional `handlePointer(event, paintedBodyRows)` makes body cells clickable. The row
+count is the same as for `handleInput`, or zero on cancellation. A press or wheel
+over a painted body cell reports `{ type, button, row, column, shift, alt, ctrl,
+wheelDelta? }`. Both `row` and `column` start at 0 inside the body. Dividers count as
+rows, including for hits. Return `true` synchronously to claim the press or wheel
+event. A claimed press receives the rest of its gesture wherever the pointer goes:
+each `drag`, the `release`, and a `click` if the pointer didn't move. It starts no
+text selection and focuses a dock. Drag and release coordinates can be negative or
+past the last row or column. Chrome, gutters and unpainted rows aren't body cells. A
+thrown error goes to `onError`. An unclaimed press or wheel event, including one
+whose handler threw, falls back to Pi (e.g. selection or scrolling). Returning
+`false` later doesn't give back a claimed gesture.
 
 Joinery sends `{ type: "cancel" }` instead of `release` if the terminal resizes
 or loses focus, the frame moves or reflows, or a dialog takes the keyboard.
@@ -224,7 +223,7 @@ By default, changing the fitted rows (including styles) cancels a held press.
 For a drag preview, supply `pointerRevision(paintedBodyRows)` returning a
 string or finite number synchronously. Keep it stable while only the preview
 changes, and change it when the visible targets, their positions or their
-meaning change, even if two clipped labels look alike. It cannot override a
+meaning change, even if two clipped labels look alike. It can't override a
 resize or keep a text selection across a content change. A broken revision
 is reported once and disables pointer handling until close; keys and native
 selection still work. Recheck that an action is still allowed when it runs.
@@ -250,49 +249,48 @@ Pass single-line plain text without bidirectional controls to `title` (both
 name and scope) and `columnHeader`. Use `labelRows` for trusted, already
 styled labels.
 
-To bound native text selection, call `createPanelTextSelection({ host: tui, component: view })`
-with the component you mount. On each paint pass `panelChrome.textRect(width, height, { inset: 2 })`
-to the tracker's `paint()` method for a frame with one cell of padding inside each
-side. The default `inset: 1` excludes only the frame. Pass a second argument to
-`paint` that changes when the visible content changes, even at the same size.
-Call `reset()` on hide and `dispose()` on teardown.
+To bound native text selection, call `createPanelTextSelection({ host: tui,
+component: view })` with the component you mount. On each paint pass
+`panelChrome.textRect(width, height, { inset: 2 })` to the tracker's `paint()` method
+for a frame with one cell of padding inside each side. The default `inset: 1`
+excludes only the frame. Pass a second argument to `paint` that changes when the
+visible content changes, even at the same size. Call `reset()` on hide and
+`dispose()` on teardown.
 
-Use `createPanelCloseControl`,
-`createCenteredPanel`, `centeredPanelOptions`, `createBackdropDismiss`,
-`joinDock` and `stackedOverlayOptions` for custom centered or docked views.
-For backdrop dismissal, forward your view's `focused` changes to the tracker from
-`createBackdropDismiss()`. Pass that tracker as `backdrop` to `createCenteredPanel`
-so a double-click on a resize control cannot dismiss the restored panel. Call
-`tracker.attach(tui, handle, dismiss)` after mounting and call its returned disposer
-before hiding or unmounting.
-Call the close control's `cancel()` to interrupt a held press but keep the
-painted hit, or `reset()` to retire the hit as well.
-`mountOverlay(tui, view, options)` shows your component as Pi's `showOverlay`
-does, with a centered panel's dialog priority unless `options.nonCapturing` is
-set; its handle's `hide` ends that. If Pi throws after insertion, Joinery can
-[roll back](#stage-and-test-locally) only an entry it can identify on the original
-renderer. It removes that overlay alone and returns the focus it took before rethrowing.
+Use `createPanelCloseControl`, `createCenteredPanel`, `centeredPanelOptions`,
+`createBackdropDismiss`, `joinDock` and `stackedOverlayOptions` for custom centered
+or docked views. For backdrop dismissal, forward your view's `focused` changes to the
+tracker from `createBackdropDismiss()`. Pass that tracker as `backdrop` to
+`createCenteredPanel` so a double-click on a resize control can't dismiss the
+restored panel. Call `tracker.attach(tui, handle, dismiss)` after mounting and call
+its returned disposer before hiding or unmounting. Call the close control's
+`cancel()` to interrupt a held press but keep the painted hit, or `reset()` to retire
+the hit as well. `mountOverlay(tui, view, options)` shows your component as Pi's
+`showOverlay` does, with a centered panel's dialog priority unless
+`options.nonCapturing` is set; its handle's `hide` ends that. If `showOverlay` throws
+after insertion, Joinery removes only an overlay it can identify on the original
+renderer, returns the focus it took and rethrows. It never pops the renderer stack.
 `dialogHasKeyboard(tui)` reports whether a dialog in the editor's place has the
-keyboard now, for example to say why a panel opened then is not shown yet.
+keyboard now, for example to say why a panel opened then isn't shown yet.
 `watchTerminalFocusLoss(tui, onLoss)` observes terminal focus loss reported to
 fullscreen Pi, not changes between components. It returns `undefined` if unsupported.
 Check `current()` before relying on the observer and call `dispose()` on teardown.
-Use `shortcutHint` to style key labels; it does not bind keys. Your plugin supplies
+Use `shortcutHint` to style key labels; it doesn't bind keys. Your plugin supplies
 the component and owns mounting and teardown. The package root remains the entry
 point for the panel factories; the shared panel appearance is in `/controls`.
-`stackedOverlayOptions` defers `onReveal`
-until after a dock gains room. Pass the returned options unchanged when mounting: a
-queued native reveal needs a nonempty frame on that same mount, and is skipped
-if the mount is hidden or removed. On a structural host without native mount
-records the notification tracks room only. Call `leave()` when retiring a stack member;
-the caller must handle callback errors and guard work that already started,
-including after an `await`. `onHide` and `onMove` run synchronously during
-layout and should only retire presentation state. `joinDock` from `/controls`
-gives custom docks the same inline dialog priority as factory docks. Pi focuses
-a visible capturing overlay on open. `stackedOverlayOptions` is capturing by
-default; pass `nonCapturing: true` for a passive dock. During a dialog,
-`onDialog` runs on each layout to let you drop a pending focus request.
-It must not change focus or lifecycle.
+
+`stackedOverlayOptions` defers `onReveal` until after a dock gains room. Pass the
+returned options unchanged when mounting: a queued native reveal needs a nonempty
+frame on that same mount, and is skipped if the mount is hidden or removed. On a
+structural host without native mount records the notification tracks room only. Call
+`leave()` when retiring a stack member; the caller must handle callback errors and
+guard work that already started, including after an `await`. `onHide` and `onMove`
+run synchronously during layout and should only retire presentation state. `joinDock`
+from `/controls` gives custom docks the same inline dialog priority as factory docks.
+Pi focuses a visible capturing overlay on open. `stackedOverlayOptions` is capturing
+by default; pass `nonCapturing: true` for a passive dock. During a dialog, `onDialog`
+runs on each layout to let you drop a pending focus request. It must not change focus
+or lifecycle.
 
 For a passive dock that can take focus on request, use
 `mountPassiveDock(tui, view, member, layout)` with the member from `joinDock(tui)`
@@ -314,7 +312,8 @@ and the layout you would pass to `stackedOverlayOptions`. Joinery sets
 If the focused dock closes or loses room, Joinery returns the keyboard to
 whoever it displaced, if still available. That can be another panel, not
 just the editor. The first key while the dock is out of room goes there,
-not to the invisible dock. Closing a passive dock leaves focus alone.
+not to the invisible dock. A dialog in between doesn't end this handoff.
+Closing a passive dock leaves focus alone.
 
 In a custom fullscreen layout, this first-key guarantee depends on Pi 1.10.0's
 private `compositeScrollToEndIndicator` hook. If another extension replaces it,
@@ -322,14 +321,14 @@ don't rely on a single repaint after a resize, forced redraw or layout root
 change, even at the same terminal size. Wait until the intended target is
 visible and refocus it if needed before typing.
 
-When only a dock's content changes, call `member.requestRender()` on the
-member returned by `joinDock`. Fullscreen Pi can reuse the transcript; other
-hosts fall back to a normal repaint. For a periodic refresh, `member.isPainted()`
-checks for a nonempty frame not overlapped by a later-painted column sibling.
-It rejects frames recorded at a different terminal size, ignores unrelated
-overlays and returns `undefined` if the host has no frame record. Use
-`tui.requestRender()` for changes to the underlying layout or content,
-including the footer.
+When only a dock's content changes, call `member.requestRender()` on the member
+returned by `joinDock`. Fullscreen Pi can reuse the transcript; other hosts fall back
+to a normal repaint. It does nothing after `leave()`. For a periodic refresh,
+`member.isPainted()` checks for a nonempty frame not overlapped by a later-painted
+column sibling. It rejects frames recorded at a different terminal size, ignores
+unrelated overlays and returns `undefined` if the host has no frame record. Use
+`tui.requestRender()` for changes to the underlying layout or content, including the
+footer.
 
 For a custom dock that shares the column with factory panels, pass
 `fitPainted: true` to `stackedOverlayOptions`. Use `member.available()` for the
@@ -339,8 +338,7 @@ that space, or no rows if it won't fit; publish pointer and selection geometry
 only for the returned frame. Call `member.measure(naturalHeight)` even when
 this paint is shorter or suppressed, so the next layout can move its siblings.
 A custom view that keeps the default natural-only placement can overlap another
-dock for a frame while the column reflows; Joinery cannot fit a frame it does
-not render.
+dock for a frame while the column reflows; Joinery can't fit a frame it doesn't render.
 
 ## Parts for consistent panels
 
@@ -369,15 +367,15 @@ const y = rows.length - panelChrome.layout({ framed: true }).footerFromBottom;
 // ↑↓ choose · Enter open · notes · Esc close      1–12 of 60 ›
 ```
 
-Use `layout({ framed: true })` for a frame: `layout()` alone measures unframed labels.
-In either [placement](#two-label-placements), an area covers row `y` from `x + start`
-up to **but not including** `x + end`. An `action` is any value you choose; the parts
-never call it. The example uses `ClickTarget` so you can publish `areas` as [click targets](#clicks).
+Use `layout({ framed: true })` for a frame: `layout()` alone measures unframed
+labels. In either [placement](#two-label-placements), an area covers row `y` from `x +
+start` up to **but not including** `x + end`. An `action` is any value you choose;
+the parts never call it. The example uses `ClickTarget` so you can publish `areas` as
+[click targets](#clicks).
 
 ### Key hints
 
-`fitKeyHints` paints hints in the order you give, separated by dots. When they do
-not all fit, less important hints give up their labels and then their keys first.
+`fitKeyHints` paints hints in the order you give, separated by dots. When they don't all fit, less important hints give up their labels and then their keys first.
 The exception is `Esc`: it drops its label before a warning loses its key.
 
 | `role`                             | Gives way |
@@ -431,9 +429,9 @@ if (clicked) {
 
 - Pass every event in the same click sequence to `mouse`, including misses
   and blocked presses. The optional predicate tells it which targets are enabled.
-  A press on an empty or disabled cell cannot start a repeat on a target that
+  A press on an empty or disabled cell can't start a repeat on a target that
   appears there later. Pi counts clicks on claimed presses separately from
-  native text-selection clicks. Do not mix their counts in one tracker.
+  native text-selection clicks. Don't mix their counts in one tracker.
 - For manual dispatch instead, call `press` on every left press, including misses,
   `click` with Pi's `clickCount` on every left click, and `cancel` on the wheel.
   With no recorded press, click-only hosts can get the current target. If your
@@ -442,11 +440,11 @@ if (clicked) {
   click must land in the same cell on a target of the same name. You get the
   original pressed target. Let `run` close over what it was painted for, such
   as the selected row, and check that this still holds.
-- A double or triple click can repeat the same action, such as paging, but cannot
+- A double or triple click can repeat the same action, such as paging, but can't
   run a different action that appeared under the pointer. Mark targets that leave
   a layer with `leaves`: these never repeat, even if the next layer uses the same name.
 - Call `cancel` on a key, a resize or a dialog to invalidate a held press. This
-  does not start a new sequence: Pi may still count the next click as a repeat.
+  doesn't start a new sequence: Pi may still count the next click as a repeat.
 - Call `clear` when the painted cells are out of date, such as after changing the page.
   It forgets areas, not the press; the next paint may still match it.
 - Your panel still decides whether to claim an event, and rechecks what its action needs.
@@ -454,7 +452,7 @@ if (clicked) {
 ### Tabs
 
 `fitTabs` takes each name from longest to shortest, such as `Messages`, `Msg`,
-`M`. All tabs shorten together. If even the shortest do not fit, those farthest
+`M`. All tabs shorten together. If even the shortest don't fit, those farthest
 from the selected tab go. The selected tab is bold and, if the theme supports it,
 underlined. It also uses accent unless you pass `false` as the fourth argument to
 `fitTabs`. A click may land on the space beside a name.
@@ -465,7 +463,7 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
   dim without focus. Keep the column in header and total rows, so names line up.
 - `joinGroups` puts a dim dot between groups. An absent group takes its dot with it.
 - `movingKey` names the movement a key asks for: arrows or `h` `j` `k` `l` in
-  either case, `PgUp` / `PgDn` or `Shift` with `↑` / `↓`, and `Home` / `End`. Do not
+  either case, `PgUp` / `PgDn` or `Shift` with `↑` / `↓`, and `Home` / `End`. Don't
   ask while your panel takes typed text.
 - `scrollThumb(theme, { offset, height, total }, focused)` returns the `┃` to paint in
   place of the right side for each row that says where a scrolling text is. It
@@ -493,19 +491,19 @@ underlined. It also uses accent unless you pass `false` as the fourth argument t
 It needs no Pi runtime or theme. Pass elapsed time in
 **milliseconds** to `formatDuration`, `formatClock` and `formatAge`. Pass percentage
 points, not fractions, to `formatPercent` and `formatOccupancy`: `40` means `40%`.
-Values over 100 are not capped.
+Values over 100 aren't capped.
 
-| Function          | Result                                                                                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `formatTokens`    | `640`, `8.0k`, `42k`, `1.2M`. With `partial`, a known count plus an unknown part: `42k+?`                                                                                                                      |
-| `formatCost`      | Dollars with two `digits`, or three to compare many small amounts: `$1.23`. Too small to show is `<$0.01`. With `partial`, a floor rounded down: `≥$1.23`                                                      |
-| `formatDuration`  | How long something took, rounded down: `850ms`, `9.4s`, `42s`, `1m04s`, `2h05m`. With `partial`, a floor: `≥42s`                                                                                               |
-| `formatClock`     | Time that is still counting, in whole seconds: `9s`, `1m04s`, `2h05m`                                                                                                                                          |
-| `formatAge`       | `now`, `4s ago`, `3m ago`, `2h ago`                                                                                                                                                                            |
-| `formatModel`     | A model and its effort: `opus/high`                                                                                                                                                                            |
-| `formatPercent`   | A percentage in whole numbers: `40%`. `<1%` and `>99%` where rounding would claim none or all, `?` if unknown                                                                                                  |
-| `formatOccupancy` | `{ text, level }` for something with a limit. `level` is `warning` from 70% and `error` from 90%, else absent: normal is not a success. The text never rounds up to a level that is not reached: 69.9 is `69%` |
-| `formatRange`     | `1–12 of 60`                                                                                                                                                                                                   |
+| Function          | Result                                                                                                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `formatTokens`    | `640`, `8.0k`, `42k`, `1.2M`. With `partial`, a known count plus an unknown part: `42k+?`                                                                                                                    |
+| `formatCost`      | Dollars with two `digits`, or three to compare many small amounts: `$1.23`. Too small to show is `<$0.01`. With `partial`, a floor rounded down: `≥$1.23`                                                    |
+| `formatDuration`  | How long something took, rounded down: `850ms`, `9.4s`, `42s`, `1m04s`, `2h05m`. With `partial`, a floor: `≥42s`                                                                                             |
+| `formatClock`     | Time that is still counting, in whole seconds: `9s`, `1m04s`, `2h05m`                                                                                                                                        |
+| `formatAge`       | `now`, `4s ago`, `3m ago`, `2h ago`                                                                                                                                                                          |
+| `formatModel`     | A model and its effort: `opus/high`                                                                                                                                                                          |
+| `formatPercent`   | A percentage in whole numbers: `40%`. `<1%` and `>99%` where rounding would claim none or all, `?` if unknown                                                                                                |
+| `formatOccupancy` | `{ text, level }` for something with a limit. `level` is `warning` from 70% and `error` from 90%, else absent: normal isn't a success. The text never rounds up to a level that isn't reached: 69.9 is `69%` |
+| `formatRange`     | `1–12 of 60`                                                                                                                                                                                                 |
 
 An unknown number is `?`, never zero, and so is a zero with a part missing.
 
@@ -521,41 +519,23 @@ An unknown number is `?`, never zero, and so is a zero with a part missing.
                           ╰─────────────────────╯
 ```
 
-**Inlaid** is the default: title and hints sit on the frame. **Inset** keeps
-the frame continuous and moves them inside, level with the body text. The choice is one field of the
-`PanelAppearance` that every Joinery panel in the process shares, even when
-plugins bundle separate copies. Import it from `./controls`: read it with
-`panelAppearance()`, and apply a user's choice with
-`applyPanelAppearance({ borderLabels: false })`. Joinery
-reads no settings and writes nothing to disk: Lantern and Steward apply the
-YAML `ui.borderLabels` value. Custom views subscribe with
-`onPanelAppearanceChange`; each call returns a
-disposer for that registration, even if two views use the same callback.
-Native Pi controls are unaffected.
+**Inlaid** is the default: title and hints sit on the frame. **Inset** keeps the
+frame continuous and moves them inside, level with the body text. The choice is one
+field of the `PanelAppearance` that every Joinery panel in the process shares, even
+when plugins bundle separate copies. Import it from `./controls`: read it with
+`panelAppearance()`, and apply a user's choice with `applyPanelAppearance({
+borderLabels: false })`. Joinery reads no settings and writes nothing to disk:
+Lantern and Steward apply the YAML `ui.borderLabels` value. Custom views subscribe
+with `onPanelAppearanceChange`; each call returns a disposer for that registration,
+even if two views use the same callback. Native Pi controls are unaffected.
 
-## Stage and test locally
+## Limits
 
-From the source checkout with its pinned development dependencies installed:
-
-```sh
-scratch=$(mktemp -d)
-node scripts/stage-package.mjs joinery "$scratch/joinery"
-npm pack --offline --ignore-scripts --cache "$scratch/cache" --pack-destination "$scratch" "$scratch/joinery"
-node --test test/joinery/packaging/joinery-package.test.mjs
-```
-
-The staging destination must not exist. The test stages and packs its own
-fresh tarball; it does not inspect the archive in `$scratch`. Use a staged or
-packed artifact, not the uncompiled source directory. Only the package root, `./controls` and
-`./format` are public imports; do not import internal files directly. Pi provides the
-runtime; the private renderer hooks behind footer measurement, selection,
-backdrop handling and failed overlay insertion recovery are not a public API. Before Pi 1.10.0 returns
-an overlay handle, a throwing `showOverlay` can be rolled back only if Joinery
-can identify its exact entry on the original renderer. Joinery never pops the
-renderer stack as a fallback. Use matching Joinery builds when multiple plugins
-share a renderer: older previews do not understand the current selection cleanup state.
-Joinery does not overwrite hooks another extension takes over.
-If selection reset also fails and Pi no longer calls Joinery for selection bounds,
-clipping all selected cells need not cancel the copy: Pi can still copy line
-breaks between empty rows. Scripted fullscreen checks are not a physical terminal
-trial or a promise of compatibility with other Pi versions.
+Only the package root, `./controls` and `./format` are public imports; don't import internal
+files. Pi provides the runtime. The private renderer hooks behind footer measurement,
+selection, backdrop handling and overlay recovery aren't a public API, and Joinery doesn't
+overwrite hooks another extension takes over. Use matching Joinery builds when several
+plugins share a renderer: older previews don't understand the current selection cleanup
+state. If selection reset fails and Pi no longer calls Joinery for selection bounds, a copy
+can still contain line breaks between empty rows. Scripted fullscreen checks aren't a
+physical terminal trial or a promise of compatibility with other Pi versions.

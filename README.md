@@ -1,41 +1,96 @@
 # Pi Alehouse
 
-Pi Alehouse is a Linux repository of four private `0.1.0-preview.0` packages for [Pi](https://github.com/earendil-works/pi): two plugins (**Steward**, **Lantern**) and two ESM libraries (**Hearth**, **Joinery**). Users install verified local tarballs in Pi; these are private local previews, not published npm releases.
+**The parent model says how hard the task is. You decide which model does the work.**
 
-**[Install the previews](docs/products.md#pack-and-install-locally)** · **[Documentation](docs/README.md)** · [Slash commands](docs/commands.md) · [Product contracts](docs/contracts.md) · [Support and limits](docs/limitations.md)
+Pi Alehouse adds delegation and monitoring to [Pi](https://github.com/earendil-works/pi). Agents run as child sessions of the one you talk to, the **parent**, all in the same Pi process.
 
-## Four products
+_Private preview for Pi 1.10.0 on Linux. Not on npm._
 
-- **Hearth** (`@pi-alehouse/hearth`, `@pi-alehouse/hearth/core`): Pi subagent runtime library. The root binds plain (in the parent's environment) or host-bound Pi child sessions, the parent tools and their lifecycle to one Owner per parent session; `/core` is the SDK-free Owner for Agents, Runs, scheduling, cooperative stop, bounded result paging and cleanup.
-- **Steward** (`@pi-alehouse/steward`, `@pi-alehouse/steward/host`): saved roles, per-role preset routing and work guidance for Hearth. Its Pi plugin contributes [`/alehouse-delegation`](docs/commands.md#alehouse-delegation) (session switching, the Delegation panel and read-only `settings [--json]` inspection) plus [configured plugin delegation](docs/contract-steward.md#plugin-installation-target) with children that load the parent's installed extensions; its [explicit host entry](docs/contract-steward.md#explicit-host-integration) (`openStewardSession`, `createStewardRouter`) serves trusted hosts. With delegation open in the TUI, the plugin also shows the Subagents widget and the Agents panel (`Alt+A`), including [retained Runs](docs/interface.md#runs). Requires `@pi-alehouse/hearth`, `@pi-alehouse/joinery` and `yaml@2.9.1`.
-- **Lantern** (`@pi-alehouse/lantern`): Session activity (`/alehouse-stats`, plus `/alehouse-stats footer` to inspect the footer, panel labels and [usage colors](docs/design/settings/README.md#usage-colors)), context occupancy (`/alehouse-context`), cost and tokens by model (`/alehouse-cost`) and optional [`ui.footer`](docs/joinery-footer.md) monitoring plugin. Requires `@pi-alehouse/joinery` and `yaml@2.9.1`.
-- **Joinery** (`@pi-alehouse/joinery`, `@pi-alehouse/joinery/controls`, `@pi-alehouse/joinery/format`): Non-autoloading TUI library for centered and docked panels, focus handoff and body-bounded text selection. Includes an [optional `alehouse-base16-terminal` Pi theme](docs/products.md#optional-pi-theme-alehouse-base16-terminal) for terminals with an extended Base16 palette.
+**[See it in the gallery](docs/gallery.md)** ([interactive ↗](https://czrocklee.github.io/pi-alehouse/)) · **[Install](docs/user/install.md)** · [Your first round](docs/user/delegate.md#your-first-round) · [Documentation](docs/README.md) · [Limits](docs/user/limits.md)
 
-## Delegate and supervise work
+[![Five slots, three models. A line joins each slot, d1 to d5, to the model that does the work. Below them, the Delegation panel lists the model and effort of each slot in a preset.](docs/assets/gallery/delegation.svg)](docs/gallery.md)
 
-Steward ships an offline [configuration guide](docs/design/settings/delegation.md) with a minimal role and model preset, plus a [JSON Schema](docs/design/settings/alehouse.schema.json). Run `/alehouse-delegation settings` in Pi to locate both files and your user `alehouse.yaml`.
+## Why
 
-In Steward, the parent model assigns a reasoning difficulty from 1 to 5 rather than naming a model. You define roles in user `alehouse.yaml` and map difficulties `d1`–`d5` to physical host models and thinking effort in a five-slot preset. Delegation defaults to **Off**. Once at least one role is available, use `/alehouse-delegation on` or the fullscreen Delegation panel to enable it for this session. Set `delegation.enabled: true` for future sessions. Agents already admitted keep their role, model and effort across follow-up tasks. See [routing and presets](docs/routing.md) and the [parent tools quickstart](docs/parent-tools-quickstart.md).
+Handing off a task raises two questions: how hard is it, and which model should do it?
 
-Use Steward's Subagents widget and Agents panel to inspect Agents, tasks, transcripts and retained results. In Lantern, **`/alehouse-stats`** measures activity in the main session and any attached sources. **`/alehouse-context`** estimates what occupies the main session's context. **`/alehouse-cost`** groups usage recorded in Pi's session journal by model, including child usage already recorded there. None requires replacing Pi's footer. See the [panel guide](docs/interface.md) and [Agents, tasks and sessions](docs/orchestration.md).
+The parent model has just read the task, so it can judge the first. It can’t be expected to answer the second. It doesn’t know which models you have, what they cost you or which one came out last week. Let it choose anyway, and your prompts fill up with model names that go out of date, while the model decides what you spend. Choose by kind of task instead, and a trivial review gets your best model while a rename that hides a race gets your cheapest.
 
-![Model activity in a main session and its attached sources](docs/assets/stats-panel.svg)
+So Alehouse keeps the questions apart. The parent rates the reasoning from `d1` to `d5`. You decide once, in your settings, what each rating gets. The test for every change here: **could you replace every model tonight without changing how the parent delegates tomorrow?**
 
-_An earlier Stats dashboard from a working session. The values are observations, not defaults._
+Work you hand off is also easy to lose sight of. Asking models for checklists and progress reports costs tokens and gets you claims nobody measured. Alehouse shows what it already has: the conversation, the open question, the running tool and the recorded cost.
 
-Agents share the parent's working directory; Alehouse does not create worktrees or provide an OS sandbox. Steward plugin delegation children load the extensions Pi loads for every session in that directory, except Alehouse's own plugins. A guard passed with `-e` or supplied by an SDK host stays with the parent. A role can request only active parent tools the child can load; every child also has `tell_parent` and `ask_parent`. No credentials are copied. Explicit hosts using `@pi-alehouse/steward/host` own child guard binding, parent tool registration and teardown, and site permission assembly lives outside this repository. See [security](docs/security.md).
+The full reasoning is in two decision records: [rate difficulty, not models](docs/decision/0001-rate-difficulty-not-models.md) and [keep views passive](docs/decision/0002-keep-views-passive.md).
 
-## Pack, install and verify locally
+## Five slots, no model names
 
-Pack all four tarballs offline from a checkout with locked development dependencies installed (`npm ci --ignore-scripts`):
+This is all the parent has to say to start an Agent:
 
-```sh
-pack_root=$(mktemp -d)
-previews="$(realpath -- "$pack_root")/previews"
-node scripts/pack-previews.mjs "$previews"
-(cd "$previews" && sha256sum -c SHA256SUMS)
+```json
+{
+  "agent": "oak",
+  "role": "reviewer",
+  "reasoning_difficulty": 4,
+  "label": "Trace the extra charge",
+  "prompt": "Some customers were charged twice for one order. Find where the second charge comes from. Don't edit. Cite the file and line."
+}
 ```
 
-Validate the checkout with `npm run check`, and validate the exact packed tarballs with `npm run check:products -- "$previews"` and `npm run check:plugin-delegation -- "$previews"`. Type `/alehouse-` in Pi to find [commands](docs/commands.md) from the plugins you loaded. See [offline installation](docs/products.md#pack-and-install-locally) and [development](docs/development.md).
+[`agent_spawn`](docs/reference/parent-tools.md#agent-names-and-spawn) has no field for a model or an effort, and it rejects fields it doesn’t know. Those choices are yours, in `alehouse.yaml`. This is the preset in the picture above, but one model can fill all five slots:
+
+```yaml
+version: 1
+delegation:
+  models:
+    defaultPreset: gpt-medium
+    presets:
+      gpt-medium:
+        version: "1"
+        slots:
+          d1: { model: openai-codex/gpt-6-luna, effort: medium }
+          d2: { model: openai-codex/gpt-6.1-terra, effort: medium }
+          d3: { model: openai-codex/gpt-6.3-astra, effort: medium }
+          d4: { model: openai-codex/gpt-6.3-astra, effort: high }
+          d5: { model: openai-codex/gpt-6.3-astra, effort: xhigh }
+```
+
+You also need a role. [Your first round](docs/user/delegate.md#your-first-round) sets up both and gives you a task to try.
+
+- **The rating is about reasoning, not the amount of work.** Renaming a hundred files is a `d1`. A two-line fix for an elusive race can be a `d5`. See [the whole scale](docs/user/delegate.md#difficulty).
+- **A slot matches exactly one physical model in Pi, or the Agent doesn’t start.** There’s no fallback.
+- **The route is fixed when the Agent is accepted.** Follow-up tasks keep its role, tools, model and effort.
+
+## What happens after the call
+
+- **Questions.** An Agent can end its turn to ask the parent something. Only the parent’s answer resumes it. Reading the question in a panel doesn’t.
+- **Stopping.** Stop is a request, and a running tool may take a while to end. Tasks have a soft turn budget but [no time limit](docs/user/limits.md#lifecycle-and-stop).
+- **Memory only.** Agents, transcripts and results belong to the session. Restarting Pi loses them.
+- **Cost.** Each Agent’s usage is recorded in the parent’s Pi session, where the model can’t see it. A missing cost shows as `?`, never as zero, and a partial one gets a `≥`. See [how it’s counted](docs/system/overview.md#accounting).
+
+There’s no workflow to define. You set the goal, and the parent decides what to hand off, what can run in parallel and how to check it.
+
+## What’s on tap
+
+| Package     | Kind    | What it owns                                                                                                                                     | Contract                          |
+| ----------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------- |
+| **Steward** | Plugin  | Roles, presets and routing, plus the panels for following Agents (`Alt+A`) and changing this session’s routes (`Alt+S`).                         | [Steward](docs/system/steward.md) |
+| **Lantern** | Plugin  | Session activity, context and cost: `/alehouse-stats`, `/alehouse-context`, `/alehouse-cost` and an optional footer. Works alone, with no setup. | [Lantern](docs/system/lantern.md) |
+| **Hearth**  | Library | The Agent runtime: child sessions, the queue and the `agent_*` tools. Its core doesn’t import Pi.                                                | [Hearth](docs/system/hearth.md)   |
+| **Joinery** | Library | Terminal panels: centered or docked, with tabs, focus, mouse selection and resizing.                                                             | [Joinery](docs/system/joinery.md) |
+
+The [system overview](docs/system/overview.md) shows how they fit together. You can build on Hearth and Joinery without the plugins. A trusted host can open Steward through its [host entry](docs/system/steward.md#explicit-host-integration) and bind its own child sessions.
+
+## What it doesn’t do for you
+
+- **It doesn’t isolate files.** Agents share your working directory, uncommitted changes and Git state. Nothing locks files and there are no worktrees, so give tasks that run together different files to edit.
+- **A role isn’t a sandbox.** Agents run in Pi’s process, under your user account. Only the role’s tool list restricts them. “Review only” means nothing to a role that has `bash`.
+- **It doesn’t check your guards.** Agents load the extensions Pi loads for every session in the directory, but not ones you pass with `-e`. A permission plugin has to support child sessions and forward approvals itself.
+- **It doesn’t redact.** Alehouse never copies the API keys or sign-in tokens stored in Pi. But transcripts and results show whatever the Agent saw, and if the parent shares its conversation, any secret you pasted there goes along word for word.
+
+Read [security](docs/system/security.md) before you give an Agent file or shell tools.
+
+## Work on it
+
+[Build, test and pack it](docs/development/README.md) from a checkout. Pi loads the packed plugins, not the checkout. Before you change anything, see [who owns what](docs/system/README.md).
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · Created by Yang Li.

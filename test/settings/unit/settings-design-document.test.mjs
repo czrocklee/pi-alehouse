@@ -31,7 +31,7 @@ test("minimal documents return only authored fields; scope is explicit and close
 });
 
 test("both published user examples pass the offline editor schema", () => {
-  for (const path of ["docs/design/settings/alehouse.example.yaml", "examples/alehouse.yaml"]) {
+  for (const path of ["docs/reference/settings/alehouse.example.yaml", "examples/alehouse.yaml"]) {
     const text = readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
     parseSettingsDocument(text, "user");
   }

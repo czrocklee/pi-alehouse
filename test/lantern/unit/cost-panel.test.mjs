@@ -1,4 +1,4 @@
-// The Cost panel against docs/panel-style.md: it only shows figures, so its
+// The Cost panel against docs/development/panel-style.md: it only shows figures, so its
 // frame is quiet and it names no keys.
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";

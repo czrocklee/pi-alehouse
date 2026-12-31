@@ -1,0 +1,69 @@
+# Public Gallery scenario, not Pi settings. Run npm run gallery after editing.
+project: shop
+branch: main
+parentModel: openai-codex/gpt-6.3-astra
+parentEffort: xhigh
+
+# Omit mode to follow Steward's packaged default. To show another mode, uncomment:
+# mode: manual
+# Only the selected preset needs routes. It must also appear in the list.
+preset: gpt-medium
+presets: [vibe-pro, gpt-high, gpt-medium, gpt-low, grok-mix, glm-mix]
+slots:
+  d1: { model: openai-codex/gpt-6-luna, effort: medium }
+  d2: { model: openai-codex/gpt-6.1-terra, effort: medium }
+  d3: { model: openai-codex/gpt-6.3-astra, effort: medium }
+  d4: { model: openai-codex/gpt-6.3-astra, effort: high }
+  d5: { model: openai-codex/gpt-6.3-astra, effort: xhigh }
+
+# Short names for the cover diagram. Short model IDs can stand on their own.
+modelLabels:
+  openai-codex/gpt-6.3-astra: Astra
+  openai-codex/gpt-6.1-terra: Terra
+  openai-codex/gpt-6-luna: Luna
+
+agents:
+  lead: { name: oak, role: reviewer, description: Plan the fix }
+  waiting: { name: elm, role: reviewer, description: Audit refund code }
+  queued: { name: birch, role: reviewer, description: Rule out other causes }
+  busy: { name: pine, role: scout, description: List every charge call }
+  done: { name: ash, role: scout, description: Map the checkout flow }
+activeFile: src/payments/retry.ts
+search: charge
+searchFile: src/orders/renew.ts
+
+# The lead's second task. The others already know the cause that its first one found.
+transcript:
+  parent: "Every retry gets a new key. Plan a fix: could we make the key once, before the first try?"
+  user: What if someone buys the same thing twice?
+  update: That still works. Each new payment gets its own key. Only retries of the same payment share one.
+  draft: Is there a test that waits longer than the timeout?
+  followUp: Retries can charge a customer twice. Can a customer get the same refund twice too?
+  finding: Yes. Refunds also make a **new key for every try**, so a slow reply can send a second one.
+  question: Refunds can repeat too. Should the fix cover them?
+
+# Made-up source files that the transcripts read.
+files:
+  checkout:
+    path: src/payments/checkout.ts
+    line: 24
+    text: |-
+      export function pay(order: Order) {
+        return retry(() => bank.charge(order.total, { key: randomUUID() }));
+      }
+  refund:
+    path: src/payments/refund.ts
+    line: 18
+    text: |-
+      export function refund(order: Order) {
+        return retry(() => bank.refund(order.paymentId, { key: randomUUID() }));
+      }
+
+# The lead's first task, which the parent rated, and its result. Runs opens it again.
+earlier: Trace the extra charge
+result: |-
+  The second charge comes from a retry:
+
+    1. The bank takes more than 10 seconds, so checkout stops waiting.
+    2. Checkout tries again. src/payments/checkout.ts makes a new key for every try.
+    3. The bank takes a new key for a new payment and charges again.

@@ -580,8 +580,8 @@ async function checkProductGate(t, artifacts) {
     // Change only bytes, not the inventory or the meaning of the YAML and JSON.
     const data = [
       "lib/packages/steward/defaults.yaml",
-      "lib/docs/design/settings/delegation.md",
-      "lib/docs/design/settings/alehouse.schema.json",
+      "lib/docs/reference/settings/delegation.md",
+      "lib/docs/reference/settings/alehouse.schema.json",
     ];
     const candidate = previewSet(scratch, "candidate", "steward", (copy) => {
       for (const member of data) appendFileSync(join(copy, member), "\n");

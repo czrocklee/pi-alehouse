@@ -1,5 +1,5 @@
 import { isMap } from "yaml";
-import schema from "../../docs/design/settings/alehouse.schema.json" with { type: "json" };
+import schema from "../../docs/reference/settings/alehouse.schema.json" with { type: "json" };
 import { parseSettingsYaml } from "../../src/settings/document.ts";
 import { Ajv } from "./settings-design-deps.mjs";
 

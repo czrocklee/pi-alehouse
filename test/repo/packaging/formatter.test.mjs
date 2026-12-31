@@ -131,7 +131,7 @@ test("ignore files exclude build, private, and package paths but not source", as
     ["packages/joinery/internal/dock.mjs", "babel"],
     ["packages/joinery/internal/dock.d.mts", "typescript"],
     ["src/shared/usage-attribution.mjs", "babel"],
-    ["docs/development.md", "markdown"],
+    ["docs/development/README.md", "markdown"],
     ["package.json", "json-stringify"],
     [".prettierrc.json", "json"],
   ]) {

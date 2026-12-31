@@ -38,7 +38,7 @@ test("product source directories have canonical names", () => {
   assert.deepEqual(directories.sort(), ["hearth", "joinery", "lantern", "steward"]);
 });
 
-// Words the glossary (docs/glossary.md) rules out for a concept that has one
+// Words the glossary (docs/development/glossary.md) rules out for a concept that has one
 // name. docs/plan holds untracked local notes.
 const ruledOutTerms = [
   [/\bpreferences?\b/i, "settings (alehouse.yaml), panel appearance or preferred width"],
@@ -49,6 +49,7 @@ const ruledOutTerms = [
   [/\bhost-built\b|\bhosted[ -]child\b/i, "host-bound child or child opener"],
   [/\bagent widget\b/i, "Subagents widget"],
   [/\busage (?:panel|view|table)s?\b/i, "Cost panel"],
+  [/\bcache[- ]read share\b/i, "cache-hit rate"],
   [/\w*(?:Spend|SPEND)\w*|\bspend[A-Z_]\w*/, "usage (tokens and cost) or cost"],
   [
     /\b(?:agent_interrupt|modelTaskStatus|cancellation_source|CancellationSource|interrupted_by|INVALID_CANCEL_OPTIONS|INTERRUPT_REQUEST_LIMIT)\b/,
@@ -73,7 +74,7 @@ const ruledOutTerms = [
 ];
 
 test("words the glossary rules out name no concept", () => {
-  const glossary = join(repo, "docs", "glossary.md");
+  const glossary = join(repo, "docs", "development", "glossary.md");
   const files = [
     ...roots
       .map((root) => join(repo, root))
@@ -100,5 +101,5 @@ test("words the glossary rules out name no concept", () => {
         ),
       );
   });
-  assert.deepEqual(offenders, [], "Follow docs/glossary.md.");
+  assert.deepEqual(offenders, [], "Follow docs/development/glossary.md.");
 });

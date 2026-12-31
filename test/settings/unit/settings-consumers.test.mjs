@@ -52,7 +52,7 @@ test("a fresh consumer can read the two admitted files without creating settings
   const userPath = join(agentDir, "alehouse.yaml"),
     workspacePath = join(cwd, ".pi/alehouse.yaml");
   const user = readFileSync(
-    new URL("../../../docs/design/settings/alehouse.example.yaml", import.meta.url),
+    new URL("../../../docs/reference/settings/alehouse.example.yaml", import.meta.url),
     "utf8",
   );
   const workspace = text(

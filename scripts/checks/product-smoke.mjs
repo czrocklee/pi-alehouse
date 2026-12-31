@@ -346,7 +346,7 @@ const first = await inspectInPi(candidate, async (notify) => {
   assert.match(textReport, /^Delegation settings \|/u);
   assert.match(textReport, /enabled: false \(user\)/u);
   assert.match(textReport, /roles: reader, scout \(user-only\)/u);
-  const docs = join(productDir("steward"), "lib/docs/design/settings");
+  const docs = join(productDir("steward"), "lib/docs/reference/settings");
   const locations = [
     ...textReport.matchAll(/^(Configuration guide|JSON Schema|User settings): (.+)$/gmu),
   ];

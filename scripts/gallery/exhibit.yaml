@@ -1,0 +1,234 @@
+# Gallery titles and captions. Edit scenario.yaml for the Agents and their conversation.
+# Keep the keys and {placeholders}. Caption links are relative to docs/.
+# Use inline Markdown for formatting and links, not images or raw HTML.
+# The three posters use title for the serif line and emphasis for its copper italic ending.
+# {mode} and {delegationStatus} come from the same routing as the panel.
+views:
+  delegation:
+    heading:
+      label: 01 STEWARD / DELEGATION
+      title: Five slots.
+      emphasis: "{models}."
+      action: "{delegationKey} / Fullscreen Pi"
+    tab: Preset
+    alt: >-
+      {mode} mode with {preset} selected. The diagram highlights {lead}’s route, {slot}.
+      Model and effort by slot: {routes}.
+    caption: >-
+      The parent rated **{lead}**’s first task, “{earlier}”, a **{slot}**. In the **{preset}** preset, that means
+      **{model}** with **{effort}** effort. **{lead}** keeps both for later tasks.
+      [Delegation](user/follow-agents.md#delegation-panel) starts Off, and you supply the
+      presets and [roles](user/delegate.md#agent-roles).
+
+  subagents:
+    heading:
+      label: 02 STEWARD / SUBAGENTS
+      title: Who’s working?
+      emphasis: Who’s waiting?
+      action: Above the editor
+    alt: >-
+      Expanded Subagents: {lead} ({route}) is reading {file}. {waiting} needs an answer,
+      {queued} is queued, {busy} is searching and {done} has finished.
+    caption: >-
+      Expand [Subagents](user/follow-agents.md#subagents-widget). **{lead}** has found the cause and moved on to
+      “{description}”. The line below it shows which file it’s reading. **{waiting}** needs an answer, and **{queued}** is
+      waiting for **{busy}** to finish.
+
+  detail:
+    heading:
+      label: 03 STEWARD / AGENT DETAIL
+      title: Follow along.
+      emphasis: Step in.
+      action: "{agentsKey} / Agents"
+    tab: "{lead} · Transcript"
+    alt: >-
+      {lead} ({route}), task #{task}: {description}. You ask: “{user}”
+      {lead} updates the parent: “{update}”
+    caption: >-
+      [Read the conversation](user/follow-agents.md#agent-detail-and-transcript), expand a tool call,
+      or [send a message](user/follow-agents.md#send-a-message-to-a-running-task) while the Agent works.
+
+  draft:
+    group: detail
+    tab: "{messageKey} · Draft"
+    title: Send a message
+    alt: >-
+      Unsent message to {lead} #{task}: “{draft}” Enter sends and Esc discards.
+    caption: >-
+      Press **{messageKey}** to write a message that [steers the running task](user/follow-agents.md#send-a-message-to-a-running-task).
+      The Agent may be busy in a tool and see it later.
+      Switching Agents discards unsent text.
+
+  ask:
+    group: detail
+    tab: "? {waiting}"
+    title: Read the question before answering
+    alt: "{waiting} asks the parent: {question}"
+    caption: >-
+      Switch to **{waiting}**. It found the same bug in refunds and asks whether the fix should cover them.
+      Only the parent can answer it, with [`agent_answer`](reference/parent-tools.md#run-send-and-explicit-answer);
+      a message you send with **{messageKey}** doesn’t. “Question recorded” doesn’t mean it’s been answered.
+
+  queue:
+    group: detail
+    tab: "{queued} · Queued"
+    title: See what a task is waiting for
+    alt: >-
+      Info for {queued}, {queuedRole} at {queuedSlot}: waiting for {busy} #{busyTask}. No turns have run yet.
+    caption: >-
+      Select **{queued}** and press **{infoKey}** for Info. **{queued}** has to show that nothing else can charge twice, even when
+      two requests overlap. That takes the full list of charge calls, so the parent scheduled it
+      [after](reference/parent-tools.md#after-and-handoff) **{busy} #{busyTask}**. See the **depends** row.
+
+  info:
+    title: Check the model and cost
+    alt: >-
+      Info for {lead} #{task}, including the admitted slot, model, effort and active tool.
+    caption: >-
+      Switch back to **{lead}**. Press **{infoKey}** to toggle Info without losing your place in the transcript.
+      The percentage after **↑** shows how much of the input came from cache.
+      The cost in parentheses is the Agent’s total across tasks.
+
+  runs:
+    title: Find the earlier task
+    tab: "{runsKey} · Runs"
+    alt: >-
+      Runs lists both tasks for {lead}: “{earlier}” and “{description}”.
+    caption: >-
+      Press **{runsKey}** to open [Runs](user/follow-agents.md#runs). Five Agents, six tasks:
+      **{lead}** took two of them.
+
+  result:
+    group: runs
+    tab: "Enter · {lead} #1"
+    title: Revisit the first result
+    alt: >-
+      The retained result for {lead} #1, “{earlier}”, explains how a slow bank leads to a second charge.
+    caption: >-
+      You can still read a result after the parent releases the Agent, but not after you restart Pi.
+
+  slot:
+    title: Adjust the next Agent
+    alt: The {slot} slot selected in the Delegation panel, with effort controls visible.
+    caption: >-
+      In Delegation, press **{editKey}** to edit slots. Changing the model or effort affects new
+      Agents, not the ones already on your roster.
+
+  review:
+    title: Review before saving
+    alt: Save review for a change from {mode} to {reviewMode}. Enter cancels by default.
+    caption: >-
+      A [mode](user/delegate.md#delegation-mode) guides how the parent divides the work. Here we changed it from
+      **{mode}** to **{reviewMode}**, for this session only. To keep a change, **{saveUserKey}** opens a
+      [separate review](user/follow-agents.md#save-startup-defaults) for your user settings and **{saveWorkspaceKey}** for a
+      trusted workspace. Neither saves On/Off.
+
+  stats:
+    section: Lantern
+    title: Who made the calls?
+    alt: "Stats, {modelsTab} tab: requests and response timings for the main session and the Agents."
+    caption: >-
+      **Lantern**, the other plugin, shows what the session is doing. Later on, run `/alehouse-stats` and press
+      **{modelsKey}** to open {modelsTab}. **Main** is the session you talk to, and **Attached sources** are the Agents.
+
+  tools:
+    group: stats
+    title: Separate the parent’s work from the Agents’ work
+    alt: >-
+      Stats, {statsToolsTab} tab: the parent spawned five Agents and reused one.
+      Attached sources called tell_parent and ask_parent once each.
+    caption: >-
+      Press **{statsToolsKey}** in Stats. The parent called `agent_spawn` five times, and `agent_run` once to give
+      **{lead}** its second task. The Agents’ calls are added up by tool: **{lead}** used `tell_parent` for an update
+      and **{waiting}** used `ask_parent` for a question.
+
+  context:
+    title: What’s filling the context window?
+    alt: Context composition bar and estimated contributions from tool results, instructions and messages.
+    caption: >-
+      Run `/alehouse-context` to inspect the main session. Select a row and press **Enter**
+      to learn what its estimate includes.
+
+  cost:
+    title: What did each model cost?
+    alt: Cost groups tokens, cache hits and estimated cost by answering model.
+    caption: >-
+      `/alehouse-cost` adds up the usage Pi recorded for this session, with one row per model. If the main session and
+      an Agent use the same model, they share a row.
+      **CHR** is the share of input read from cache.
+
+  footer:
+    title: Keep typing
+    alt: One-row footer with the parent model, context, cache hits, cost, {delegationStatus} and session health.
+    caption: >-
+      With a [custom footer](reference/footer.md), click context, cost or the health mark on the right in fullscreen Pi
+      to open a panel without taking the keyboard away from the editor.
+
+# Shared artwork. The cover has room for two lines under the headline.
+artwork:
+  brand: Pi Alehouse
+  line1: The parent model rates the task from 1 to 5. Your preset picks
+  line2: the model and thinking effort for each new Agent.
+  models: [One model, Two models, Three models, Four models, Five models]
+
+# Markdown around the figures. Link to a view as #gallery-view-ID, using its key under views.
+# The web page and docs/gallery.md open with the whole story: what Alehouse does, then the example.
+# {cast} is a table of each Agent’s first task in scenario.yaml, from the easiest to the hardest.
+pages:
+  story:
+    title: The parent rates the thinking.
+    emphasis: Your preset picks the model.
+    text: >-
+      Pi Alehouse adds two plugins to Pi, a coding agent for your terminal. With **Steward**, the session you talk to,
+      the **parent**, can hand tasks to other Agents. It rates the thinking each new Agent needs, from **d1** to **d5**,
+      and never names a model. A preset you write picks the model and effort for each rating.
+      **Lantern** shows what the session is doing and what it costs.
+    example: >-
+      **Here’s an example.** An online shop charged some customers twice for one order.
+      You ask the parent to find out why and plan a fix. It sends out five Agents and gives each one a name.
+    rating: >-
+      Listing every call takes a while but not much thought. Proving that nothing else can charge a customer twice takes the most.
+  note: These views use the real fullscreen UI with scripted tasks, messages and usage. The models shown are examples, not defaults.
+  introduction: |-
+    # Pi Alehouse gallery
+
+    **{title}** {emphasis}
+
+    {text}
+
+    {example}
+
+    {cast}
+
+    {rating}
+
+    **[Explore the interactive gallery ↗](https://czrocklee.github.io/pi-alehouse/)** to see the model for each rating, fold a tool call or browse the Stats and Context tabs.
+
+    Follow the investigation below, or jump to [the question](#gallery-view-ask), [the earlier result](#gallery-view-result), [slot editing](#gallery-view-slot) or [Lantern](#gallery-view-stats).
+
+    _{note}_
+
+    [Image sources](assets/README.md) · [Install the previews](user/install.md) · [Panel guide](user/follow-agents.md)
+  closing: >-
+    [Back to Pi Alehouse](../README.md) · [Refresh the gallery](assets/README.md#regenerate-the-gallery)
+
+preview:
+  overview:
+    alt: "Stats, {tab} tab: session timing, current activity and the last main request."
+    caption: >-
+      **Lantern**, the other plugin, shows what the session is doing. This `/alehouse-stats` snapshot comes later, when
+      nothing is running. **Main** is the session you talk to, and **Attached sources** are the Agents.
+      They can work at the same time, so their busy times can overlap.
+  category:
+    alt: "Context filtered to {tab}. The usage bar still shows the whole context window."
+    caption: >-
+      The **{tab}** tab filters the list. Each row’s share is still measured against the full context, not just this category.
+  slot:
+    alt: "{label}: {model}, {effort} effort."
+    caption: >-
+      **{preset} · {label}** routes new Agents to `{model}` with **{effort}** effort.
+  folded:
+    tab: "{toolsKey} · Fold read"
+    alt: The completed read is folded. The active read is still open.
+    caption: >-
+      **{toolsKey}** folds successful tool results. Running and failed calls stay open.

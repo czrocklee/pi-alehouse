@@ -47,7 +47,7 @@ function registeredNames(path) {
   return names;
 }
 
-test("each Alehouse command is registered once by its plugin and listed once in docs/commands.md", () => {
+test("each Alehouse command is registered once by its plugin and listed once in docs/reference/commands.md", () => {
   const owners = new Map();
   for (const path of [...sourceFiles("packages"), ...sourceFiles("src")]) {
     for (const name of registeredNames(path)) {
@@ -63,7 +63,7 @@ test("each Alehouse command is registered once by its plugin and listed once in 
     "alehouse-stats": ["packages/lantern"],
   });
 
-  const markdown = readFileSync(join(repo, "docs/commands.md"), "utf8");
+  const markdown = readFileSync(join(repo, "docs/reference/commands.md"), "utf8");
   // Top-level headings only; ignore prose, examples in code fences, and other commands.
   const headings = new Marked({ gfm: true }).lexer(markdown).flatMap((token) => {
     if (token.type !== "heading" || token.depth !== 3) return [];
@@ -73,6 +73,6 @@ test("each Alehouse command is registered once by its plugin and listed once in 
   assert.deepEqual(
     headings.sort(),
     [...owners.keys()].sort(),
-    "Use exactly one `### /alehouse-NAME` heading per literal Alehouse command in docs/commands.md",
+    "Use exactly one `### /alehouse-NAME` heading per literal Alehouse command in docs/reference/commands.md",
   );
 });

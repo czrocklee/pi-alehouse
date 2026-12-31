@@ -200,7 +200,7 @@ export function readDelegationSettingsReport(
     unreadable:
       "Cannot inspect delegation in alehouse.yaml. Check the file, its location and the delegation settings.",
   });
-  const docs = resolve(import.meta.dirname, "../../../docs/design/settings");
+  const docs = resolve(import.meta.dirname, "../../../docs/reference/settings");
   return {
     level,
     message: [

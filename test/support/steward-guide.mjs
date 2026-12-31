@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Marked } from "marked";
 
-const settings = "docs/design/settings";
+const settings = "docs/reference/settings";
 const source = join(import.meta.dirname, "../..", settings);
 
 export function checkSettingsFiles(report, lib, userPath) {

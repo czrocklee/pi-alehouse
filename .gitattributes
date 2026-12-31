@@ -1,0 +1,3 @@
+# npm run gallery:check compares these generated files byte for byte.
+/docs/gallery.md text eol=lf
+/docs/assets/gallery/*.svg text eol=lf

@@ -3,11 +3,11 @@
 Hearth is a Pi subagent runtime. It owns the lifecycle of one parent session's
 Agents and Runs: admission, scheduling, cooperative stop, bounded results and
 cleanup. This is a **private local preview** for trusted Node.js ESM hosts, not
-a Pi extension, service or published package. Importing it does not start an
+a Pi extension, service or published package. Importing it doesn't start an
 Owner, register anything with Pi or read user settings. It has no package
 dependencies.
 
-It has two entries; internal files are not package entry points.
+It has two entries; internal files aren't package entry points.
 
 - **`@pi-alehouse/hearth`** (the root) runs subagents in Pi. It opens Pi child
   sessions for an Owner, builds the parent tools and the
@@ -18,26 +18,25 @@ It has two entries; internal files are not package entry points.
   its own executor. It needs none of those peers.
 
 [Steward](https://github.com/czrocklee/pi-alehouse/blob/main/packages/steward/README.md)
-is one caller: it reads saved roles and
-presets and gives Hearth a router. Hearth itself never reads `alehouse.yaml`
-or chooses a preset.
+is one caller: it reads saved roles and presets and gives Hearth a router. Hearth
+itself never reads `alehouse.yaml` or chooses a preset.
 
 ## Run subagents in Pi
 
 `bindAgentTools(pi, open)` manages one Owner per Pi session: Hearth calls
-`open(ctx)` in Pi's `resources_discover`, after every `session_start` handler,
-so an explicit host can open first, and registers the returned parent tools.
-`openPluginSession`
-opens an Owner with plain children. Each loads the extensions Pi loads for
-every session in that directory, except those of the npm packages listed in
-`parentOnlyPackages` (list your own plugin, so a child does not delegate
-again; Steward lists Alehouse's plugins). A guard must support child sessions
-to enforce its rules there. Extensions passed with `-e` stay with the parent.
-The files are found once, when the Owner opens; a child
-whose recorded file changed, is gone or fails to load is refused. A role picks from the parent's active tools; a child
-gets each from Pi or from its own copy of the same extension. Every child,
-plain or host-bound, also gets `tell_parent` and `ask_parent`; roles never list
-them. No credentials are copied.
+`open(ctx)` in Pi's `resources_discover` and registers the returned parent tools.
+That is after every `session_start` handler, so an explicit host can open first.
+`openPluginSession` opens an Owner with plain children. Each loads the extensions
+Pi loads for every session in that directory, except those of the npm packages
+listed in `parentOnlyPackages` (list your own plugin, so a child doesn't delegate
+again; Steward lists Alehouse's plugins). A guard must support child sessions to
+enforce its rules there. Extensions passed with `-e` stay with the parent. Hearth
+finds the extension files once, when the Owner opens; a child whose recorded file
+changed, is gone or fails to load is refused. A role picks from the parent's
+active tools; a child gets each from Pi or from its own copy of the same
+extension. Every child, plain or host-bound, also gets `tell_parent` and
+`ask_parent`; roles never list them. Credentials stored in Pi aren't
+copied.
 
 ```ts
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -75,14 +74,14 @@ role tools blocked at least one role the router accepted. Each `PluginToolIssue`
 contains only `role`, `tool` and `reason`, in role map order and then tool list
 order. Check every issue for a role:
 
-- `not_registered`: Pi did not list the tool in the parent session.
+- `not_registered`: Pi didn't list the tool in the parent session.
 - `inactive`: the tool was registered but not active.
 - `parent_only`: the tool was active but its source or exposure ruled it out
   for plain children, as with an inline extension.
 
 This is a snapshot, not a live check or permission decision. An offered role
-is not proof that a child can open: for example, a role tool from a package in
-`parentOnlyPackages` cannot be supplied by that extension in a child.
+isn't proof that a child can open: for example, a role tool from a package in
+`parentOnlyPackages` can't be supplied by that extension in a child.
 
 ### Routing and live policy
 
@@ -106,15 +105,15 @@ for an exact physical model, optionally with `fields`. Throw an
 string makes `agent_spawn` fail with `INVALID_AGENT_SPEC` before admission.
 An admitted Agent keeps its route when reused.
 
-All `policy` (`HearthPolicy`) hooks are optional. `admission()` returns
-`{ enabled, revision }` (default enabled). Use a closure
-or a bound function: Hearth calls it without the policy object as `this`.
-Increase the nonnegative safe integer `revision` whenever `enabled` changes.
-A disabled or unreadable decision, or a revision change during admission,
-blocks new work, answers and messages with `DELEGATION_OFF`. Accepted work continues.
+All `policy` (`HearthPolicy`) hooks are optional. `admission()` returns `{
+enabled, revision }` (default enabled). Use a closure or a bound function: Hearth
+calls it without the policy object as `this`. Increase the nonnegative safe
+integer `revision` whenever `enabled` changes. A disabled or unreadable decision,
+or a revision change during admission, blocks new work, answers and messages with
+`DELEGATION_OFF`. Accepted work continues.
 
 The following hooks control presentation, not admission. **Only `bindAgentTools`
-keeps the group and its guidance up to date.** Registering `session.tools`
+keeps the parent tool group and its guidance up to date.** Registering `session.tools`
 yourself gives you the initial guideline but no visibility checks or subscription.
 
 - `offered()` returns a boolean (default `true`). `false` keeps the parent
@@ -135,20 +134,21 @@ binding warns, disables the group and requests Owner shutdown.
 After publication, the binding keeps the Owner open on a failed refresh and
 retries on the next notification or `before_agent_start`. An unreadable offer
 hides the group. A failed guideline read preserves the previous guidance and
-cannot activate a hidden group.
+can't activate a hidden group.
 
 ### Tool group and session lifecycle
 
-With `bindAgentTools`, the group executes only while all its tools are active. Disabling some
-of them withdraws the rest without stopping accepted work; enabling the whole
-set restores them. Another extension replacing one of them closes the Owner.
-Switching or forking the session with running work asks the user first, and a
-declined or unanswerable prompt, or work that has not settled within 10 seconds
+With `bindAgentTools`, the group executes only while all its tools are active.
+Disabling some of them withdraws the rest without stopping accepted work; enabling
+the whole set restores them. Another extension replacing one of them closes the
+Owner. Switching or forking the session with running work asks the user first, and
+a declined or unanswerable prompt, or work that hasn't settled within 10 seconds
 of the stop, cancels the switch. If work stops but child cleanup is still
-unconfirmed, the session stays. Retry the same session action to decide whether
-to leave anyway; declining or being unable to answer keeps the session. A confirmed
-stop keeps the Owner open until `session_shutdown`. Pi does not let
-`session_shutdown` veto `/reload` or exit: release Agents before leaving.
+unconfirmed, the session stays. Retry the same session action to decide whether to
+leave anyway; declining or being unable to answer keeps the session. A confirmed
+stop keeps the Owner open until `session_shutdown`. Pi doesn't let
+`session_shutdown` veto `/reload` or exit. Release Agents before you exit, and don't
+`/reload` while the Owner is open: releasing every Agent doesn't close it.
 
 The binding records settled child usage on the parent as Pi `kind: "subagent"`
 entries at each tool result and turn end, and again when closing the Owner.
@@ -165,7 +165,7 @@ projection](#observe-runs-and-results). Use `listAgents()` for a roster,
 hint. Reading never consumes communication.
 `stopRun(runId)` is a user Stop: a cooperative stop of that Run, not
 confirmed exit. `steerRun(runId, message)` admits one bounded user message to
-that Run; admission is not delivery, and a Run that cannot take input refuses
+that Run; admission isn't delivery, and a Run that can't take input refuses
 it. Neither sends the parent a notification. Later tool replies can show
 `stopped_by: "user"` or `user_steered: true`, not the message text.
 
@@ -181,7 +181,7 @@ and before the child opens. A returned observer can install a synchronous `exten
 with Hearth's Run gate, before the gate's own handlers), and bind a fresh
 lookup of live tool renderers (`bindToolRenderers`). `recordInput` labels an
 exact SDK message object when Hearth can identify its origin. A queued message
-can still be discarded; a label is not a delivery receipt.
+can still be discarded; a label isn't a delivery receipt.
 
 `beginRun(task)` and `endRun(kind)` bracket each Run handed to the child;
 `task` counts admissions on that Agent from 1, including tasks that never ran.
@@ -189,7 +189,7 @@ can still be discarded; a label is not a delivery receipt.
 SDK work. After a successful handoff, Hearth unbinds renderers and calls
 `release()` only on confirmed disposal. A failed open also ends observation
 with `release()`, even if cleanup is uncertain. No later observer hook follows
-this one call. It does not certify resource release. The observer never receives
+this one call. It doesn't certify resource release. The observer never receives
 the session, and a throwing observer only loses its view.
 
 ### Host-bound children
@@ -206,10 +206,13 @@ instructions in the system prompt, install `request.runGate` last and bind
 any required guards on the actual child. `request.tools` already includes
 `tell_parent` and `ask_parent`.
 
-- **`{ sdk }`**: supply the parent's `modelRuntime` and a `prepare(request)`
-  that returns fresh settings, a preloaded child resource loader and concrete
-  tools not supplied by child extensions. Hearth builds the session with
-  `createPiChildOpener` and installs `request.communicationTools` itself.
+- **`{ sdk }`**: supply the parent's `modelRuntime` and a `prepare(request)` that
+  returns fresh settings, a preloaded child resource loader and concrete tools not
+  supplied by child extensions. Hearth builds the session with
+  `createPiChildOpener` and installs `request.communicationTools` itself. See the
+  [opener
+  contract](https://github.com/czrocklee/pi-alehouse/blob/main/docs/system/hearth.md#sdk-child-opener)
+  for isolation, exact tools, rollback and the optional `lifecycle` checks.
 - **`{ openChild }`**: install `request.communicationTools` yourself. Resolve
   to `{ session, assertCurrent, dispose }` with an idle, bound Pi `AgentSession`
   and exactly the requested tools. `assertCurrent()` checks the live binding
@@ -217,7 +220,7 @@ any required guards on the actual child. `request.tools` already includes
   cleanup with `{ shutdownExited: true, errors: [] }`.
 
 If `prepare` or `openChild` throws before handoff, it owns rollback. Throw
-`SessionInitializationError(original, cleanup)` if cleanup cannot be confirmed.
+`SessionInitializationError(original, cleanup)` if cleanup can't be confirmed.
 
 If you publish the returned `tools` yourself, register and activate them only
 on this parent. The group, usage and session hooks above are installed by
@@ -236,13 +239,13 @@ A host supplies:
 - An `OwnerLease` with synchronous, result-free `assertHeld()` and `close()`.
   Hearth takes responsibility for closing that acquired lease, including on
   failed open. It captures `owner_id` and `generation` at open but checks live
-  ownership through `assertHeld()`. Do not rebind the lease object to a new
+  ownership through `assertHeld()`. Don't rebind the lease object to a new
   acquisition; the host supplies the actual exclusivity guarantees.
 - A `createSession` factory returning an `AgentSessionPort`. The port runs and
   steers work, reports progress via `RunCallbacks`, and confirms actual exit
   and cleanup. `run` receives the Run identity and its `task` number: the
   1-based admission ordinal on that Agent, even if an earlier task never ran.
-  Agent spec needs only `provider` (the key for execution capacity) and an
+  The Agent spec needs only `provider` (the key for execution capacity) and an
   absolute `cwd`. `role` and `context_snapshot` are optional.
   The factory receives a detached copy of the host's submitted spec.
 - Optionally, a `HistoryPort` on the session for history boundaries. It is a
@@ -294,22 +297,23 @@ try {
 
 ### Set Owner capacity
 
-The embedding host can pass `concurrency: 4, concurrency_by_provider: { local: 1 }`
-when opening an Owner. `local` then has one execution slot; every other provider
-has four **each**. Supply a plain record with own, enumerable data entries:
-keys match `spec.provider` exactly and limits are positive safe integers.
-Hearth copies the entries at open; later changes do not retune a running Owner. This is not an account quota or a requests-per-minute limit.
+The embedding host can pass `concurrency: 4, concurrency_by_provider: { local: 1
+}` when opening an Owner. `local` then has one execution slot; every other
+provider has four **each**. Supply a plain record with own, enumerable data
+entries: keys match `spec.provider` exactly and limits are positive safe integers.
+Hearth copies the entries at open; later changes don't retune a running Owner.
+This isn't an account quota or a requests-per-minute limit.
 `reader.stats().providers` shows the effective `limit` for each active or queued
 provider; `limits.concurrency` is the fallback.
 
 `resident_limit` and `queue_limit` are separate, Owner-wide limits (both default
 to 16). Idle Agents still occupy a resident place. Initializing and stopping Runs
 hold their provider slot until execution actually exits; queued Runs hold none.
-Hearth does not read these options from disk. The optional host `clock` needs
-only `mono()`, which must return finite monotonic readings at admission and
-start. Later timing is
-diagnostic: if a sample fails, Hearth measures that interval with the native
-monotonic clock at both ends. A timer never confirms a stop, exit or release.
+Hearth doesn't read these options from disk. The optional host `clock` needs only
+`mono()`, which must return finite monotonic readings at admission and start.
+Later timing is diagnostic: if a sample fails, Hearth measures that interval with
+the native monotonic clock at both ends. A timer never confirms a stop, exit or
+release.
 
 ### Observe Runs and results
 
@@ -320,7 +324,7 @@ synchronous snapshots, not execution controls.
   Agents by default. Use `{ include_released: false }` for the resident roster.
 - `listRuns()` returns a detached `RunSummary[]` in admission order, oldest
   first. It includes queued work, each reuse or answer and Runs of released
-  Agents. A new Owner does not restore these rows. Use `run_id` with the same
+  Agents. A new Owner doesn't restore these rows. Use `run_id` with the same
   reader to inspect `view(run_id)` or page through `getResult(run_id)` for one
   selection. The list carries no prompt, transcript or result text.
 
@@ -336,14 +340,14 @@ true but `answerable` is false. The summary carries no answer token.
 `view(run_id)` reads an exact Run; its `pending_updates` counts that Run's
 queued updates, not the model reply's scoped `updates_pending`.
 `pendingUpdates(run_id)` returns those updates in FIFO order without consuming
-them, even if the Agent has no name. The queue is not a durable history.
+them, even if the Agent has no name. The queue isn't a durable history.
 Even without a bound model adapter, `RunCallbacks.update` can queue only 64
 pending ordinary updates per Owner and 16 per Agent across Runs. It returns the
 accepted child report's number, starting at 1 per Run. Host feedback shares
 the FIFO but not that count; it has its own quota (16 per Owner, one per Agent).
 Exhausting the ordinary quota rejects new ordinary updates with `UPDATE_QUEUE_FULL`,
 without eviction. There is no generic API to consume these entries, so a
-read-only integration cannot free quota.
+read-only integration can't free quota.
 
 `waitForRuns` stays on the controller. It captures the Run IDs and `any`/`all`
 mode, consumes no notifications and never stops work on timeout or abort.
@@ -353,33 +357,46 @@ promise; illegal reentry during a read-only observation throws synchronously
 before argument inspection. A view can expose `outcome` early for diagnostics;
 use `phase === "settled"` before relying on it as final. `RunView.limit_reached`
 appears as `true` when the Run reaches its turn budget. The Run may still be
-wrapping up; the flag alone does not mean it stopped.
+wrapping up; the flag alone doesn't mean it stopped.
 
 `reader.getResult(run_id)` previews live output without a cursor. For a settled
 Run, follow `next_cursor` until absent to read all retained text. `page.truncated`
-means text remains beyond this page or the output was not fully retained. In a
-live preview it can also mean a trailing high surrogate is waiting for the next
-delta; that alone is not retention loss. `page.complete` is true only at the end of a settled, untruncated result; it is
-not a loop condition. `result_ref.truncated` signals permanent retention loss
-or uncertainty, not pagination. The default page limit is 4096 UTF-16 code
-units, the maximum is 16384, and a page may add one unit to keep a surrogate
-pair intact.
+means text remains beyond this page or the output wasn't fully retained. In a live
+preview it can also mean a trailing high surrogate is waiting for the next delta;
+that alone isn't retention loss. `page.complete` is true only at the end of a
+settled, untruncated result; it isn't a loop condition. `result_ref.truncated`
+signals permanent retention loss or uncertainty, not pagination. The default page
+limit is 4096 UTF-16 code units, the maximum is 16384, and a page may add one unit
+to keep a surrogate pair intact.
 
 By default, `spec` exposes only the execution group, cwd, optional
 role and computed context metadata. Raw context and private factory spec fields
-are not published. A host that needs extra public facts can supply a synchronous
+aren't published. A host that needs extra public facts can supply a synchronous
 `describeSpec` at open. During creation admission it receives a detached
 spec copy and returns a plain record of fields safe for **all** readers.
-Hearth does not interpret those fields as execution instructions or pass them to
+Hearth doesn't interpret those fields as execution instructions or pass them to
 history. Resume, replay and reads use the captured projection. Keep specs
 and projections plain data, without shared memory.
+
+### Host feedback
+
+A host can add a fact about a Run with `callbacks.hostFeedback?.(message)`. It
+takes a nonblank string of up to 8192 UTF-16 units. Blank text throws
+`INVALID_HOST_FEEDBACK` and longer text `UPDATE_TOO_LARGE`. Keep raw paths,
+secrets, prompts and provider payloads out.
+
+The parent sees it as an update with `source: "host"`, which a child's
+`tell_parent` can't set. Once its quota is full or the Run no longer takes input,
+Hearth silently drops it. Waiting feedback blocks a send to that Run, as a child's
+update does. It never starts a turn, stops work or grants anything. Hearth's Pi
+child opener, and so Steward, sends none.
 
 ### Input, stop and release
 
 Continue ordinary work on an idle Agent with `submit(id, { resume: agent_id, prompt })`.
 For a settled question, read `reader.pendingQuestion(agent_id)` and use its
 `question_id` in `answer(id, agent_id, question_id, text)`. Reading neither
-reserves the question nor grants permission; a Run ID alone cannot answer it.
+reserves the question nor grants permission; a Run ID alone can't answer it.
 The answer Run reserves the question and consumes it when its input enters the
 executor. If the answer is stopped before input enters and the Agent and
 Owner remain healthy, the original question can reopen after settlement. Owner
@@ -387,31 +404,31 @@ closure or failure can make a question ineligible without answering it. Submit
 and answer share an admission ID namespace: replay the same kind and input, or
 use a new ID for new work (including another answer to a reopened question).
 
-Use `steer(run_id, message)` for a specific Run's open input path or
-`send(id, agent_id, message)` to join an uncomposed prompt or steer the Run that
-was addressed at the call. Once that Run records a question, a fresh `send`
-returns `not_delivered` even while the executor is still running. Wait for
-settlement before using `answer`; earlier accepted sends are not retracted.
-New input needs a held lease. Acceptance is not delivery: deferred input can
-be discarded before the port queues it. Joined messages count toward
-`delivered_updates` only when the executor confirms entry of that Run's prompt;
-on exit without entry they appear in `discarded_inputs`. `send` keeps a FIFO of the last 512
-distinct request IDs with recorded dispositions across the Owner, including
-`not_delivered` and `updates_pending`. Within this window replay returns the
-original disposition without resending or refreshing
-its position; changed command input conflicts. After eviction an old ID can
-act as a new request, possibly on a later Run. This is not lifetime deduplication
-or a delivery guarantee. `@pi-alehouse/hearth/core` exports `SendOptions`; no options (or
-`undefined`) returns a `delivery` of type `Delivery`. With any options object,
-handle `"updates_pending"` too: a narrower static type can hide the guard flag.
+Use `steer(run_id, message)` for a specific Run's open input path or `send(id,
+agent_id, message)` to join an uncomposed prompt or steer the Run that was
+addressed at the call. Once that Run records a question, a fresh `send` returns
+`not_delivered` even while the executor is still running. Wait for settlement
+before using `answer`; earlier accepted sends aren't retracted. New input needs a
+held lease. Acceptance isn't delivery: deferred input can be discarded before the
+port queues it. Joined messages count toward `delivered_updates` only when the
+executor confirms entry of that Run's prompt; on exit without entry they appear in
+`discarded_inputs`. `send` keeps a FIFO of the last 512 distinct request IDs with
+recorded dispositions across the Owner, including `not_delivered` and
+`updates_pending`. Within this window replay returns the original disposition
+without resending or refreshing its position; changed command input conflicts.
+After eviction an old ID can act as a new request, possibly on a later Run. This
+isn't lifetime deduplication or a delivery guarantee. `@pi-alehouse/hearth/core`
+exports `SendOptions`; no options (or `undefined`) returns a `delivery` of type
+`Delivery`. With any options object, handle `"updates_pending"` too: a narrower
+static type can hide the guard flag.
 
 `stop(run_id)` requests a cooperative stop. A queued Run can settle without
 calling the executor; a running one must still exit and finalize. The first
-accepted stop reason wins; a settled `needs_input` is not withdrawn by `stop`.
+accepted stop reason wins; a settled `needs_input` isn't withdrawn by `stop`.
 `release(agent_id)` rejects a busy Agent with `AGENT_BUSY`; look for
 `released: true` after idle cleanup. `kill(agent_id)` ends an Agent, requesting
 stop if busy and waiting for release within its deadline. Only `state: "released"`
-confirms release in that reply; `"exiting"` or `"cleanup_uncertain"` does not.
+confirms release in that reply; `"exiting"` or `"cleanup_uncertain"` doesn't.
 Release or kill to abandon a pending question; there is no operation to discard
 just the question and keep the Agent for ordinary follow-up.
 
@@ -419,9 +436,9 @@ just the question and keep the Agent for ordinary follow-up.
 
 Call `callbacks.inputEntered()` for each Run at actual input entry, including
 answers and input that enters despite a stop race. Calling `run()`, starting a
-turn or producing text is not that acknowledgement. A success without it
+turn or producing text isn't that acknowledgement. A success without it
 quarantines the Agent and, absent an accepted stop, fails the Run with
-`input_not_observed`. Do not acknowledge input skipped by a stop. For
+`input_not_observed`. Don't acknowledge input skipped by a stop. For
 an executor with a synchronous handoff:
 
 ```ts
@@ -458,9 +475,9 @@ local to the affected Agent. The exported error classes have specific scopes:
   history write failed, blocking new work Owner-wide. Clean drain can still close it.
 
 A permanent Owner fault also settles unstarted queued Runs as failed with
-`outcome.reason: "owner_blocked"` and the Owner error code. It does not start
+`outcome.reason: "owner_blocked"` and the Owner error code. It doesn't start
 their executors, overwrite accepted stops or release genuinely uncertain
-resources. Temporary cleanup or disabled admission is not such a fault.
+resources. Temporary cleanup or disabled admission isn't such a fault.
 
 `submitPrepared` is for synchronous adapter preparation. A command `signal`
 can prevent new admission, not stop an accepted Run; matching replay still
@@ -469,38 +486,18 @@ returns the accepted Run. Adapters sharing parent-side writes use
 for a failed shared append, not ordinary errors. `assertEffectAllowed()` and
 `validateObservationEntry()` support guarded adapter entry, not ordinary
 lifecycle commands. `closeLease`, `boundedOutput` and `reported` are low-level
-building blocks; do not close an open Owner's lease yourself.
+building blocks; don't close an open Owner's lease yourself.
 
 ### Shut down
 
-Settling a Run or releasing all Agents does not by itself close the Owner.
-`shutdown(timeout_ms)` seals admission and starts one shared stop and drain.
-Each call waits up to its own finite duration (0–2,147,483,647 ms). A timeout
-only ends that wait: the drain continues and closes the lease once if safe.
-Check `closed: true` in the returned report or `reader.stats()` before replacing
-the Owner. A lease-close exception rejects callers still waiting and latches
-cleanup uncertainty even if every caller has timed out. Later checks report
-`closed: false` for that failure, without retrying cleanup or lease release.
-If closure is unconfirmed, report and inspect it rather than looping or
-force-unlocking.
-Results and replay are Owner-local, in memory, and never restored from history.
-Hearth does not sandbox host code or provide model, permission or filesystem
-policy.
-
-## Stage and test locally
-
-From the source checkout with its locked development inputs installed:
-
-```sh
-scratch=$(mktemp -d)
-node scripts/stage-package.mjs hearth "$scratch/hearth"
-npm pack --offline --no-update-notifier --ignore-scripts --cache "$scratch/cache" --pack-destination "$scratch" "$scratch/hearth"
-node --test test/hearth/packaging/hearth-package.test.mjs
-```
-
-The output directory must be new. Install the staged tarball in your own
-consumer, not the uncompiled source directory. This stages Hearth alone. The
-packaging test builds its own tarball, not the one in `$scratch`. It installs
-that separate build in a temporary consumer without the Pi SDK, checks that
-the core works and that the root fails to load its missing Pi peer. Steward's
-packaging and SDK tests exercise the root with Pi installed.
+Settling a Run or releasing all Agents doesn't by itself close the Owner.
+`shutdown(timeout_ms)` seals admission and starts one shared stop and drain. Each
+call waits up to its own finite duration (0–2,147,483,647 ms). A timeout only ends
+that wait: the drain continues and closes the lease once if safe. Check `closed:
+true` in the returned report or `reader.stats()` before replacing the Owner. A
+lease-close exception rejects callers still waiting and latches cleanup
+uncertainty even if every caller has timed out. Later checks report `closed:
+false` for that failure, without retrying cleanup or lease release. If closure is
+unconfirmed, report and inspect it rather than looping or force-unlocking. Results
+and replay are Owner-local, in memory, and never restored from history. Hearth
+doesn't sandbox host code or provide model, permission or filesystem policy.

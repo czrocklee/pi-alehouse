@@ -457,8 +457,8 @@ export function allowsStewardExternal(importer, specifier) {
 export const stewardData = Object.freeze(
   [
     "packages/steward/defaults.yaml",
-    "docs/design/settings/delegation.md",
-    "docs/design/settings/alehouse.schema.json",
+    "docs/reference/settings/delegation.md",
+    "docs/reference/settings/alehouse.schema.json",
   ].map((file) => [file, `lib/${file}`]),
 );
 export const stewardFiles = Object.freeze(

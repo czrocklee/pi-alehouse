@@ -17,9 +17,7 @@ const labelShapes = [
   /\bPi\s+(\d+\.\d+(?:\.\d+)?)/g,
   /\bpi-tui\s+(\d+\.\d+(?:\.\d+)?)/g,
   /\bPi TUI\s+(\d+\.\d+(?:\.\d+)?)/g,
-  /`@earendil-works\/\*`\s+`(\d+\.\d+\.\d+)`/g,
   /`@earendil-works\/pi-coding-agent`\s+(\d+\.\d+\.\d+)/g,
-  /`pi-tui`\s+`(\d+\.\d+\.\d+)`/g,
   /\*\*(\d+\.\d+\.\d+)\*\*/g,
   /blob\/v(\d+\.\d+\.\d+)/g,
 ];

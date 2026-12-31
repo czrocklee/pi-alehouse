@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
-import schema from "../../../docs/design/settings/alehouse.schema.json" with { type: "json" };
+import schema from "../../../docs/reference/settings/alehouse.schema.json" with { type: "json" };
 import terminalTheme from "../../../packages/joinery/themes/alehouse-base16-terminal.json" with { type: "json" };
 import {
   DELEGATION_CAPACITY_FIELDS,

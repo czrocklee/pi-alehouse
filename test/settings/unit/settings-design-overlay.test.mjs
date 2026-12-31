@@ -10,7 +10,7 @@ const defaultColors = { normal: "success", warning: "warning", critical: "error"
 const userPath = `${agentDir}/alehouse.yaml`;
 const workspacePath = `${cwd}/.pi/alehouse.yaml`;
 const example = readFileSync(
-  new URL("../../../docs/design/settings/alehouse.example.yaml", import.meta.url),
+  new URL("../../../docs/reference/settings/alehouse.example.yaml", import.meta.url),
   "utf8",
 );
 const document = (yaml) => `version: 1\n${yaml}`;
