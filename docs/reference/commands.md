@@ -37,7 +37,7 @@ Inspect the cost and tokens Pi recorded for this session, grouped by model. In f
 
 ### /alehouse-delegation
 
-- **No argument:** `/alehouse-delegation` opens the [Delegation panel](../user/follow-agents.md#delegation-panel) in fullscreen Pi when a plugin Owner is open and no dialog is pending. If an Owner is open but the panel can't open, the command prints the mode and preset names, plus the default preset if any offered role uses it. You can still use the command to change session choices.
+- **No argument:** `/alehouse-delegation` opens the [Delegation panel](../user/follow-agents.md#delegation-panel) in fullscreen Pi when a plugin Owner is open and no dialog is pending. If an Owner is open but the panel can't open, the command prints this session's On/Off choice, mode and preset names, plus the default preset if any offered role uses it. You can still use the command to change session choices.
 - **On/Off:** `/alehouse-delegation on` enables delegation for this session. `off` hides the `agent_*` tools until you turn it on again, and is [refused while work is unfinished](../user/delegate.md#off).
 - **Preset:** `/alehouse-delegation NAME` routes new Agents of roles without their own [role preset](../user/delegate.md#role-presets) through that preset for the rest of this session. If every role Steward offers has its own, it changes nothing. It never turns delegation on or reroutes existing Agents.
 - **Session choices:** they need an open plugin Owner and never write YAML. [What survives resume, fork and `/new`](../user/delegate.md#when-changes-take-effect).

@@ -167,7 +167,17 @@ function presetSlot(value: unknown, scope: Scope, at: string): DelegationPresetS
 function preset(value: unknown, scope: Scope, at: string): DelegationPreset {
   const entry = closed(scope, at, value, DELEGATION_PRESET_FIELDS);
   const version = own(entry, "version");
-  if (typeof version !== "string" || !version || version.length > 64 || /\p{C}/u.test(version)) {
+  if (typeof version === "number") {
+    invalid(
+      scope,
+      `${at}.version`,
+      "expected a string; quote the preset version, e.g. version: '1'",
+    );
+  }
+  if (typeof version !== "string" || !version) {
+    invalid(scope, `${at}.version`, "a non-empty string is required");
+  }
+  if (version.length > 64 || /\p{C}/u.test(version)) {
     invalid(scope, `${at}.version`, "expected 1-64 UTF-16 units without Unicode category C");
   }
   const slots = closed(scope, `${at}.slots`, own(entry, "slots"), DELEGATION_SLOTS);

@@ -56,13 +56,13 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     assert.doesNotMatch(notice, /\/alehouse-delegation/u);
     assert.match(notice, /\/new\b/u);
   }
-  /** What the command says without an argument: `mode/preset`, or `off`. */
+  /** Off retains the mode and preset the session would use when turned on. */
   const choiceIn = (text) => {
-    const [, mode, preset] =
-      /^Delegation · this session\n\nmode: (\S+)\ndefault preset: (\S+)\npresets: .+\n\n.+ Use fullscreen Pi to see the full panel\.$/u.exec(
+    const [, choice, mode, preset] =
+      /^Delegation · this session\n\nSession choice: (On|Off) · mode: (\S+)\ndefault preset: (\S+)\npresets: .+\n\n.+ Use fullscreen Pi to see the full panel\.$/u.exec(
         text,
       ) ?? assert.fail(text);
-    return mode === "off" ? mode : `${mode}/${preset}`;
+    return `${choice === "Off" ? "off " : ""}${mode}/${preset}`;
   };
   const unexpected = (operation) => () => assert.fail(`Unexpected ${operation}`);
   const pressAltS = ({ extensionRunner }) =>
@@ -488,7 +488,8 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
   });
 
   test("saved Off opens the Owner with its tools hidden until the session turns it on", async (t) => {
-    const f = await fixture(t, { yaml: off });
+    const yaml = off.replace("delegation:\n", "delegation:\n  mode: manual\n");
+    const f = await fixture(t, { yaml });
     const command = async (text) => {
       await f.parent.prompt(text, { preflightResult: () => {} });
       return f.notices.splice(0);
@@ -501,13 +502,16 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       [
         "Delegation · this session",
         "",
-        "mode: off",
+        "Session choice: Off · mode: manual",
         "default preset: team",
         "presets: team",
         "",
         "Change it with /alehouse-delegation on, off or a preset name. Use fullscreen Pi to see the full panel.",
       ].join("\n"),
     ]);
+    const [status] = await command("/alehouse-delegation --status");
+    assert.match(status, /^Session choice: Off · mode: manual$/mu);
+    assert.deepEqual(parentTools(), []);
     assert.deepEqual(await command("/alehouse-delegation on"), [
       "Delegation is on for this session.",
     ]);
@@ -525,7 +529,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     const waited = await f.call("agent_wait", { agents: ["finch"], timeout_sec: 1 });
     assert.equal(waited.tasks[0].status, "completed");
     // Nothing was saved: the file still starts sessions Off.
-    assert.equal(await readFile(userYaml, "utf8"), off);
+    assert.equal(await readFile(userYaml, "utf8"), yaml);
     assert.equal((await f.status()).enabled, false);
   });
 
@@ -829,38 +833,52 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     return { runtime, notices, command, status };
   }
 
-  test("fixing invalid YAML changes saved status before a new session can use the roles", async (t) => {
-    const { runtime, notices, command, status } = await handoffFixture(t, {
-      yaml: "version: 1\ndelegation: [PRIVATE_INPUT\n",
-    });
-    assert.deepEqual(notices.splice(0), [
-      ["Delegation could not open for this session.", "warning"],
-    ]);
-    await writeFile(userYaml, off);
-    const [[saved]] = await command("/alehouse-delegation settings --json");
-    assert.equal(JSON.parse(saved).state, "configured");
+  test("quoting a numeric preset version fixes saved settings but only a new session can use the roles", async (t) => {
+    const repaired = off.replace("version: fixture-v1", "version: '1'");
+    const f = await handoffFixture(t, { yaml: repaired.replace("version: '1'", "version: 1") });
+    await checkSettingsRecovery(f, repaired, instructions, /expected a string.*version: '1'/u);
+  });
 
-    const [[closed, level]] = await command("/alehouse-delegation on");
+  function onlyNotice(notices) {
+    assert.equal(notices.length, 1);
+    return notices[0];
+  }
+
+  async function checkSettingsRecovery(f, repaired, secret, reason) {
+    const { runtime, notices, command, status } = f;
+    const [startup, startupLevel] = onlyNotice(notices.splice(0));
+    assert.equal(startupLevel, "warning");
+    assert.match(startup, /If .*picker.*Steward.*"settings"/u);
+    assert.doesNotMatch(startup, /\/alehouse-delegation/u);
+    const [diagnostic] = onlyNotice(await command("/alehouse-delegation settings"));
+    assert.match(diagnostic, reason);
+    assert(!diagnostic.includes(secret));
+    await writeFile(userYaml, repaired);
+    const [saved] = onlyNotice(await command("/alehouse-delegation settings --json"));
+    assert.equal(JSON.parse(saved).state, "configured");
+    const [current] = onlyNotice(await command("/alehouse-delegation --status"));
+
+    const [closed, level] = onlyNotice(await command("/alehouse-delegation on"));
     assert.equal(level, "warning");
     assert.match(closed, /\/alehouse-delegation settings\b/u);
     await pressAltS(runtime.session);
-    assert.equal(notices.length, 1);
-    const [[shortcut, shortcutLevel]] = notices.splice(0);
+    const [shortcut, shortcutLevel] = onlyNotice(notices.splice(0));
     assert.equal(shortcutLevel, level);
     assert.doesNotMatch(shortcut, /\/alehouse-delegation/u);
-    for (const message of [closed, shortcut]) {
+    for (const message of [startup, current, closed, shortcut]) {
       assert.match(message, /could not read or validate delegation settings at startup/u);
       assert.match(message, /\/new\b/u);
-      assert.doesNotMatch(message, /PRIVATE_INPUT|No roles/u);
+      assert.doesNotMatch(message, /No roles/u);
+      assert(!message.includes(secret));
     }
     const active = () => runtime.session.getActiveToolNames().includes("agent_spawn");
     assert.equal(active(), false);
     await runtime.newSession();
-    assert.equal(await status(), "off");
+    assert.equal(await status(), "off lead/team");
     await command("/alehouse-delegation on");
     assert.equal(active(), true);
-    assert.equal(await readFile(userYaml, "utf8"), off);
-  });
+    assert.equal(await readFile(userYaml, "utf8"), repaired);
+  }
 
   test("the active Delegation summary keeps Pi's suffix for a duplicate command", async (t) => {
     const { command } = await handoffFixture(t, {
@@ -1032,7 +1050,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       ["Kept the previous session's delegation choices: off.", "info"],
     ]);
     assert.notEqual(runtime.session.sessionManager.getSessionId(), first);
-    assert.equal(await status(), "off");
+    assert.equal(await status(), "off lead/wide");
     await command("/alehouse-delegation on");
     assert.equal(await status(), "lead/wide", "the default preset came too");
     const next = runtime.session.sessionManager;
@@ -1058,21 +1076,26 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     "warning",
   ];
 
-  test("/clear warns once when the new session's saved YAML is invalid", async (t) => {
-    const { runtime, notices, command, status } = await handoffFixture(t);
+  test("/clear reports lost choices once and a YAML syntax repair takes effect only in a new session", async (t) => {
+    const f = await handoffFixture(t);
+    const { runtime, notices, command, status } = f;
     const first = runtime.session.sessionManager.getSessionId();
     await command("/alehouse-delegation off");
-    assert.equal(await status(), "off");
-    await writeFile(userYaml, "version: 1\ndelegation: [\n");
+    assert.equal(await status(), "off lead/team");
+    await writeFile(userYaml, "version: 1\ndelegation: [PRIVATE_INPUT\n");
 
-    const couldNotOpen = ["Delegation could not open for this session.", "warning"];
-    assert.deepEqual(await command("/clear"), [notKept, couldNotOpen]);
+    const [couldNotOpen, ...handoff] = await command("/clear");
+    assert.doesNotMatch(couldNotOpen[0], /PRIVATE_INPUT/u);
+    assert.match(couldNotOpen[0], /could not read or validate delegation settings at startup/u);
+    assert.equal(couldNotOpen[1], "warning");
+    assert.deepEqual(handoff, [notKept]);
     assert.notEqual(runtime.session.sessionManager.getSessionId(), first);
     assert(!runtime.session.getActiveToolNames().some((name) => name.startsWith("agent_")));
 
     // A normal start with the same failure still reports it, but has no handoff to warn about.
     await runtime.newSession();
-    assert.deepEqual(notices.splice(0), [couldNotOpen]);
+    assert.deepEqual(notices, [couldNotOpen]);
+    await checkSettingsRecovery(f, off, "PRIVATE_INPUT", /^Invalid alehouse\.yaml: user settings/u);
   });
 
   test("/clear warns once when an explicit host reserves the new session", async (t) => {
@@ -1091,7 +1114,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     });
     const first = runtime.session.sessionManager.getSessionId();
     await command("/alehouse-delegation off");
-    assert.equal(await status(), "off");
+    assert.equal(await status(), "off lead/team");
     reserveNext = true;
 
     assert.deepEqual(await command("/clear"), [
@@ -1129,12 +1152,12 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     await writeFile(userYaml, withHelper("missing_fixture_tool"));
     const notices = await command("/clear");
     const [[summary]] = await command("/alehouse-delegation");
-    assert.match(summary, /mode: off/);
+    assert.match(summary, /Session choice: Off · mode: lead/u);
     assert.match(summary, /Every role in this session uses its own role preset/);
 
     await writeFile(userYaml, yaml);
     await command("/clear");
-    assert.equal(await status(), "off", "the switch survives both handoffs");
+    assert.equal(await status(), "off lead/team", "the switch survives both handoffs");
     await command("/alehouse-delegation on");
     assert.equal(await status(), "lead/team", "the discarded override cannot return");
     assert.equal(notices.length, 1);
@@ -1290,11 +1313,13 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
 
   test("settings reports text layers, redacts unsafe parse input, and withholds untrusted workspace", async (t) => {
     const f = await fixture(t, { yaml: "version: 1\n" });
-    const command = async (text) => {
+    const report = async () => {
       const dispositions = [];
-      await f.parent.prompt(text, { preflightResult: (value) => dispositions.push(value) });
+      await f.parent.prompt("/alehouse-delegation settings", {
+        preflightResult: (value) => dispositions.push(value),
+      });
       assert.deepEqual(dispositions, ["handled"]);
-      return f.notices.splice(0);
+      return onlyNotice(f.notices.splice(0));
     };
     const none = { state: "no_roles", enabled: false, roles: [] };
     assert.deepEqual(await f.status(), none);
@@ -1305,7 +1330,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     await writeFile(join(workspace, "alehouse.yaml"), configured);
     assert.deepEqual(await f.status(), none);
 
-    const [emptyReport] = await command("/alehouse-delegation settings");
+    const emptyReport = await report();
     assert.match(emptyReport, /^Delegation settings \|/u);
     assert.match(emptyReport, /User YAML: present; Workspace YAML: withheld \(project trust\)/u);
     assert.match(emptyReport, /enabled: false \(default\)/u);
@@ -1321,7 +1346,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     // Rich valid user YAML: report names source layers without dumping role instructions.
     const rich = `${configured}  capacity:\n    concurrencyPerProvider: 6\n    byProvider: { "local\\nsecret": 2 }\nui:\n  beerMugs: true\n  cacheHitRate: {warningBelow: 95, colors: {normal: cyan}}\n`;
     await writeFile(userYaml, rich);
-    const [richReport] = await command("/alehouse-delegation settings");
+    const richReport = await report();
     assert.match(richReport, /enabled: true \(user\)/u);
     assert.match(richReport, /mode: lead \(default\)/u);
     assert.match(richReport, /childSkills: false \(user\)/u);
@@ -1341,15 +1366,37 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
     // Malformed YAML: line/column only, never echo private input values.
     const secret = "PRIVATE_DO_NOT_ECHO";
     await writeFile(userYaml, `version: 1\ndelegation: [${secret}\n`);
-    const [parseErr] = await command("/alehouse-delegation settings");
+    const parseErr = await report();
     assert.match(parseErr, /^Invalid alehouse\.yaml: user settings at line \d+, column \d+\./u);
     assert(!parseErr.includes(secret));
-    assert.deepEqual(parseErr.split("\n").slice(1).filter(Boolean), paths);
+    const suffix = [
+      "If you edit alehouse.yaml, start a new session (/new in the TUI) to load the changes.",
+      ...paths,
+    ];
+    assert.deepEqual(parseErr.split("\n").slice(1).filter(Boolean), suffix);
     assert.equal(await readFile(userYaml, "utf8"), `version: 1\ndelegation: [${secret}\n`);
+
+    // Only preset versions are strings. Keep the fix near the paths, below long usage rows.
+    const numeric = configured.replace("version: fixture-v1", "version: 913427");
+    await writeFile(userYaml, numeric);
+    assert.deepEqual(await f.status(), { state: "invalid_settings" });
+    const invalid = await report();
+    const tail = invalid.split("\n").filter(Boolean).slice(-5);
+    assert.match(
+      tail[0],
+      /delegation\.models\.presets\.\*\.version: expected a string.*version: '1'/u,
+    );
+    assert.deepEqual(tail.slice(1), suffix);
+    assert.doesNotMatch(invalid, /913427|UTF-16/u);
+    assert(!invalid.includes(instructions));
+    await writeFile(userYaml, configured.replace("version: 1", "version: '1'"));
+    const envelope = await report();
+    assert.match(envelope, /^Invalid alehouse\.yaml:/u);
+    assert.doesNotMatch(envelope, /version: '1'|preset version/u);
 
     // Invalid validator value: fixed field + reason, never echo input values.
     await writeFile(userYaml, `version: 1\ndelegation:\n  mode: ${secret}\n`);
-    const [fieldErr] = await command("/alehouse-delegation settings");
+    const fieldErr = await report();
     assert.match(
       fieldErr,
       /delegation: invalid \(user settings: delegation\.mode: invalid or reserved mode name\)/u,
@@ -1362,7 +1409,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       userYaml,
       `version: 1\ndelegation:\n  mode: pair\n  modes:\n    solo: { guideline: ${secret} }\n    pair: { guideline: Work alongside Agents. }\n`,
     );
-    const [modesReport] = await command("/alehouse-delegation settings");
+    const modesReport = await report();
     assert.match(modesReport, /mode: pair \(user\)/u);
     assert.match(modesReport, /modes: solo, pair \(user\)/u);
     assert(!modesReport.includes(secret));
@@ -1370,7 +1417,7 @@ ${[1, 2, 3, 4, 5].map((slot) => `          d${slot}: { model: ${provider}/scout-
       userYaml,
       `version: 1\ndelegation:\n  modes:\n    solo: { guideline: Work alone. }\n`,
     );
-    const [unnamed] = await command("/alehouse-delegation settings");
+    const unnamed = await report();
     assert.match(
       unnamed,
       /delegation: invalid \(effective: delegation\.mode: does not name a defined mode; choose one, or define it under delegation\.modes\)/u,

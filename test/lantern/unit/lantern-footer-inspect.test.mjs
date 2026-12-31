@@ -95,14 +95,18 @@ ui:
   await f.stats("footer");
   const [{ message, level }] = f.notices;
   assert.equal(level, "error");
+  const rows = message
+    .split("\n")
+    .filter((line) => /^(?:Invalid:|ui\.(?:contextUsage|cacheHitRate))/u.test(line));
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /^Invalid: user settings: ui\.cacheHitRate\.colors\.critical/);
   assert.match(
-    message,
-    /ui\.contextUsage .*warningAt: 70 \(user\), criticalAt: 88 \(user\), colors\.normal: "#a0F" \(user\), colors\.warning: orange \(user\), colors\.critical: error \(default\)/,
+    rows[1],
+    /^ui\.contextUsage .*warningAt: 70 \(user\), criticalAt: 88 \(user\), colors\.normal: "#a0F" \(user\), colors\.warning: orange \(user\), colors\.critical: error \(default\)/,
   );
-  assert.match(message, /Invalid: user settings: ui\.cacheHitRate\.colors\.critical/);
   assert.match(
-    message,
-    /ui\.cacheHitRate .*warningBelow: 95 \(default\), criticalBelow: 90 \(default\), colors\.normal: success \(default\), colors\.warning: warning \(default\), colors\.critical: error \(default\)/,
+    rows[2],
+    /^ui\.cacheHitRate .*warningBelow: 95 \(default\), criticalBelow: 90 \(default\), colors\.normal: success \(default\), colors\.warning: warning \(default\), colors\.critical: error \(default\)/,
   );
   assert.doesNotMatch(message, /PRIVATE_BAD_COLOR/);
   assertFilesUnchanged(saved);
