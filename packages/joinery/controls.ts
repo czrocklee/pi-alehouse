@@ -18,11 +18,9 @@ export {
   type CenteredResize,
   type ResizeMouse,
 } from "./internal/centered-panel.ts";
-export {
-  stackedOverlayOptions,
-  type StackMember,
-  type StackedOverlayOptions,
-} from "./internal/dock.mjs";
+export type { StackMember, StackedOverlayOptions } from "./internal/dock.mjs";
+export { readPanelKeyboard, stackedOverlayOptions } from "./internal/pi-keyboard.ts";
+export { beginDockChild, interruptPanelFocus } from "./dock-focus.ts";
 export {
   createPanelCloseControl,
   type PanelCloseControl,

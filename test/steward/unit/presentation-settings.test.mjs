@@ -12,7 +12,7 @@ const agentDir = isolateFixtureAgentDir();
 const { readStewardSessionOptions } =
   await import("../../../dist/packages/steward/runtime/delegation-settings.js");
 
-const { readDelegationSettingsReport } =
+const { delegationStatusJson, readDelegationSettingsReport } =
   await import("../../../dist/packages/steward/runtime/settings-report.js");
 
 test("even without project trust information, the report locates the built references and full Pi user path", (t) => {
@@ -33,6 +33,8 @@ test("even without project trust information, the report locates the built refer
   assert.equal(level, "error");
   assert.equal(cwd.mock.callCount(), 0);
   assert.match(message, /Pi project trust is unavailable/u);
+  assert.doesNotMatch(message, /If you edit alehouse\.yaml/u, "no file was read");
+  assert.doesNotMatch(message, /Check alehouse\.yaml/u);
   assert.doesNotMatch(message, /[^ -~\n]/u);
   checkSettingsFiles(
     message,
@@ -60,6 +62,56 @@ const read = (ui, trusted = false) => {
   writeFileSync(join(agentDir, "alehouse.yaml"), `version: 1\n${ui}\n${delegation}`);
   return readStewardSessionOptions({ cwd: fixtureWorkspace(), isProjectTrusted: () => trusted });
 };
+
+test("missing, null and empty preset versions require a value, not quotation marks", () => {
+  const ctx = { cwd: fixtureWorkspace(), isProjectTrusted: () => false };
+  for (const field of ["", "version:", "version: null", "version: ''"]) {
+    const yaml = delegation.replace("version: fixture-v1", field);
+    writeFileSync(join(agentDir, "alehouse.yaml"), `version: 1\n${yaml}`);
+    const { message, level } = readDelegationSettingsReport(ctx);
+    assert.equal(level, "error", field);
+    assert.match(message, /presets\.\*\.version: .*non-empty string.*required/u, field);
+    assert.doesNotMatch(message, /quote the preset version|version: '1'/u, field);
+    assert.deepEqual(delegationStatusJson(ctx), { state: "invalid_settings" }, field);
+  }
+});
+
+test("the report lists a shared delegation error once but keeps distinct section errors", () => {
+  const ctx = { cwd: fixtureWorkspace(), isProjectTrusted: () => false };
+  const errors = (value) => {
+    writeFileSync(join(agentDir, "alehouse.yaml"), `version: 1\ndelegation: ${value}\n`);
+    const { message, level } = readDelegationSettingsReport(ctx);
+    assert.equal(level, "error");
+    return message.split("\n").filter((line) => line.includes(": invalid ("));
+  };
+  assert.deepEqual(errors("[]"), [
+    "delegation: invalid (user settings: delegation: expected a mapping)",
+  ]);
+  assert.deepEqual(errors("{models: [], roles: [], capacity: []}"), [
+    "delegation: invalid (user settings: delegation.models: expected a mapping)",
+    "roles: invalid (user settings: delegation.roles: expected a mapping)",
+    "capacity: invalid (user settings: delegation.capacity: expected a mapping)",
+  ]);
+});
+
+test("usage warnings follow both settings rows without exposing invalid colors", () => {
+  read(`ui:
+  contextUsage: {colors: {warning: PRIVATE-CONTEXT}}
+  cacheHitRate: {colors: {critical: PRIVATE-CACHE}}`);
+  const ctx = { cwd: fixtureWorkspace(), isProjectTrusted: () => false };
+  const { message, level } = readDelegationSettingsReport(ctx);
+  assert.equal(level, "error");
+  assert.equal(delegationStatusJson(ctx).state, "configured");
+  assert.doesNotMatch(message, /PRIVATE-/u);
+  const rows = message
+    .split("\n")
+    .filter((line) => /^(?:ui\.(?:contextUsage|cacheHitRate)|Invalid:)/u.test(line));
+  assert.equal(rows.length, 4);
+  assert.match(rows[0], /^ui\.contextUsage .*colors\.warning: warning \(default\)/u);
+  assert.match(rows[1], /^ui\.cacheHitRate .*colors\.critical: error \(default\)/u);
+  assert.match(rows[2], /^Invalid: user settings: ui\.contextUsage\.colors\.warning:/u);
+  assert.match(rows[3], /^Invalid: user settings: ui\.cacheHitRate\.colors\.critical:/u);
+});
 
 test("the Owner snapshot carries panel appearance and beer mugs beside delegation", () => {
   const absent = read("");

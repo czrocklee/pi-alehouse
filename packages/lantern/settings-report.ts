@@ -75,6 +75,7 @@ function formatLanternSettingsReport(
 
   const usage = usageThresholdReport(admitted);
   lines.push(
+    ...usage.warnings,
     ...usage.lines,
     "Lantern reads these settings at the start of each interactive session.",
     `Edit ${quoted(userPath, 512)} to change saved user settings and start a new interactive session.`,

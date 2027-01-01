@@ -17,5 +17,11 @@ export function packagedModes(): PackagedModes {
     // Native errors carry OS paths.
     throw new Error("packaged settings: defaults.yaml: unreadable");
   }
-  return (packaged = readPackagedModes(parseSettingsEnvelope(text, "packaged")));
+  let envelope;
+  try {
+    envelope = parseSettingsEnvelope(text, "packaged");
+  } catch {
+    throw new Error("packaged settings: defaults.yaml: invalid YAML document");
+  }
+  return (packaged = readPackagedModes(envelope));
 }

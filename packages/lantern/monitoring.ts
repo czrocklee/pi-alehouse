@@ -19,6 +19,7 @@ function monitorSession(
   ctx: ExtensionContext,
   reason: SessionStartEvent["reason"],
   thresholds?: UsageThresholds,
+  interactionRevision?: () => number,
 ) {
   let active = true;
   let panels: ReturnType<typeof createMonitorPanels> | undefined;
@@ -59,6 +60,7 @@ function monitorSession(
           contextSnapshot: () => reader.contextSnapshot(ctx),
           compaction: () => reader.progress()?.text,
           compactionPainted,
+          interactionRevision,
           isCurrent: () => active && panels === attached,
         });
         panels = attached;
@@ -91,6 +93,7 @@ function monitorSession(
       };
     },
     compactionPainted,
+    interrupt: () => panels?.interrupt(),
     toggleContext: () => panels?.toggleContext(),
     toggleCost: () => panels?.toggleCost(),
     closeContext: () => panels?.closeContext(),
@@ -135,6 +138,7 @@ export function registerMonitoring(
   pi: ExtensionAPI,
   commands: Pick<ExtensionAPI, "registerCommand"> = pi,
   settings?: () => { thresholds?: UsageThresholds } | undefined,
+  interactionRevision?: () => number,
 ) {
   let current: ReturnType<typeof monitorSession> | undefined;
   const retire = () => {
@@ -158,7 +162,13 @@ export function registerMonitoring(
       pi.on("session_start", (event, ctx) => {
         if (!live) return;
         retire();
-        const next = monitorSession(pi, ctx, event.reason, settings?.()?.thresholds);
+        const next = monitorSession(
+          pi,
+          ctx,
+          event.reason,
+          settings?.()?.thresholds,
+          interactionRevision,
+        );
         current = next;
         try {
           next.mount();

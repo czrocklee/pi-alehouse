@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import {
+  Box,
   Container,
   Editor,
+  MouseRegion,
+  ScrollView,
   sliceByColumn,
   stripTerminalSequences,
   TuiAltScreen,
@@ -13,14 +16,17 @@ import {
 import { fixtureWorkspace, isolateFixtureAgentDir } from "../../../scripts/checks/ui-fixture.mjs";
 import {
   applyPanelAppearance,
+  beginDockChild,
+  interruptPanelFocus,
   joinDock,
   mountOverlay,
   mountPassiveDock,
   panelAppearance,
+  readPanelKeyboard,
   panelChrome,
   stackedOverlayOptions,
 } from "../../../packages/joinery/controls.ts";
-import { dockRoom } from "../../../packages/joinery/internal/dock.mjs";
+import { chatInput, dockRoom } from "../../../packages/joinery/internal/dock.mjs";
 import * as joinery from "../../../packages/joinery/index.ts";
 
 // A second ESM instance of the Joinery entry and its internal adapter, without
@@ -173,7 +179,12 @@ isolateFixtureAgentDir("dock");
 const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
 const interactive = (name) => import(new URL(`modes/interactive/${name}.js`, sdk).href);
 
-async function chatViewport(f, footer) {
+function wrap(parent, child) {
+  parent.addChild(child);
+  return parent;
+}
+
+async function chatViewport(f, footer, widgets = {}) {
   const { createChatViewport } = await interactive("chat-viewport");
   f.tui.setLayoutRoot(
     createChatViewport({
@@ -181,7 +192,7 @@ async function chatViewport(f, footer) {
       pendingMessages: new Container(),
       status: new Container(),
       editor: f.root,
-      widgetsBelow: new Container(),
+      ...widgets,
       footer,
     }).root,
   );
@@ -197,7 +208,220 @@ test("passive corners follow Pi's live theme across a theme change", async () =>
   }
 });
 
-test("the shared column follows the painted Pi footer on the first frame of each change", async (t) => {
+for (const [name, parent, kind] of [
+  ["Box", (field) => wrap(new Box(), field), "popup"],
+  ["Container", (field) => wrap(new Container(), field), "popup"],
+  ["MouseRegion", (field) => new MouseRegion(field, noop), "popup"],
+  ["opaque view", (field) => ({ render: (w) => field.render(w), invalidate: noop }), "unknown"],
+])
+  test(`readPanelKeyboard finds a popup's focused field inside a ${name}`, (t) => {
+    const f = fixture(t);
+    const field = new Editor(f.tui, { borderColor: (text) => text, selectList: {} });
+    const popup = f.tui.showOverlay(parent(field), { width: 20 });
+    t.after(() => popup.hide());
+    f.tui.setFocus(field);
+    assert.deepEqual(readPanelKeyboard(f.tui), { kind, owner: field });
+  });
+
+/** A painted view over the whole chat, whose keys must never submit the draft under it. */
+async function coveredChat(t, options) {
+  const f = fixture(t);
+  const slot = new Container();
+  slot.addChild(f.root);
+  await chatViewport(f, { render: () => ["footer"], invalidate: noop }, { editor: slot });
+  f.tui.setFocus(f.root);
+  f.paint();
+  const viewKeys = [];
+  const view = {
+    set focused(value) {
+      if (!value) interruptPanelFocus(f.tui, view);
+    },
+    render: () => Array(24).fill("Enter confirm"),
+    invalidate: noop,
+    handleInput: (data) => viewKeys.push(data),
+  };
+  const handle = mountOverlay(f.tui, view, options);
+  t.after(() => handle.hide());
+  assert.match(f.paint().join("\n"), /Enter confirm/u);
+  return { ...f, view, handle, viewKeys };
+}
+
+test("a view the user returns to after an interruption gets Enter again", async (t) => {
+  const f = await coveredChat(t);
+  f.handle.unfocus({ target: f.root });
+  f.input(enter);
+  assert.deepEqual(f.keys, [], "the covered draft is not submitted");
+  f.handle.focus();
+  f.input(enter);
+  assert.deepEqual(f.viewKeys, [enter]);
+  assert.deepEqual(f.keys, []);
+});
+
+for (const state of ["closed", "hidden", "hidden with the keyboard"])
+  test(`asking for focus on a view that is ${state} doesn't let Enter submit the draft under it`, async (t) => {
+    let shown = true;
+    const f = await coveredChat(t, { visible: () => shown });
+    f.tui.setFocus(f.root);
+    if (state === "hidden with the keyboard") f.tui.setFocus(f.view);
+    if (state === "closed") f.handle.hide();
+    else shown = false;
+    f.handle.focus();
+    f.input(enter);
+    assert.deepEqual([f.keys, f.viewKeys], [[], []]);
+    assert.doesNotMatch(f.paint().join("\n"), /Enter confirm/u);
+    f.input(enter);
+    assert.deepEqual(f.keys, [["editor", enter]]);
+  });
+
+test("Enter for a view a resize just hid doesn't submit the draft under it", async (t) => {
+  const f = await coveredChat(t, { visible: (columns) => columns >= 80 });
+  f.terminal.columns = 79;
+  f.input(enter);
+  assert.deepEqual([f.keys, f.viewKeys], [[], []]);
+  f.paint();
+  f.input(enter);
+  assert.deepEqual(f.keys, [["editor", enter]]);
+});
+
+for (const shown of [false, true])
+  test(`mounting a closed view again ${shown ? "in" : "out of"} sight doesn't let Enter through its old frame`, async (t) => {
+    const f = await coveredChat(t);
+    f.tui.setFocus(f.root);
+    f.handle.hide();
+    const again = mountOverlay(f.tui, f.view, { visible: () => shown });
+    t.after(() => again.hide());
+    assert.match(f.tui.getScreenLines().join("\n"), /Enter confirm/u);
+    f.input(enter);
+    assert.deepEqual([f.keys, f.viewKeys], [[], []]);
+    f.paint();
+    f.input(enter);
+    assert.deepEqual([f.keys, f.viewKeys], shown ? [[], [enter]] : [[["editor", enter]], []]);
+  });
+
+for (const expires of [false, true])
+  test(`Enter for a closed view still on screen doesn't reach ${expires ? "chat through a popup that expires" : "a popup not painted yet"}`, async (t) => {
+    const f = await coveredChat(t);
+    f.tui.setFocus(f.root);
+    f.handle.hide();
+    let shown = true;
+    f.native({ title: "popup", visible: () => shown });
+    // Runs after Joinery's listener and before Pi looks for the recipient.
+    if (expires) t.after(f.tui.addInputListener(() => void (shown = false)));
+    else {
+      f.input("x");
+      f.input(escape);
+      assert.deepEqual(f.keys.splice(0), [
+        ["popup", "x"],
+        ["popup", escape],
+      ]);
+      // Pi has only scheduled the next frame, so Enter still meets the old one.
+      assert.match(f.tui.getScreenLines().join("\n"), /Enter confirm/u);
+    }
+    f.input(enter);
+    assert.deepEqual([f.keys, f.viewKeys], [[], []]);
+    f.paint();
+    f.input(enter);
+    assert.deepEqual(f.keys, [[expires ? "editor" : "popup", enter]]);
+  });
+
+for (const inSlot of [true, false])
+  test(`a popup a resize hides ${inSlot ? "doesn't pass a key to an unpainted dialog in the editor's place" : "still passes keys to a view outside the editor's place"}`, async (t) => {
+    const f = fixture(t);
+    const view = {
+      render: () => ["view"],
+      invalidate: noop,
+      handleInput: (data) => f.keys.push(["view", data]),
+    };
+    const slot = new Container();
+    slot.addChild(f.root);
+    if (inSlot)
+      await chatViewport(f, { render: () => ["footer"], invalidate: noop }, { editor: slot });
+    else f.tui.setLayoutRoot(slot);
+    const dock = f.open("dock");
+    f.paint();
+    assert.ok(dock.overlay.getBounds()?.height);
+    slot.clear();
+    slot.addChild(view);
+    f.tui.setFocus(view);
+    f.native({ title: "popup", visible: (columns) => columns >= 80 });
+    if (!inSlot) f.paint();
+    f.terminal.columns = 79;
+    if (!inSlot) f.paint();
+    f.input(enter);
+    assert.deepEqual(f.keys.splice(0), inSlot ? [] : [["view", enter]]);
+    assert.match(f.paint().join("\n"), /view/u);
+    f.input(enter);
+    assert.deepEqual(f.keys, [["view", enter]]);
+  });
+
+/** Another extension's popup, shown a second time as a passive copy that stays
+ * when a resize hides the popup. Pi sends keys by the popup, its first mount. */
+function mirroredPopup(f) {
+  const popup = {
+    render: () => ["popup"],
+    invalidate: noop,
+    handleInput: (data) => f.keys.push(["popup", data]),
+  };
+  f.tui.showOverlay(popup, { width: 10, anchor: "top-left", visible: (columns) => columns >= 80 });
+  f.tui.showOverlay(popup, { width: 10, anchor: "top-right", nonCapturing: true });
+}
+
+test("a hidden popup with a passive copy doesn't pass a key to an unpainted dialog", async (t) => {
+  const f = fixture(t);
+  const slot = new Container();
+  slot.addChild(f.root);
+  await chatViewport(f, { render: () => ["footer"], invalidate: noop }, { editor: slot });
+  f.open("dock");
+  f.paint();
+  const dialog = {
+    render: () => ["dialog"],
+    invalidate: noop,
+    handleInput: (data) => f.keys.push(["dialog", data]),
+  };
+  slot.clear();
+  slot.addChild(dialog);
+  f.tui.setFocus(dialog);
+  mirroredPopup(f);
+  f.terminal.columns = 79;
+  f.input(enter);
+  assert.deepEqual(f.keys, []);
+  f.paint();
+  f.input(enter);
+  assert.deepEqual(f.keys, [["dialog", enter]]);
+});
+
+for (const restoreAfterInterruption of [true, false])
+  test(`a hidden popup with a passive copy doesn't pass a key to a dock out of room (restoreAfterInterruption: ${restoreAfterInterruption})`, (t) => {
+    const f = fixture(t);
+    const dock = f.open("dock", joinery, f.tui, { restoreAfterInterruption });
+    f.paint();
+    assert.ok(dock.overlay.isFocused());
+    mirroredPopup(f);
+    f.paint();
+    f.input("p");
+    assert.deepEqual(f.keys.splice(0), [["popup", "p"]]);
+    f.terminal.columns = 79;
+    f.terminal.rows = 3;
+    f.input("k");
+    assert.deepEqual(f.keys, [["editor", "k"]]);
+  });
+
+for (const failure of ["terminal write", "forced redraw"])
+  test(`a closed view still on screen after a failed ${failure} keeps Enter from chat`, async (t) => {
+    const f = await coveredChat(t);
+    f.tui.setFocus(f.root);
+    f.handle.hide();
+    const fail = () => assert.fail("interrupted paint");
+    t.mock.method(f.terminal, "write", fail, { times: 1 });
+    assert.throws(() => f.tui.renderNow(failure === "forced redraw"), /interrupted paint/u);
+    f.input(enter);
+    assert.deepEqual(f.keys, []);
+    assert.doesNotMatch(f.paint().join("\n"), /Enter confirm/u);
+    f.input(enter);
+    assert.deepEqual(f.keys, [["editor", enter]]);
+  });
+
+test("the shared column clears Pi's editor and footer on the first frame of each change", async (t) => {
   const { FooterComponent } = await interactive("components/footer");
   const { initTheme } = await interactive("theme/theme");
   initTheme("dark", false);
@@ -225,11 +449,13 @@ test("the shared column follows the painted Pi footer on the first frame of each
   const f = fixture(t);
   const footer = new Container();
   footer.addChild(builtIn);
-  await chatViewport(f, footer);
+  const editor = ["editor top", "draft", "editor bottom"];
+  f.root.render = () => editor;
+  await chatViewport(f, footer, { widgetsBelow: new Container() });
   const bare = f.paint().slice(-2);
   assert.match(bare[0], /~\/dock/u);
   assert.match(bare[1], /dock-model/u);
-  assert.equal(dockRoom(f.tui), f.terminal.rows - 2);
+  assert.equal(dockRoom(f.tui), f.terminal.rows - editor.length - bare.length);
   const factory = f.open("factory");
   assert.ok(factory.overlay.isFocused());
   const member = joinDock(f.tui);
@@ -252,12 +478,16 @@ test("the shared column follows the painted Pi footer on the first frame of each
     const screen = f.paint();
     const low = factory.overlay.getBounds();
     const high = custom.getBounds();
-    assert.equal(low.row + low.height, screen.length - expectedFooter.length);
+    assert.equal(low.row + low.height, screen.length - editor.length - expectedFooter.length);
     assert.equal(high.row + high.height, low.row);
     assert.match(screen[high.row + 1], /custom body/u);
     assert.match(screen[low.row + 1], /factory body/u);
-    assert.deepEqual(screen.slice(low.row + low.height), expectedFooter);
+    assert.deepEqual(screen.slice(low.row + low.height), [...editor, ...expectedFooter]);
   }
+  check(bare);
+  editor.splice(2, 0, "second line", "third line");
+  check(bare);
+  editor.splice(2, 2);
   check(bare);
   statuses.set("build", "compiling");
   check([...bare, "compiling"]);
@@ -272,13 +502,13 @@ test("the shared column follows the painted Pi footer on the first frame of each
   footer.clear();
   check([]);
 
-  // With three footer rows and a three-row predecessor, the newcomer must
-  // not take the keyboard on the strength of the old one-row assumption.
+  // With only two rows above the first panel, the newcomer must wait
+  // until the status row disappears, without taking the keyboard.
   custom.hide();
   member.leave();
   footer.addChild(builtIn);
   statuses.set("build", "compiling");
-  f.terminal.rows = 8;
+  f.terminal.rows = 11;
   f.paint();
   const newcomer = f.open("newcomer");
   assert.ok(factory.overlay.isFocused());
@@ -290,7 +520,241 @@ test("the shared column follows the painted Pi footer on the first frame of each
   assert.ok(factory.overlay.isFocused(), "a revealed factory never requests focus");
 });
 
-test("a covered footer measurement hook neither guesses room nor stacks wrappers on reopen", async (t) => {
+const slotDefaults = { shrink: 1, minSize: 0 };
+for (const { heights, defaults, preview } of [
+  { heights: [7, 1] },
+  { heights: [1, 1, 5, 1] },
+  { heights: [1, 1, 5, 1], defaults: slotDefaults },
+  { heights: [1, 1, 3, 2, 1] },
+  { heights: [0, 0, 8, 1], defaults: slotDefaults, preview: { basis: 8 } },
+  { heights: [0, 0, 8, 1], defaults: slotDefaults, preview: { grow: 1 } },
+  { heights: [0, 0, 8, 1], defaults: slotDefaults, preview: { maxSize: 8 } },
+]) {
+  const sizing = preview
+    ? `preview ${JSON.stringify(preview)}`
+    : `${defaults ? "explicit" : "implicit"} defaults`;
+  test(`a custom ${heights.length}-slot stack with ${sizing} keeps the one-row inset`, (t) => {
+    const f = fixture(t, 10);
+    f.terminal.columns = 40;
+    const details = new VStack(
+      heights.map((height, i) => ({
+        component: { render: () => Array(height).fill("detail"), invalidate: noop },
+        ...defaults,
+        // A custom preview can have the same minimum height as Pi's editor.
+        ...(i === 2 && heights.length === 4 ? { minSize: 3, ...preview } : {}),
+      })),
+    );
+    const transcript = new ScrollView(f.root, { primary: true, follow: "end" });
+    f.tui.setLayoutRoot(
+      new VStack(
+        preview
+          ? [
+              { component: transcript, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+              { component: details, basis: "auto", grow: 0, shrink: 1, minSize: 1 },
+            ]
+          : [{ component: transcript, basis: 0, grow: 1 }, details],
+      ),
+    );
+    f.paint();
+    assert.equal(dockRoom(f.tui), 9);
+    f.open("summary");
+    const screen = f.paint();
+    assert.match(screen.at(-3), /summary body/u);
+    assert.equal(screen.at(-1), "detail");
+    f.input("x");
+    assert.deepEqual(f.keys, [["summary", "x"]]);
+  });
+}
+
+for (const [part, option] of [
+  ["transcript", { maxSize: 1 }],
+  ["input", { maxSize: 9 }],
+  ["outer", { gap: 1 }],
+  ["inner", { gap: 1 }],
+  ["outer", { align: "start" }],
+  ["inner", { align: "end" }],
+  ["transcript", { visible: () => false }],
+  ["input", { visible: () => true }],
+  ["preview", { visible: () => true }],
+]) {
+  test(`a custom ${part} ${Object.keys(option)} keeps the one-row inset`, (t) => {
+    const f = fixture(t, 10);
+    f.terminal.columns = 40;
+    if (option.visible) t.mock.method(option, "visible");
+    const at = (name) => (part === name ? option : {});
+    const transcript = new ScrollView(f.root, { primary: true, follow: "end" });
+    const details = new VStack(
+      [0, 0, 8, 1].map((height, i) => ({
+        component: { render: () => Array(height).fill("detail"), invalidate: noop },
+        ...slotDefaults,
+        ...(i === 2 && { minSize: 3, ...at("preview") }),
+      })),
+      at("inner"),
+    );
+    f.tui.setLayoutRoot(
+      new VStack(
+        [
+          { component: transcript, basis: 0, grow: 1, shrink: 1, minSize: 1, ...at("transcript") },
+          { component: details, basis: "auto", grow: 0, shrink: 1, minSize: 1, ...at("input") },
+        ],
+        at("outer"),
+      ),
+    );
+    f.paint();
+    const calls = option.visible?.mock.callCount();
+    assert.equal(dockRoom(f.tui), 9);
+    f.open("summary");
+    assert.equal(option.visible?.mock.callCount(), calls, "only Pi evaluates slot visibility");
+    assert.match(f.paint().at(-3), /summary body/u);
+    f.input("x");
+    assert.deepEqual(f.keys, [["summary", "x"]]);
+  });
+}
+
+test("chat recognition skips malformed entries and never reads a visible getter", async () => {
+  const { createChatViewport } = await interactive("chat-viewport");
+  const { root } = createChatViewport({
+    document: new Container(),
+    pendingMessages: new Container(),
+    status: new Container(),
+    editor: new Container(),
+    footer: new Container(),
+  });
+  const { dock, editor } = chatInput(root);
+  Object.defineProperty(dock.entries[editor], "visible", {
+    get: () => assert.fail("only Pi evaluates visibility"),
+  });
+  assert.equal(chatInput(root), undefined);
+  dock.entries[editor] = null;
+  assert.equal(chatInput(root), undefined);
+  delete dock.entries[editor];
+  assert.equal(chatInput(root), undefined);
+});
+
+for (const replace of [true, false]) {
+  test(`a ${replace ? "replaced" : "rebuilt"} layout cannot uncover room mid-frame`, async (t) => {
+    const f = fixture(t, 10);
+    f.root.render = () => Array(8).fill("editor");
+    await chatViewport(f, { render: () => ["footer"], invalidate: noop });
+    const base = f.paint();
+    let changed = false;
+    f.native({
+      nonCapturing: true,
+      visible() {
+        if (!changed) {
+          changed = true;
+          if (replace) f.tui.setLayoutRoot(f.root);
+          else {
+            f.tui.layoutRoot.clear();
+            f.tui.layoutRoot.addChild(f.root);
+          }
+        }
+        return false;
+      },
+    });
+    f.open("summary");
+    assert.deepEqual(f.paint(), base, "the measured editor must stay clear on this pass");
+    assert.match(f.paint().at(-3), /summary body/u, "the new layout uses the one-row inset");
+  });
+}
+
+for (const failure of ["overlay", "terminal write"]) {
+  test(`a failed ${failure} cannot publish a dock reveal`, async (t) => {
+    const f = fixture(t, 10);
+    let height = 8;
+    f.root.render = () => Array(height).fill("editor");
+    await chatViewport(f, { render: () => ["footer"], invalidate: noop });
+    const member = joinDock(f.tui);
+    const request = member.captureRevealFocus();
+    let reveals = 0;
+    let drawn = false;
+    const dock = f.tui.showOverlay(
+      {
+        render() {
+          drawn = true;
+          return ["top", "body", "bottom"];
+        },
+        invalidate: noop,
+      },
+      stackedOverlayOptions(member, {
+        width: 30,
+        nonCapturing: true,
+        onReveal() {
+          reveals++;
+          request(dock);
+        },
+      }),
+    );
+    t.after(() => {
+      dock.hide();
+      member.leave();
+    });
+    f.paint();
+    assert.equal(dock.getBounds(), undefined);
+    assert.equal(drawn, false);
+    let broken = true;
+    const fail = () => assert.fail("interrupted paint");
+    height = 3;
+    if (failure === "terminal write") t.mock.method(f.terminal, "write", fail, { times: 1 });
+    // Left open afterwards: one that comes and goes would cancel the request.
+    else
+      f.tui.showOverlay(
+        { render: () => (broken ? fail() : []), invalidate: noop },
+        { nonCapturing: true },
+      );
+    assert.throws(f.paint, /interrupted paint/u);
+    assert.ok(drawn, "the paint failed after drawing the dock");
+    broken = false;
+    await Promise.resolve();
+    assert.equal(reveals, 0);
+    assert.equal(f.tui.getFocusedComponent(), f.root);
+    assert.match(f.paint().join("\n"), /body/u);
+    await Promise.resolve();
+    assert.equal(reveals, 1);
+    assert.ok(dock.isFocused());
+  });
+}
+
+async function verifyInvalidation(t, interrupted) {
+  const f = fixture(t, 15);
+  let footerRows = 2;
+  await chatViewport(
+    f,
+    { render: () => Array(footerRows).fill("footer"), invalidate: noop },
+    { widgetsAbove: new Container(), widgetsBelow: new Container() },
+  );
+  f.paint();
+  const lower = f.open("lower");
+  f.tui.renderNow(true);
+  assert.ok(lower.overlay.getBounds());
+  assert.equal(dockRoom(f.tui), 7);
+  if (interrupted) {
+    const other = f.tui.showOverlay(
+      { render: () => assert.fail("interrupted overlay"), invalidate: noop },
+      { nonCapturing: true },
+    );
+    assert.throws(() => f.tui.renderNow(true), /interrupted overlay/);
+    other.hide();
+  }
+
+  footerRows = 18;
+  f.tui.requestRender(true);
+  const upper = f.open("upper", otherJoinery);
+  assert.equal(upper.overlay.isFocused(), false);
+  f.input("x");
+  assert.deepEqual(f.keys, [["editor", "x"]]);
+  f.paint();
+  assert.equal(upper.overlay.getBounds(), undefined);
+  footerRows = 2;
+  assert.match(f.paint().join("\n"), /upper body/u);
+  assert.ok(f.tui.getFocusedComponent() === f.root);
+}
+
+for (const interrupted of [false, true])
+  test(`a forced redraw retires the prior ${interrupted ? "interrupted" : "completed"} chat frame`, (t) =>
+    verifyInvalidation(t, interrupted));
+
+test("a covered layout measurement hook neither guesses room nor stacks wrappers on reopen", async (t) => {
   const f = fixture(t);
   await chatViewport(f, { render: () => ["one", "two", "three"], invalidate: noop });
   f.paint();
@@ -305,7 +769,7 @@ test("a covered footer measurement hook neither guesses room nor stacks wrappers
   }
   f.tui.compositeScrollToEndIndicator = covering;
   f.paint();
-  assert.equal(first.overlay.getBounds(), undefined, "stale footer geometry cannot admit a dock");
+  assert.equal(first.overlay.getBounds(), undefined, "stale input geometry cannot admit a dock");
   first.panel.close();
   assert.equal(dockRoom(f.tui), 0, "the hook is still covered before the next mount");
   for (const library of [otherJoinery, joinery]) {
@@ -319,9 +783,9 @@ test("a covered footer measurement hook neither guesses room nor stacks wrappers
   f.tui.compositeScrollToEndIndicator = observed; // The foreign owner removes its wrapper.
   const recovered = f.open("recovered");
   assert.equal(f.tui.compositeScrollToEndIndicator, observed);
-  f.paint();
+  const screen = f.paint();
   const { row, height } = recovered.overlay.getBounds();
-  assert.equal(row + height, f.terminal.rows - 3);
+  assert.equal(row + height, screen.indexOf("editor"));
   recovered.panel.close();
   assert.equal(f.tui.compositeScrollToEndIndicator, original);
 });
@@ -370,6 +834,149 @@ test("the first key after a dock stack disappears reaches its editor", (t) => {
     f.root,
     "a surrendered focus is not restored on reveal",
   );
+});
+
+for (const exit of ["close", "shrink"]) {
+  for (const interruption of ["none", "popup", "search"]) {
+    test(`a default sibling returns only an uninterrupted handoff (${exit}, ${interruption})`, (t) => {
+      const f = fixture(t);
+      const parent = f.open("parent", joinery, f.tui, { restoreAfterInterruption: false });
+      f.paint();
+      const sibling = f.open("sibling", otherJoinery);
+      f.paint();
+      assert.ok(sibling.overlay.isFocused());
+      if (interruption === "popup") {
+        const popup = f.native();
+        assert.ok(popup.isFocused());
+        popup.hide();
+      } else if (interruption === "search") {
+        f.input("\x1b[102;6u"); // Ctrl+Shift+F
+        assert.ok(f.tui.activeSearch?.overlay.isFocused());
+        f.input(escape);
+      }
+      assert.ok(sibling.overlay.isFocused(), "the default dock still resumes normally");
+      if (exit === "close") sibling.panel.close();
+      else {
+        f.terminal.rows = 5;
+        f.paint();
+        assert.ok(parent.overlay.getBounds());
+        assert.equal(sibling.overlay.getBounds(), undefined);
+      }
+      f.input("a");
+      assert.deepEqual(f.keys, [[interruption === "none" ? "parent" : "editor", "a"]]);
+      parent.panel.focus();
+      f.input("b");
+      assert.deepEqual(f.keys.at(-1), ["parent", "b"]);
+    });
+  }
+}
+
+for (const opening of [
+  "direct",
+  "initially hidden",
+  "hidden after preflight",
+  "passive",
+  "interrupted during visibility",
+]) {
+  test(`only a direct child mount can reactivate the parent (${opening})`, async (t) => {
+    const f = fixture(t);
+    const parent = f.open("parent", otherJoinery, f.tui, { restoreAfterInterruption: false });
+    f.paint();
+    assert.ok(parent.overlay.isFocused());
+    const child = {
+      render: () => ["child"],
+      invalidate: noop,
+      set focused(value) {
+        handoff.focusChanged(value);
+      },
+    };
+    const edit = () => {
+      f.tui.setFocus(f.root);
+      f.input("x");
+      assert.deepEqual(f.keys, [["editor", "x"]]);
+    };
+    let interrupt = opening === "interrupted during visibility";
+    let visible = opening !== "initially hidden";
+    if (opening === "hidden after preflight") {
+      // A host can query placement before Pi inserts the overlay.
+      const show = f.tui.showOverlay.bind(f.tui);
+      t.mock.method(f.tui, "showOverlay", (component, options) => {
+        assert.ok(options.visible(f.terminal.columns, f.terminal.rows));
+        visible = false;
+        return show(component, options);
+      });
+    }
+    const handoff = beginDockChild(f.tui, child);
+    assert.ok(handoff);
+    const handle = mountOverlay(f.tui, child, {
+      nonCapturing: opening === "passive",
+      visible() {
+        if (interrupt) {
+          interrupt = false;
+          edit();
+        }
+        return visible;
+      },
+    });
+    if (!visible || opening === "passive") {
+      assert.ok(parent.overlay.isFocused());
+      edit();
+      visible = true;
+      handle.focus();
+    }
+    assert.ok(handle.isFocused());
+    f.paint();
+    const returned = handoff.close(handle);
+    await Promise.resolve();
+    f.paint();
+    f.input("o");
+    const direct = opening === "direct";
+    assert.deepEqual(
+      f.keys,
+      direct
+        ? [["parent", "o"]]
+        : [
+            ["editor", "x"],
+            ["editor", "o"],
+          ],
+    );
+    assert.equal(returned, direct);
+  });
+}
+
+test("a direct sibling return does not consult unrelated popup visibility", (t) => {
+  const f = fixture(t);
+  f.open("parent", joinery, f.tui, { restoreAfterInterruption: false });
+  f.paint();
+  const sibling = f.open("sibling", otherJoinery, f.tui, { restoreAfterInterruption: false });
+  let armed = false;
+  f.native({
+    visible() {
+      if (armed) {
+        armed = false;
+        f.tui.setFocus(f.root);
+      }
+      return false;
+    },
+  });
+  f.paint();
+  assert.ok(sibling.overlay.isFocused());
+  armed = true;
+  sibling.panel.close();
+  assert(armed, "a direct return never asks Pi to choose a fallback");
+  armed = false;
+  f.input("a");
+  assert.deepEqual(f.keys, [["parent", "a"]]);
+});
+
+test("a bare editor root receives the first key after an external popup leaves a strict dock", (t) => {
+  const f = fixture(t);
+  const dock = f.open("dock", joinery, f.tui, { restoreAfterInterruption: false });
+  f.paint();
+  f.native().hide();
+  f.input("x");
+  assert.deepEqual(f.keys, [["editor", "x"]]);
+  assert.ok(!dock.overlay.isFocused());
 });
 
 test("the first Escape after a native dialog and its predecessor dock disappear reaches the editor", (t) => {

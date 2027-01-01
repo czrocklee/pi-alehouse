@@ -59,7 +59,7 @@ export function safeValidatorError(error: unknown, fallback: string): string {
 
 export function usageThresholdReport(layers: SettingsLayers) {
   const { thresholds, warnings, uiError } = resolveUsageThresholds(layers);
-  const lines = warnings.map((warning) => `Invalid: ${warning}`);
+  const lines: string[] = [];
   for (const group of ["contextUsage", "cacheHitRate"] as const) {
     const values = thresholds[group];
     // An absent or rejected group uses the shared defaults, even over explicit user fields.
@@ -77,7 +77,12 @@ export function usageThresholdReport(layers: SettingsLayers) {
     ];
     lines.push(`ui.${group} (user-only): ${fields.join(", ")}`);
   }
-  return { lines, uiError, hasError: uiError !== undefined || warnings.length > 0 };
+  return {
+    lines,
+    warnings: warnings.map((warning) => `Invalid: ${warning}`),
+    uiError,
+    hasError: uiError !== undefined || warnings.length > 0,
+  };
 }
 
 /** Pi's current project trust, or undefined when Pi cannot say. */

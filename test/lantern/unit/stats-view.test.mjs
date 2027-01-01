@@ -710,6 +710,26 @@ test("Now qualifies the count and age when an older tool call went untracked", (
   assert.match(dashboard, /Oldest tracked call +4s /);
 });
 
+test("Models explains why source and Cost labels can differ, even at narrow widths", () => {
+  const mounted = mount({ rows: 40 });
+  mounted.view.handleInput("2");
+  for (const sources of [undefined, sourceStats()]) {
+    mounted.data = snapshot({ sources });
+    assert.doesNotMatch(prose(paint(mounted, 96).map(plain)), /requested model/);
+    assert.doesNotMatch(prose(notesOf(mounted, 96)), /requested model/);
+  }
+  mounted.data = snapshot({ sources: sourceStats({ models: [model("configured")] }) });
+  for (const width of [96, 40]) {
+    const text = prose(paint(mounted, width).map(plain));
+    assert.match(text, /Sources may show the requested model\./);
+    assert.match(text, /Cost panel may show the model that answered\./);
+  }
+  const models = Array.from({ length: 18 }, (_, i) => model(`route-${i}`));
+  mounted.data = snapshot({ sources: sourceStats({ models }) });
+  assert.doesNotMatch(prose(paint(mounted, 96).map(plain)), /requested model/);
+  assert.match(prose(notesOf(mounted, 96)), /requested model.*Cost panel.*model that answered/);
+});
+
 test("main and source metrics stay separate even for identical model/tool names", () => {
   const mounted = mount({
     rows: 40,

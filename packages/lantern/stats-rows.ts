@@ -575,6 +575,8 @@ const TOOL_COLUMNS: readonly Column<SessionToolStats>[] = [
   },
 ];
 
+const SOURCE_MODELS =
+  "Sources may show the requested model. The Cost panel may show the model that answered.";
 const OVERLAP = "LLM and tool sums overlap; they do not add up to wall time.";
 const NOT_COUNTED =
   "Earlier history, compaction, cache warming and hidden retries are not counted.";
@@ -620,6 +622,7 @@ function notes(snapshot: StatsDashboardSnapshot, tab: Tab): string[] {
     ];
   if (tab === 1)
     return [
+      ...(list(snapshot.sources?.models).length ? [SOURCE_MODELS] : []),
       "TTFT is the mean time to first output, including preflight. tok/s divides reported output by the corresponding total SDK turn time, not decoder time.",
       "≈ means only some requests contributed. Cost adds only reported prices.",
     ];
@@ -694,7 +697,8 @@ export function statsNotes(
 }
 
 function models(palette: Palette, snapshot: StatsDashboardSnapshot, width: number): string[] {
-  return grid(palette.theme, width, {
+  const sourceModels = list(snapshot.sources?.models);
+  const lines = grid(palette.theme, width, {
     header: "Model",
     // The collector keys by provider + model; the prefix keeps distinct rows
     // with the same raw model id apart, and shows wherever there is room.
@@ -714,13 +718,18 @@ function models(palette: Palette, snapshot: StatsDashboardSnapshot, width: numbe
         ? [
             {
               title: sourceSectionTitle(width),
-              rows: list(snapshot.sources.models),
+              rows: sourceModels,
               empty: "No observed source requests yet.",
             },
           ]
         : []),
     ],
   });
+  if (sourceModels.length) {
+    for (const line of wrapTextWithAnsi(SOURCE_MODELS, width))
+      lines.push(palette.theme.fg("muted", line));
+  }
+  return lines;
 }
 
 function tools(palette: Palette, snapshot: StatsDashboardSnapshot, width: number): string[] {

@@ -8,24 +8,30 @@ import type {
 import {
   coordinate,
   createDockFocus,
+  newestOverlayFor,
   openingSlot,
   overlayFor,
+  releaseCover,
   repairFocusReturn,
   retireIfUnused,
+  takeChildOpening,
   type FocusHost,
   type FocusSlot,
 } from "./dock-focus.ts";
 import {
   bindDockDialog,
-  dialogHoldsKeyboard,
-  dropOverlayGesture,
   focusedComponent,
   isDockPlacement,
-  joinDock as joinColumn,
   queueDialogFocus,
-  stackedOverlayOptions,
   type StackHost,
 } from "./internal/dock.mjs";
+import {
+  canReturnToPanel,
+  dialogHoldsKeyboard,
+  dropOverlayGesture,
+  joinColumn,
+  stackedOverlayOptions,
+} from "./internal/pi-keyboard.ts";
 import { mountOverlay as mountNativeOverlay } from "./internal/overlay-mount.mjs";
 import { resolveTuiRenderer } from "./internal/tui-renderer-identity.mjs";
 
@@ -60,6 +66,7 @@ function guardOverlay(
   component: Component,
   placement?: OverlayOptions,
   slot?: FocusSlot,
+  opening?: ReturnType<typeof takeChildOpening>,
 ) {
   const dock = isDockPlacement(host, placement) ? placement : undefined;
   let handle: OverlayHandle | undefined;
@@ -71,7 +78,7 @@ function guardOverlay(
   let covers: Set<Component> | undefined;
   const onDialog = (): boolean => {
     try {
-      if (!dialogHoldsKeyboard(host)) return false;
+      if (!dialogHoldsKeyboard(host, component)) return false;
       // Pi removes an overlay before it asks the others where focus can go.
       // The outgoing focus is still a Joinery overlay, not an inline dialog.
       const focused = host.getFocusedComponent?.();
@@ -92,7 +99,7 @@ function guardOverlay(
     if (current.isHidden() || onDialog()) return;
     const focused = focusedComponent(host);
     // Another overlay has the keyboard now: it is not ours to take.
-    if (overlayFor(host, focused)) {
+    if (!canReturnToPanel(host, focused)) {
       wantsFocus = false;
       return;
     }
@@ -101,6 +108,7 @@ function guardOverlay(
     const restore = host.overlayFocusRestore;
     const blocked =
       restore?.status === "blocked" &&
+      restore.resume.status === "restore-overlay" &&
       restore.overlay.component === component &&
       restore.blockedBy !== focused;
     if (wantsFocus || blocked) current.focus();
@@ -120,8 +128,14 @@ function guardOverlay(
   };
   const target = placement ?? {};
   const visible = (columns: number, rows: number): boolean => {
+    // Only Pi's first check of the inserted entry can witness a handoff.
+    // Consume it before callbacks, then verify the parent still has focus.
+    const inserted = opening && !handle ? overlayFor(host, component) : undefined;
+    const initial = inserted?.options === guarded ? opening : undefined;
+    if (initial) opening = undefined;
     if (checkDialog()) return false;
     const shown = target.visible ? target.visible(columns, rows) : true;
+    if (initial && shown && focusedComponent(host) === initial.parent) initial.entry = inserted;
     // Pi falls back to preFocus on input without calling the handle. Leave
     // its choice of visible overlays and its later focus restore intact.
     if (!shown && slot && handle?.isFocused()) {
@@ -150,18 +164,25 @@ function guardOverlay(
       if (!coordinator) return mounted;
       covers = coordinator.covers;
       covers.add(component);
-      if (slot) (coordinator.coverSlots ??= new WeakMap()).set(component, slot);
+      const entry = newestOverlayFor(host, component);
+      const cover = { entry, slot, interrupted: false };
+      (coordinator.coverMounts ??= new WeakMap()).set(component, cover);
       const unbind = dock && bindDockDialog(host, dock, checkDialog);
       const release = () => {
         if (released) return;
         released = true;
         unbind?.();
-        coordinator.coverSlots?.delete(component);
-        coordinator.covers.delete(component);
-        retireIfUnused(host, coordinator);
+        releaseCover(host, coordinator, component, cover);
       };
       return {
         ...mounted,
+        focus() {
+          // Pi ignores this for a closed or hidden overlay, even one that still
+          // has the keyboard. Only a return it accepts makes Enter the view's again.
+          const order = entry?.focusOrder;
+          mounted.focus();
+          if (entry?.focusOrder !== order && mounted.isFocused()) cover.interrupted = false;
+        },
         hide() {
           try {
             mounted.hide();
@@ -223,9 +244,13 @@ function withRootReturn(
 export function mountOverlay(tui: TUI, view: Component, placement?: OverlayOptions): OverlayHandle {
   const host = (resolveTuiRenderer(tui) ?? tui) as Renderer;
   const slot = openingSlot(host);
-  const guard = placement?.nonCapturing ? undefined : guardOverlay(host, view, placement, slot);
+  const opening = takeChildOpening(host, view);
+  const guard = placement?.nonCapturing
+    ? undefined
+    : guardOverlay(host, view, placement, slot, opening);
   const shown = guard?.placement ?? placement;
   const native = mountNativeOverlay(tui, view, shown);
+  if (opening) delete opening.entry; // A later focus setter is not part of this mount.
   const mounted = slot ? withRootReturn(host, view, shown, native, slot) : native;
   return guard ? guard.mount(mounted) : mounted;
 }
@@ -237,7 +262,9 @@ export function mountPassiveDock(
   tui: TUI,
   view: Component & Focusable,
   member: ReturnType<typeof joinDock>,
-  layout: Omit<Parameters<typeof stackedOverlayOptions>[1], "nonCapturing">,
+  layout: Omit<Parameters<typeof stackedOverlayOptions>[1], "nonCapturing"> & {
+    restoreAfterInterruption?: boolean;
+  },
 ): Pick<OverlayHandle, "hide" | "focus" | "isFocused" | "isHidden" | "getBounds"> & {
   onFocusChange: (focused: boolean) => void;
 } {
@@ -257,7 +284,7 @@ export function mountPassiveDock(
           if (!entry) return true;
           return "bounds" in entry ? member.isPainted() !== false : member.predecessorsMeasured;
         },
-        { passive: true },
+        { passive: true, restoreAfterInterruption: layout.restoreAfterInterruption },
       );
     }
   } catch (error) {
@@ -267,7 +294,7 @@ export function mountPassiveDock(
   return {
     getBounds: handle.getBounds?.bind(handle),
     isHidden: () => handle.isHidden?.() ?? false,
-    isFocused: () => handle.isFocused(),
+    isFocused: () => handle.isFocused() && keyboard.acceptsInput(),
     focus: managed ? keyboard.focus : () => handle.focus(),
     onFocusChange: keyboard.focusChanged,
     hide() {

@@ -28,7 +28,7 @@ import {
 import { mountOverlay } from "./dialog-guard.ts";
 import { createDockFocus } from "./dock-focus.ts";
 // A factory dock's focus coordination registers it with the renderer on mount.
-import { joinDock, keyboardOnDialog } from "./internal/dock.mjs";
+import { joinColumn, keyboardOnDialog } from "./internal/pi-keyboard.ts";
 import { factoryTitle } from "./internal/panel-chrome-surface.ts";
 import { watchPanelCapture } from "./internal/panel-close-hover.mjs";
 import {
@@ -117,6 +117,8 @@ export interface PanelOptions {
   /** Keep Esc close, the close glyph and closeKey available during a host
    * interruption. They dismiss without running `back` or taking focus. */
   allowCloseWhileBlocked?: boolean;
+  /** Dock only. Set false to require an explicit request after losing focus to another view. */
+  restoreAfterInterruption?: boolean;
   /** Preferred columns, clamped by Pi. Default 56. */
   width?: number;
   /** Synchronous body rows. Budget excludes the chrome. `focused` is false for
@@ -518,7 +520,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
 
   try {
     const backdrop = createBackdropDismiss();
-    const stack = docked ? joinDock(tui) : undefined;
+    const stack = docked ? joinColumn(tui) : undefined;
     if (stack) cleanup.push(() => stack.leave());
     const control = createPanelCloseControl({
       host: tui,
@@ -674,7 +676,7 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
         if (closed) return [];
         if (hintOwner && otherDialog()) hintTargets.cancel();
         // Only docks share the screen with another keyboard owner.
-        const focused = !stack || view.focused;
+        const focused = !stack || (view.focused && dockFocus?.acceptsInput() !== false);
         const paintedViewport = viewport();
         const maxHeight =
           stack?.available() ?? Math.min(resize?.height ?? centeredMax(), centeredMax());
@@ -785,6 +787,8 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
       },
       handleInput(data) {
         hintTargets.cancel();
+        // Pi can fall back to a stale preFocus after running input listeners.
+        if (dockFocus && !dockFocus.acceptsInput()) return;
         if (!canDismiss()) return;
         if (!inputBlocked && resize?.input(data)) return;
         if (matchesKey(data, "escape")) return leave();
@@ -982,13 +986,17 @@ function openPanel(tui: TUI, theme: PanelTheme, spec: PanelOptions, docked: bool
     mounted = stack ? tui.showOverlay(view, placement) : mountOverlay(tui, view, placement);
     if (stack && dockFocus && dockPlacement) {
       cleanup.push(() => dockFocus.dispose());
-      dockFocus.mount(mounted, () => {
-        if (!dockPlacement.visible()) return false;
-        const current = viewport();
-        if (dockPaintedAt === undefined)
-          return current === openingViewport && stack.predecessorsMeasured;
-        return dockPaintedAt === current && stack.isPainted() !== false;
-      });
+      dockFocus.mount(
+        mounted,
+        () => {
+          if (!dockPlacement.visible()) return false;
+          const current = viewport();
+          if (dockPaintedAt === undefined)
+            return current === openingViewport && stack.predecessorsMeasured;
+          return dockPaintedAt === current && stack.isPainted() !== false;
+        },
+        { restoreAfterInterruption: spec.restoreAfterInterruption },
+      );
     }
     let detachBackdrop = stack ? undefined : backdrop.attach(tui, mounted, close);
     cleanup.push(() => detachBackdrop?.());

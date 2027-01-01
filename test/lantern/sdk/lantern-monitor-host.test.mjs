@@ -6,7 +6,9 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import {
+  Box,
   Container,
+  Editor,
   indexedColor,
   rgbColor,
   StdinBuffer,
@@ -863,7 +865,7 @@ if (process.argv[2] === "--rpc-fixture") {
       manager.appendMessage({ ...sample, model });
     await start(runner);
     const { renderer } = f.host;
-    renderer.terminal.rows = 24;
+    renderer.terminal.rows = 28; // Leave 23 rows above Pi's input area for the two docks.
     const lower = joinDock(renderer);
     const handle = renderer.showOverlay(
       {
@@ -892,6 +894,40 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.match(screen, /\+\d+ more/);
     assert.deepEqual(errors, []);
   });
+
+  for (const footer of ["built-in", "custom"]) {
+    test(`a passive Cost pin leaves the whole draft visible above the ${footer} footer`, async (t) => {
+      const custom = footer === "custom";
+      if (custom) configure(t, example);
+      const { f, runner, errors } = await tuiRunner(t, { empty: custom });
+      const { renderer } = f.host;
+      renderer.terminal.columns = 40;
+      renderer.terminal.rows = 18;
+      const editor = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+      f.host.editorContainer.clear();
+      f.host.editorContainer.addChild(editor);
+      renderer.setFocus(editor);
+      await start(runner);
+      const bottom = f.paintOnce().at(-1).trimEnd();
+      assert.match(bottom, custom ? /250\/1\.0k.*\$0\.000/ : /Built-in fixture footer/);
+      await command(runner, "cost");
+      const draft = "next question\nwhich model read the fixture?\nhow much did it cost?";
+      f.terminalInput(`\x1b[200~${draft}\x1b[201~`);
+      for (const rows of [18, 9, 18]) {
+        renderer.terminal.rows = rows;
+        const lines = f.paintOnce().map((line) => line.trimEnd());
+        const screen = lines.join("\n");
+        assert.ok(renderer.getFocusedComponent() === editor);
+        assert.equal(editor.getText(), draft);
+        assert.equal(renderer.overlayStack.length, 1);
+        assert.equal(screen.includes("Usage"), rows === 18);
+        if (custom && rows === 18) assert.match(screen, /No usage yet\./u);
+        assert.ok(screen.includes(draft), screen);
+        assert.equal(lines.at(-1), bottom);
+      }
+      assert.deepEqual(errors, []);
+    });
+  }
 
   test("/alehouse-cost close unpins without a mouse, including off-screen, and allows regular mode", async (t) => {
     const { f, runner, errors } = await tuiRunner(t);
@@ -984,6 +1020,7 @@ if (process.argv[2] === "--rpc-fixture") {
   test("Cost rolls back a native overlay insertion failure and can pin again", async (t) => {
     const { f, runner, errors } = await tuiRunner(t);
     await start(runner);
+    f.paintOnce(); // The layout refresh succeeds; only insertion fails.
     const { renderer } = f.host;
     const failure = new Error("hideCursor failed");
     t.mock.method(
@@ -1345,27 +1382,29 @@ if (process.argv[2] === "--rpc-fixture") {
     f.click("○");
     f.click("250/1.0k");
     const { renderer } = f.host;
-    const positions = () => {
-      f.text();
-      return renderer.renderedOverlayLayouts
+    const frame = () => {
+      const lines = f.text();
+      const positions = renderer.renderedOverlayLayouts
         .map(({ row, col, width, height }) => ({ row, col, width, height }))
         .sort((a, b) => a.row - b.row);
+      return { lines, positions };
     };
-    const [context, stats, cost] = positions();
+    const { lines, positions } = frame();
+    const [context, stats, cost] = positions;
     assert.equal(renderer.getFocusedComponent(), f.editor);
     assert.equal(context.col, stats.col);
     assert.equal(cost.col, stats.col);
     assert.equal(stats.col + stats.width, renderer.terminal.columns);
     assert.equal(context.row + context.height, stats.row);
     assert.equal(stats.row + stats.height, cost.row);
-    assert.equal(cost.row + cost.height, renderer.terminal.rows - 1);
-    assert.match(f.text()[stats.row], /Stats · main session/);
+    assert.equal(cost.row + cost.height, lines.indexOf("Fixture editor") - 1); // Pi's spacer.
+    assert.match(lines[stats.row], /Stats · main session/);
     await command(runner, "stats");
     assert.equal(renderer.overlayStack.length, 3);
     f.terminalInput("3");
     assert.match(f.text().join("\n"), /Tool +Calls/);
     f.terminalInput("\x1b");
-    assert.deepEqual(positions(), [{ ...context, row: context.row + stats.height }, cost]);
+    assert.deepEqual(frame().positions, [{ ...context, row: context.row + stats.height }, cost]);
     assert.equal(renderer.getFocusedComponent(), f.editor);
     assert.deepEqual(f.notices, []);
     assert.deepEqual(errors, []);
@@ -1379,7 +1418,7 @@ if (process.argv[2] === "--rpc-fixture") {
         const { f, runner, errors } = await tuiRunner(t);
         await start(runner);
         const { renderer } = f.host;
-        renderer.terminal.rows = scenario === "room" ? 40 : 10;
+        renderer.terminal.rows = scenario === "room" ? 40 : 14; // Nine free rows fit either pin, not both.
         f.text();
         await command(runner, first);
         await command(runner, second);
@@ -1416,6 +1455,7 @@ if (process.argv[2] === "--rpc-fixture") {
     "/alehouse-stats close",
     "/alehouse-stats",
     "after another popup",
+    "after transcript search",
   ])
     test(`Stats returns the keyboard to the editor selected after pinning (${exit})`, async (t) => {
       configure(t, example);
@@ -1435,11 +1475,26 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.equal(renderer.getFocusedComponent(), f.editor);
       await command(runner, "stats");
       assert.equal(renderer.getFocusedComponent(), stats.component);
-      if (exit === "after another popup") {
-        const popup = renderer.showOverlay(component("Temporary"));
-        assert.ok(popup.isFocused());
-        popup.hide();
-        assert.equal(renderer.getFocusedComponent(), stats.component);
+      if (exit.startsWith("after")) {
+        if (exit === "after another popup") {
+          const popup = renderer.showOverlay(component("Temporary"));
+          assert.ok(popup.isFocused());
+          popup.hide();
+        } else {
+          f.terminalInput("\x1b[102;6u"); // Ctrl+Shift+F
+          assert.ok(renderer.activeSearch?.overlay.isFocused());
+          f.terminalInput("\x1b");
+        }
+        f.terminalInput("2");
+        assert.deepEqual(keys.splice(0), ["2"], "the next key belongs to chat, not Stats");
+        assert.match(f.text().join("\n"), /Stats · main session/);
+        await tick();
+        assert.ok(renderer.getFocusedComponent() === f.editor);
+        f.host.defaultEditor = f.editor;
+        runner.getUIContext().setEditorComponent(() => ({ ...f.editor }));
+        f.editor.handleInput = () => assert.fail("the previous editor is detached");
+        await command(runner, "stats");
+        assert.ok(renderer.getFocusedComponent() === stats.component);
         f.terminalInput("\x1b");
       } else if (exit === "Escape") f.terminalInput("\x1b");
       else if (exit === "✕") f.click("✕");
@@ -1447,7 +1502,7 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.deepEqual(renderer.overlayStack, [context]);
       f.terminalInput("z");
       assert.deepEqual(keys, ["z"]);
-      assert.equal(renderer.getFocusedComponent(), f.editor);
+      assert.ok(renderer.getFocusedComponent() === f.host.editor);
       assert.deepEqual(errors, []);
     });
 
@@ -1507,6 +1562,10 @@ if (process.argv[2] === "--rpc-fixture") {
           assert.equal(await answer, true);
           f.text();
           await tick();
+          f.terminalInput("x");
+          assert.deepEqual(keys.splice(0), [["new", "x"]], "the returning pin is passive");
+          assert.ok(renderer.getFocusedComponent() === replacement);
+          await command(runner, name);
           assert.equal(renderer.getFocusedComponent(), pin.component);
         }
         assert.equal(renderer.isComponentMounted(f.editor), false);
@@ -1611,24 +1670,31 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.deepEqual(errors, []);
     });
 
-  for (const interruption of [
-    "typing",
-    "an open SDK dialog",
-    "a closed SDK dialog",
-    "a closed approval",
+  for (const [name, interruption] of [
+    ["stats", "typing"],
+    ["stats", "an open SDK dialog"],
+    ["stats", "a closed SDK dialog"],
+    ["stats", "a closed approval"],
+    ["stats", "a closed Pi search"],
+    ["context", "a closed SDK dialog"],
+    ["context", "a closed approval"],
+    ["context", "a closed Pi search"],
   ])
-    test(`Stats cannot take delayed focus after ${interruption}`, async (t) => {
+    test(`/alehouse-${name} cannot take delayed focus after ${interruption}`, async (t) => {
       const { f, runner, errors, events } = await tuiRunner(t);
       await start(runner);
       const renderer = f.host.renderer;
       renderer.terminal.rows = 3; // Below the minimum even if Pi clips the footer away.
       f.paintOnce();
-      await command(runner, "stats");
+      await command(runner, name);
       assert.equal(renderer.getFocusedComponent(), f.editor);
-      assert.match(f.notices[0].message, /needs at least 4 free rows/);
+      assert.match(f.notices[0].message, /needs at least \d+ free rows/);
       assert.equal(f.host.extensionTerminalInputSubscriptions.size, 1);
       if (interruption === "typing") f.terminalInput("x");
-      else if (interruption === "a closed approval") {
+      else if (interruption === "a closed Pi search") {
+        f.terminalInput("\x1b[102;6u"); // Ctrl+Shift+F
+        f.terminalInput("\x1b[27u");
+      } else if (interruption === "a closed approval") {
         const sessionId = runner.sessionManager.getSessionId();
         for (const phase of ["open", "close"])
           events.emit(APPROVAL_UI_EVENT, { sessionId, requestId: "brief", phase });
@@ -1636,16 +1702,88 @@ if (process.argv[2] === "--rpc-fixture") {
         await runner.emit({ type: "ui_prompt_start" });
         if (interruption === "a closed SDK dialog") await runner.emit({ type: "ui_prompt_end" });
       }
-      assert.equal(f.host.extensionTerminalInputSubscriptions.size, 0, "cancelled before reveal");
+      // Pi keeps search keys to itself, so that request is refused on reveal instead.
+      if (interruption !== "a closed Pi search")
+        assert.equal(f.host.extensionTerminalInputSubscriptions.size, 0, "cancelled before reveal");
       renderer.terminal.rows = 32;
-      assert.match(f.text().join("\n"), /Stats · main session/);
+      assert.match(f.text().join("\n"), name === "stats" ? /Stats · main session/ : /Context/);
       await tick();
       assert.ok(renderer.getFocusedComponent() === f.editor, "the editor keeps the keyboard");
       if (interruption === "an open SDK dialog") await runner.emit({ type: "ui_prompt_end" });
-      await command(runner, "stats");
+      await command(runner, name);
       assert.equal(renderer.getFocusedComponent(), renderer.overlayStack[0].component);
       assert.deepEqual(errors, []);
     });
+
+  for (const name of ["stats", "context"]) {
+    test(`/alehouse-${name} keeps its first request through terminal reports, not popup reuse`, async (t) => {
+      const { f, runner, renderer } = await paintedRunner(t);
+      renderer.terminal.rows = 3;
+      f.paintOnce();
+      await command(runner, name);
+      f.terminalInput("\x1b[13;1:3u");
+      f.terminalInput("\x1b[<35;2;3M");
+      f.terminalInput("\x1b[6;16;8t");
+      assert.equal(f.host.extensionTerminalInputSubscriptions.size, 1);
+      renderer.terminal.rows = 32;
+      f.text();
+      await tick();
+      assert.ok(renderer.getFocusedComponent() === renderer.overlayStack[0].component);
+      await command(runner, name, "close");
+
+      renderer.terminal.rows = 3;
+      f.paintOnce();
+      await command(runner, name);
+      assert.equal(f.host.extensionTerminalInputSubscriptions.size, 1);
+      const popup = renderer.showOverlay(f.editor, { width: 20 });
+      t.after(() => popup.hide());
+      renderer.terminal.rows = 32;
+      f.text();
+      await tick();
+      assert.equal(f.host.extensionTerminalInputSubscriptions.size, 0);
+      const keys = t.mock.method(f.editor, "handleInput").mock;
+      f.terminalInput("2");
+      assert.ok(popup.isFocused(), "same owner, now in a capturing popup");
+      assert.deepEqual(
+        keys.calls.map((call) => call.arguments),
+        [["2"]],
+      );
+    });
+
+    test(`a refused /alehouse-${name} retry retires the old delayed request`, async (t) => {
+      const { f, runner, renderer } = await paintedRunner(t);
+      renderer.terminal.rows = 3;
+      f.paintOnce();
+      await command(runner, name);
+      assert.equal(f.host.extensionTerminalInputSubscriptions.size, 1);
+      const popup = renderer.showOverlay(component("Popup"));
+      await command(runner, name);
+      assert.match(f.notices.at(-1).message, /keyboard/);
+      assert.ok(popup.isFocused());
+      popup.hide();
+      renderer.terminal.rows = 32;
+      assert.match(f.text().join("\n"), name === "stats" ? /Stats/ : /Context/);
+      await tick();
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      assert.equal(f.host.extensionTerminalInputSubscriptions.size, 0);
+    });
+
+    test(`clicking the draft after /alehouse-${name} keeps the next key in the editor`, async (t) => {
+      const { f, runner, renderer } = await paintedRunner(t);
+      const editor = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+      editor.setText("draft");
+      f.host.editorContainer.clear();
+      f.host.editorContainer.addChild(editor);
+      renderer.setFocus(editor);
+      await command(runner, name);
+      assert.ok(renderer.getFocusedComponent() === renderer.overlayStack[0].component);
+      f.click("draft");
+      assert.ok(renderer.getFocusedComponent() === editor);
+      f.terminalInput("2");
+      assert.match(editor.getText(), /2/);
+      assert.ok(renderer.getFocusedComponent() === editor);
+    });
+  }
 
   test("the Stats clock refreshes a visible pin without rerendering the transcript", async (t) => {
     const { f, runner, errors } = await tuiRunner(t);
@@ -1684,6 +1822,32 @@ if (process.argv[2] === "--rpc-fixture") {
     assert.equal(requests(), 0);
     assert.deepEqual(errors, []);
   });
+
+  for (const report of ["SDK prompt", "approval"])
+    test(`Cost and Context still open and close while a reported ${report} leaves the editor focused`, async (t) => {
+      configure(t, example);
+      const { f, runner, renderer, errors, events } = await paintedRunner(t);
+      if (report === "SDK prompt") await runner.emit({ type: "ui_prompt_start" });
+      else
+        events.emit(APPROVAL_UI_EVENT, {
+          sessionId: runner.sessionManager.getSessionId(),
+          requestId: "never-closed",
+          phase: "open",
+        });
+      for (const name of ["cost", "context"]) {
+        await command(runner, name);
+        assert.equal(renderer.overlayStack.length, 1, `/alehouse-${name} pins`);
+        f.click("✕");
+        assert.equal(renderer.overlayStack.length, 0, `✕ closes ${name}`);
+      }
+      f.click("$");
+      assert.equal(renderer.overlayStack.length, 1, "the footer pins Cost");
+      assert.deepEqual(f.notices, []);
+      await command(runner, "stats");
+      assert.equal(renderer.overlayStack.length, 1, "Stats waits");
+      assert.match(f.notices[0].message, /Answer the open dialog/);
+      assert.deepEqual(errors, []);
+    });
 
   for (const dialog of ["SDK prompt", "approval", "inline dialog"]) {
     for (const timing of ["while held", "before open", "until after close"]) {
@@ -1732,6 +1896,480 @@ if (process.argv[2] === "--rpc-fixture") {
         assert.deepEqual(errors, []);
       });
     }
+  }
+
+  async function paintedRunner(t) {
+    const fixture = await tuiRunner(t);
+    await start(fixture.runner);
+    fixture.f.paintOnce();
+    return { ...fixture, renderer: fixture.f.host.renderer };
+  }
+
+  function onNextWidgetPaint(ui, run) {
+    let first = true;
+    ui.setWidget("fixture-interruption", (tui) => ({
+      invalidate() {},
+      render() {
+        if (first) {
+          first = false;
+          run(tui);
+        }
+        return [];
+      },
+    }));
+  }
+
+  test("a passive Box must take focus before its field can hand off to Stats", async (t) => {
+    const { f, runner, renderer } = await paintedRunner(t);
+    const field = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+    const box = new Box();
+    box.addChild(field);
+    const popup = renderer.showOverlay(box, { nonCapturing: true, width: 20 });
+    t.after(() => popup.hide());
+    renderer.setFocus(field);
+    await command(runner, "stats");
+    f.terminalInput("z");
+    assert.equal(field.getText(), "z");
+    assert.equal(renderer.overlayStack.length, 1);
+
+    const other = new Container();
+    other.addChild(field);
+    const capture = renderer.showOverlay(other, { width: 20 });
+    popup.focus();
+    renderer.setFocus(field);
+    await command(runner, "stats");
+    f.terminalInput("y");
+    assert.equal(field.getText(), "zy", "a visible capture still shares the field");
+    assert.equal(renderer.overlayStack.length, 2);
+    capture.hide();
+    await command(runner, "stats");
+    assert.equal(renderer.overlayStack.length, 2);
+    assert.ok(renderer.getFocusedComponent() === renderer.overlayStack[1].component);
+  });
+
+  test("a passive mirror cannot turn an inline selector into a Stats handoff", async (t) => {
+    const { f, runner, renderer } = await paintedRunner(t);
+    const abort = new AbortController();
+    const dialog = runner.getUIContext().select("Choose", ["Continue"], { signal: abort.signal });
+    const selector = renderer.getFocusedComponent();
+    const mirror = renderer.showOverlay(selector, { nonCapturing: true });
+    try {
+      await command(runner, "stats");
+      assert.equal(renderer.overlayStack.length, 1);
+      assert.match(f.notices[0].message, /Answer the open dialog/);
+      assert.ok(renderer.getFocusedComponent() === selector);
+    } finally {
+      mirror.hide();
+      abort.abort();
+      await dialog;
+    }
+    const box = new Box();
+    box.addChild(f.editor);
+    const preview = renderer.showOverlay(box, { nonCapturing: true });
+    t.after(() => preview.hide());
+    await command(runner, "stats");
+    assert.ok(renderer.getFocusedComponent() === renderer.overlayStack[1].component);
+  });
+
+  for (const [name, title, details] of [
+    ["stats", "Stats · main session", /Approval wait/u],
+    ["context", "Context", /250\/1\.0k/u],
+    ["cost", "Usage · estimated cost", /synthetic\/original.+\$0\.125/u],
+  ]) {
+    const summaryTitle = new RegExp(`^${title}\n`, "u");
+    function assertOpened(f) {
+      const { renderer } = f.host;
+      const first = f.paintOnce().join("\n");
+      assert.ok(first.includes(title), `first frame missing ${title}`);
+      assert.equal(renderer.overlayStack.length, 1);
+      const expected = name === "cost" ? f.editor : renderer.overlayStack[0].component;
+      assert.ok(renderer.getFocusedComponent() === expected, `wrong focus after /alehouse-${name}`);
+    }
+
+    test(`/alehouse-${name} measures room after the editor clears its completion menu`, async (t) => {
+      const { f, runner, errors } = await tuiRunner(t);
+      await start(runner);
+      f.host.renderer.terminal.rows = 14;
+      f.editor.render = () => [`/alehouse-${name}`, ...Array(8).fill("completion")];
+      assert.match(f.paintOnce().join("\n"), /completion/);
+      // Pi submits a streaming command before the next scheduled paint.
+      f.editor.render = () => [""];
+      await command(runner, name);
+      assertOpened(f);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    for (const when of ["before open", "during refresh", "before retry"]) {
+      test(`/alehouse-${name} leaves an Editor popup opened ${when} in control`, async (t) => {
+        const { f, runner, errors, renderer } = await paintedRunner(t);
+        if (when === "before retry") {
+          await command(runner, name);
+          assertOpened(f);
+          renderer.setFocus(f.editor);
+        }
+        const pins = [...renderer.overlayStack];
+        // At this size even the passive Cost pin would cover the centered prompt.
+        Object.assign(renderer.terminal, { columns: 36, rows: 14 });
+        f.paintOnce();
+        const field = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+        field.setText("Popup: type here");
+        let popup;
+        const open = () => {
+          popup = renderer.showOverlay(field, { width: 22 });
+        };
+        if (when === "during refresh") onNextWidgetPaint(runner.getUIContext(), open);
+        else open();
+        t.after(() => popup?.hide());
+        await command(runner, name);
+        assert.ok(popup?.isFocused(), "the popup keeps the keyboard");
+        f.terminalInput("z");
+        assert.equal(field.getText(), "Popup: type herez");
+        assert.match(f.paintOnce().join("\n"), /Popup: type herez/u);
+        await tick();
+        assert.ok(popup.isFocused());
+        assert.equal(f.notices.length, 1);
+        assertSummary(f.notices[0], summaryTitle, details, /keyboard/u);
+        popup.hide();
+        assert.deepEqual(renderer.overlayStack, pins, "existing pins stay, no new pin opens");
+        assert.ok(renderer.getFocusedComponent() === f.editor);
+        assert.deepEqual(errors, []);
+      });
+    }
+
+    for (const kind of ["nested", "reused", "opaque"]) {
+      test(`/alehouse-${name} leaves a popup's ${kind} Editor uncovered`, async (t) => {
+        const { f, runner, errors, renderer } = await paintedRunner(t);
+        const field = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+        let root = field;
+        if (kind === "nested") {
+          root = new Container();
+          root.addChild(field);
+        } else if (kind === "opaque") {
+          root = { invalidate() {}, render: (width) => field.render(width) };
+        } else {
+          const old = renderer.showOverlay(field, { nonCapturing: true });
+          old.setHidden(true);
+          t.after(() => old.hide());
+        }
+        const popup = renderer.showOverlay(root, { width: 22 });
+        t.after(() => popup.hide());
+        renderer.setFocus(field);
+        const before = renderer.overlayStack.length;
+        await command(runner, name);
+        f.terminalInput("z");
+        assert.equal(field.getText(), "z");
+        assert.equal(renderer.overlayStack.length, before, "no pin over the field");
+        assertSummary(f.notices[0], summaryTitle, details, /keyboard/u);
+        assert.deepEqual(errors, []);
+      });
+    }
+
+    for (const mirror of ["Box", "root"]) {
+      test(`${name} ignores a passive ${mirror} mirror of a popup field`, async (t) => {
+        configure(t, example);
+        const { f, runner, renderer } = await paintedRunner(t);
+        const field = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+        const capture = new Container();
+        capture.addChild(field);
+        const opaque = { invalidate() {}, render: (width) => field.render(width) };
+        const popup = renderer.showOverlay(mirror === "Box" ? capture : opaque, { width: 20 });
+        t.after(() => popup.hide());
+        renderer.setFocus(field);
+        const preview = new Box();
+        preview.addChild(field);
+        const passive = renderer.showOverlay(mirror === "Box" ? preview : field, {
+          nonCapturing: true,
+          width: 20,
+          anchor: "top-left",
+        });
+        t.after(() => passive.hide());
+        assert.ok(renderer.getFocusedComponent() === field);
+        f.click(name === "stats" ? "○" : name === "context" ? "250/1.0k" : "↑330");
+        assert.equal(renderer.overlayStack.length, 2, "no pin from the footer");
+        await command(runner, name);
+        f.terminalInput("z");
+        assert.equal(field.getText(), "z");
+        assert.equal(renderer.overlayStack.length, 2, "no pin from the command");
+        assertSummary(f.notices[0], summaryTitle, details, /keyboard/u);
+      });
+    }
+
+    test(`${name} ignores footer and panel clicks while a popup owns the keyboard`, async (t) => {
+      configure(t, example);
+      const { f, runner, renderer, errors } = await paintedRunner(t);
+      let now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      const footer = name === "stats" ? "○" : name === "context" ? "250/1.0k" : "↑330";
+      const field = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+      const root = new Box();
+      root.addChild(field);
+      const popup = renderer.showOverlay(root, { width: 16, anchor: "top-left" });
+      t.after(() => popup.hide());
+      renderer.setFocus(field);
+      f.click(footer);
+      assert.equal(renderer.overlayStack.length, 1, "the footer did not open a pin");
+      now += 501; // A fresh press, not Pi's text selection double-click.
+      const line = f.footerLine();
+      const x = visibleWidth(line.slice(0, line.indexOf(footer))) + 1;
+      const mouse = `\x1b[<0;${x};${renderer.terminal.rows}`;
+      f.terminalInput(`${mouse}M`);
+      popup.setHidden(true);
+      renderer.setFocus(f.editor);
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      f.terminalInput(`${mouse}m`);
+      assert.equal(renderer.overlayStack.length, 1, "a press begun under the popup stays inert");
+      now += 501;
+      f.click(footer);
+      assert.equal(renderer.overlayStack.length, 2);
+      const pin = renderer.overlayStack[1];
+      popup.setHidden(false);
+      renderer.setFocus(field);
+      now += 501;
+      f.click(footer);
+      assert.ok(renderer.overlayStack.includes(pin), "the footer did not unpin the view");
+      f.click("✕");
+      assert.ok(renderer.overlayStack.includes(pin), "the pinned close control did not act");
+      f.terminalInput("z");
+      assert.equal(field.getText(), "z");
+      assert.deepEqual(f.notices, []);
+      await command(runner, name, "close");
+      assert.equal(renderer.overlayStack.length, 1, "explicit close is still available");
+      assert.deepEqual(errors, []);
+    });
+
+    test(`/alehouse-${name} observes even an approval that ended during the refresh`, async (t) => {
+      const { f, runner, renderer, events } = await paintedRunner(t);
+      const sessionId = runner.sessionManager.getSessionId();
+      onNextWidgetPaint(runner.getUIContext(), () => {
+        for (const phase of ["open", "close"])
+          events.emit(APPROVAL_UI_EVENT, { sessionId, requestId: "brief", phase });
+      });
+      await command(runner, name);
+      assert.equal(renderer.hasOverlayEntries, false);
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      assertSummary(f.notices[0], summaryTitle, details, /try again/iu);
+      await command(runner, name);
+      assertOpened(f);
+    });
+
+    test(`/alehouse-${name} abandons a pin interrupted during native mount`, async (t) => {
+      const { f, runner, renderer, errors } = await paintedRunner(t);
+      const field = new Editor(renderer, { borderColor: (text) => text, selectList: {} });
+      const show = renderer.showOverlay.bind(renderer);
+      let popup;
+      t.mock.method(
+        renderer,
+        "showOverlay",
+        (...args) => {
+          const handle = show(...args);
+          popup = show(field, { width: 20 });
+          return handle;
+        },
+        { times: 1 },
+      );
+      t.after(() => popup?.hide());
+      await command(runner, name);
+      f.terminalInput("z");
+      assert.equal(field.getText(), "z");
+      assert.ok(popup.isFocused());
+      assert.equal(renderer.overlayStack.length, 1);
+      assertSummary(f.notices[0], summaryTitle, details, /keyboard/u);
+      assert.deepEqual(errors, []);
+    });
+
+    test(`/alehouse-${name} shares a synchronous open with a reentrant widget`, async (t) => {
+      const { f, runner, errors, renderer } = await paintedRunner(t);
+      const frames = t.mock.method(renderer, "renderNow").mock;
+      let nested;
+      onNextWidgetPaint(runner.getUIContext(), () => {
+        nested = command(runner, name);
+      });
+      await command(runner, name);
+      assert.ok(nested);
+      await nested;
+      assert.equal(frames.callCount(), 1, "the nested command must not repaint recursively");
+      assertOpened(f);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    for (const pinned of [false, true]) {
+      test(`/alehouse-${name} close during refresh wins over ${pinned ? "retry" : "open"}`, async (t) => {
+        const { f, runner, errors, renderer } = await paintedRunner(t);
+        if (pinned) {
+          await command(runner, name);
+          assertOpened(f);
+          renderer.setFocus(f.editor);
+        }
+        let close;
+        onNextWidgetPaint(runner.getUIContext(), () => {
+          close = command(runner, name, "close");
+        });
+        await command(runner, name);
+        assert.ok(close);
+        await close;
+        await tick();
+        assert.equal(renderer.hasOverlayEntries, false);
+        assert.ok(renderer.getFocusedComponent() === f.editor);
+        await command(runner, name);
+        assertOpened(f);
+        assert.deepEqual(f.notices, []);
+        assert.deepEqual(errors, []);
+      });
+    }
+
+    test(`/alehouse-${name} cannot follow the same widget to a new renderer`, async (t) => {
+      const { f, runner, errors, renderer: previous } = await paintedRunner(t);
+      onNextWidgetPaint(runner.getUIContext(), () => {
+        f.host.switchTuiMode("regular");
+        f.host.switchTuiMode("fullscreen");
+      });
+      await command(runner, name);
+      const { renderer } = f.host;
+      assert.notEqual(renderer, previous);
+      assert.equal(renderer.mode, "fullscreen");
+      f.paintOnce();
+      await tick();
+      assert.equal(previous.hasOverlayEntries || renderer.hasOverlayEntries, false);
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      await command(runner, name);
+      assertOpened(f);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    test(`/alehouse-${name} observes a late paint rejection without waiting or reopening`, async (t) => {
+      const { f, runner, errors, renderer } = await paintedRunner(t);
+      const paint = renderer.renderNow.bind(renderer);
+      const late = Promise.withResolvers();
+      const hook = t.mock.method(
+        renderer,
+        "renderNow",
+        () => {
+          paint();
+          return late.promise;
+        },
+        { times: 1 },
+      );
+      const opening = command(runner, name);
+      assert.equal(hook.mock.callCount(), 1);
+      assertOpened(f);
+      await command(runner, name, "close");
+      late.reject(new Error("SYNTHETIC_PRIVATE_BODY"));
+      await opening;
+      await tick();
+      assert.equal(renderer.hasOverlayEntries, false);
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+
+    for (const failure of ["paint", "getFocusedComponent", "valueOf"]) {
+      test(`/alehouse-${name} gives a safe summary after a failed command refresh (${failure})`, async (t) => {
+        const { f, runner, errors, renderer } = await paintedRunner(t);
+        const fail = () => {
+          throw new Error("SYNTHETIC_PRIVATE_BODY");
+        };
+        if (failure === "paint") onNextWidgetPaint(runner.getUIContext(), fail);
+        else t.mock.method(renderer, failure, fail, { times: 1 });
+        await command(runner, name);
+        assert.equal(renderer.hasOverlayEntries, false);
+        assert.ok(renderer.getFocusedComponent() === f.editor);
+        assert.equal(f.notices.length, 1);
+        assertSummary(f.notices[0], summaryTitle, details, /Could not refresh.*Try again\.$/u);
+        await command(runner, name);
+        assertOpened(f);
+        assert.equal(f.notices.length, 1, "the successful retry needs no fallback");
+        assert.deepEqual(errors, []);
+      });
+    }
+
+    test(`/alehouse-${name} stays silent if a failed command refresh displaced its host`, async (t) => {
+      const { f, runner, errors, renderer } = await paintedRunner(t);
+      const ui = runner.getUIContext();
+      const key = name === "stats" ? "stats-host" : MONITOR_WIDGET;
+      const replacement = component("Replacement");
+      onNextWidgetPaint(ui, () => {
+        ui.setWidget(key, () => replacement);
+        throw new Error("SYNTHETIC_PRIVATE_BODY");
+      });
+      await command(runner, name);
+      assert.equal(f.host.extensionWidgetsAbove.get(key), replacement);
+      assert.equal(renderer.hasOverlayEntries, false);
+      assert.deepEqual(f.notices, []);
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  test("Cost waits behind an inline dialog opened during command refresh", async (t) => {
+    const { f, runner, errors, renderer } = await paintedRunner(t);
+    const ui = runner.getUIContext();
+    const abort = new AbortController();
+    let dialog;
+    onNextWidgetPaint(ui, () => {
+      dialog = ui.select("Fixture dialog", ["Continue"], { signal: abort.signal });
+    });
+    try {
+      await command(runner, "cost");
+      const screen = f.text().join("\n");
+      assert.match(screen, /Fixture dialog/u);
+      assert.doesNotMatch(screen, /Usage/u);
+      assert.equal(renderer.overlayStack.length, 1);
+      assert.ok(renderer.getFocusedComponent() === f.host.extensionDialogs.at(-1).component);
+      assert.equal(f.notices.length, 1);
+      assertSummary(
+        f.notices[0],
+        /^Usage · estimated cost\n/u,
+        /synthetic\/original.+\$0\.125/u,
+        /pinned.*open dialog/u,
+      );
+    } finally {
+      abort.abort();
+      await dialog;
+    }
+    assert.match(f.text().join("\n"), /Usage · estimated cost/u);
+    assert.ok(renderer.getFocusedComponent() === f.editor);
+    assert.deepEqual(errors, []);
+  });
+
+  for (const interruption of ["inline dialog", "approval"]) {
+    test(`Stats gives a summary when a widget opens an ${interruption} during command refresh`, async (t) => {
+      const { f, runner, errors, events, renderer } = await paintedRunner(t);
+      const ui = runner.getUIContext();
+      const sessionId = runner.sessionManager.getSessionId();
+      const approval = (phase) =>
+        events.emit(APPROVAL_UI_EVENT, { sessionId, requestId: "during-refresh", phase });
+      const abort = new AbortController();
+      let dialog;
+      onNextWidgetPaint(ui, () => {
+        if (interruption === "approval") approval("open");
+        else dialog = ui.select("Fixture dialog", ["Continue"], { signal: abort.signal });
+      });
+      try {
+        await command(runner, "stats");
+        const owner = dialog ? f.host.extensionDialogs.at(-1).component : f.editor;
+        assert.ok(renderer.getFocusedComponent() === owner);
+        assert.equal(renderer.hasOverlayEntries, false, "Stats must not pin behind the dialog");
+        assert.equal(f.notices.length, 1);
+        assertSummary(
+          f.notices[0],
+          /^Stats · main session\n/u,
+          /Approval wait/u,
+          /Answer the open dialog to see the full panel\.$/u,
+        );
+      } finally {
+        if (dialog) {
+          abort.abort();
+          await dialog;
+        } else approval("close");
+      }
+      f.paintOnce();
+      await tick();
+      assert.equal(renderer.hasOverlayEntries, false);
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      assert.deepEqual(errors, []);
+    });
   }
 
   for (const initiallyOpen of [false, true]) {
@@ -1792,9 +2430,12 @@ if (process.argv[2] === "--rpc-fixture") {
       await tick();
       assert.equal(reported(), true, "Pi did deliver its queued notification");
       assert.equal(renderer.renderedOverlayLayouts.length, before.length);
-      assert.equal(renderer.getFocusedComponent(), initiallyOpen ? before[0] : f.editor);
-      if (initiallyOpen) await command(runner, "stats");
-      else f.click("○");
+      assert.ok(renderer.getFocusedComponent() === f.editor);
+      if (initiallyOpen) {
+        await command(runner, "stats");
+        assert.equal(renderer.getFocusedComponent(), before[0]);
+        await command(runner, "stats");
+      } else f.click("○");
       assert.equal(overlays().length, initiallyOpen ? 0 : 1, "Stats toggles normally again");
       assert.deepEqual(errors, []);
     });
@@ -1850,8 +2491,10 @@ if (process.argv[2] === "--rpc-fixture") {
       assert.equal(await answer, true);
       await tick(); // Let Pi paint normally; do not force a frame or replay the key.
       assert.match(renderer.getScreenLines().map(plain).join("\n"), /\bContext\b/);
-      assert.equal(renderer.getFocusedComponent(), expected.length ? f.editor : context.component);
+      assert.ok(renderer.getFocusedComponent() === f.editor);
       if (!expected.length) {
+        await command(runner, "context");
+        assert.ok(renderer.getFocusedComponent() === context.component);
         input.process(escape);
         assert.equal(renderer.hasOverlayEntries, false, "a visible Context handles Escape");
       }
@@ -1860,28 +2503,32 @@ if (process.argv[2] === "--rpc-fixture") {
     });
   }
 
-  test("Context pinned under a native dialog returns the next key to the editor after closing", async (t) => {
-    const f = inertHost(t);
-    const { runner, errors } = await newRunner();
-    runner.setUIContext(f.host.createExtensionUIContext(), "tui");
-    t.after(() => shutdown(runner));
+  async function checkContextDialogPin(t, duringRefresh) {
+    const { f, runner, errors } = await tuiRunner(t);
     await start(runner);
     f.text();
     const renderer = f.host.renderer;
+    const ui = runner.getUIContext();
     const abort = new AbortController();
-    const dialog = runner
-      .getUIContext()
-      .select("Fixture dialog", ["Continue"], { signal: abort.signal });
+    let dialog, dialogFocus;
+    const ask = () => {
+      dialog = ui.select("Fixture dialog", ["Continue"], { signal: abort.signal });
+      dialogFocus = f.host.extensionDialogs.at(-1).component;
+      assert.ok(renderer.getFocusedComponent() === dialogFocus);
+      assert.equal(renderer.isComponentMounted(dialogFocus), true);
+    };
     t.after(async () => {
       abort.abort();
       await dialog;
     });
-    const dialogFocus = f.host.extensionDialogs.at(-1).component;
-    assert.equal(renderer.getFocusedComponent(), dialogFocus);
-    assert.equal(renderer.isComponentMounted(dialogFocus), true);
+    if (duringRefresh) onNextWidgetPaint(ui, ask);
+    else ask();
     await command(runner, "context");
+    assert.ok(dialogFocus);
     const [context] = renderer.overlayStack;
     assert.ok(context, "Context is pinned while the dialog has focus");
+    assert.equal(f.notices.length, 1);
+    assertSummary(f.notices[0], /^Context\n/u, /250\/1\.0k/u, /pinned.*open dialog/u);
     assert.equal(renderer.getFocusedComponent(), dialogFocus);
     assert.doesNotMatch(f.text().join("\n"), /\bContext\b/);
 
@@ -1910,7 +2557,11 @@ if (process.argv[2] === "--rpc-fixture") {
     );
     assert.equal(renderer.getFocusedComponent(), f.editor);
     assert.deepEqual(errors, []);
-  });
+  }
+  test("Context pinned under a native dialog returns the next key to the editor after closing", (t) =>
+    checkContextDialogPin(t, false));
+  test("Context pins passively when an inline dialog opens during command refresh", (t) =>
+    checkContextDialogPin(t, true));
 
   async function checkPinFocus(t, origin) {
     const f = inertHost(t);
@@ -1972,17 +2623,12 @@ if (process.argv[2] === "--rpc-fixture") {
     abort.abort();
     await dialog;
     assert.deepEqual(rows(f.text()), [contextRow, costRow], "both return in their places");
-    // Joinery restores focus after the first stable paint, not inside layout.
     await tick();
-    assert.equal(
-      renderer.getFocusedComponent(),
-      origin === "editor" ? f.editor : context,
-      "the original owner gets the keyboard",
-    );
+    assert.ok(renderer.getFocusedComponent() === f.editor, "the pins return without focus");
     assert.deepEqual(errors, []);
   }
   for (const origin of ["Context", "editor"])
-    test(`a native dialog steps both pins aside; they return in place with focus on ${origin}`, (t) =>
+    test(`a native dialog interrupts ${origin}; both pins return in place without focus`, (t) =>
       checkPinFocus(t, origin));
 
   test("RPC ignores malformed footer settings and sends only local non-modal summaries", () => {

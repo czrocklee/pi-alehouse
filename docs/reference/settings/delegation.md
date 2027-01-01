@@ -133,8 +133,8 @@ Under `delegation.models`, each role uses its `rolePresets` entry or else
 `quick` for that role without changing the default. Every role needs a route
 even while Off. A workspace-only preset won't resolve outside that workspace.
 
-Each `presets` entry needs a **string** `version` (up to 64 UTF-16 units) and
-exactly `slots.d1` through `d5`. Preset names match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`;
+Each `presets` entry needs a **string** `version` (up to 64 UTF-16 units; quote a
+number, as in `"1"`) and exactly `slots.d1` through `d5`. Preset names match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`;
 `on`, `off`, `settings`, `constructor` and `prototype` are reserved.
 
 The matching slot routes each rating. There is no fallback, and a reused Agent

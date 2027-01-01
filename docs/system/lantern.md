@@ -44,8 +44,9 @@ establish success.
   panels.
 - Footer pins and Cost never request the keyboard. Lantern decides when a Stats or Context
   command requests focus, immediately or when space becomes available. Lantern must not
-  save an editor or choose a return target. When an SDK prompt or foreground approval opens,
-  Stats cancels its delayed request and any held gesture, even between paints. The pin stays.
+  save an editor or choose a return target. Typing first cancels a delayed request. So does an
+  SDK prompt or foreground approval, which also cancels any held gesture, even between paints.
+  The pin stays. After an interruption, Stats and Context wait for a new command.
 - Apply [footer settings](../reference/footer.md), `ui.borderLabels` and
   [usage colors](../reference/settings/README.md#usage-colors) only at interactive session
   start. Lantern does not write settings, receive a save handoff, watch YAML or apply edits live.

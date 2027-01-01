@@ -1,6 +1,6 @@
 /**
  * One column of panels in the bottom-right corner, shared by separately
- * bundled extensions. The first panel opened rests on the footer and later
+ * bundled extensions. The first panel sits above Pi's input area and later
  * ones stack upward without shifting existing panels vertically; when one
  * closes, those above it drop into its place. Every panel uses the same
  * column width: the widest currently open member's preferred width (including
@@ -84,17 +84,31 @@ export function inLastFrame(host, component) {
   );
 }
 
+/** Like `inLastFrame`, for one mount: the same component can be mounted again.
+ * @param {object} host @param {object} mount */
+export function entryInLastFrame(host, mount) {
+  return (
+    composedEntries(/** @type {StackHost} */ (host))?.some(
+      ({ entry, height, width }) => entry === mount && height > 0 && width > 0,
+    ) === true
+  );
+}
+
 /** Pi 1.10.0's chat viewport is a primary transcript followed by a vertical
- * input dock. Its last child is the footer slot, even when a plugin owns it.
- * Other layout roots have no such contract.
- * @typedef {{ layoutType?: string, primary?: boolean, children?: ChatComponent[] }} ChatComponent
+ * input area. Reserve that whole box, not just its last child (the footer):
+ * a passive panel can otherwise hide the draft while the editor takes keys.
+ * @typedef {{ component: object, basis?: number | "auto", grow?: number, shrink?: number,
+ *   minSize?: number, maxSize?: number, visible?: unknown }} ChatSlot
+ * @typedef {{ layoutType?: string, gap?: number, align?: string, primary?: boolean, followEnd?: boolean,
+ *   overscroll?: string, children?: ChatComponent[], entries?: ChatSlot[] }} ChatComponent
  * @typedef {{ component: ChatComponent, children: LayoutBox[], clip: {y: number, height: number} }} LayoutBox
  * @typedef {{ root: LayoutBox, height: number, width: number }} LayoutFrame
  * @typedef {(this: FrameHost, screen: string[], layout: LayoutFrame, width: number) => string[]} Indicator
- * @typedef {StackHost & { layoutRoot?: ChatComponent, currentLayout?: LayoutFrame, compositeScrollToEndIndicator?: Indicator }} FrameHost
+ * @typedef {StackHost & { layoutRoot?: ChatComponent, currentLayout?: LayoutFrame,
+ *   previousScreen?: string[], compositeScrollToEndIndicator?: Indicator }} FrameHost
  * @typedef {{ reveal: () => void, priority: number }} DialogFocus
  * @typedef {{ width: number, height: number }} FrameSize
- * @typedef {{ previous?: WeakRef<LayoutFrame>, next: WeakRef<LayoutFrame>,
+ * @typedef {{ next: WeakRef<LayoutFrame>, inset: number, previousScreen?: WeakRef<string[]>,
  *   previousOverlays?: WeakRef<ComposedEntry[]>, previousSize?: FrameSize, nextSize: FrameSize }} Paint
  * @typedef {Slot[] & { dialogFocus?: DialogFocus[], hook?: ReturnType<typeof observeFrames>, paint?: Paint }} Column
  */
@@ -119,8 +133,12 @@ function frameObserver(original) {
       if (slots.length) {
         const layouts = composedEntries(this);
         slots.paint = {
-          previous: this.currentLayout && new WeakRef(this.currentLayout),
           next: new WeakRef(layout),
+          // A later overlay's visible() can replace or rebuild the tree mid-pass.
+          inset: frameInset(layout),
+          previousScreen: Array.isArray(this.previousScreen)
+            ? new WeakRef(this.previousScreen)
+            : undefined,
           previousOverlays: layouts && new WeakRef(layouts),
           previousSize: overlayViewport(slots, layouts),
           nextSize: { width, height: layout.height },
@@ -153,40 +171,136 @@ function observeFrames(host) {
   };
 }
 
-/** Pi publishes the new layout only after rendering overlays. During that
- * pass the observed base frame already supersedes the previous viewport.
+/** Pi replaces previousScreen on both publication and forced invalidation.
+ * currentLayout can be undefined twice, and a throwing overlay can leave
+ * renderedOverlayLayouts unchanged even after a reset.
  * @param {FrameHost} host @param {Column} slots */
 function baseFrame(host, slots) {
-  const frame = host.currentLayout;
-  return slots.paint && slots.paint.previous?.deref() === frame ? slots.paint.next.deref() : frame;
+  const { previousScreen, currentLayout } = host;
+  const paint = slots.paint;
+  return previousScreen && paint?.previousScreen?.deref() === previousScreen
+    ? paint.next.deref()
+    : currentLayout;
+}
+
+/** @param {unknown} component @returns {component is {children: ChatComponent[], entries: ChatSlot[]}} */
+function chatStack(component) {
+  const stack = /** @type {ChatComponent | undefined} */ (component);
+  if (
+    stack?.layoutType !== "vstack" ||
+    stack.gap !== 0 ||
+    stack.align !== "stretch" ||
+    !Array.isArray(stack.children) ||
+    !Array.isArray(stack.entries) ||
+    stack.entries.length > 6 ||
+    stack.entries.length !== stack.children.length
+  )
+    return false;
+  for (let i = 0; i < stack.entries.length; i++) {
+    const child = stack.entries[i]?.component;
+    if (!child || child !== stack.children[i]) return false;
+  }
+  return true;
+}
+
+/** @param {ChatSlot | undefined} slot @param {number} minSize
+ * @param {number | "auto"} [basis] @param {number} [grow] */
+function chatSlot(slot, minSize, basis, grow) {
+  return (
+    slot?.shrink === 1 &&
+    slot.minSize === minSize &&
+    slot.basis === basis &&
+    slot.grow === grow &&
+    slot.maxSize === undefined &&
+    !("visible" in slot)
+  );
+}
+
+/** Pi 1.10.0's createChatViewport sizes the slots, not their contents. A widget
+ * may change the input height without changing the editor's place in the stack.
+ * @param {unknown} root @returns {{dock: {children: object[]}, editor: number} | undefined} */
+export function chatInput(root) {
+  if (!chatStack(root) || root.entries.length !== 2) return;
+  const [transcript, dock] = root.children;
+  if (
+    transcript?.primary !== true ||
+    transcript.followEnd !== true ||
+    transcript.overscroll !== "chain" ||
+    !chatSlot(root.entries[0], 1, 0, 1) ||
+    !chatSlot(root.entries[1], 1, "auto", 0) ||
+    !chatStack(dock)
+  )
+    return;
+  // Pending messages and status precede the editor, the footer follows it,
+  // and either side can have one extra widget slot.
+  const editor = dock.entries.findIndex((entry) => entry.minSize === 3);
+  const after = dock.entries.length - editor - 1;
+  if (
+    editor >= 2 &&
+    editor <= 3 &&
+    after >= 1 &&
+    after <= 2 &&
+    dock.entries.every((entry, i) => chatSlot(entry, i === editor ? 3 : 0))
+  )
+    return { dock, editor };
+}
+
+/** Pi can dispatch another key after a centered panel loses focus but before
+ * its last frame leaves the screen. Don't submit a draft through that frame.
+ * @param {StackHost} host @param {object} component @param {object} slot */
+export function coversEditor(host, component, slot) {
+  const frame = /** @type {FrameHost} */ (host).currentLayout;
+  // A forced redraw drops the layout while the old frame is still on screen.
+  if (!frame && "currentLayout" in host) return inLastFrame(host, component) === true;
+  const input = frame && chatInput(frame.root.component);
+  const box = input && frame?.root.children[1]?.children[input.editor];
+  if (!box || box.component !== slot) return false;
+  const { y, height } = box.clip;
+  return (
+    composedEntries(host)?.some(
+      ({ entry, row, width, height: rows }) =>
+        entry.component === component &&
+        width > 0 &&
+        rows > 0 &&
+        row < y + height &&
+        row + rows > y,
+    ) === true
+  );
+}
+
+/** @param {LayoutFrame} frame */
+function frameInset(frame) {
+  const input = chatInput(frame.root.component);
+  if (!input) return DOCK_BOTTOM_ROWS;
+  const box = frame.root.children[1];
+  if (box?.component !== input.dock) return frame.height;
+  return box.clip.height ? frame.height - box.clip.y : 0;
 }
 
 /** @param {FrameHost} host @param {Column} slots */
-function footerRows(host, slots) {
-  const root = host.layoutRoot;
-  const dock = root?.children?.[1];
-  if (
-    root?.layoutType !== "vstack" ||
-    root.children?.length !== 2 ||
-    root.children[0]?.primary !== true ||
-    dock?.layoutType !== "vstack"
-  )
-    return DOCK_BOTTOM_ROWS;
+function inputRows(host, slots) {
   const { rows, columns } = host.terminal;
-  // A covering hook might not delegate on this pass. Never trust the old
-  // frame in that case, not even to predict room for the next member.
-  const hook = slots.hook;
-  if (!hook || host.compositeScrollToEndIndicator !== hook.wrapped) {
-    if (slots.length || (hook && host.compositeScrollToEndIndicator !== hook.original)) return rows;
-  }
+  const { hook, paint } = slots;
   const frame = baseFrame(host, slots);
-  // Until a matching base frame exists there is no known room to paint or
-  // acquire focus. In particular, never estimate a new width from old rows.
-  if (frame?.root.component !== root || frame.width !== columns || frame.height !== rows)
-    return rows;
-  const box = frame.root.children[1]?.children.at(-1);
-  if (!box || box.component !== dock.children?.at(-1)) return rows;
-  return box.clip.height ? rows - box.clip.y : 0;
+  // Before the first mount use Pi's published layout. Once mounted, a
+  // covering hook might not delegate, so the old chat frame isn't safe.
+  const observed = hook && host.compositeScrollToEndIndicator === hook.wrapped;
+  const idle = !slots.length && (!hook || host.compositeScrollToEndIndicator === hook.original);
+  if (!frame || (!observed && !idle)) return chatInput(host.layoutRoot) ? rows : DOCK_BOTTOM_ROWS;
+  if (frame.width !== columns || frame.height !== rows) return rows;
+  if (host.layoutRoot && frame.root.component !== host.layoutRoot) return rows;
+  return paint?.next.deref() === frame ? paint.inset : frameInset(frame);
+}
+
+/** Pi assigns bounds before finishing overlays, and replaces their list before
+ * writing the terminal. Only a successful write publishes the observed layout.
+ * @param {FrameHost} host @param {PaintEntry} entry */
+function publishedReveal(host, entry) {
+  const { paint } = column(host);
+  if (paint && (!host.currentLayout || host.currentLayout !== paint.next.deref())) return false;
+  return composedEntries(host)?.some(
+    (layout) => layout.entry === entry && layout.width > 0 && layout.height > 0,
+  );
 }
 
 /** @param {StackHost} host @returns {Column} */
@@ -268,7 +382,7 @@ export function columnInLastFrame(host) {
 }
 
 /**
- * Rows a panel joining the column now would have above the footer and
+ * Rows a panel joining the column now would have above the input area and
  * every member already in it, as last painted.
  * @param {StackHost} host
  * @returns {number}
@@ -276,7 +390,7 @@ export function columnInLastFrame(host) {
 export function dockRoom(host) {
   const renderer = stackRenderer(host);
   const slots = column(renderer);
-  const below = slots.reduce((rows, slot) => rows + slot.height, footerRows(renderer, slots));
+  const below = slots.reduce((rows, slot) => rows + slot.height, inputRows(renderer, slots));
   return Math.max(0, renderer.terminal.rows - below);
 }
 
@@ -285,9 +399,10 @@ export function dockRoom(host) {
  * panel is logically open -- including while it briefly steps aside -- so
  * its place is held; `leave` gives the place up.
  * @param {StackHost} host
+ * @param {(host: StackHost, renderer: StackHost) => ReturnType<StackMember['captureRevealFocus']>} capture
  * @returns {MountedStackMember}
  */
-export function joinDock(host) {
+export function joinDock(host, capture) {
   // A mounted member keeps using the renderer it joined, even if a stable
   // reference later forwards to a different renderer.
   const renderer = /** @type {FrameHost} */ (stackRenderer(host));
@@ -304,7 +419,7 @@ export function joinDock(host) {
   slots.push(slot);
   let joined = true;
   const below = () => {
-    let rows = footerRows(renderer, slots);
+    let rows = inputRows(renderer, slots);
     for (const other of slots) {
       if (other === slot) break;
       rows += other.height;
@@ -338,7 +453,7 @@ export function joinDock(host) {
       const layouts = composedEntries(renderer);
       if (columns === undefined || !layouts) return false;
       const actualWidth = Math.min(columns, width());
-      let bottom = footerRows(renderer, slots);
+      let bottom = inputRows(renderer, slots);
       for (const other of slots) {
         if (other === slot) return true;
         if (!other.measuredAt || !sameViewport(other.measuredAt, current)) return false;
@@ -440,8 +555,10 @@ export function joinDock(host) {
       if (slots.indexOf(slot) < slots.length - 1) renderer.requestRender();
     },
     captureRevealFocus() {
-      const origin = focusOrigin(host);
-      return (handle) => focusRevealed(host, handle, origin);
+      const reveal = capture(host, renderer);
+      return (handle) => {
+        if (joined) reveal(handle);
+      };
     },
     leave() {
       const index = slots.indexOf(slot);
@@ -471,60 +588,9 @@ export function focusedComponent(host) {
   return typeof read === "function" ? read.call(host) : undefined;
 }
 
-/** Pi still delivers captured input to a hidden overlay. End just that overlay's
- * gesture when it steps aside, as Pi would on terminal focus loss.
- * @param {StackHost} host
- * @param {object} component */
-export function dropOverlayGesture(host, component) {
-  const renderer =
-    /** @type {{ mouseCapture?: {component?: unknown}, mousePressTarget?: {component?: unknown},
-     *   containsComponent?(root: object, target: unknown): boolean,
-     *   clearComponentMouseGesture?(): void }} */ (host);
-  try {
-    /** @param {unknown} target */
-    const ours = (target) =>
-      target !== undefined &&
-      (target === component || renderer.containsComponent?.(component, target) === true);
-    if (ours(renderer.mouseCapture?.component) || ours(renderer.mousePressTarget?.component))
-      renderer.clearComponentMouseGesture?.();
-  } catch {
-    // Unknown pointer internals: Pi's own gesture rules apply.
-  }
-}
+/** @typedef {{ component: unknown, preFocus?: unknown, focusOrder?: number }} FocusEntry */
 
-/**
- * Whether the keyboard is on a component Pi shows in the editor's place, such
- * as a confirmation, a selector or another extension's dialog: one in the
- * layout, not an overlay, that is not an editor. Pi moves the keyboard there
- * before it paints the dialog and before it tells extensions, so a dock checks
- * this itself and steps aside. False when the host does not say.
- * @param {object} host
- */
-export function dialogHoldsKeyboard(host) {
-  const focused = focusedComponent(host);
-  const entries = overlayEntries(host);
-  if (!focused || typeof focused !== "object" || !entries) return false;
-  if (entries.some((entry) => entry.component === focused)) return false;
-  const editor = /** @type {{ getText?: unknown, setText?: unknown }} */ (focused);
-  return !(typeof editor.getText === "function" && typeof editor.setText === "function");
-}
-
-/**
- * Whether the keyboard is on a dialog a panel must not take it from: one in
- * the editor's place, or a capturing overlay other than `self`. Non-capturing
- * docks never count. False when the host does not say.
- * @param {object} host @param {unknown} self
- */
-export function keyboardOnDialog(host, self) {
-  const focused = focusedComponent(host);
-  if (!focused || focused === self) return false;
-  const entries = overlayEntries(host);
-  const entry = entries?.find((item) => item.component === focused);
-  if (!entry) return dialogHoldsKeyboard(host);
-  return !(/** @type {{ options?: { nonCapturing?: boolean } }} */ (entry).options?.nonCapturing);
-}
-
-/** @param {object} host @returns {{ component: unknown, preFocus?: unknown, focusOrder?: number }[] | undefined} */
+/** @param {object} host @returns {FocusEntry[] | undefined} */
 function overlayEntries(host) {
   // Pi's renderers keep their overlays here; the field is not public API, so
   // without it only the first link of a focus origin is ever used.
@@ -581,30 +647,6 @@ export function focusOrigin(host) {
 }
 
 /**
- * Give a panel that was just revealed the keyboard it would have had if it
- * had opened on screen. Focus must still be at its origin: overlays that held
- * the keyboard then and have closed since are skipped, since Pi handed their
- * focus back; one still open, or anything that took the keyboard meanwhile,
- * keeps it. When focus cannot be read, it is left alone.
- * @param {object} host
- * @param {{ isHidden(): boolean, isFocused(): boolean, focus(): void }} handle
- * @param {unknown[] | undefined} origin `focusOrigin(host)` when the panel opened
- */
-export function focusRevealed(host, handle, origin) {
-  if (!origin || handle.isHidden() || handle.isFocused()) return;
-  const focused = focusedComponent(host);
-  const entries = overlayEntries(host);
-  for (const component of origin) {
-    if (component === focused) {
-      handle.focus();
-      return;
-    }
-    // Still open (shown or stepped aside) but not focused: not ours to take.
-    if (!entries || entries.some((entry) => entry.component === component)) return;
-  }
-}
-
-/**
  * Overlay options for a stacked panel. Pi reads these on every layout, so
  * the getters follow the panels below it, terminal resizes and the shared
  * column width, all without remounting. A temporary hide keeps both its place
@@ -626,15 +668,19 @@ export function focusRevealed(host, handle, origin) {
  *   fitPainted?: boolean, nonCapturing?: boolean, onReveal?: () => void, onHide?: () => void,
  *   onDialog?: () => void,
  *   onMove?: () => void }} layout
+ * @param {{dialogHoldsKeyboard(host: object, self?: unknown): boolean,
+ *   canReturnToPanel(host: object, focused: unknown): boolean,
+ *   dropOverlayGesture(host: object, component: object): void}} keyboard
  */
-export function stackedOverlayOptions(member, layout) {
+export function stackedOverlayOptions(member, layout, keyboard) {
+  const { dialogHoldsKeyboard, canReturnToPanel, dropOverlayGesture } = keyboard;
   // Only a component that fits its own complete frame to paintBounds().room
   // opts into this margin. Other shared panels keep their natural placement.
   const bottomMargin = () => (layout.fitPainted ? member.paintBounds().bottom : member.bottom);
   const host = /** @type {StackMember & RevealProbe} */ (member)[DOCK_HOST];
   const hasRoom = (dialog = !!host && dialogHoldsKeyboard(host)) => {
     if (dialog) return false;
-    // Even with a fixed footer inset, the old bounds cannot establish room
+    // Even with a fixed bottom inset, the old bounds cannot establish room
     // between a resize and the next paint.
     if (host) {
       const slots = column(host);
@@ -672,7 +718,7 @@ export function stackedOverlayOptions(member, layout) {
       overlay.hidden ||
       blockedBy === focused ||
       !renderer.overlayStack?.includes(overlay) ||
-      renderer.overlayStack.some((entry) => entry.component === focused) ||
+      !canReturnToPanel(host, focused) ||
       typeof renderer.setFocus !== "function"
     )
       return;
@@ -682,11 +728,12 @@ export function stackedOverlayOptions(member, layout) {
     if (
       !hasRoom() ||
       member.bottom !== previousBottom ||
-      inLastFrame(host, overlay.component) === false
+      publishedReveal(host, overlay) === false
     ) {
       needsDialogRestore = true;
       return;
     }
+    if (renderer.overlayFocusRestore !== restore || focusedComponent(host) !== focused) return;
     renderer.setFocus(overlay.component);
     renderer.requestRender?.();
   };
@@ -756,7 +803,7 @@ export function stackedOverlayOptions(member, layout) {
             pending = undefined;
             return;
           }
-          if (!hasRoom() || (entry && !entry.bounds?.height)) {
+          if (!hasRoom() || (entry && (!host || !publishedReveal(host, entry)))) {
             // A query can precede paint, or a lower member can grow during
             // that paint. Retry on the next layout, not another microtask.
             notice.queued = false;

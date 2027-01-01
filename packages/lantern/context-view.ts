@@ -143,7 +143,8 @@ export class ContextView {
     this.clearGeometry(false);
     if (this.disposed) return [];
     const columns = size(width);
-    this.focused = this.options.isFocused?.() === true;
+    // Paint the admitted keyboard state without notifying Pi's focus observer.
+    this.hasKeyboard = this.options.isFocused?.() === true;
     const { borderLabels } = panelAppearance();
     const layout = panelChrome.layout({ framed: true }, borderLabels);
     const minimum = contextMinRows(layout.rows);
@@ -234,6 +235,11 @@ export class ContextView {
       event.y >= 0 &&
       event.y < this.paintedHeight;
     const current = inside && this.frame.read() === this.paintedSnapshot;
+    // A host context read can itself open a dialog or retire this view.
+    if (inside && (this.options.pointerCurrent?.() === false || !this.pointerReady)) {
+      this.resetPointer();
+      return { handled: true };
+    }
     const active = current && this.paintedEpoch === this.epoch;
     const { clicked } = this.targets.mouse(event, () => active);
     const close = this.frame.close.mouse(event, active);
@@ -257,7 +263,7 @@ export class ContextView {
   }
 
   handleInput(data: string): void {
-    if (this.disposed) return;
+    if (this.disposed || (this.onFocusChange && !this.options.isFocused?.())) return;
     this.targets.cancel();
     if (matchesKey(data, "escape")) return this.back();
     if (!this.ready()) return;

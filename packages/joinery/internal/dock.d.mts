@@ -1,4 +1,4 @@
-/** Default inset for hosts without Pi's fullscreen chat layout; not its measured footer height. */
+/** Default inset for hosts without Pi's fullscreen chat layout. */
 export const DOCK_BOTTOM_ROWS: 1;
 export const PANEL_MIN_ROWS: 3;
 export interface StackHost {
@@ -6,7 +6,7 @@ export interface StackHost {
   requestRender(): void;
 }
 export interface StackMember {
-  /** Rows under this panel: the footer plus every panel opened before it. */
+  /** Rows under this panel: the input area or default inset, plus earlier panels. */
   readonly bottom: number;
   /** Shared preferred column width; the renderer clamps it to terminal columns. */
   readonly width: number;
@@ -45,9 +45,16 @@ export function bindDockDialog(
 /** Whether any member of the renderer's column had rows in the frame Pi last
  * wrote to the terminal. Undefined on a host that keeps no record of frames. */
 export function columnInLastFrame(host: StackHost): boolean | undefined;
-/** Rows a member joining now would have above the footer and current members. */
+/** Rows a member joining now would have above the input area and current members. */
 export function dockRoom(host: StackHost): number;
-export function joinDock(host: StackHost): StackMember & {
+export function coversEditor(host: StackHost, component: object, slot: object): boolean;
+export function chatInput(
+  root: unknown,
+): { dock: { children: object[] }; editor: number } | undefined;
+export function joinDock(
+  host: StackHost,
+  capture: (host: StackHost, renderer: StackHost) => ReturnType<StackMember["captureRevealFocus"]>,
+): StackMember & {
   /** Predecessors have complete reservations in the composed viewport at the current shared width. */
   readonly predecessorsMeasured: boolean;
   /** This member has a nonempty frame not overwritten by a later-painted column sibling. */
@@ -56,25 +63,14 @@ export function joinDock(host: StackHost): StackMember & {
   requestRender(): void;
 };
 export function focusedComponent(host: object): unknown;
-export function dropOverlayGesture(host: StackHost, component: object): void;
 /** Consult newly opened captures before the former focus owner on dialog reveal. */
 export function queueDialogFocus(host: StackHost, reveal: () => void, opening?: object): void;
-/** Whether the keyboard is on a component Pi shows in the editor's place
- * (a confirmation, a selector, another extension's dialog). A dock steps aside
- * for it. False when the host does not say. */
-export function dialogHoldsKeyboard(host: object): boolean;
-/** Whether the keyboard is on a dialog a panel must not take it from: one in
- * the editor's place, or a capturing overlay other than `self`. */
-export function keyboardOnDialog(host: object, self: unknown): boolean;
 /** Whether `component` had rows in the frame Pi last wrote to the terminal.
  * Undefined on a host that keeps no record of its frames. */
 export function inLastFrame(host: object, component: object): boolean | undefined;
+/** Like `inLastFrame`, for one mount: the same component can be mounted again. */
+export function entryInLastFrame(host: object, entry: object): boolean;
 export function focusOrigin(host: object): unknown[] | undefined;
-export function focusRevealed(
-  host: object,
-  handle: { isHidden(): boolean; isFocused(): boolean; focus(): void },
-  origin: unknown[] | undefined,
-): void;
 export function stackedOverlayOptions(
   member: StackMember,
   layout: {
@@ -94,5 +90,10 @@ export function stackedOverlayOptions(
     /** On each layout while a dialog in the editor's place has the keyboard and
      * this member steps aside. No focus or lifecycle changes. */
     onDialog?: () => void;
+  },
+  keyboard: {
+    dialogHoldsKeyboard(host: object, self?: unknown): boolean;
+    canReturnToPanel(host: object, focused: unknown): boolean;
+    dropOverlayGesture(host: object, component: object): void;
   },
 ): StackedOverlayOptions;

@@ -14,6 +14,7 @@ import type { Theme, UsageThresholds } from "./format.ts";
 import type { PresentedRun } from "./run-fields.ts";
 import {
   active,
+  dependencyLabel,
   questionFacts,
   type ActivityState,
   type QuestionFacts,
@@ -463,8 +464,7 @@ export class SubagentsWidget {
         const dependencyLabels = view.blocked_by?.length
           ? view.blocked_by.map((id) => {
               byRun ??= new Map(all.map((run) => [run.run_id, run]));
-              const run = byRun.get(id);
-              return run ? `${run.name} #${run.task}` : id;
+              return dependencyLabel(id, byRun.get(id));
             })
           : undefined;
         // A reserved answer that never entered can leave its earlier question

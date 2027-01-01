@@ -19,6 +19,7 @@ import {
   selectRolePresets,
   type DelegationBehavior,
   type DelegationCapacity,
+  type PackagedModes,
 } from "../settings/delegation.ts";
 import { resolveRoleSettings } from "../settings/roles.ts";
 import {
@@ -107,26 +108,33 @@ function formatCapacity(layers: SettingsLayers, capacity: DelegationCapacity): s
 }
 
 /** Format parsed YAML layers into a read-only ASCII settings report. */
-function formatDelegationSettingsReport({ admitted, lines }: ReportInput): SettingsReport {
-  let hasError = false;
+function formatDelegationSettingsReport(
+  { admitted, lines }: ReportInput,
+  defaults: PackagedModes | undefined,
+): SettingsReport {
+  const errors: string[] = [];
+  const reasons = new Set<string>();
   const invalid = (section: string, path: string, error: unknown) => {
-    hasError = true;
-    lines.push(
-      `${section}: invalid (${safeValidatorError(error, `check ${path} in alehouse.yaml`)})`,
-    );
+    // Each section checks the same outer delegation mapping.
+    const reason = safeValidatorError(error, `check ${path} in alehouse.yaml`);
+    if (reasons.has(reason)) return;
+    reasons.add(reason);
+    errors.push(`${section}: invalid (${reason})`);
   };
 
   let behavior: DelegationBehavior | undefined;
   try {
-    behavior = resolveDelegationBehavior(admitted, packagedModes());
+    if (defaults) behavior = resolveDelegationBehavior(admitted, defaults);
+  } catch (error) {
+    invalid("delegation", "delegation", error);
+  }
+  if (behavior) {
     lines.push(
       `enabled: ${behavior.enabled} (${sourceOf(admitted, ["delegation", "enabled"])})`,
       `mode: ${behavior.mode} (${sourceOf(admitted, ["delegation", "mode"])})`,
       `modes: ${Object.keys(behavior.modes).join(", ")} (${userOrDefault(admitted, ["delegation", "modes"])})`,
       `childSkills: ${behavior.childSkills} (${sourceOf(admitted, ["delegation", "childSkills"])})`,
     );
-  } catch (error) {
-    invalid("delegation", "delegation", error);
   }
 
   let roleNames: string[] | undefined;
@@ -174,17 +182,13 @@ function formatDelegationSettingsReport({ admitted, lines }: ReportInput): Setti
       `ui.beerMugs: ${mugs} (${sourceOf(admitted, ["ui", "beerMugs"])}; ${mugs ? "mugs" : "arrows"})`,
     );
   } catch (error) {
-    hasError = true;
     const reason = safeValidatorError(error, "check ui.beerMugs in alehouse.yaml");
-    if (reason !== usage.uiError) lines.push(`ui.beerMugs: invalid (${reason})`);
+    if (reason !== usage.uiError) errors.push(`ui.beerMugs: invalid (${reason})`);
   }
 
-  if (usage.uiError) lines.push(`Invalid: ${stewardUiWarning(usage.uiError)}`);
-  lines.push(
-    ...usage.lines,
-    "Steward snapshots alehouse.yaml when it opens each session's Owner; edits apply to the next session.",
-  );
-  return { message: lines.join("\n"), level: hasError || usage.hasError ? "error" : "info" };
+  if (usage.uiError) errors.push(`Invalid: ${stewardUiWarning(usage.uiError)}`);
+  lines.push(...usage.lines, ...usage.warnings, ...errors);
+  return { message: lines.join("\n"), level: errors.length || usage.hasError ? "error" : "info" };
 }
 
 /** Read alehouse.yaml on demand and return a safe text settings report. */
@@ -192,19 +196,50 @@ export function readDelegationSettingsReport(
   ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
 ): SettingsReport {
   const agentDir = resolve(getAgentDir());
+  let packagedError: string | undefined;
+  let read = false;
   const { message, level } = readSettingsReport({
     title: "Delegation settings",
     ctx,
-    read: (projectTrusted) => readSettingsFiles({ agentDir, cwd: ctx.cwd, projectTrusted }),
-    format: formatDelegationSettingsReport,
+    read(projectTrusted) {
+      read = true;
+      return readSettingsFiles({ agentDir, cwd: ctx.cwd, projectTrusted });
+    },
+    format(input) {
+      let defaults;
+      try {
+        defaults = packagedModes();
+      } catch (error) {
+        packagedError = safeValidatorError(error, "packaged settings: defaults.yaml: invalid");
+      }
+      return formatDelegationSettingsReport(input, defaults);
+    },
     unreadable:
       "Cannot inspect delegation in alehouse.yaml. Check the file, its location and the delegation settings.",
   });
+  const guidance: string[] = [];
+  if (level === "error") {
+    if (read)
+      guidance.push(
+        "If you edit alehouse.yaml, start a new session (/new in the TUI) to load the changes.",
+      );
+  } else if (!packagedError) {
+    guidance.push(
+      "Steward snapshots alehouse.yaml when it opens each session's Owner; edits apply to the next session.",
+    );
+  }
+  if (packagedError) {
+    guidance.push(
+      `delegation: invalid (${packagedError})`,
+      "Repair or reinstall Steward to restore its packaged defaults.yaml.",
+    );
+  }
   const docs = resolve(import.meta.dirname, "../../../docs/reference/settings");
   return {
-    level,
+    level: packagedError ? "error" : level,
     message: [
       message,
+      ...guidance,
       "",
       `Configuration guide: ${quoted(resolve(docs, "delegation.md"), Infinity)}`,
       `JSON Schema: ${quoted(resolve(docs, "alehouse.schema.json"), Infinity)}`,

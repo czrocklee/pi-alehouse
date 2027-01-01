@@ -79,6 +79,10 @@ function previewSlots(
   return lines;
 }
 
+export function sessionChoice({ enabled, mode }: SessionRouting): string {
+  return `Session choice: ${enabled ? "On" : "Off"} · mode: ${mode}`;
+}
+
 export function delegationSessionReport(
   ctx: Pick<ExtensionContext, "modelRegistry" | "thinkingLevel">,
   { names, toolIssues = [] }: StartupRoles,
@@ -95,9 +99,7 @@ export function delegationSessionReport(
   const enabled = routing?.enabled;
   const lines = [
     "Delegation · this session",
-    routing
-      ? `Session choice: ${enabled ? "On" : "Off"} · mode: ${routing.mode}`
-      : "Closed · no role passed the tool check at startup.",
+    routing ? sessionChoice(routing) : "Closed · no role passed the tool check at startup.",
   ];
   if (routing) lines.push("Current agent_* tool activation is not checked.");
   const offered: string[] = [];

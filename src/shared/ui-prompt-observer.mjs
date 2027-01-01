@@ -1,5 +1,16 @@
 import { types } from "node:util";
 
+/** Pi 1.10.0 can submit input before repainting the editor. Never force a
+ * first frame or wait for an asynchronous display hook to take the keyboard.
+ * @param {object} tui */
+export function refreshPanelFrame(tui) {
+  const host = /** @type {{ getScreenLines?(): string[], renderNow(): unknown }} */ (tui);
+  if (!host.getScreenLines?.().length) return false;
+  const result = host.renderNow();
+  if (types.isPromise(result)) void Promise.prototype.then.call(result, undefined, () => {});
+  return true;
+}
+
 // Any integration may report the lifetime of a visible approval dialog here.
 // This channel carries no policy, decision, proposed action or approval token.
 export const APPROVAL_UI_EVENT = "pi-alehouse:shared:approval-ui:v1";

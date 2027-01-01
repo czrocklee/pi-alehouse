@@ -24,6 +24,8 @@ import { sameRun } from "./run-presentation.ts";
 import { RunsView, type RunsSource } from "./runs.ts";
 import type { RunsHit } from "./runs-layout.ts";
 
+export { canResumeDraft } from "./agent-detail.ts";
+
 const DOCKED_HEIGHT_PCT = 70;
 export const FLOATING_PANEL_HEIGHT_PCT = 84;
 export const FLOATING_PANEL_MIN_WIDTH = 40;
@@ -34,6 +36,10 @@ export interface AgentsPanelOptions extends AgentDetailOptions {
   resumeRunsView?: RunsView;
   /** Roster availability for the return hint, not authority for a click or Esc. */
   hasAgents?: () => boolean;
+  /** Revoke this mount's actions before retiring its gestures. */
+  onBlur?: () => void;
+  /** A popup may own the keyboard while this panel stays on screen. */
+  pointerBlocked?: () => boolean;
   /** Cheap data invalidation hint, independent of animation and elapsed time. */
   revision?: () => unknown;
   invalidate?: () => void;
@@ -241,6 +247,7 @@ export class AgentsPanel {
   }
   set focused(value: boolean) {
     if (!value && this.backdrop.focused) {
+      if (!this.closed) this.options.onBlur?.();
       this.closeHover.cancel();
       this.cancelPointerPress();
       this.resize?.reset();
@@ -305,7 +312,7 @@ export class AgentsPanel {
   }
 
   handleInput(data: string): void {
-    if (this.closed) return;
+    if (this.closed || this.overlay?.isFocused?.() === false) return;
     // A paste can outlive its draft. Its tail isn't input to either view.
     data = this.agentDetailView?.afterStrayPaste(data) ?? data;
     if (!data) return;
@@ -320,6 +327,12 @@ export class AgentsPanel {
   }
 
   handleMouse(event: PanelMouseEvent): { handled: boolean; capture?: boolean } | undefined {
+    if (this.options.pointerBlocked?.()) {
+      this.cancelPointerPress();
+      this.closeHover.cancel();
+      this.resize?.reset();
+      return { handled: true };
+    }
     const visible = this.options.visible?.() !== false;
     if (event.type === "press") {
       this.pointerPress = null;

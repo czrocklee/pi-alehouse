@@ -14,7 +14,11 @@ import {
   takeCarriedChoices,
 } from "./runtime/session-handoff.ts";
 import { bindSessionPreset, type SessionPreset } from "./runtime/session-preset.ts";
-import { delegationSessionReport, type StartupRoles } from "./runtime/session-report.ts";
+import {
+  delegationSessionReport,
+  sessionChoice,
+  type StartupRoles,
+} from "./runtime/session-report.ts";
 import { SessionRouting } from "./runtime/session-routing.ts";
 import { delegationStatusJson, readDelegationSettingsReport } from "./runtime/settings-report.ts";
 import { StewardSupervision, unfinishedWork } from "./supervision.ts";
@@ -41,19 +45,19 @@ const rolePresetsOnly =
   "Every role in this session uses its own role preset; the default changes no route.";
 
 /** The Delegation panel's choices as text, where the panel cannot open. */
-function delegationSummary(routing: SessionRouting, command: string): string {
+function delegationSummary(routing: SessionRouting, command: string, hint: string): string {
   const named = (name: string) => `${name}${routing.edited(name) ? "*" : ""}`;
   const { preset, followsDefault } = routing;
   const choices = followsDefault ? "on, off or a preset name" : "on or off";
   return [
     "Delegation · this session",
     "",
-    `mode: ${routing.enabled ? routing.mode : "off"}`,
+    sessionChoice(routing),
     ...(followsDefault && preset !== undefined ? [`default preset: ${named(preset)}`] : []),
     `presets: ${routing.presets.map(named).join(", ")}`,
     ...(!followsDefault ? [rolePresetsOnly] : []),
     "",
-    `Change it with ${command} ${choices}. Use fullscreen Pi to see the full panel.`,
+    `Change it with ${command} ${choices}. ${hint}`,
   ].join("\n");
 }
 
@@ -152,9 +156,11 @@ export default function steward(pi: ExtensionAPI): void {
       let saved;
       try {
         saved = readStewardSessionOptions(ctx);
-      } catch (error) {
+      } catch {
         closed = { issue: "invalid_settings" };
-        throw error;
+        const { message, level } = closedDelegation(closed.issue);
+        notify(ctx, message, level);
+        return { state: "off" };
       }
       if (saved.state === "no_roles") {
         closed = { issue: saved.state };
@@ -326,8 +332,10 @@ export default function steward(pi: ExtensionAPI): void {
         return;
       }
       if (tokens.length === 0) {
-        if (ctx.hasUI && supervision.openDelegation(ctx)) return;
-        notify(ctx, delegationSummary(live.routing, command), "info");
+        const hint = ctx.hasUI
+          ? supervision.openDelegation()
+          : "Use fullscreen Pi to see the full panel.";
+        if (hint) notify(ctx, delegationSummary(live.routing, command, hint), "info");
         return;
       }
       if (tokens.length > 1) {

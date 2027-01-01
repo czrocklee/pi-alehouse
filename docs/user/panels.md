@@ -28,13 +28,32 @@ the mouse copies.
 ## When panels share a corner
 
 Stats, Context, Cost and Delegation share the bottom-right corner in the order you
-opened them. A panel that doesn't fit waits for room.
+opened them, above the editor. A panel that doesn't fit waits for room.
+
+## Where your keys go
+
+A panel takes the keyboard when its command opens it. Cost is a plain table with no keys, so it
+leaves you in the editor. Click in the editor to type there. Close a panel and the keyboard
+goes back to where it was.
+
+**In fullscreen, after an interruption your keys go to the editor, not back to the panel.**
+That way, what you type next can't set off a panel's shortcuts. A question, Pi's transcript
+search and another extension's popup all count:
+
+- **Delegation, Stats and Context** stay on screen. To use one again, run its command. You can
+  also click Delegation's title, but `Alt+S` closes it.
+- **Agents** pauses and leaves the screen. `Alt+A` takes you back to the same Agent, or to Runs,
+  with your unsent message if that task can still take it.
+
+A Stop or save you hadn't confirmed is cancelled.
 
 ## While a dialog is open
 
-When Pi or an extension asks you something, every Alehouse panel steps aside. Once you
-answer, each comes back in place, drafts included. A pending Stop or save review is
-cancelled, and keys pressed before the question is visible are dropped.
+When Pi or an extension asks a question in the editor's place, every Alehouse panel steps
+aside until you answer.
+Keys pressed before the question is visible are dropped. The exception is a form that works
+like Pi's own editor: panels can stay beside it, and it takes keys at once, as it does without
+Alehouse. In regular mode, Agents then comes back by itself, unsent message included.
 
 For dialogs a permission plugin [reports](../reference/protocols.md#approval-dialogs),
 Agents, Delegation and Stats also won't open until the last one is settled. If one never

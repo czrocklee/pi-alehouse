@@ -775,8 +775,11 @@ async function checkContinue(pinnedPi, cwd, home, env) {
   assert.equal(entry.type, "custom");
   assert.equal(entry.customType, "pi-alehouse:steward:session-preset:v1");
   assert.deepEqual(entry.data, { sessionId: id, preset: "wide" });
-  assert.match(await run(""), /\nmode: lead\ndefault preset: wide\n/);
+  assert.match(await run(""), /\nSession choice: On · mode: lead\ndefault preset: wide\n/);
   assert.equal(JSON.parse(await run("settings --json")).preset, "team");
   assert.equal(readFileSync(file, "utf8"), selected, "resume and inspection append nothing");
-  assert.match(await run("", ["--fork", file]), /\nmode: lead\ndefault preset: team\n/);
+  assert.match(
+    await run("", ["--fork", file]),
+    /\nSession choice: On · mode: lead\ndefault preset: team\n/,
+  );
 }

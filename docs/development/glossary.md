@@ -69,7 +69,7 @@ checks for many of the words under **Not**; review catches the rest.
 | Term                 | Meaning                                                                                                                                                              | Not               |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | **panel**            | A framed Joinery surface, centered or docked. Joinery's `panel*` controls draw its frame, labels, close control and text selection.                                  | popover           |
-| **dock**             | The bottom-right column that docked panels share above the footer (`joinDock`).                                                                                      |                   |
+| **dock**             | The bottom-right column that docked panels share above Pi's input area (`joinDock`).                                                                                 |                   |
 | **Subagents widget** | Steward's roster of Agents above the editor, titled **Subagents**.                                                                                                   | Agent widget      |
 | **Agents panel**     | Steward's `Alt+A` panel, with Agent Detail and Runs views.                                                                                                           |                   |
 | **Agent Detail**     | The Agents panel's view with one tab per Agent, its transcript and controls for live work.                                                                           |                   |

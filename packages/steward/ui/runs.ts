@@ -5,10 +5,10 @@ import { movingKey } from "../../joinery/controls.ts";
 import type { AgentsPanelViewport } from "./agents-panel-layout.ts";
 import type { Theme, UsageThresholds } from "./format.ts";
 import { renderRunInfo, renderRunSummary } from "./run-fields.ts";
-import { active, sameRun } from "./run-presentation.ts";
+import { active, dependencyLabel, queueWait, sameRun } from "./run-presentation.ts";
 import { RunResultReader, type ScrollPosition } from "./run-result.ts";
 import { renderRunsFooter, renderRunsTable, renderRunTitle, type RunsHit } from "./runs-layout.ts";
-import { clipPlainText, singleLineText, wrapPlainText } from "./text.ts";
+import { clipPlainText, wrapPlainText } from "./text.ts";
 
 export interface RunsSource {
   reader: Pick<HearthReader, "identity" | "listRuns" | "view" | "getResult" | "stats">;
@@ -123,17 +123,13 @@ export class RunsView {
     const labels = (ids?: string[]) =>
       ids?.map((id) => {
         const row = rows.find((row) => row.run_id === id);
-        return row ? `${singleLineText(row.name)} #${row.task}` : singleLineText(id);
+        return dependencyLabel(id, row);
       });
     const dependencyLabels = labels(view.blocked_by);
-    let wait: string | undefined;
-    if (view.queued_for === "dependencies")
-      wait = `Waiting for ${dependencyLabels?.join(", ") || "dependencies"}`;
-    else if (view.queued_for === "capacity") {
-      wait = "Waiting for provider capacity";
+    let wait = queueWait(view, dependencyLabels);
+    if (wait && view.queued_for === "capacity") {
       const provider = reader.stats().providers.find((p) => p.provider === view.spec.provider);
-      if (provider)
-        wait += ` · ${singleLineText(provider.provider)} ${provider.active}/${provider.limit}`;
+      if (provider) wait += ` ${provider.active}/${provider.limit}`;
     }
     return {
       rows,

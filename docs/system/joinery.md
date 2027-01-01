@@ -52,7 +52,11 @@ handle. These rules hold for all of them:
 - **Focus goes back to whoever had it.** A dock takes focus only when it opens visibly or on
   request, never just because it was revealed. When it closes or runs out of room, the
   recipient it displaced gets the keyboard back if still available. Never revive a removed or
-  hidden overlay or a detached editor.
+  hidden overlay or a detached editor. A consumer can opt a dock out of coming back after an
+  interruption with `restoreAfterInterruption: false`.
+- **If it's unclear who has the keyboard, leave it alone.** What is drawn on top is not
+  evidence. Consumers ask `readPanelKeyboard` before they open a panel or take focus. A
+  structural host that can't report focus at all counts as nobody having the keyboard.
 - **Keep to one renderer.** Joinery removes only its own overlays and does not overwrite hooks
   another extension took over. The factories must not start a renderer; regular and headless
   fallback is the consumer's. Consumers close their handles before replacing the UI or ending

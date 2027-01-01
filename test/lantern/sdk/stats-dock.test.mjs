@@ -300,7 +300,7 @@ test("approval overflow prevents reopening Stats but leaves an existing pin usab
   assert.ok(!f.visible());
 });
 
-test("an open Stats view steps aside while a dialog has the keyboard, and has it again after", async (t) => {
+test("an interrupted Stats view returns passively until explicitly requested", async (t) => {
   const f = fixture(t);
   assert.deepEqual(await f.open(), []);
   f.paint();
@@ -313,7 +313,9 @@ test("an open Stats view steps aside while a dialog has the keyboard, and has it
   assert.equal(f.visible(), true, "and is back once the dialog ends");
   f.paint();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.focused(), view, "with the keyboard");
+  assert.ok(f.focused() === f.editor);
+  assert.deepEqual(await f.open(), []);
+  assert.equal(f.focused(), view, "an explicit request refocuses the same pin");
   f.input("\x1b");
   assert.equal(f.visible(), false, "Escape reaches the view again and closes it");
 });
@@ -337,9 +339,12 @@ for (const label of ["✕", "Esc close"])
     f.focus(view);
     f.pointer(x, y, 0, true);
     assert(f.visible());
-    f.paint();
+    await Promise.resolve();
+    assert.equal(f.focused(), f.editor, "a raw focus return cannot restore the pressed hint");
+    assert.deepEqual(await f.open(), []);
+    assert.equal(f.focused(), view);
     now += 501;
-    f.click(x, y);
+    f.click(...point(f.paint(), label));
     assert(!f.visible());
   });
 
@@ -361,7 +366,9 @@ for (const label of ["✕", "Esc close", "Models"])
     assert(f.visible());
     assert.match(f.paint().lines[1], /Last main request/u);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(point(f.paint(), label), [x, y], "the control is live again after reveal");
+    assert.ok(f.focused() === f.editor);
+    await f.open();
+    assert.deepEqual(point(f.paint(), label), [x, y], "the control is live again after refocus");
     now += 501;
     f.click(x, y);
     if (label === "Models") assert.match(f.paint().lines[1], /Model +Req/u);

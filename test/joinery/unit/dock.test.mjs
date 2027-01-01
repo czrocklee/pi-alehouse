@@ -4,12 +4,9 @@ import { truncateToWidth, TuiAltScreen, visibleWidth } from "@earendil-works/pi-
 import {
   DOCK_BOTTOM_ROWS,
   PANEL_MIN_ROWS,
-  focusOrigin,
-  focusRevealed,
-  joinDock,
   dockRoom,
-  stackedOverlayOptions,
 } from "../../../packages/joinery/internal/dock.mjs";
+import { joinDock, stackedOverlayOptions } from "../../../packages/joinery/controls.ts";
 import { createPanelCloseHover } from "../../../packages/joinery/internal/panel-close-hover.mjs";
 import { panelCloseHit, panelTitleRow } from "../../../packages/joinery/internal/panel-frame.mjs";
 
@@ -612,12 +609,13 @@ test("a panel waits off screen until its own minimum fits, and is handed the key
     setText() {},
     handleInput() {},
   };
+  h.tui.addChild(editor);
   h.tui.setFocus(editor);
   const usage = panel(h, { height: 9, width: 40 });
   h.paint();
   const member = joinDock(h.tui);
   const box = { render: (w) => Array(7).fill("x".repeat(w)), invalidate() {}, handleInput() {} };
-  const openedFrom = focusOrigin(h.tui);
+  const restore = member.captureRevealFocus();
   class Layout {
     width = 50;
     minRows = 7;
@@ -631,7 +629,7 @@ test("a panel waits off screen until its own minimum fits, and is handed the key
     }
     onReveal() {
       this.#reveals++;
-      focusRevealed(h.tui, handle, openedFrom);
+      restore(handle);
     }
   }
   const layout = new Layout();
@@ -677,7 +675,8 @@ test("a revealed panel leaves the keyboard with a dialog that took it meanwhile"
   const editor = { render: () => [], invalidate() {}, getText: () => "", setText() {} },
     dialog = { render: () => [], invalidate() {} };
   h.tui.setFocus(editor);
-  const origin = focusOrigin(h.tui);
+  const member = joinDock(h.tui);
+  const restore = member.captureRevealFocus();
   const box = { render: (w) => ["x".repeat(w)], invalidate() {} };
   let visible = false;
   const handle = h.tui.showOverlay(box, {
@@ -689,13 +688,14 @@ test("a revealed panel leaves the keyboard with a dialog that took it meanwhile"
   visible = true;
   h.paint();
   assert.equal(handle.getBounds()?.height, 1, "the reveal can take native focus now");
-  focusRevealed(h.tui, handle, origin);
+  restore(handle);
   assert.equal(h.tui.getFocusedComponent(), dialog);
 
   visible = false;
   dialogHandle.hide();
   assert.equal(h.tui.getFocusedComponent(), editor);
-  focusRevealed(h.tui, handle, origin);
+  restore(handle);
+  member.leave();
   assert.equal(
     h.tui.getFocusedComponent(),
     editor,
@@ -714,6 +714,7 @@ for (const predecessorCloses of [true, false]) {
       setText() {},
       handleInput() {},
     };
+    h.tui.addChild(editor);
     h.tui.setFocus(editor);
     const lower = panel(h, { height: 8, width: 40, nonCapturing: false });
     h.paint();

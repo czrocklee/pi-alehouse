@@ -9,24 +9,27 @@ import {
   type TUI,
   type TuiAltScreen,
 } from "@earendil-works/pi-tui";
-import { mountOverlay, watchTerminalFocusLoss } from "../../joinery/controls.ts";
+import { beginDockChild, mountOverlay, watchTerminalFocusLoss } from "../../joinery/controls.ts";
 import type { DelegationSave } from "../runtime/delegation-save.ts";
 
 type Review = Pick<DelegationSave, "path" | "lines" | "overridden">;
-type Screen = TUI & Pick<TuiAltScreen, "getScreenLines" | "getFocusedComponent">;
+type Screen = TUI &
+  Pick<TuiAltScreen, "getScreenLines" | "getFocusedComponent"> &
+  Partial<Pick<TuiAltScreen, "flash">>;
 const STYLE_RESET = "\x1b[0m";
 const LINK_RESET = "\x1b]8;;\x07";
 const UNSEEN =
   "The whole review was not on screen. Enlarge the terminal if needed and press G or W again.";
 const IMAGES = "Inline images are on screen. Scroll them out of view, then press G or W again.";
-const RESIZED = "The terminal resized. Press G or W to review again.";
-const INTERRUPTED = "The review was interrupted. Press G or W to review again.";
+const RETRY = "Refocus Delegation if needed, then press G or W to review again.";
+const RESIZED = `The terminal resized. ${RETRY}`;
+const INTERRUPTED = `The review was interrupted. ${RETRY}`;
 const TITLE = "Save delegation settings";
 /** The keys on the bottom edge while Cancel, the default, or Save is chosen. */
 const CANCEL_HINT = "Tab choose Save · Enter/Esc cancel";
 const SAVE_HINT = "Tab back · Enter save · Esc cancel";
 
-export function canReviewDelegationSave(tui: TUI): tui is Screen {
+export function hasPanelScreen(tui: TUI): tui is Screen {
   const host: Partial<Screen> = tui;
   return (
     tui.mode === "fullscreen" &&
@@ -75,8 +78,9 @@ export function openDelegationSaveReview(
   onAccept: () => void,
   onCancel: (reason?: string) => void,
   blocked: () => boolean,
+  parent: Component,
 ): ((reason?: "interrupted") => void) | undefined {
-  if (!canReviewDelegationSave(tui) || blocked()) {
+  if (!hasPanelScreen(tui) || blocked()) {
     onCancel(INTERRUPTED);
     return;
   }
@@ -103,6 +107,7 @@ export function openDelegationSaveReview(
   const col = Math.floor((columns - width) / 2);
   let expected = choices.cancel;
   let handle: OverlayHandle | undefined;
+  let handoff: ReturnType<typeof beginDockChild>;
   let focused = false;
   let closed = false;
   let revoked: string | undefined;
@@ -116,7 +121,10 @@ export function openDelegationSaveReview(
     process.stdout.off("resize", resized);
     terminalFocus?.dispose();
     try {
-      handle?.hide();
+      if (!handoff?.close(handle) && accepted) {
+        accepted = false;
+        reason = INTERRUPTED;
+      }
     } catch {
       // If the renderer cannot close the review, there is no write.
       accepted = false;
@@ -184,6 +192,7 @@ export function openDelegationSaveReview(
       return focused;
     },
     set focused(value) {
+      handoff?.focusChanged(value);
       const lost = focused && !value;
       focused = value;
       if (lost && !closed) {
@@ -243,9 +252,15 @@ export function openDelegationSaveReview(
     return;
   }
   try {
+    if (tui.getFocusedComponent() === parent) handoff = beginDockChild(tui, view);
+    if (!handoff) {
+      finish(false, INTERRUPTED);
+      return;
+    }
     handle = mountOverlay(tui, view, { row, col, width });
   } catch (error) {
     closed = true; // Ignore any focus loss queued by mount rollback.
+    handoff?.close();
     try {
       terminalFocus.dispose();
     } catch {

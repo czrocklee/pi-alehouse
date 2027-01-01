@@ -1,3 +1,5 @@
+export function refreshPanelFrame(tui: object): boolean;
+
 export const APPROVAL_UI_EVENT: "pi-alehouse:shared:approval-ui:v1";
 export const MAX_OPEN_APPROVALS: 128;
 export interface ApprovalSnapshot {
